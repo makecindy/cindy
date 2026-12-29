@@ -1,6 +1,7 @@
 export interface SessionSnapshotPatchBuffer<T extends object> {
   setSession(sessionId: string | null): void;
   stage(sessionId: string, patch: Partial<T>): void;
+  discardFields(sessionId: string, fields: readonly (keyof T)[]): void;
   merge(sessionId: string, snapshot: T): T;
   acknowledgeCommitted(sessionId: string, snapshot: T): void;
 }
@@ -28,6 +29,12 @@ export function createSessionSnapshotPatchBuffer<
         mergedByBase: new WeakMap(),
         results: new WeakSet(),
       };
+    },
+    discardFields(sessionId, fields) {
+      if (sessionId !== currentSessionId || !pending) return;
+      const patch = { ...pending.patch };
+      for (const field of fields) delete patch[field];
+      pending = Object.keys(patch).length ? { patch, mergedByBase: new WeakMap(), results: new WeakSet() } : null;
     },
     merge(sessionId, snapshot) {
       if (sessionId !== currentSessionId || !pending || pending.results.has(snapshot)) return snapshot;

@@ -264,19 +264,21 @@ export function createBotModelRouteReconciler(deps: {
     }
     return epoch;
   };
-  const reconcile = async (sessionId: string, sessionLockHeld = false): Promise<void> => {
+  const reconcile = async (
+    sessionId: string, sessionLockHeld = false, options?: { followingThreadOnly: true },
+  ): Promise<void> => {
     const epoch = syncOwner();
     const existing = inFlight.get(sessionId);
     if (existing && !sessionLockHeld) return existing;
     const run = async () => {
       for (;;) {
         const revision = revisions.get(sessionId) ?? 0;
-        const state = await deps.read(sessionId, 'apply');
+        const state = options ? await deps.read(sessionId, 'apply', options) : await deps.read(sessionId, 'apply');
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
-        if (!state) {
-          return;
-        }
+        if (!state) return;
+        if (options?.followingThreadOnly && (!state.dmThread?.isIdle() || state.scheduledModelBaseline
+          || state.hasTaskChoice || getSessionRuntimeControlSnapshot(sessionId).pending)) return;
         const key = configuredKey(state);
         const pendingBaseline = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion;
         let previous = pendingBaseline ? '' : configured.get(sessionId);
@@ -412,6 +414,7 @@ export function createBotModelRouteReconciler(deps: {
       };
       return deps.withSessionLock ? deps.withSessionLock(sessionId, run) : run();
     },
+    reconcileThreadBeforeAxis: (sessionId: string) => reconcile(sessionId, true, { followingThreadOnly: true }),
     async rememberThreadFastMode(sessionId: string, fastMode: RuntimeRoute['fastMode']): Promise<void> {
       const epoch = syncOwner();
       const revision = revisions.get(sessionId);

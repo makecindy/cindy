@@ -289,6 +289,7 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
+  reconcileThreadBeforeAxis?: (sessionId: string) => Promise<void>;
   rememberTaskEffort?: (sessionId: string, effort: string) => void | Promise<void>;
   log: Logger;
 }) {
@@ -327,7 +328,7 @@ export function createSetSessionEffort(ports: {
     };
     const applyEffort = async () => {
       const [runtimeStatus] = await getDbClient()
-        .drizzle.select({ status: sessions.status })
+        .drizzle.select({ status: sessions.status, source: sessions.source })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
@@ -344,6 +345,11 @@ export function createSetSessionEffort(ports: {
       assertOwnerCurrent();
       await agentSwitchPending.restore?.(sessionId);
       assertOwnerCurrent();
+      if (taskChoice && runtimeStatus.source === 'bot' && runtimeStatus.status === 'active'
+        && !agentSwitchPending.get(sessionId) && ports.reconcileThreadBeforeAxis) {
+        await ports.reconcileThreadBeforeAxis(sessionId);
+        assertOwnerCurrent();
+      }
       const userIntent = agentSwitchPending.get(sessionId);
       const resetRouteEffort = taskChoice && effort === '';
       if (userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent)) {
@@ -457,17 +463,19 @@ export function createSetSessionEffort(ports: {
       }
     };
     return withSendToSessionLock(sessionId, async () => {
-      await assertReviewSettingsUnlocked(sessionId);
+      await assertReviewSettingsUnlocked(sessionId, true);
       assertOwnerCurrent();
       try {
         return await applyEffort();
       } finally {
-        await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
-          log.debug('set-effort runtime projection broadcast failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
+        if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+          await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+            log.debug('set-effort runtime projection broadcast failed', {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
           });
-        });
+        }
       }
     });
   };
@@ -512,6 +520,7 @@ export function createSetSessionFastMode(ports: {
   persistSessionFields: PersistSessionFields;
   getDesktopProviderService: ProviderListing;
   createSubscriptionFastPolicy: typeof import('../maker-host/subscription-fast-policy.js').createSubscriptionFastPolicy;
+  reconcileThreadBeforeAxis?: (sessionId: string) => Promise<void>;
   rememberThreadFastMode?: (sessionId: string, fastMode: boolean | 'ultrafast') => Promise<void>;
   updateDeferredRouteFastMode: ((
     sessionId: string,
@@ -559,7 +568,7 @@ export function createSetSessionFastMode(ports: {
       if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
     };
     const applyFastMode = async () => {
-      const [runtimeStatus] = await getDbClient()
+      const readStatus = () => getDbClient()
         .drizzle.select({
           status: sessions.status, source: sessions.source, remoteHostId: sessions.remoteHostId, agentKind: sessions.agentKind, model: sessions.model,
           providerId: sessions.providerId, agentDeviceId: sessions.agentDeviceId, baseline: sessions.scheduledModelBaseline,
@@ -567,6 +576,7 @@ export function createSetSessionFastMode(ports: {
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
+      let [runtimeStatus] = await readStatus();
       if (!runtimeStatus) {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
@@ -580,6 +590,16 @@ export function createSetSessionFastMode(ports: {
       assertOwnerCurrent();
       await agentSwitchPending.restore?.(sessionId);
       assertOwnerCurrent();
+      if (runtimeStatus.source === 'bot' && runtimeStatus.status === 'active'
+        && !agentSwitchPending.get(sessionId) && ports.reconcileThreadBeforeAxis) {
+        await ports.reconcileThreadBeforeAxis(sessionId);
+        assertOwnerCurrent();
+        [runtimeStatus] = await readStatus();
+        assertOwnerCurrent();
+        if (runtimeStatus?.source !== 'bot' || runtimeStatus.status !== 'active') {
+          throwIpcError('PRECONDITION_FAILED', 'Session changed while updating Fast mode');
+        }
+      }
       const userIntent = agentSwitchPending.get(sessionId);
       const isFastAllowed = (target: { providerId?: string | null; agentDeviceId?: string | null }) =>
         !!target.agentDeviceId || createSubscriptionFastPolicy(sessionId, () => target.providerId).isAllowed();
@@ -727,17 +747,19 @@ export function createSetSessionFastMode(ports: {
       return remoteResponse;
     };
     return withSendToSessionLock(sessionId, async () => {
-      await assertReviewSettingsUnlocked(sessionId);
+      await assertReviewSettingsUnlocked(sessionId, true);
       assertOwnerCurrent();
       try {
         return await applyFastMode();
       } finally {
-        await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
-          log.debug('set-fast-mode runtime projection broadcast failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
+        if (sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+          await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+            log.debug('set-fast-mode runtime projection broadcast failed', {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
           });
-        });
+        }
       }
     });
   };

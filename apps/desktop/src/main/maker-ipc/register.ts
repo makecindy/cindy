@@ -30065,6 +30065,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
     updateRouteEffort,
+    reconcileThreadBeforeAxis: reconcileBotModelRoute.reconcileThreadBeforeAxis,
     rememberTaskEffort: async (sessionId, effort) => {
       markModelGroupSessionTaskEffort(sessionId, effort);
       await reconcileBotModelRoute.rememberTaskEffort(sessionId, effort).catch((error: unknown) => {
@@ -30086,6 +30087,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getDesktopProviderService, createSubscriptionFastPolicy,
     updateDeferredRouteFastMode,
+    reconcileThreadBeforeAxis: reconcileBotModelRoute.reconcileThreadBeforeAxis,
     rememberThreadFastMode: reconcileBotModelRoute.rememberThreadFastMode,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder, log,
   });

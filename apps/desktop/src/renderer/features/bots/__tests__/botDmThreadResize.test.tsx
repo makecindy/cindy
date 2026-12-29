@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
@@ -47,8 +47,9 @@ vi.mock('@/lib/makerChatStore', () => ({
 vi.mock('../botStore', () => ({ useBotProfiles: () => h.profiles, hasLoadedBotProfiles: () => true }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ enabled: false, demotedBotIds: [] }) }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ sessionIdProp, searchJumpProp, onSearchJumpConsumed, hideRuntimeControls, messageStreamHeader, onBotReadThrough }: {
+  CCAgentSessionView: ({ sessionIdProp, dmThreadRootSessionId, searchJumpProp, onSearchJumpConsumed, hideRuntimeControls, messageStreamHeader, onBotReadThrough }: {
     sessionIdProp: string;
+    dmThreadRootSessionId?: string;
     searchJumpProp?: { messageClientId: string } | null;
     onSearchJumpConsumed?: () => void;
     hideRuntimeControls?: boolean;
@@ -56,7 +57,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
     onBotReadThrough?: (at: number) => void;
   }) => {
     h.readThrough = onBotReadThrough;
-    return <div data-thread-session={sessionIdProp} data-focus={searchJumpProp?.messageClientId}>
+    return <div data-thread-session={sessionIdProp} data-root={dmThreadRootSessionId} data-focus={searchJumpProp?.messageClientId}>
       {messageStreamHeader}
       {searchJumpProp && <button type="button" onClick={onSearchJumpConsumed}>Finish jump</button>}
       {!hideRuntimeControls && <button type="button">Switch model</button>}
@@ -77,6 +78,7 @@ import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 import { botDmThreadReadKey, getBotLastReadAtMap, isBotDmThreadUnread, markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { BotDmThreadHost } from '../BotDmThreadHost';
+import { useDmThreadModelRefresh } from '@/features/cc-agent/lib/useDmThreadModelRefresh';
 import { BotDmThreadPanel } from '../BotDmThreadViews';
 import { useBotDmThreadList } from '../botDmThreads';
 
@@ -170,6 +172,44 @@ describe('private topic read positions', () => {
     vi.restoreAllMocks();
     resetBotReadStateForTests();
     setDataOwnerGeneration(null);
+  });
+
+  it('refreshes one visible topic on its own root model changes and defers hidden updates', async () => {
+    type Listener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
+    const listeners = new Set<Listener>();
+    Object.assign(window.electronAPI.localDb, { sessionsPush: { onPatched: (listener: Listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    } } });
+    const send: Listener = (payload, stamp) => listeners.forEach(listener => listener(payload, stamp));
+    const refresh = vi.fn(async () => {});
+    const view = renderHook(({ root, ready }: { root?: string; ready: boolean }) =>
+      useDmThreadModelRefresh('thread-1', root, ready, refresh),
+    { initialProps: { root: 'chat', ready: true } });
+    await act(async () => {
+      send({ sessionId: 'other', patch: { model: 'b' } });
+      send({ sessionId: 'chat', patch: { title: 'message' } });
+      send({ sessionId: 'chat', patch: { model: 'b' } }, { dataOwnerId: 'old', ownerGeneration: 0 });
+    });
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => {
+      send({ sessionId: 'chat', patch: { model: 'b' } });
+      send({ sessionId: 'chat', patch: { providerId: 'new' } });
+    });
+    expect(refresh).toHaveBeenCalledExactlyOnceWith('thread-model');
+    view.rerender({ root: 'chat', ready: false });
+    send({ sessionId: 'chat', patch: { fastMode: true } });
+    send({ sessionId: 'chat', patch: { modelGroupBinding: null } });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    view.rerender({ root: 'chat', ready: true });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    view.rerender({ root: 'chat', ready: false });
+    send({ sessionId: 'chat', patch: { agentDeviceId: 'new-device' } });
+    setDataOwnerGeneration('other-owner');
+    view.rerender({ root: 'chat', ready: true });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(listeners.size).toBe(0);
   });
 
   const completion = { sessionId: 'thread-1', phase: 'completed', attention: true, startedAtMs: 120, completionToken: 'turn-1' } as const;
@@ -600,6 +640,7 @@ describe('private topic panel resize', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'open topic' }));
     await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
+    expect(view.container.querySelector('[data-thread-session]')?.getAttribute('data-root')).toBe('chat');
     expect(Boolean(screen.queryByRole('button', { name: 'Switch model' }))).toBe(!detached);
   });
   it('renders a drag handle that widens the panel past its CSS cap', async () => {

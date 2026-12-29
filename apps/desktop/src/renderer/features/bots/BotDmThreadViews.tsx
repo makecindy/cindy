@@ -219,6 +219,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
           <CCAgentSessionView
             key={state.sessionId}
             sessionIdProp={state.sessionId}
+            dmThreadRootSessionId={deviceId ? undefined : rootSessionId}
             searchJumpProp={pendingJump}
             onSearchJumpConsumed={consumeJump}
             messageStreamHeader={threadRoot}

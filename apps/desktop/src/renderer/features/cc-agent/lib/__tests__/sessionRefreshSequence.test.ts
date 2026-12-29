@@ -90,6 +90,26 @@ interface TestSessionSnapshot {
 }
 
 describe('createSessionSnapshotPatchBuffer', () => {
+  it('keeps newer topic choices and unrelated patches when root projection reads complete out of order', () => {
+    const sequence = createSessionRefreshSequence();
+    const buffer = createSessionSnapshotPatchBuffer<TestSessionSnapshot & { model: string }>();
+    const id = 'topic';
+    sequence.setSession(id);
+    buffer.setSession(id);
+    const previous = sequence.begin(id)!;
+    buffer.stage(id, { title: 'renamed', model: 'old', effort: 'low' });
+    const current = sequence.begin(id)!;
+    buffer.discardFields(id, ['model', 'effort']);
+    const projected = { id, title: 'saved', model: 'new', effort: 'high', status: 'active' };
+    expect(sequence.isLatest(id, current)).toBe(true);
+    expect(buffer.merge(id, projected)).toEqual({ ...projected, title: 'renamed' });
+    buffer.stage(id, { model: 'selected', effort: 'medium' });
+    expect(buffer.merge(id, projected)).toMatchObject({ title: 'renamed', model: 'selected', effort: 'medium' });
+    sequence.invalidate(id);
+    expect(sequence.isLatest(id, previous)).toBe(false);
+    expect(sequence.isLatest(id, current)).toBe(false);
+  });
+
   it('同一底稿和暂存版本复用合并结果，换底稿、补丁或会话后重新合并', () => {
     const patches = createSessionSnapshotPatchBuffer<TestSessionSnapshot>();
     const base = { id: 'a', title: 'List', effort: 'low', status: 'active' };

@@ -744,6 +744,42 @@ it.each(['approval.approve', 'composer.submit'] as const)('requires the loaded g
   }
 });
 
+it('refreshes the open private topic from its own projection and rejects late root reads after a manual pick', async () => {
+  const row: Session = { ...session('Topic'), id: 'local-topic', providerId: 'original' };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Topic message', createdAt: row.createdAt };
+  const { listeners } = installSessionViewApi({ platform: 'linux', row, detail: Promise.resolve(row), message });
+  const patch = (sessionId: string, changes: Partial<Session>) => act(async () => {
+    for (const notify of listeners) notify({ sessionId, patch: changes });
+  });
+  try {
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} dmThreadRootSessionId="root" navigationMode="sidebar-embedded" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByText(message.content);
+    const late = Promise.withResolvers<Session>();
+    const projected: Session = { ...row, model: 'new-model', providerId: 'selected-member', fastMode: true };
+    const get = vi.fn(async (_id: string) => projected).mockReturnValueOnce(late.promise);
+    window.electronAPI.localDb.sessions.get = get;
+    await patch('root', { model: 'root-b' });
+    expect(get).toHaveBeenCalledWith(row.id);
+    await patch('root', { model: 'root-c' });
+    expect(makerChatStore.getSnapshot(row.id)).toMatchObject({ sessionProviderId: 'selected-member', fastMode: true });
+    await act(async () => late.resolve({ ...row, providerId: 'obsolete' }));
+    expect(makerChatStore.getSnapshot(row.id)).toMatchObject({ sessionProviderId: 'selected-member', fastMode: true });
+    const beforePick = Promise.withResolvers<Session>();
+    get.mockReturnValueOnce(beforePick.promise);
+    await patch('root', { model: 'root-d' });
+    await patch(row.id, { model: projected.model, providerId: 'manual', fastMode: false });
+    await act(async () => beforePick.resolve({ ...row, providerId: 'root-d' }));
+    expect(makerChatStore.getSnapshot(row.id)).toMatchObject({ sessionProviderId: 'manual', fastMode: false });
+  } finally {
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
 it.each(['selection', '/side'])('opens a companion follow-up via %s while the main turn runs', async entry => {
   const row: Session = {
     ...session('Companion chat'), id: `companion-${randomUUID()}`,

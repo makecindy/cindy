@@ -198,7 +198,7 @@ describe('task effort before the first companion send', () => {
     return { id, set, reconcile, open, current, apply, persist, source };
   }
 
-  it.each([false, true])('keeps topic Fast on its concrete model without pinning the route (already used=%s)', async used => {
+  function topic(mode: 'idle' | 'busy' | 'manual' | 'deferred' | 'owner' = 'idle') {
     owner.dir = mkdtempSync(join(tmpdir(), 'bot-fast-'));
     const id = 'fast-topic';
     const current = { agentKind: 'codex' as const, model: 'gpt', providerId: 'a', effort: 'high', fastMode: false };
@@ -207,27 +207,89 @@ describe('task effort before the first companion send', () => {
     const apply = vi.fn<Parameters<typeof createBotModelRouteReconciler>[0]['apply']>(async (_id, route) => {
       Object.assign(current, route);
     });
+    let epoch = 'owner';
+    const lock = vi.fn();
     const open = () => createBotModelRouteReconciler({
-      ownerEpoch: () => 'owner', applied: createBotRouteAppliedStore(() => owner.dir), recordUserChoice, apply,
-      read: async () => ({
-        current: { ...current }, chain: [primary], acceptsTaskEffort: true, hasRuntimeOverride: false,
-        dmThread: { isIdle: () => true, groupBound: false },
-      }),
+      ownerEpoch: () => epoch, applied: createBotRouteAppliedStore(() => owner.dir), recordUserChoice, apply,
+      withSessionLock: async (key, run) => { lock(key); return run(); },
+      read: async () => {
+        if (mode === 'owner') {
+          epoch = 'other';
+          clearOwnerScopedSessionRuntimeSelection();
+        }
+        if (mode === 'manual') return null;
+        return {
+          current: { ...current }, chain: [primary], acceptsTaskEffort: true, hasRuntimeOverride: false,
+          dmThread: { isIdle: () => mode !== 'busy', groupBound: false },
+        };
+      },
     });
     const reconcile = open();
-    if (used) await reconcile(id);
-    const setFast = createSetSessionFastMode({
-      maker: { getSession: () => undefined }, agentSwitchPending: new Map(),
-      assertReviewSettingsUnlocked: vi.fn(), broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+    const agentSwitchPending = new Map();
+    if (mode === 'deferred') agentSwitchPending.set(id, { model: 'selected', targetAgentKind: 'codex', providerId: 'c' });
+    const stagePendingUserRuntimeAxis = vi.fn(async () => ({}));
+    const broadcast = vi.fn(async () => ({ ...current }));
+    const policy = vi.fn((_id: string, provider: () => string) => ({ isAllowed: () => provider() === current.providerId }));
+    const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(current, patch); });
+    const ports = {
+      maker: { getSession: () => undefined }, agentSwitchPending, stagePendingUserRuntimeAxis,
+      assertReviewSettingsUnlocked: vi.fn(), broadcastSessionRuntimeProjection: broadcast,
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       updateScheduledPreference: vi.fn(), updateSavedScheduledAxis: vi.fn(),
       resolvePendingRuntimeAxisPatch: async (_id: string, patch: object) => patch,
-      readSessionRuntimeProfiles: async () => ({ effective: current }),
+      readSessionRuntimeProfiles: async () => ({ effective: { ...current } }),
       getPendingCredentialSwitchHolder: () => null,
-      createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
-      persistSessionFields: async (_id: string, patch: object) => { Object.assign(current, patch); },
+      createSubscriptionFastPolicy: policy, persistSessionFields: persist,
+      reconcileThreadBeforeAxis: reconcile.reconcileThreadBeforeAxis,
+      rememberTaskEffort: reconcile.rememberTaskEffort,
       rememberThreadFastMode: reconcile.rememberThreadFastMode, log: { debug: vi.fn() },
-    } as never);
+    };
+    const setFast = createSetSessionFastMode(ports as never);
+    const setEffort = createSetSessionEffort(ports as never);
+    return { id, current, primary, open, reconcile, setFast, setEffort, apply, recordUserChoice, broadcast, persist, lock, stagePendingUserRuntimeAxis };
+  }
+
+  it.each(['effort', 'fast'] as const)('adjusts %s on the new main route before the next send', async axis => {
+    const h = topic();
+    await h.reconcile(h.id);
+    h.lock.mockClear();
+    Object.assign(h.primary, { model: 'next', providerId: 'b' });
+    if (axis === 'fast') await h.setFast(h.id, true);
+    else await h.setEffort(h.id, 'low', true);
+    const expected = { model: 'next', providerId: 'b', effort: axis === 'fast' ? 'high' : 'low', fastMode: axis === 'fast' };
+    expect(h.lock).not.toHaveBeenCalled();
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    expect(h.apply.mock.invocationCallOrder[0]).toBeLessThan(h.persist.mock.invocationCallOrder[0]!);
+    await expect(h.broadcast.mock.results[0]!.value).resolves.toMatchObject(expected);
+    expect(await h.reconcile.preview(h.id)).toMatchObject(expected);
+    await h.open()(h.id);
+    expect(h.current).toMatchObject(expected);
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    expect(h.recordUserChoice).not.toHaveBeenCalled();
+  });
+
+  it.each(['busy', 'manual', 'deferred', 'owner'] as const)('protects %s topics during axis changes', async mode => {
+    const h = topic(mode);
+    h.primary.model = 'next';
+    if (mode === 'owner') {
+      await expect(h.setFast(h.id, true)).rejects.toThrow('owner changed');
+      expect(h.broadcast).not.toHaveBeenCalled();
+      expect(h.persist).not.toHaveBeenCalled();
+    } else {
+      await h.setFast(h.id, true);
+      await h.setEffort(h.id, 'low', true);
+      if (mode === 'deferred') {
+        expect(h.stagePendingUserRuntimeAxis).toHaveBeenCalledTimes(2);
+        expect(h.persist).not.toHaveBeenCalled();
+      } else expect(h.current).toMatchObject({ model: 'gpt', fastMode: true, effort: 'low' });
+    }
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(h.recordUserChoice).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps topic Fast on its concrete model without pinning the route (already used=%s)', async used => {
+    const { id, current, primary, open, reconcile, setFast, apply, recordUserChoice } = topic();
+    if (used) await reconcile(id);
     await setFast(id, true);
     expect((await reconcile.preview(id))?.fastMode).toBe(true);
     await open()(id);

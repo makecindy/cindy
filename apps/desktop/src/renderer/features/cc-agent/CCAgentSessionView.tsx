@@ -574,6 +574,7 @@ import { resolveRunningIndicatorPhase } from './lib/runningIndicatorPhase';
 import { RunningIndicator } from './RunningIndicator';
 import { RunningText, runningTextClass, useIndicatorAccent } from './RunningStatusText';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
+import { threadModelFields, useDmThreadModelRefresh } from './lib/useDmThreadModelRefresh';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
 import { hasInlineOverloadRetry } from './lib/inlineRetryError';
 import { createSessionSnapshotPatchBuffer } from './lib/sessionSnapshotPatchBuffer';
@@ -734,6 +735,7 @@ interface CCAgentSessionViewProps {
   readOnly?: boolean;
   botMentions?: readonly ComposerBotMention[];
   botIdentity?: BotChatBinding;
+  dmThreadRootSessionId?: string;
   botInvitationStage?: string;
   botUnreadBoundaryAt?: number | null;
   onBotReadThrough?: (at: number) => void;
@@ -1129,6 +1131,7 @@ function CCAgentSessionContent({
   readOnly: readOnlyProp = false,
   botMentions,
   botIdentity,
+  dmThreadRootSessionId,
   botInvitationStage,
   botUnreadBoundaryAt,
   onBotReadThrough,
@@ -4152,19 +4155,33 @@ function CCAgentSessionContent({
     [botChatIdentity, collabSessionId, collabWorker, companionEnable, companionLaunchContext?.initialDraft, composerDraftKey, enableBusy, finishOrcaEnabled, isCompactRail, remoteDeviceId, requestEnableOrcaMember, t],
   );
 
-  const refreshServerSession = useCallback(async () => {
+  const refreshServerSession = useCallback(async (reason?: 'thread-model') => {
     if (!sessionId) return;
     const refreshSequence = sessionRefreshSequenceRef.current;
     const requestSequence = refreshSequence.begin(sessionId);
     if (requestSequence === null) return;
+    const owner = getDataOwnerGeneration();
+    const buffer = sessionSnapshotPatchBufferRef.current;
+    if (reason === 'thread-model') buffer.discardFields(sessionId, threadModelFields);
     try {
       const refreshed = await sessionService.get(sessionId);
-      if (refreshSequence.isLatest(sessionId, requestSequence)) {
-        setServerSession(sessionSnapshotPatchBufferRef.current.merge(sessionId, refreshed));
+      if (refreshSequence.isLatest(sessionId, requestSequence) && isDataOwnerGenerationCurrent(owner)) {
+        const next = buffer.merge(sessionId, refreshed);
+        if (reason === 'thread-model') {
+          makerChatStore.mirrorSessionFields(sessionId, {
+            agentKind: next.agentKind, providerId: next.providerId, fastMode: next.fastMode, runtimeEffective: next.runtimeEffective,
+          });
+        }
+        setServerSession(next);
       }
     } catch {
     }
   }, [sessionId]);
+
+  useDmThreadModelRefresh(
+    confirmedSessionId, remoteDeviceId ? undefined : dmThreadRootSessionId,
+    viewVisible && !agentStatus.isRunning && !isStreaming, refreshServerSession,
+  );
 
   const handleFolderPickerOpenChange = useCallback((open: boolean) => {
     setFolderPickerOpen(open);
