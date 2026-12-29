@@ -104,20 +104,6 @@ function buildThreadProbeScript() {
     const marker = '__OPENCLI_LINKEDIN_PROBE__';
     void marker;
     const clean = (s) => String(s || '').replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim();
-    const compactRepeated = (s) => {
-      const value = clean(s);
-      if (!value) return '';
-      if (value.length % 2 === 0 && value.slice(0, value.length / 2) === value.slice(value.length / 2)) {
-        return value.slice(0, value.length / 2);
-      }
-      const words = value.split(' ');
-      if (words.length % 2 === 0) {
-        const half = words.length / 2;
-        const left = words.slice(0, half).join(' ');
-        if (left === words.slice(half).join(' ')) return left;
-      }
-      return value;
-    };
     const text = document.body ? (document.body.innerText || '') : '';
     const authRequired = /\b(sign in|log in|join linkedin)\b/i.test(text)
       || /linkedin\.com\/(login|checkpoint|authwall)/i.test(location.href)
@@ -142,14 +128,48 @@ function buildThreadProbeScript() {
         '.msg-s-message-list, .msg-s-message-list-content, .msg-s-message-list__event, .msg-s-event-listitem, [data-event-urn], .msg-form'
       ));
     };
+    const HIDDEN_A11Y_SELECTOR = '.visually-hidden, .sr-only, .a11y-text';
+    const isHiddenA11yNode = (node) => Boolean(
+      node && typeof node.closest === 'function' && node.closest(HIDDEN_A11Y_SELECTOR) === node,
+    );
+    const isAriaHiddenNode = (node) => Boolean(
+      node && typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true',
+    );
+    const collectTextWithout = (node, shouldSkip) => {
+      if (!node || shouldSkip(node)) return '';
+      if (node.nodeType === 3) return String(node.nodeValue || node.textContent || '');
+      if (node.childNodes && node.childNodes.length > 0) {
+        return Array.from(node.childNodes).map((child) => collectTextWithout(child, shouldSkip)).join('');
+      }
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        return [node.text || '', ...node.children.map((child) => collectTextWithout(child, shouldSkip))]
+          .filter(Boolean)
+          .join(' ');
+      }
+      return String(node.innerText || node.textContent || '');
+    };
     const readHeaderText = (el) => {
       if (!el) return '';
-      if (typeof el.querySelector === 'function') {
-        const ariaHidden = el.querySelector('span[aria-hidden="true"]');
-        const ariaHiddenText = clean(ariaHidden && (ariaHidden.innerText || ariaHidden.textContent));
-        if (ariaHiddenText && /[\p{L}\p{N}]/u.test(ariaHiddenText)) return ariaHiddenText;
+      if (typeof el.querySelector === 'function' && el.querySelector(HIDDEN_A11Y_SELECTOR)) {
+        const visibleText = clean(collectTextWithout(el, isHiddenA11yNode));
+        if (visibleText) return visibleText;
       }
-      return compactRepeated(
+      if (typeof el.querySelectorAll === 'function') {
+        const ariaHiddenTexts = Array.from(el.querySelectorAll('span[aria-hidden="true"]'))
+          .filter((node) => !node.closest || !node.closest(HIDDEN_A11Y_SELECTOR))
+          .map((node) => clean(node.innerText || node.textContent))
+          .filter((value) => value && /[\p{L}\p{N}]/u.test(value));
+        if (ariaHiddenTexts.length > 0) {
+          const ariaHiddenText = clean(ariaHiddenTexts.join(' '));
+          const nonAriaHiddenText = clean(
+            collectTextWithout(el, (node) => isHiddenA11yNode(node) || isAriaHiddenNode(node)),
+          );
+          if (!nonAriaHiddenText || nonAriaHiddenText.toLowerCase().includes(ariaHiddenText.toLowerCase())) {
+            return ariaHiddenText;
+          }
+        }
+      }
+      return clean(
         el.innerText || el.textContent || (typeof el.getAttribute === 'function' ? el.getAttribute('aria-label') : ''),
       );
     };

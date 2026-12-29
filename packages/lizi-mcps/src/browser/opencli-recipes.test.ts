@@ -439,7 +439,7 @@ describe("bundled OpenCLI recipes", () => {
       threadUrl: string;
       expectedName: string;
       activeHeader: string;
-      headerMode?: 'profile-link' | 'detail-heading';
+      headerMode?: 'profile-link' | 'detail-heading' | 'visually-hidden-dup' | 'aria-hidden-dup' | 'aria-hidden-badge';
       activeMessages?: string[];
       includeMessageArea?: boolean;
       sidebarName?: string;
@@ -455,11 +455,26 @@ describe("bundled OpenCLI recipes", () => {
         attrs: { contenteditable: 'true', role: 'textbox', 'aria-label': 'Write a message' },
       });
       const sendButton = createEl('button', { text: 'Send', onClick: () => { sent = true; } });
+      const titleNode = fixture.headerMode === 'visually-hidden-dup'
+        ? createEl('h2', { classes: ['msg-entity-lockup__entity-title'] }, [
+          createEl('span', { text: fixture.activeHeader }),
+          createEl('span', { classes: ['visually-hidden'], text: fixture.activeHeader }),
+        ])
+        : fixture.headerMode === 'aria-hidden-dup'
+          ? createEl('h2', { classes: ['msg-entity-lockup__entity-title'] }, [
+            createEl('span', { attrs: { 'aria-hidden': 'true' }, text: fixture.activeHeader }),
+            createEl('span', { classes: ['custom-a11y'], text: fixture.activeHeader }),
+          ])
+          : fixture.headerMode === 'aria-hidden-badge'
+            ? createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader }, [
+              createEl('span', { attrs: { 'aria-hidden': 'true' }, text: '• 1st' }),
+            ])
+            : createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader });
       const headerNode = fixture.headerMode === 'detail-heading'
         ? createEl('header', {}, [createEl('h2', { text: fixture.activeHeader })])
         : createEl('div', { classes: ['msg-title-bar'] }, [
           createEl('a', { classes: ['msg-thread__link-to-profile'], attrs: { href: '/in/active-recipient/' } }, [
-            createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader }),
+            titleNode,
           ]),
         ]);
       const messageArea = fixture.includeMessageArea === false
@@ -628,6 +643,98 @@ describe("bundled OpenCLI recipes", () => {
       recipient: 'Alice Wang',
       reason: 'verified',
       thread_url: aliceThread,
+    }]);
+
+    for (const repeatedName of ['Lin Lin', '思思']) {
+      for (const send of [false, true]) {
+        const plainRepeated = await runAgainstFixture({
+          pageUrl: aliceThread,
+          threadUrl: aliceThread,
+          expectedName: repeatedName,
+          activeHeader: repeatedName,
+          headerMode: 'profile-link',
+          activeMessages: ['See you Friday'],
+          sidebarName: 'Bob Chen',
+          send,
+        });
+        expect(plainRepeated.error).toBeUndefined();
+        expect(plainRepeated.sent).toBe(send);
+        expect(plainRepeated.result).toMatchObject([{
+          status: send ? 'sent' : 'verified_dry_run',
+          recipient: repeatedName,
+          reason: 'verified',
+          thread_url: aliceThread,
+        }]);
+      }
+
+      const visuallyHiddenDup = await runAgainstFixture({
+        pageUrl: aliceThread,
+        threadUrl: aliceThread,
+        expectedName: repeatedName,
+        activeHeader: repeatedName,
+        headerMode: 'visually-hidden-dup',
+        activeMessages: ['See you Friday'],
+        sidebarName: 'Bob Chen',
+        send: false,
+      });
+      expect(visuallyHiddenDup.error).toBeUndefined();
+      expect(visuallyHiddenDup.result).toMatchObject([{
+        status: 'verified_dry_run',
+        recipient: repeatedName,
+        reason: 'verified',
+      }]);
+    }
+
+    const a11yDupAlice = await runAgainstFixture({
+      pageUrl: aliceThread,
+      threadUrl: aliceThread,
+      expectedName: 'Alice Wang',
+      activeHeader: 'Alice Wang',
+      headerMode: 'visually-hidden-dup',
+      activeMessages: ['See you Friday'],
+      sidebarName: 'Bob Chen',
+      send: true,
+    });
+    expect(a11yDupAlice.error).toBeUndefined();
+    expect(a11yDupAlice.sent).toBe(true);
+    expect(a11yDupAlice.result).toMatchObject([{
+      status: 'sent',
+      recipient: 'Alice Wang',
+      reason: 'verified',
+    }]);
+
+    const ariaHiddenDupLin = await runAgainstFixture({
+      pageUrl: aliceThread,
+      threadUrl: aliceThread,
+      expectedName: 'Lin Lin',
+      activeHeader: 'Lin Lin',
+      headerMode: 'aria-hidden-dup',
+      activeMessages: ['See you Friday'],
+      sidebarName: 'Bob Chen',
+      send: false,
+    });
+    expect(ariaHiddenDupLin.error).toBeUndefined();
+    expect(ariaHiddenDupLin.result).toMatchObject([{
+      status: 'verified_dry_run',
+      recipient: 'Lin Lin',
+      reason: 'verified',
+    }]);
+
+    const badgeLin = await runAgainstFixture({
+      pageUrl: aliceThread,
+      threadUrl: aliceThread,
+      expectedName: 'Lin Lin',
+      activeHeader: 'Lin Lin',
+      headerMode: 'aria-hidden-badge',
+      activeMessages: ['See you Friday'],
+      sidebarName: 'Bob Chen',
+      send: false,
+    });
+    expect(badgeLin.error).toBeUndefined();
+    expect(badgeLin.result).toMatchObject([{
+      status: 'verified_dry_run',
+      recipient: 'Lin Lin • 1st',
+      reason: 'verified',
     }]);
 
     expect(linkedinSafeSend.assessThreadSafety({
