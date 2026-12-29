@@ -1713,6 +1713,30 @@ describe('GoalController', () => {
     expect(h.persistedLimits).toHaveLength(0);
   });
 
+  it('setGoal starts fresh from zero usage when storage holds a complete goal row', async () => {
+    await h.storage.set(seededGoal({
+      objective: 'finished objective',
+      maxTurns: 3,
+      budgetTokens: 500,
+      noProgressLimit: 2,
+      turnsUsed: 3,
+      tokensUsed: 450,
+      startedAt: 123,
+      status: 'complete',
+    }));
+    await h.controller.setGoal({ sessionId: 's1', objective: 'brand new objective' });
+    const st = await h.storage.get('s1');
+    expect(st?.objective).toBe('brand new objective');
+    expect(st?.status).toBe('active');
+    expect(st?.turnsUsed).toBe(0);
+    expect(st?.tokensUsed).toBe(0);
+    expect(st?.maxTurns).toBe(DEFAULT_LIMITS.maxTurns);
+    expect(st?.budgetTokens).toBe(DEFAULT_LIMITS.budgetTokens);
+    expect(st?.noProgressLimit).toBe(DEFAULT_LIMITS.noProgressLimit);
+    expect(h.session.sends).toHaveLength(1);
+    expect(h.session.sends[0].content).toContain('[Goal] Work autonomously toward this goal');
+  });
+
   it('keeps a goal edit alive when a normal turn resets while session hydration is pending', async () => {
     let ensureCalls = 0;
     let releaseEnsure!: (session: SessionLike | undefined) => void;
