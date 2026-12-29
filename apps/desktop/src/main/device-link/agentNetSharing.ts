@@ -1,4 +1,4 @@
-import { poolTargetByShareId, replacePoolTargets, selectPoolTarget, type PoolTarget } from './agentNetPoolTarget.js';
+import { poolTargetsByShareId, replacePoolTargets, selectPoolTargets, type PoolTarget } from './agentNetPoolTarget.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1957,45 +1957,59 @@ const poolCandidates = new WeakMap<object, unknown>();
 
 function projectPoolRoutes(state: Session, rows: Map<string, unknown>, confirmed: (id: string) => boolean, retained: ReadonlySet<string> = new Set()) {
   const next = new Map<string, PoolTarget>();
+  const allVerified: Array<{ shareId: string; target: PoolTarget }> = [];
   for (const [id, value] of rows) {
     const share = value as ProviderShareReceived;
     if (!confirmed(id)) {
-      const prior = retained.has(id) ? poolTargetByShareId(id) : undefined;
-      if (prior && share.status === 'active' && state.poolRoutes.has(prior.resourceId)
-        && prior.memberId === share.memberId && prior.shareHostDeviceId === share.hostDeviceId
-        && prior.shareProviderId === share.providerId) {
-        next.set(id, prior);
-        if (!share.hostOnline) rows.set(id, { ...share, hostDeviceId: prior.hostDeviceId, providerId: prior.providerId, hostOnline: true, hostCapable: true });
+      const priors = retained.has(id) ? poolTargetsByShareId(id) : [];
+      let selected: PoolTarget | undefined;
+      for (const prior of priors) {
+        if (share.status !== 'active' || !state.poolRoutes.has(prior.resourceId)
+          || prior.memberId !== share.memberId || prior.shareHostDeviceId !== share.hostDeviceId
+          || prior.shareProviderId !== share.providerId) continue;
+        allVerified.push({ shareId: id, target: prior });
+        selected ??= prior;
+      }
+      if (selected) {
+        next.set(id, selected);
+        if (!share.hostOnline) rows.set(id, { ...share, hostDeviceId: selected.hostDeviceId, providerId: selected.providerId, hostOnline: true, hostCapable: true });
       }
       continue;
     }
-    const selected = selectPoolTarget(share, poolCandidates.get(share));
-    if (!selected) continue;
+    const candidates = selectPoolTargets(share, poolCandidates.get(share));
+    if (!candidates.length) continue;
     const original = agentNetSharingRoute('provider-share', id);
     if (!original || original.v !== 2 || original.retired || original.memberId !== share.memberId
       || !original.networkId.startsWith('account:') || original.hostDeviceId !== share.hostDeviceId) continue;
-    const { resourceId, memberId, hostDeviceId, networkId, rootPublicKey, providerId } = selected;
-    const certificate = selected.pin?.certificate;
-    if (!verifyCertificate(original.rootPublicKey, certificate) || certificate.networkId !== original.networkId
-      || certificate.deviceId !== original.hostDeviceId || !verifySignature(certificate.signingKey,
-        poolPinPayload(id, memberId, selected, providerId), selected.pin.signature)) continue;
-    const prior = state.poolRoutes.get(resourceId);
-    const route: AgentNetSharingRoute = { v: 2, server: original.server, region: original.region,
-      kind: 'provider-share', resourceId, memberId, hostDeviceId, networkId, rootPublicKey,
-      seed: prior?.seed ?? randomBytes(32).toString('base64url') };
-    if (!routeValid(route) || prior && JSON.stringify(prior) !== JSON.stringify(route)) continue;
-    state.poolRoutes.set(resourceId, route);
-    installRoute(state, route);
-    next.set(id, { ...selected, shareHostDeviceId: share.hostDeviceId, shareProviderId: share.providerId });
-    if (!share.hostOnline) rows.set(id, { ...share, hostDeviceId, providerId, hostOnline: true, hostCapable: true });
+    let selected: PoolTarget | undefined;
+    for (const candidate of candidates) {
+      const { resourceId, memberId, hostDeviceId, networkId, rootPublicKey, providerId } = candidate;
+      const certificate = candidate.pin?.certificate;
+      if (!verifyCertificate(original.rootPublicKey, certificate) || certificate.networkId !== original.networkId
+        || certificate.deviceId !== original.hostDeviceId || !verifySignature(certificate.signingKey,
+          poolPinPayload(id, memberId, candidate, providerId), candidate.pin.signature)) continue;
+      const prior = state.poolRoutes.get(resourceId);
+      const route: AgentNetSharingRoute = { v: 2, server: original.server, region: original.region,
+        kind: 'provider-share', resourceId, memberId, hostDeviceId, networkId, rootPublicKey,
+        seed: prior?.seed ?? randomBytes(32).toString('base64url') };
+      if (!routeValid(route) || prior && JSON.stringify(prior) !== JSON.stringify(route)) continue;
+      state.poolRoutes.set(resourceId, route);
+      installRoute(state, route);
+      const target = { ...candidate, shareHostDeviceId: share.hostDeviceId, shareProviderId: share.providerId };
+      allVerified.push({ shareId: id, target });
+      selected ??= target;
+    }
+    if (!selected) continue;
+    next.set(id, selected);
+    if (!share.hostOnline) rows.set(id, { ...share, hostDeviceId: selected.hostDeviceId, providerId: selected.providerId, hostOnline: true, hostCapable: true });
   }
-  const keep = new Set([...next.values()].map(row => row.resourceId));
+  const keep = new Set(allVerified.map(row => row.target.resourceId));
   for (const id of state.poolRoutes.keys()) {
     if (keep.has(id)) continue;
     state.poolRoutes.delete(id);
     dropConnection(state, keyOf('provider-share', id));
   }
-  replacePoolTargets(next);
+  replacePoolTargets(next, allVerified);
 }
 
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {

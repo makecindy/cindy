@@ -8833,9 +8833,10 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
   const disallowed = new Set(['allocate', 'direct-locate', 'direct-status', 'direct-release', 'standby-admit', 'direct-switch']);
   guestPermission.status = 'active';
   guestPermission.availabilityOwner = { hostDeviceId: poolHost, hostOnline: true, memberId: 'member-c', providerId: poolProvider };
-  replacePoolTargets(new Map([[shareId, { pin: { certificate: {} as never, signature: 'sig' }, resourceId,
+  const poolTargetB = { pin: { certificate: {} as never, signature: 'sig' }, resourceId,
     networkId: 'account:pool', rootPublicKey: 'A'.repeat(43), hostDeviceId: poolHost, memberId: 'member-c',
-    providerId: poolProvider, hostDeviceOnline: true, shareHostDeviceId: 'owner-host', shareProviderId: 'owner-provider' }]]));
+    providerId: poolProvider, hostDeviceOnline: true, shareHostDeviceId: 'owner-host', shareProviderId: 'owner-provider' };
+  replacePoolTargets(new Map([[shareId, poolTargetB]]));
   const member = createRemoteAgentHost({
     checkHostedReserve: async () => 'ok' as const, readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
     startHosted: async input => {
@@ -8901,12 +8902,21 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
       options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
     await handle.send({ type: 'user', content: 'third' });
     expect(sends).toEqual(['first', 'second', 'third']);
+    await handle.close();
+    const secondResourceId = 'pool-00000000-0000-4000-8000-000000000002';
+    const secondTarget = { ...poolTargetB, resourceId: secondResourceId, hostDeviceId: 'pool-host-2', providerId: 'pool-provider-2' };
+    guestPermission.availabilityOwner = { hostDeviceId: 'pool-host-2', hostOnline: true, memberId: 'member-c', providerId: 'pool-provider-2' };
+    replacePoolTargets(new Map([[shareId, secondTarget]]), [{ shareId, target: secondTarget }, { shareId, target: poolTargetB }]);
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'fourth' });
+    expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
     expect(calls.every(call => call.device === poolPeer)).toBe(true);
     expect(calls.some(call => disallowed.has(call.op))).toBe(false);
     replacePoolTargets(new Map());
     for (const listener of guestPermission.listeners) listener();
     await expect(handle.send({ type: 'user', content: 'revoked' })).rejects.toThrow();
-    expect(sends).toEqual(['first', 'second', 'third']);
+    expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
   } finally {
     await handle?.close();
     await member.dispose();

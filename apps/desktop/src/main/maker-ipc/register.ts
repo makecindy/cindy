@@ -248,7 +248,7 @@ import {
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, CREATE_SESSION_AND_ENQUEUE_CHANNEL, PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
   type MobilePluginPublishRequest, isScopedPeer, parseProviderSharePeer, providerShareHostPeer, type ProviderShareReceived,
 } from '@cindy/device-link';
-import { logicalPoolShare, poolTargetByShareId } from '../device-link/agentNetPoolTarget.js';
+import { logicalPoolShare, poolTargetByResourceId } from '../device-link/agentNetPoolTarget.js';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { watchNetworkChanges } from '../device-link/networkChanges.js';
@@ -2833,7 +2833,7 @@ function remoteRunRecoveryRoute(sessionId: string, row: SessionRowSnapshot, run:
   if (!shareId) return run.target === run.deviceId ? 'ready' : 'invalid';
   const peer = parseProviderSharePeer(run.target);
   if (!run.shareIdentity || peer?.role !== 'host' || logicalPoolShare(peer.shareId) !== shareId) return 'invalid';
-  const poolTarget = poolTargetByShareId(shareId);
+  const poolTarget = peer.shareId.startsWith('pool-') ? poolTargetByResourceId(peer.shareId) : undefined;
   const poolRun = !!poolTarget && run.target === providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
   const identity = (share: ProviderShareReceived) => remoteReadShareIdentity(poolRun && poolTarget
     ? { ...share, hostDeviceId: poolTarget.hostDeviceId, providerId: poolTarget.providerId, status: 'active' }

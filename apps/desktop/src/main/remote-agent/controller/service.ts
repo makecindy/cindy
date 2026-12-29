@@ -1,4 +1,4 @@
-import { logicalPoolShare, poolTargetByShareId, poolTargetFor, receivedHostPeer } from '../../device-link/agentNetPoolTarget.js';
+import { logicalPoolShare, poolTargetByResourceId, poolTargetFor, receivedHostPeer } from '../../device-link/agentNetPoolTarget.js';
 import { remoteReadShareIdentity, remoteRunResume, type RemoteRunEndedClaim, type RemoteRunReadCheckpoint } from './readRecovery';
 import type { SharedAccessTeardown } from './proxyHandle';
 import type { RemoteEventProjection } from './eventProjection';
@@ -255,20 +255,23 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const initialRouteCloseEpoch = getRemoteLinkCloseEpoch(input.deviceId);
     const initialOwner = initialShareId ? findReceivedShareForExecution(initialShareId) : null;
     const projectedPoolTarget = initialOwner ? poolTargetFor(initialOwner) : undefined;
+    const originalShareHost = projectedPoolTarget?.shareHostDeviceId ?? initialOwner?.hostDeviceId;
+    const originalShareProvider = projectedPoolTarget?.shareProviderId ?? initialOwner?.providerId;
     const initialOwnerPeer = initialShareId && initialOwner?.hostDeviceId
       ? receivedHostPeer(initialOwner) : undefined;
     const initialOwnerCloseEpoch = initialOwnerPeer ? getRemoteLinkCloseEpoch(initialOwnerPeer) : undefined;
-    const placedPoolTarget = !projectedPoolTarget && initialShareId && input.options.sessionId
-      ? poolTargetByShareId(initialShareId) : undefined;
-    const poolPlacement = placedPoolTarget && initialShareId && input.options.sessionId
+    const poolPlacement = initialShareId && input.options.sessionId
       ? await readAgentNetPoolPlacement(initialShareId, input.options.sessionId).catch(() => undefined) : undefined;
-    const poolTarget = projectedPoolTarget ?? (placedPoolTarget && poolPlacement && initialOwner
-      && poolPlacement.resourceId === placedPoolTarget.resourceId && poolPlacement.hostDeviceId === placedPoolTarget.hostDeviceId
-      && poolPlacement.memberId === placedPoolTarget.memberId && initialOwner.memberId === poolPlacement.memberId
-      && providerShareHostPeer(placedPoolTarget.resourceId, placedPoolTarget.hostDeviceId) === poolPlacement.target
-      ? placedPoolTarget : undefined);
+    const placedTarget = poolPlacement ? poolTargetByResourceId(poolPlacement.resourceId) : undefined;
+    const placementTarget = poolPlacement && placedTarget && initialOwner
+      && placedTarget.hostDeviceId === poolPlacement.hostDeviceId && placedTarget.memberId === poolPlacement.memberId
+      && initialOwner.memberId === poolPlacement.memberId
+      && placedTarget.shareHostDeviceId === originalShareHost && placedTarget.shareProviderId === originalShareProvider
+      && providerShareHostPeer(placedTarget.resourceId, placedTarget.hostDeviceId) === poolPlacement.target
+      ? placedTarget : undefined;
+    const poolTarget = placementTarget ?? projectedPoolTarget;
     const poolPeer = poolTarget && initialOwner
-      ? (projectedPoolTarget ? initialOwnerPeer : poolPlacement!.target) : undefined;
+      ? (placementTarget ? poolPlacement!.target : initialOwnerPeer) : undefined;
     const initialPoolCloseEpoch = poolPeer ? getRemoteLinkCloseEpoch(poolPeer) : undefined;
     const shareIdentity = initialOwner ? remoteReadShareIdentity(poolTarget && initialOwner
       ? { ...initialOwner, hostDeviceId: poolTarget.hostDeviceId, providerId: poolTarget.providerId, status: 'active' }
@@ -279,14 +282,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (!poolPeer || !poolTarget || !initialShareId || !initialOwner) return false;
       const live = findReceivedShareForExecution(initialShareId);
       if (!live || live.status !== 'active' || live.memberId !== initialOwner.memberId) return false;
-      const target = poolTargetByShareId(initialShareId);
-      if (!target || target.resourceId !== poolTarget.resourceId || target.hostDeviceId !== poolTarget.hostDeviceId
-        || target.memberId !== initialOwner.memberId) return false;
-      if (providerShareHostPeer(target.resourceId, target.hostDeviceId) !== poolPeer) return false;
+      const current = poolTargetByResourceId(poolTarget.resourceId);
+      if (!current || current.hostDeviceId !== poolTarget.hostDeviceId || current.memberId !== initialOwner.memberId
+        || current.shareHostDeviceId !== originalShareHost || current.shareProviderId !== originalShareProvider) return false;
+      if (providerShareHostPeer(current.resourceId, current.hostDeviceId) !== poolPeer) return false;
       const projected = poolTargetFor(live);
-      if (projected) return projected.resourceId === target.resourceId && projected.hostDeviceId === target.hostDeviceId
-        && projected.memberId === target.memberId && projected.providerId === target.providerId;
-      return live.hostDeviceId === target.shareHostDeviceId && live.providerId === target.shareProviderId;
+      if (projected) return projected.shareHostDeviceId === originalShareHost && projected.shareProviderId === originalShareProvider;
+      return live.hostDeviceId === originalShareHost && live.providerId === originalShareProvider;
     };
     let assertOwnerLinkCurrent: (() => void) | undefined;
     let startupOwnerPeer: string | undefined;
