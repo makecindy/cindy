@@ -15,6 +15,7 @@ import {
   canonicalPeerPair,
   collectDisconnectImpactsWithBoundedPaging,
   computeDisconnectImpact,
+  computeOverrideOwnershipUpgradeChanges,
   computePairDisconnectImpact,
   computePairPendingDeliveryCount,
   computePeerLinkDeltaChanges,
@@ -27,6 +28,7 @@ import {
   indexLinksByPair,
   isPairActiveInDraft,
   listConnectedPeers,
+  mergePeerLinkChanges,
   mergeSavedServerLinks,
   parsePeerPairKey,
   peerPairKey,
@@ -812,12 +814,154 @@ describe('orcaPeerLinkDraft', () => {
       deviceDirectory: null,
       devicesReady: false,
       leadComputerIsCurrent: false,
-    })).toEqual({ status: 'hidden' });
+    })).toEqual({ status: 'resolving' });
     expect(resolvePeerOrchestrationEntryEligibility({
       ...base,
       existingMemberHostId: undefined,
       leadComputerIsCurrent: true,
       sshRemote: true,
+    })).toEqual({ status: 'unsupported_ssh' });
+    expect(resolvePeerOrchestrationEntryEligibility({
+      ...base,
+      existingMemberHostId: 'dev-self',
+      authDeviceId: 'dev-self',
+      leadComputerIsCurrent: true,
+      sshRemote: true,
+    })).toEqual({ status: 'unsupported_ssh' });
+    expect(resolvePeerOrchestrationEntryEligibility({
+      ...base,
+      existingMemberHostId: 'dev-office',
+      authDeviceId: 'dev-self',
+      leadComputerIsCurrent: false,
+      sshRemote: true,
     })).toEqual({ status: 'remote_lead', leadComputerName: 'Office Mac' });
+  });
+
+  it('marks per-pair QUEUE_EVIDENCE_UNAVAILABLE incomplete, throws fail-closed on unavailable preconditions, and computes N5 Lead ownership upgrades', () => {
+    const abLink = makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', status: 'active', linkEpoch: 2, decisionSource: 'user' });
+    const cdLink = makeLink({ memberASessionId: 's-c', memberBSessionId: 's-d', status: 'active', linkEpoch: 1, decisionSource: 'user' });
+    const previewByPair = {
+      's-a::s-b': {
+        pairKey: 's-a::s-b',
+        memberASessionId: 's-a',
+        memberBSessionId: 's-b',
+        voidableMessageIds: ['m-1'],
+        uncertainMessageIds: [],
+        inFlightMessageIds: [],
+      },
+      's-c::s-d': {
+        pairKey: 's-c::s-d',
+        memberASessionId: 's-c',
+        memberBSessionId: 's-d',
+        voidableMessageIds: [],
+        uncertainMessageIds: [],
+        inFlightMessageIds: [],
+        unavailableReason: 'QUEUE_EVIDENCE_UNAVAILABLE' as const,
+      },
+    };
+    const impacts = buildDisconnectImpactsFromPreview({
+      changes: [
+        { pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' },
+        { pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' },
+      ],
+      disconnectPreviewByPair: previewByPair,
+      latestLinksByPair: indexLinksByPair([abLink, cdLink]),
+    });
+    expect(impacts[0]).toMatchObject({ pairKey: 's-a::s-b', pendingCount: 1, incomplete: false });
+    expect(impacts[1]).toMatchObject({
+      pairKey: 's-c::s-d',
+      pendingCount: 0,
+      incomplete: true,
+      incompleteReason: 'queue_evidence_unavailable',
+    });
+    expect(() =>
+      buildPreconditionedLinkChanges({
+        changes: [{ pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' }],
+        baselineByPair: indexLinksByPair([cdLink]),
+        disconnectPreviewByPair: previewByPair,
+      }),
+    ).toThrow(/Disconnect preview unavailable/);
+
+    const leadDisconnected = makeLink({
+      memberASessionId: 's-c',
+      memberBSessionId: 's-d',
+      status: 'disconnected',
+      linkEpoch: 4,
+      decisionSource: 'lead',
+    });
+    const leadActive = makeLink({
+      memberASessionId: 's-a',
+      memberBSessionId: 's-b',
+      status: 'active',
+      linkEpoch: 3,
+      decisionSource: 'lead',
+    });
+    const userActive = makeLink({
+      memberASessionId: 's-a',
+      memberBSessionId: 's-c',
+      status: 'active',
+      linkEpoch: 1,
+      decisionSource: 'user',
+    });
+    const upgrades = computeOverrideOwnershipUpgradeChanges({
+      conflicts: [
+        {
+          pairKey: 's-a::s-b',
+          memberASessionId: 's-a',
+          memberBSessionId: 's-b',
+          desiredAction: 'connect',
+          baselineStatus: 'none',
+          latestStatus: 'active',
+          latestDecisionSource: 'lead',
+          latestLinkEpoch: 3,
+        },
+        {
+          pairKey: 's-c::s-d',
+          memberASessionId: 's-c',
+          memberBSessionId: 's-d',
+          desiredAction: 'disconnect',
+          baselineStatus: 'active',
+          latestStatus: 'disconnected',
+          latestDecisionSource: 'lead',
+          latestLinkEpoch: 4,
+        },
+        {
+          pairKey: 's-a::s-c',
+          memberASessionId: 's-a',
+          memberBSessionId: 's-c',
+          desiredAction: 'connect',
+          baselineStatus: 'none',
+          latestStatus: 'active',
+          latestDecisionSource: 'user',
+          latestLinkEpoch: 1,
+        },
+      ],
+      latestServerLinks: [leadActive, leadDisconnected, userActive],
+    });
+    expect(upgrades).toEqual([
+      { pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' },
+      { pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' },
+    ]);
+    const merged = mergePeerLinkChanges(
+      [{ pairKey: 's-b::s-c', memberASessionId: 's-b', memberBSessionId: 's-c', action: 'connect' }],
+      upgrades,
+    );
+    expect(merged.map((c) => c.pairKey)).toEqual(['s-a::s-b', 's-b::s-c', 's-c::s-d']);
+
+    const sameStatusDisconnectedPrecond = buildPreconditionedLinkChanges({
+      changes: [{ pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' }],
+      baselineByPair: indexLinksByPair([leadDisconnected]),
+      disconnectPreviewByPair: {},
+    });
+    expect(sameStatusDisconnectedPrecond).toEqual([
+      {
+        memberASessionId: 's-c',
+        memberBSessionId: 's-d',
+        action: 'disconnect',
+        expectedLink: { status: 'disconnected', linkEpoch: 4, decisionSource: 'lead' },
+        expectedVoidableMessageIds: [],
+        expectedUncertainMessageIds: [],
+      },
+    ]);
   });
 });

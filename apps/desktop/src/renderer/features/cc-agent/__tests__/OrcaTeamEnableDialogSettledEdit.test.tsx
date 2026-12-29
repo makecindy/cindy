@@ -127,3 +127,40 @@ it.each([
   expect(editTeam).not.toHaveBeenCalled();
   expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
 });
+
+it('forwards local SSH vs remote Lead props accurately to CreateWorkerPopover', () => {
+  const localSshProps = {
+    viewId,
+    eligible: true,
+    leadName: 'Lead',
+    leadSessionId: 'lead-ssh-1',
+    open: true,
+    sshRemote: true,
+    favoritesContext: { leadSessionId: 'lead-ssh-1', leadIsOnCurrentComputer: true, sshRemote: true },
+    onClose: vi.fn(),
+    onCreate: vi.fn(),
+    enableFirst: vi.fn(),
+    onFirstCreated: vi.fn(),
+  } as unknown as Parameters<typeof OrcaTeamEnableDialog>[0];
+  const { rerender } = render(<OrcaTeamEnableDialog {...localSshProps} />);
+  expect(mocks.popover?.deviceId).toBeUndefined();
+  expect(mocks.popover).toMatchObject({
+    sshRemote: true,
+    favoritesContext: { leadSessionId: 'lead-ssh-1', leadIsOnCurrentComputer: true, sshRemote: true, capabilities: null },
+  });
+
+  rerender(
+    <OrcaTeamEnableDialog
+      {...({
+        ...localSshProps,
+        deviceId: 'dev-office',
+        remoteTeamDeviceId: 'dev-office',
+      } as unknown as Parameters<typeof OrcaTeamEnableDialog>[0])}
+    />,
+  );
+  expect(mocks.popover).toMatchObject({
+    sshRemote: true,
+    deviceId: 'dev-office',
+    favoritesContext: undefined,
+  });
+});

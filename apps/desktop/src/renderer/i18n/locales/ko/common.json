@@ -27137,7 +27137,8 @@
         "preconditionConflictImpact": "저장 완료 전에 대기 중인 멤버 간 메시지가 변경되었습니다. 초안은 유지되었으며 아무것도 저장되지 않았습니다. 최신 영향을 확인한 뒤 다시 저장하세요.",
         "preconditionConflictLink": "저장 완료 전에 팀 통신 연결이 변경되었습니다. 초안은 유지되었으며 아무것도 저장되지 않았습니다. 최신 상태를 확인한 뒤 다시 저장하세요.",
         "preconditionUnsupported": "현재 서버는 저장 전 안전 검증을 지원하지 않습니다. 초안은 유지되었으며 아무것도 저장되지 않았습니다. 서버를 업데이트하거나 다시 연결한 뒤 새로고침하세요.",
-        "queueEvidenceUnavailable": "실시간 전달 대기열을 안전하게 검증할 수 없습니다. 초안은 유지되었으며 아무것도 저장되지 않았습니다. 새로고침 후 다시 시도하세요."
+        "queueEvidenceUnavailable": "실시간 전달 대기열을 안전하게 검증할 수 없습니다. 초안은 유지되었으며 아무것도 저장되지 않았습니다. 새로고침 후 다시 시도하세요.",
+        "preconditionWriteUnverified": "서버가 저장 전 검증 확인을 반환하지 않아 저장 결과 확인이 필요합니다. 최신 연결 상태를 확인하고 다시 불러올 때까지 추가 제출이 중지됩니다."
       },
       "pruneInvalidDraft": "유효하지 않은 항목 제거",
       "reloadConfirmTitle": "저장하지 않은 변경을 버리고 다시 불러올까요?",
@@ -27152,7 +27153,9 @@
       "remoteLeadEntryBadge": "Lead 컴퓨터에서 관리",
       "remoteLeadEntryHint": "통신 연결 편집은 {{device}}(Lead 컴퓨터)에서만 사용할 수 있습니다. 이 컴퓨터의 일반 팀 관리는 그대로 이용할 수 있습니다.",
       "disconnectUncertainInfo": "전달 여부가 미확정인 메시지 {{count}}건이 있으며, 저장 시 무효화되지 않고 격리 상태로 유지됩니다.",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: 전달 미확정 메시지 {{count}}건(무효화되지 않고 격리 유지)."
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: 전달 미확정 메시지 {{count}}건(무효화되지 않고 격리 유지).",
+      "sshProjectEntryBadge": "SSH 프로젝트에서는 미지원",
+      "sshProjectEntryHint": "SSH 원격 프로젝트에 연결된 팀에서는 멤버 간 통신 오케스트레이션을 아직 지원하지 않습니다. 일반 팀 관리는 정상적으로 이용할 수 있습니다."
     }
   },
   "splitGroup": {

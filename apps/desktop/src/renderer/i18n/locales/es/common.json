@@ -27663,7 +27663,8 @@
         "preconditionConflictImpact": "Los mensajes pendientes cambiaron antes de completar el guardado. Se conservó tu borrador y no se escribió nada. Revisa el impacto actualizado y vuelve a guardar.",
         "preconditionConflictLink": "Los enlaces de comunicación del equipo cambiaron antes de completar el guardado. Se conservó tu borrador y no se escribió nada. Revisa el estado más reciente y vuelve a guardar.",
         "preconditionUnsupported": "El servidor actual no admite la verificación segura previa al guardado. Se conservó tu borrador y no se escribió nada. Actualiza o reconecta el servidor y recarga.",
-        "queueEvidenceUnavailable": "No se pudieron verificar de forma segura las colas activas de entrega. Se conservó tu borrador y no se escribió nada. Recarga e inténtalo de nuevo."
+        "queueEvidenceUnavailable": "No se pudieron verificar de forma segura las colas activas de entrega. Se conservó tu borrador y no se escribió nada. Recarga e inténtalo de nuevo.",
+        "preconditionWriteUnverified": "El servidor no confirmó la verificación previa al guardado, por lo que el resultado debe comprobarse. Los envíos adicionales quedan en pausa hasta revisar los enlaces actuales y recargar."
       },
       "pruneInvalidDraft": "Quitar cambios no válidos",
       "reloadConfirmTitle": "¿Descartar cambios sin guardar y recargar?",
@@ -27678,7 +27679,9 @@
       "remoteLeadEntryBadge": "Gestionar en el equipo del Lead",
       "remoteLeadEntryHint": "La orquestación de enlaces solo está disponible en {{device}} (equipo del Lead). La gestión habitual del equipo aquí sigue funcionando.",
       "disconnectUncertainInfo": "{{count}} mensajes tienen entrega sin confirmar y permanecerán aislados en lugar de anularse al guardar.",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensajes con entrega sin confirmar (se mantienen aislados, no anulados)."
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensajes con entrega sin confirmar (se mantienen aislados, no anulados).",
+      "sshProjectEntryBadge": "No disponible en proyectos SSH",
+      "sshProjectEntryHint": "La orquestación de enlaces de comunicación aún no es compatible con equipos en proyectos remotos SSH. La gestión del equipo sigue funcionando con normalidad."
     }
   },
   "splitGroup": {

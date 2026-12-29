@@ -27324,7 +27324,8 @@
         "preconditionConflictImpact": "Ausstehende Peer-Nachrichten haben sich vor dem Speichern geändert. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Prüfen Sie die neuen Auswirkungen und speichern Sie erneut.",
         "preconditionConflictLink": "Team-Kommunikationsverbindungen haben sich vor dem Speichern geändert. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Prüfen Sie den neuesten Stand und speichern Sie erneut.",
         "preconditionUnsupported": "Der aktuelle Server unterstützt keine sichere Vorabprüfung beim Speichern. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Aktualisieren oder verbinden Sie den Server neu und laden Sie neu.",
-        "queueEvidenceUnavailable": "Die Live-Zustellwarteschlangen konnten nicht sicher geprüft werden. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Laden Sie neu und versuchen Sie es erneut."
+        "queueEvidenceUnavailable": "Die Live-Zustellwarteschlangen konnten nicht sicher geprüft werden. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Laden Sie neu und versuchen Sie es erneut.",
+        "preconditionWriteUnverified": "Der Server hat die Prüfung vor dem Speichern nicht bestätigt; das Speicherergebnis muss überprüft werden. Weitere Übermittlungen sind pausiert, bis du die aktuellen Verbindungen prüfst und neu lädst."
       },
       "pruneInvalidDraft": "Ungültige Änderungen entfernen",
       "reloadConfirmTitle": "Ungespeicherte Änderungen verwerfen und neu laden?",
@@ -27339,7 +27340,9 @@
       "remoteLeadEntryBadge": "Auf dem Lead-Computer verwalten",
       "remoteLeadEntryHint": "Die Kommunikationsverbindungen können nur auf {{device}} (Computer des Lead) bearbeitet werden. Die reguläre Teamverwaltung bleibt hier verfügbar.",
       "disconnectUncertainInfo": "{{count}} Nachrichten haben einen unbestätigten Übergabestatus und bleiben isoliert, statt beim Speichern verworfen zu werden.",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} Nachrichten mit unbestätigter Übergabe (bleiben isoliert, nicht verworfen)."
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} Nachrichten mit unbestätigter Übergabe (bleiben isoliert, nicht verworfen).",
+      "sshProjectEntryBadge": "Für SSH-Projekte nicht verfügbar",
+      "sshProjectEntryHint": "Die Kommunikationsorchestrierung wird für Teams in SSH-Remote-Projekten noch nicht unterstützt. Die Teamverwaltung funktioniert wie gewohnt."
     }
   },
   "splitGroup": {

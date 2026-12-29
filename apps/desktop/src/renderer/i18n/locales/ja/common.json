@@ -27137,7 +27137,8 @@
         "preconditionConflictImpact": "保存完了前に送信待ちメッセージが変化しました。下書きは保持され書き込みは行われていません。最新の影響を確認してから再度保存してください。",
         "preconditionConflictLink": "保存完了前にチームの通信リンクが変更されました。下書きは保持され書き込みは行われていません。最新状態を確認してから再度保存してください。",
         "preconditionUnsupported": "現在のサーバーは保存前の安全検証に対応していません。下書きは保持され書き込みは行われていません。サーバーを更新または再接続して再読み込みしてください。",
-        "queueEvidenceUnavailable": "配信キューの状態を安全に確認できませんでした。下書きは保持され書き込みは行われていません。再読み込みしてやり直してください。"
+        "queueEvidenceUnavailable": "配信キューの状態を安全に確認できませんでした。下書きは保持され書き込みは行われていません。再読み込みしてやり直してください。",
+        "preconditionWriteUnverified": "サーバーから保存前検証の確認が返されなかったため、保存結果の確認が必要です。最新の接続状態を確認して再読み込みするまで再送信を停止しています。"
       },
       "pruneInvalidDraft": "無効な変更を除外",
       "reloadConfirmTitle": "未保存の変更を破棄して再読み込みしますか？",
@@ -27152,7 +27153,9 @@
       "remoteLeadEntryBadge": "Lead のパソコンで管理",
       "remoteLeadEntryHint": "通信リンクの編集は {{device}}（Lead のパソコン）でのみ利用できます。このパソコンでの通常のチーム管理はそのまま使えます。",
       "disconnectUncertainInfo": "引き継ぎ状態が未確定のメッセージが {{count}} 件あります。保存時は破棄されず隔離状態のまま維持されます。",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：引き継ぎ未確定のメッセージ {{count}} 件（破棄されず隔離維持）。"
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：引き継ぎ未確定のメッセージ {{count}} 件（破棄されず隔離維持）。",
+      "sshProjectEntryBadge": "SSHプロジェクトでは利用不可",
+      "sshProjectEntryHint": "SSHリモートプロジェクトのチームではメンバー間通信の編成にまだ対応していません。通常のチーム管理はそのまま利用できます。"
     }
   },
   "splitGroup": {

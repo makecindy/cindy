@@ -27322,7 +27322,8 @@
         "preconditionConflictImpact": "Pending peer messages changed before save completed. Your draft was kept and nothing was written. Review the updated impact and save again.",
         "preconditionConflictLink": "Team communication links changed before save completed. Your draft was kept and nothing was written. Review the latest state and save again.",
         "preconditionUnsupported": "The current server does not support safe pre-save verification. Your draft was kept and nothing was written. Update or reconnect the server and reload.",
-        "queueEvidenceUnavailable": "Could not verify live delivery queues safely. Your draft was kept and nothing was written. Reload and try again."
+        "queueEvidenceUnavailable": "Could not verify live delivery queues safely. Your draft was kept and nothing was written. Reload and try again.",
+        "preconditionWriteUnverified": "The server did not confirm pre-save verification, so the save result needs verification. Further submissions are paused until you inspect the latest links and reload."
       },
       "pruneInvalidDraft": "Remove invalid edits",
       "reloadConfirmTitle": "Discard unsaved changes and reload?",
@@ -27337,7 +27338,9 @@
       "remoteLeadEntryBadge": "Manage links on Lead’s computer",
       "remoteLeadEntryHint": "Communication link orchestration is only available on {{device}} (Lead’s computer). Team management here continues as usual.",
       "disconnectUncertainInfo": "{{count}} messages have unconfirmed handoff status and will stay isolated rather than being voided on save.",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} messages have unconfirmed handoff status (kept isolated, not voided)."
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} messages have unconfirmed handoff status (kept isolated, not voided).",
+      "sshProjectEntryBadge": "Unavailable for SSH projects",
+      "sshProjectEntryHint": "Communication link orchestration is not yet supported for teams in SSH remote projects. Team management here continues as usual."
     }
   },
   "splitGroup": {

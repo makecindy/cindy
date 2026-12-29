@@ -27241,7 +27241,8 @@
         "preconditionConflictImpact": "Pesan rekan yang tertunda berubah sebelum penyimpanan selesai. Draf Anda dipertahankan dan tidak ada yang ditulis. Tinjau dampak terbaru lalu simpan lagi.",
         "preconditionConflictLink": "Tautan komunikasi tim berubah sebelum penyimpanan selesai. Draf Anda dipertahankan dan tidak ada yang ditulis. Tinjau status terbaru lalu simpan lagi.",
         "preconditionUnsupported": "Server saat ini tidak mendukung verifikasi aman sebelum simpan. Draf Anda dipertahankan dan tidak ada yang ditulis. Perbarui atau hubungkan ulang server lalu muat ulang.",
-        "queueEvidenceUnavailable": "Tidak dapat memverifikasi antrean pengiriman langsung secara aman. Draf Anda dipertahankan dan tidak ada yang ditulis. Muat ulang dan coba lagi."
+        "queueEvidenceUnavailable": "Tidak dapat memverifikasi antrean pengiriman langsung secara aman. Draf Anda dipertahankan dan tidak ada yang ditulis. Muat ulang dan coba lagi.",
+        "preconditionWriteUnverified": "Server tidak mengonfirmasi verifikasi pra-simpan, sehingga hasil penyimpanan perlu diperiksa. Pengiriman berikutnya dijeda hingga kamu memeriksa tautan terbaru lalu memuat ulang."
       },
       "pruneInvalidDraft": "Hapus perubahan tidak valid",
       "reloadConfirmTitle": "Buang perubahan yang belum disimpan dan muat ulang?",
@@ -27256,7 +27257,9 @@
       "remoteLeadEntryBadge": "Kelola di komputer Lead",
       "remoteLeadEntryHint": "Pengaturan tautan komunikasi hanya tersedia di {{device}} (komputer Lead). Pengelolaan tim biasa di sini tetap berjalan seperti biasa.",
       "disconnectUncertainInfo": "{{count}} pesan memiliki status serah terima yang belum terkonfirmasi dan akan tetap terisolasi, tidak dibatalkan saat disimpan.",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} pesan dengan status serah terima belum terkonfirmasi (tetap terisolasi, tidak dibatalkan)."
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} pesan dengan status serah terima belum terkonfirmasi (tetap terisolasi, tidak dibatalkan).",
+      "sshProjectEntryBadge": "Tidak tersedia untuk proyek SSH",
+      "sshProjectEntryHint": "Orkestrasi tautan komunikasi belum didukung untuk tim di proyek jarak jauh SSH. Pengelolaan tim tetap berjalan seperti biasa."
     }
   },
   "splitGroup": {

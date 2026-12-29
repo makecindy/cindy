@@ -27140,7 +27140,8 @@
         "preconditionConflictImpact": "保存前待投同伴消息已发生变化，已保留草稿且未写入任何更改，请核对最新影响后再保存。",
         "preconditionConflictLink": "保存前团队通信关系已发生变化，已保留草稿且未写入任何更改，请核对最新状态后再保存。",
         "preconditionUnsupported": "当前服务端暂不支持保存前安全校验，已保留草稿且未写入任何更改，请更新或重连服务端后重新加载。",
-        "queueEvidenceUnavailable": "暂时无法安全核验实时投递队列，已保留草稿且未写入任何更改，请重新加载后再试。"
+        "queueEvidenceUnavailable": "暂时无法安全核验实时投递队列，已保留草稿且未写入任何更改，请重新加载后再试。",
+        "preconditionWriteUnverified": "服务端未返回保存前校验回执，保存结果待核实。已停止后续提交，请核对最新连线状态后再重新加载。"
       },
       "pruneInvalidDraft": "移除失效待改项",
       "reloadConfirmTitle": "放弃未保存更改并重新加载？",
@@ -27155,7 +27156,9 @@
       "remoteLeadEntryBadge": "请在 Lead 所在电脑编排",
       "remoteLeadEntryHint": "通信编排仅支持在 {{device}}（Lead 所在电脑）上操作，本机团队管理不受影响。",
       "disconnectUncertainInfo": "当前有 {{count}} 条消息交接状态待确认，保存断开时将保持隔离、不会按待投直接作废。",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 条交接状态待确认（保持隔离，不会按待投作废）。"
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 条交接状态待确认（保持隔离，不会按待投作废）。",
+      "sshProjectEntryBadge": "SSH 项目暂不支持编排",
+      "sshProjectEntryHint": "当前团队绑定在 SSH 远程项目中，暂不支持同伴通信编排，本机团队管理不受影响。"
     }
   },
   "splitGroup": {

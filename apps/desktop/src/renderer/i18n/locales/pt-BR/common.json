@@ -27663,7 +27663,8 @@
         "preconditionConflictImpact": "As mensagens pendentes mudaram antes da conclusão do salvamento. Seu rascunho foi mantido e nada foi gravado. Revise o impacto atualizado e salve novamente.",
         "preconditionConflictLink": "Os links de comunicação da equipe mudaram antes da conclusão do salvamento. Seu rascunho foi mantido e nada foi gravado. Revise o estado mais recente e salve novamente.",
         "preconditionUnsupported": "O servidor atual não oferece suporte à verificação segura antes de salvar. Seu rascunho foi mantido e nada foi gravado. Atualize ou reconecte o servidor e recarregue.",
-        "queueEvidenceUnavailable": "Não foi possível verificar com segurança as filas ativas de entrega. Seu rascunho foi mantido e nada foi gravado. Recarregue e tente novamente."
+        "queueEvidenceUnavailable": "Não foi possível verificar com segurança as filas ativas de entrega. Seu rascunho foi mantido e nada foi gravado. Recarregue e tente novamente.",
+        "preconditionWriteUnverified": "O servidor não confirmou a verificação pré-salvamento, portanto o resultado precisa ser conferido. Novos envios estão pausados até você verificar os vínculos atuais e recarregar."
       },
       "pruneInvalidDraft": "Remover alterações inválidas",
       "reloadConfirmTitle": "Descartar alterações não salvas e recarregar?",
@@ -27678,7 +27679,9 @@
       "remoteLeadEntryBadge": "Gerenciar no computador do Lead",
       "remoteLeadEntryHint": "A orquestração de links está disponível apenas em {{device}} (computador do Lead). O gerenciamento normal da equipe aqui continua funcionando.",
       "disconnectUncertainInfo": "{{count}} mensagens estão com entrega não confirmada e permanecerão isoladas em vez de serem invalidadas ao salvar.",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensagens com entrega não confirmada (mantidas isoladas, não invalidadas)."
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensagens com entrega não confirmada (mantidas isoladas, não invalidadas).",
+      "sshProjectEntryBadge": "Indisponível para projetos SSH",
+      "sshProjectEntryHint": "A orquestração de comunicação entre pares ainda não é compatível com equipes em projetos remotos SSH. O gerenciamento da equipe continua funcionando normalmente."
     }
   },
   "splitGroup": {

@@ -72,7 +72,8 @@ export type PeerDisconnectImpactIncompleteReason =
   | 'unrestored_window_truncated'
   | 'live_queue_unavailable'
   | 'unverified_pending'
-  | 'preview_unavailable';
+  | 'preview_unavailable'
+  | 'queue_evidence_unavailable';
 
 export interface PeerDisconnectImpact {
   pairKey: string;
@@ -99,6 +100,8 @@ export interface OrcaBoardScopeIdentity {
 export type PeerOrchestrationEntryState =
   | { readonly status: 'allowed' }
   | { readonly status: 'remote_lead'; readonly leadComputerName: string }
+  | { readonly status: 'unsupported_ssh' }
+  | { readonly status: 'resolving' }
   | { readonly status: 'hidden' };
 
 export interface LiveQueueVersionToken {
@@ -697,6 +700,23 @@ export function buildDisconnectImpactsFromPreview(params: {
       continue;
     }
 
+    if (preview.unavailableReason === 'QUEUE_EVIDENCE_UNAVAILABLE') {
+      results.push({
+        pairKey: change.pairKey,
+        memberASessionId: change.memberASessionId,
+        memberBSessionId: change.memberBSessionId,
+        pendingCount: 0,
+        consumingCount: 0,
+        uncertainCount: 0,
+        messageIds: [],
+        consumingMessageIds: [],
+        uncertainMessageIds: [],
+        incomplete: true,
+        incompleteReason: 'queue_evidence_unavailable',
+      });
+      continue;
+    }
+
     const voidable = [...preview.voidableMessageIds].sort();
     const uncertain = [...preview.uncertainMessageIds].sort();
     const inFlight = [...preview.inFlightMessageIds].sort();
@@ -739,6 +759,46 @@ export function buildPairDisconnectImpactFromPreview(params: {
   return impacts[0] ?? null;
 }
 
+export function computeOverrideOwnershipUpgradeChanges(params: {
+  conflicts: readonly PeerLinkConflict[];
+  latestServerLinks: readonly OrcaBoardLinkView[];
+}): PeerLinkChange[] {
+  const latestByPair = indexLinksByPair(params.latestServerLinks);
+  const upgrades: PeerLinkChange[] = [];
+  const seen = new Set<string>();
+  for (const conflict of params.conflicts) {
+    if (seen.has(conflict.pairKey)) continue;
+    const latest = latestByPair[conflict.pairKey];
+    if (!latest || latest.decisionSource !== 'lead') continue;
+    const desiredStatus = conflict.desiredAction === 'connect' ? 'active' : 'disconnected';
+    if (latest.status !== desiredStatus) continue;
+    seen.add(conflict.pairKey);
+    upgrades.push({
+      pairKey: conflict.pairKey,
+      memberASessionId: conflict.memberASessionId,
+      memberBSessionId: conflict.memberBSessionId,
+      action: conflict.desiredAction,
+    });
+  }
+  return upgrades.sort((a, b) => a.pairKey.localeCompare(b.pairKey));
+}
+
+export function mergePeerLinkChanges(
+  primary: readonly PeerLinkChange[],
+  secondary: readonly PeerLinkChange[],
+): PeerLinkChange[] {
+  const byKey = new Map<string, PeerLinkChange>();
+  for (const change of primary) {
+    byKey.set(change.pairKey, change);
+  }
+  for (const change of secondary) {
+    if (!byKey.has(change.pairKey)) {
+      byKey.set(change.pairKey, change);
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.pairKey.localeCompare(b.pairKey));
+}
+
 export function buildPreconditionedLinkChanges(params: {
   changes: readonly PeerLinkChange[];
   baselineByPair: Readonly<Record<string, OrcaBoardLinkView>>;
@@ -758,14 +818,27 @@ export function buildPreconditionedLinkChanges(params: {
           decisionSource: null,
         };
     if (change.action === 'disconnect') {
+      if (baseline?.status === 'disconnected') {
+        return {
+          memberASessionId: change.memberASessionId,
+          memberBSessionId: change.memberBSessionId,
+          action: 'disconnect',
+          expectedLink,
+          expectedVoidableMessageIds: [],
+          expectedUncertainMessageIds: [],
+        };
+      }
       const preview = params.disconnectPreviewByPair[change.pairKey];
+      if (!preview || preview.unavailableReason) {
+        throw new Error(`Disconnect preview unavailable for ${change.pairKey}`);
+      }
       return {
         memberASessionId: change.memberASessionId,
         memberBSessionId: change.memberBSessionId,
         action: 'disconnect',
         expectedLink,
-        expectedVoidableMessageIds: preview ? [...preview.voidableMessageIds].sort() : [],
-        expectedUncertainMessageIds: preview ? [...preview.uncertainMessageIds].sort() : [],
+        expectedVoidableMessageIds: [...preview.voidableMessageIds].sort(),
+        expectedUncertainMessageIds: [...preview.uncertainMessageIds].sort(),
       };
     }
     return {
@@ -801,16 +874,16 @@ export function resolvePeerOrchestrationEntryEligibility(params: {
     return { status: 'hidden' };
   }
 
-  if (params.sshRemote === true) {
-    return { status: 'remote_lead', leadComputerName: params.leadComputerName };
-  }
+  const resolveLocalCapability = (): PeerOrchestrationEntryState => (
+    params.sshRemote === true ? { status: 'unsupported_ssh' } : { status: 'allowed' }
+  );
 
   const hostId = params.existingMemberHostId?.trim() || null;
   if (hostId === null) {
     if (params.leadComputerIsCurrent === false) {
       return { status: 'remote_lead', leadComputerName: params.leadComputerName };
     }
-    return { status: 'allowed' };
+    return resolveLocalCapability();
   }
 
   const selfDeviceId =
@@ -819,7 +892,7 @@ export function resolvePeerOrchestrationEntryEligibility(params: {
     || null;
   if (selfDeviceId !== null) {
     if (hostId === selfDeviceId) {
-      return { status: 'allowed' };
+      return resolveLocalCapability();
     }
     return { status: 'remote_lead', leadComputerName: params.leadComputerName };
   }
@@ -827,17 +900,17 @@ export function resolvePeerOrchestrationEntryEligibility(params: {
   const matchedDevice = params.deviceDirectory?.find((device) => device.deviceId === hostId);
   if (matchedDevice !== undefined) {
     if (matchedDevice.isSelf === true) {
-      return { status: 'allowed' };
+      return resolveLocalCapability();
     }
     return { status: 'remote_lead', leadComputerName: params.leadComputerName };
   }
 
   if (params.leadComputerIsCurrent === true) {
-    return { status: 'allowed' };
+    return resolveLocalCapability();
   }
 
   if (params.devicesReady === false || params.deviceDirectory === null) {
-    return { status: 'hidden' };
+    return { status: 'resolving' };
   }
 
   return { status: 'remote_lead', leadComputerName: params.leadComputerName };

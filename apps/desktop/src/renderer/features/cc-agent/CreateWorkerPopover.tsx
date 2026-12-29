@@ -2856,6 +2856,7 @@ function CreateWorkerPopoverForm({
           archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}
           existingLeadSessionId={appendTeam ? leadSessionId : undefined}
+          sshRemote={sshRemote === true || favoritesContext?.sshRemote === true}
           onOpenExistingMemberSession={appendTeam ? appendMemberOpenSession : undefined}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}

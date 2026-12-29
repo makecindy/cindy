@@ -126,6 +126,7 @@ export interface WorkerTeamViewProps {
   archivingExistingMember?: boolean;
   existingMemberHostId?: string;
   existingLeadSessionId?: string;
+  sshRemote?: boolean;
   onOpenExistingMemberSession?: (workerId: string) => void;
   draftMemoryScope?: WorkerTeamDraftScope | null;
   onDraftChange: Dispatch<SetStateAction<WorkerTeamDraft>>;
@@ -215,7 +216,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
+  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, sshRemote, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
   restoreMember, changeRole, validateMember, memberWarning, memberNeedsGoal, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
@@ -254,6 +255,7 @@ export function WorkerTeamView({
   const [dialogContent, setDialogContent] = useState<HTMLDivElement | null>(null);
   const [autoAddPending, setAutoAddPending] = useState(false);
   const [peerOrchestrationOpen, setPeerOrchestrationOpen] = useState(false);
+  const openedPeerTeamIdentityRef = useRef<string | null>(null);
   const peerLinkEscapeRef = useRef<(() => boolean) | null>(null);
   const peerLinkCloseGuardRef = useRef<((afterLeave: () => void) => void) | null>(null);
   const savedTeamScrollTopRef = useRef(0);
@@ -282,10 +284,22 @@ export function WorkerTeamView({
     authDeviceId,
     deviceDirectory,
     devicesReady,
-    sshRemote: favoritesContext?.sshRemote === true,
+    sshRemote: sshRemote === true || favoritesContext?.sshRemote === true,
   });
+  const currentPeerTeamIdentity = existingTeamId && existingLeadSessionId
+    ? JSON.stringify([existingTeamId, existingLeadSessionId, existingMemberHostId ?? null])
+    : null;
   const canOpenPeerOrchestration = peerOrchestrationEntry.status === 'allowed';
-  const showPeerOrchestrationHeaderSlot = peerOrchestrationEntry.status !== 'hidden';
+  const keepPeerOrchestrationMounted = Boolean(
+    peerOrchestrationOpen
+    && currentPeerTeamIdentity !== null
+    && openedPeerTeamIdentityRef.current === currentPeerTeamIdentity
+    && (peerOrchestrationEntry.status === 'allowed' || peerOrchestrationEntry.status === 'resolving'),
+  );
+  const showPeerOrchestrationHeaderSlot =
+    peerOrchestrationEntry.status === 'allowed'
+    || peerOrchestrationEntry.status === 'remote_lead'
+    || peerOrchestrationEntry.status === 'unsupported_ssh';
   const loadingDevices = !devicesReady && !showingProgress;
   const deviceScope = JSON.stringify([
     draftMemoryScope?.key ?? [getDataOwnerGeneration(), lead.name],
@@ -313,14 +327,16 @@ export function WorkerTeamView({
       setFavoriteRemoval(null);
       setAddDeviceId(undefined);
       setAutoAddPending(false);
+      openedPeerTeamIdentityRef.current = null;
       setPeerOrchestrationOpen(false);
     }
   }, [open]);
   useEffect(() => {
-    if (!canOpenPeerOrchestration && peerOrchestrationOpen) {
+    if (peerOrchestrationOpen && !keepPeerOrchestrationMounted) {
+      openedPeerTeamIdentityRef.current = null;
       setPeerOrchestrationOpen(false);
     }
-  }, [canOpenPeerOrchestration, peerOrchestrationOpen]);
+  }, [keepPeerOrchestrationMounted, peerOrchestrationOpen]);
   const roleChoices = [...new Set([...roles, ...draft.customRoles])];
   const builtinRoleName = (role: string) => t(`orca.createWorker.templates.${role}.name`);
   const roleLabel = (role: string) => BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role;
@@ -1360,7 +1376,7 @@ export function WorkerTeamView({
             onPointerDownOutside={(event) => event.preventDefault()}
             style={WINDOW_NO_DRAG_STYLE}
           >
-            {peerOrchestrationOpen && canOpenPeerOrchestration && existingTeamId && existingLeadSessionId ? (
+            {keepPeerOrchestrationMounted && existingTeamId && existingLeadSessionId ? (
               <>
                 <Dialog.Title className="sr-only">{t('orca.peerLink.title')}</Dialog.Title>
                 <OrcaPeerLinkOrchestrator
@@ -1380,6 +1396,7 @@ export function WorkerTeamView({
                   localDeviceName={localName}
                   localPlatform={localPlatform}
                   onReturnToTeam={() => {
+                    openedPeerTeamIdentityRef.current = null;
                     setPeerOrchestrationOpen(false);
                     requestAnimationFrame(() => {
                       if (teamScrollRef.current) {
@@ -1388,6 +1405,7 @@ export function WorkerTeamView({
                     });
                   }}
                   onCloseDialog={() => {
+                    openedPeerTeamIdentityRef.current = null;
                     setPeerOrchestrationOpen(false);
                     onClose();
                   }}
@@ -1415,7 +1433,7 @@ export function WorkerTeamView({
                   </p>
                 )}
               </div>
-              {peerOrchestrationEntry.status === 'allowed' && (
+              {canOpenPeerOrchestration && (
                 <Button
                   type="button"
                   size="sm"
@@ -1425,6 +1443,7 @@ export function WorkerTeamView({
                   disabled={savingExisting || archivingExistingMember}
                   onClick={() => requestLeaveExisting(() => {
                     savedTeamScrollTopRef.current = teamScrollRef.current?.scrollTop ?? 0;
+                    openedPeerTeamIdentityRef.current = currentPeerTeamIdentity;
                     setPeerOrchestrationOpen(true);
                   })}
                 >
@@ -1444,6 +1463,21 @@ export function WorkerTeamView({
                   >
                     <Waypoints size={13} aria-hidden />
                     {t('orca.peerLink.remoteLeadEntryBadge')}
+                  </span>
+                </Tip>
+              )}
+              {peerOrchestrationEntry.status === 'unsupported_ssh' && (
+                <Tip
+                  text={t('orca.peerLink.sshProjectEntryHint')}
+                  side="bottom"
+                >
+                  <span
+                    tabIndex={0}
+                    data-testid="worker-team-peer-orchestration-ssh-hint"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                  >
+                    <Waypoints size={13} aria-hidden />
+                    {t('orca.peerLink.sshProjectEntryBadge')}
                   </span>
                 </Tip>
               )}

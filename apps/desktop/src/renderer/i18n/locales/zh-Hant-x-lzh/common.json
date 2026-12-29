@@ -27137,7 +27137,8 @@
         "preconditionConflictImpact": "存前待投同伴之訊已變，草稿仍留而未寫入，請核新況再存。",
         "preconditionConflictLink": "存前團隊通聯已變，草稿仍留而未寫入，請核新態再存。",
         "preconditionUnsupported": "今服務端未備存前安驗之能，草稿仍留而未寫入，請更連服務端後重載。",
-        "queueEvidenceUnavailable": "即時投遞之列暫難安驗，草稿仍留而未寫入，請重載復試。"
+        "queueEvidenceUnavailable": "即時投遞之列暫難安驗，草稿仍留而未寫入，請重載復試。",
+        "preconditionWriteUnverified": "司務未返存前核驗回執，存果待查。已止後呈，請核最新連線而後重載。"
       },
       "pruneInvalidDraft": "去其失效之擬改",
       "reloadConfirmTitle": "棄未存之改而重載乎？",
@@ -27152,7 +27153,9 @@
       "remoteLeadEntryBadge": "請往 Lead 所在機編排",
       "remoteLeadEntryHint": "通聯編排唯行於 {{device}}（Lead 所在機），本機團隊之理仍舊如常。",
       "disconnectUncertainInfo": "今有 {{count}} 札交接未明，存斷之時仍存隔離，不作待投徑廢。",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 札交接未明（仍存隔離，不作待投徑廢）。"
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 札交接未明（仍存隔離，不作待投徑廢）。",
+      "sshProjectEntryBadge": "SSH 遠役暫未通編排",
+      "sshProjectEntryHint": "今隊繫於 SSH 遠役，暫未通同伴通訊編排，本機隊務如常。"
     }
   },
   "splitGroup": {

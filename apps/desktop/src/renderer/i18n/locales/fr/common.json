@@ -27663,7 +27663,8 @@
         "preconditionConflictImpact": "Les messages en attente ont changé avant la fin de l’enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Vérifiez l’impact mis à jour puis réessayez.",
         "preconditionConflictLink": "Les liens de communication de l’équipe ont changé avant la fin de l’enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Vérifiez l’état récent puis réessayez.",
         "preconditionUnsupported": "Le serveur actuel ne prend pas en charge la vérification sécurisée avant enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Mettez à jour ou reconnectez le serveur puis rechargez.",
-        "queueEvidenceUnavailable": "Impossible de vérifier de manière fiable les files de livraison en cours. Votre brouillon a été conservé et rien n’a été écrit. Rechargez et réessayez."
+        "queueEvidenceUnavailable": "Impossible de vérifier de manière fiable les files de livraison en cours. Votre brouillon a été conservé et rien n’a été écrit. Rechargez et réessayez.",
+        "preconditionWriteUnverified": "Le serveur n’a pas confirmé la vérification préalable à l’enregistrement ; le résultat doit être vérifié. Les envois suivants sont suspendus jusqu’à la vérification des liens actuels et le rechargement."
       },
       "pruneInvalidDraft": "Retirer les modifications invalides",
       "reloadConfirmTitle": "Ignorer les modifications non enregistrées et recharger ?",
@@ -27678,7 +27679,9 @@
       "remoteLeadEntryBadge": "Gérer sur l’ordinateur du Lead",
       "remoteLeadEntryHint": "L’orchestration des liens est uniquement disponible sur {{device}} (ordinateur du Lead). La gestion habituelle de l’équipe reste disponible ici.",
       "disconnectUncertainInfo": "{{count}} messages ont un statut de remise non confirmé et resteront isolés au lieu d’être annulés lors de l’enregistrement.",
-      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}} : {{count}} messages au statut de remise non confirmé (conservés isolés, non annulés)."
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}} : {{count}} messages au statut de remise non confirmé (conservés isolés, non annulés).",
+      "sshProjectEntryBadge": "Indisponible pour les projets SSH",
+      "sshProjectEntryHint": "L’orchestration des liens entre pairs n’est pas encore prise en charge pour les équipes dans un projet distant SSH. La gestion d’équipe reste disponible normalement."
     }
   },
   "splitGroup": {
