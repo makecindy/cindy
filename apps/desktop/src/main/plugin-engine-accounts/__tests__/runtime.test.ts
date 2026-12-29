@@ -37,6 +37,7 @@ const h = vi.hoisted(() => ({
   harnesses: [] as Array<Record<string, unknown>>,
   ownerKey: 'owner-a:1',
   onUsageRead: undefined as (() => Promise<void> | void) | undefined,
+  onBeforeUpdateAtomic: undefined as (() => Promise<void> | void) | undefined,
 }));
 
 vi.mock('../../appSessionState.js', () => ({
@@ -68,6 +69,7 @@ vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
         h.files.set(options.filePath(), options.normalize({ ...read(), ...patch }));
       },
       async updateAtomic(updater: (state: { value: T }) => Partial<T> | null) {
+        await h.onBeforeUpdateAtomic?.();
         const value = read();
         const patch = updater({ value });
         if (patch) h.files.set(options.filePath(), options.normalize({ ...value, ...patch }));
@@ -159,6 +161,7 @@ beforeEach(async () => {
   h.login.mockReset();
   h.invalidateUsage.mockReset();
   h.clearCooling.mockReset();
+  h.onBeforeUpdateAtomic = undefined;
   h.harnesses = [{ key: ENGINE, ghostId: 'dsh-plugin', harnessId: 'dsh', name: 'DSH', protocol: 'acp',
     availability: { state: 'available' }, accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } }];
   resetPluginEngineAccountsRuntimeForTests();
@@ -4722,5 +4725,139 @@ describe('plugin engine account wrapped native compaction', () => {
       await handle.close();
       await pump;
     }
+  });
+
+  it('preserves surviving accounts when reorder races with concurrent remove or remove-provider', async () => {
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    const X = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000d`;
+    const SUB = 'sub00001';
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    h.status.set(X, { state: 'signed-in', identity: { email: 'x@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 4, weight: 1 },
+        { id: C, paused: false, limit: 4, weight: 1 },
+      ],
+    }));
+
+    let intercepted = false;
+    h.onBeforeUpdateAtomic = async () => {
+      if (intercepted) return;
+      intercepted = true;
+      await runPluginEngineAccountCommand({ action: 'remove', providerId: PROVIDER, accountId: A });
+    };
+    await runPluginEngineAccountCommand({ action: 'reorder', providerId: PROVIDER, accountIds: [C, A, B] });
+    expect(intercepted).toBe(true);
+    expect(readPluginEnginePool(ENGINE)?.accounts.map(entry => entry.id)).toEqual([C, B]);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 4, weight: 1 },
+        { id: C, paused: false, limit: 4, weight: 1 },
+        { id: X, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: { [SUB]: { strategy: 'order' } },
+      placement: { [A]: SUB, [X]: SUB },
+    }));
+    let removedProvider = false;
+    h.onBeforeUpdateAtomic = async () => {
+      if (removedProvider) return;
+      removedProvider = true;
+      await runPluginEngineAccountCommand({ action: 'remove-provider', providerId: `${PROVIDER}~${SUB}` });
+    };
+    await expect(
+      runPluginEngineAccountCommand({ action: 'reorder', providerId: `${PROVIDER}~${SUB}`, accountIds: [X, A] }),
+    ).rejects.toThrow('Account not found');
+    expect(removedProvider).toBe(true);
+    expect(readPluginEnginePool(ENGINE)?.accounts.map(entry => entry.id)).toEqual([B, C]);
+    expect(readPluginEnginePool(ENGINE)?.providers).toBeUndefined();
+  });
+
+  it('rejects duplicate reorder IDs and scopes locked reorder to current group members without dropping concurrent additions', async () => {
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    const D = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000d`;
+    const X = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000e`;
+    const SUB = 'sub00001';
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    h.status.set(D, { state: 'signed-in', identity: { email: 'd@example.com' } });
+    h.status.set(X, { state: 'signed-in', identity: { email: 'x@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 4, weight: 1 },
+        { id: C, paused: false, limit: 4, weight: 1 },
+        { id: X, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: { [SUB]: { strategy: 'weighted' } },
+      placement: { [X]: SUB },
+    }));
+
+    await expect(
+      runPluginEngineAccountCommand({ action: 'reorder', providerId: PROVIDER, accountIds: [C, C, B] }),
+    ).rejects.toThrow('Invalid account command');
+    expect(readPluginEnginePool(ENGINE)?.accounts.map(entry => entry.id)).toEqual([A, B, C, X]);
+
+    let movedAndAdded = false;
+    h.onBeforeUpdateAtomic = async () => {
+      if (movedAndAdded) return;
+      movedAndAdded = true;
+      await runPluginEngineAccountCommand({
+        action: 'place',
+        providerId: PROVIDER,
+        accountId: A,
+        target: `${PROVIDER}~${SUB}`,
+      });
+      await updatePluginEnginePool(ENGINE, current => ({
+        ...current,
+        accounts: [...current.accounts, { id: D, paused: false, limit: 4, weight: 1 }],
+      }));
+    };
+    await runPluginEngineAccountCommand({ action: 'reorder', providerId: PROVIDER, accountIds: [C, A, B] });
+    expect(movedAndAdded).toBe(true);
+    const after = readPluginEnginePool(ENGINE)!;
+    expect(after.accounts.map(entry => entry.id)).toEqual([A, C, B, X, D]);
+    expect(after.placement).toEqual({ [A]: SUB, [X]: SUB });
+    expect(after.accounts.filter(entry => !after.placement?.[entry.id]).map(entry => entry.id)).toEqual([C, B, D]);
+    expect(after.accounts.filter(entry => after.placement?.[entry.id] === SUB).map(entry => entry.id)).toEqual([A, X]);
+  });
+
+  it('reorders only the main group while keeping interleaved subgroup order, placement, providers, and bindings intact', async () => {
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    const X = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000d`;
+    const Y = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000e`;
+    const SUB = 'sub00001';
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    h.status.set(X, { state: 'signed-in', identity: { email: 'x@example.com' } });
+    h.status.set(Y, { state: 'signed-in', identity: { email: 'y@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        { id: X, paused: false, limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 4, weight: 1 },
+        { id: Y, paused: false, limit: 4, weight: 1 },
+        { id: C, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: { [SUB]: { strategy: 'weighted' } },
+      placement: { [X]: SUB, [Y]: SUB },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:main-1'], A, PROVIDER);
+    await writePluginEngineBindings(ENGINE, ['task:sub-1'], X, `${PROVIDER}~${SUB}`);
+
+    await runPluginEngineAccountCommand({ action: 'reorder', providerId: PROVIDER, accountIds: [C, A, B] });
+
+    const after = readPluginEnginePool(ENGINE)!;
+    expect(after.accounts.map(entry => entry.id)).toEqual([C, X, A, Y, B]);
+    expect(after.accounts.filter(entry => !after.placement?.[entry.id]).map(entry => entry.id)).toEqual([C, A, B]);
+    expect(after.accounts.filter(entry => after.placement?.[entry.id] === SUB).map(entry => entry.id)).toEqual([X, Y]);
+    expect(after.placement).toEqual({ [X]: SUB, [Y]: SUB });
+    expect(after.providers).toEqual({ [SUB]: { strategy: 'weighted' } });
+    expect(readPluginEngineBinding(ENGINE, 'task:main-1')).toEqual({ accountId: A, via: PROVIDER });
+    expect(readPluginEngineBinding(ENGINE, 'task:sub-1')).toEqual({ accountId: X, via: `${PROVIDER}~${SUB}` });
   });
 });

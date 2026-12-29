@@ -2567,14 +2567,19 @@ export async function runPluginEngineAccountCommand(
       return readPluginEnginePoolView(command.providerId);
     }
     case 'reorder': {
-      const pool = effectivePluginEnginePool(ref.engineKey);
-      for (const id of command.accountIds) requireAccount(pool, ref, id);
       const order = command.accountIds;
+      if (new Set(order).size !== order.length) throw new Error('Invalid account command');
+      const pool = effectivePluginEnginePool(ref.engineKey);
+      for (const id of order) requireAccount(pool, ref, id);
       await withPool(ref, current => {
-        const moving = new Set(order);
-        const byId = new Map(current.accounts.map(entry => [entry.id, entry]));
+        const byId = new Map(providerAccounts(current, ref.suffix).map(entry => [entry.id, entry]));
+        const surviving = order.filter(id => byId.has(id));
+        const moving = new Set(surviving);
         let next = 0;
-        return { ...current, accounts: current.accounts.map(entry => (moving.has(entry.id) ? byId.get(order[next++]!) ?? entry : entry)) };
+        return {
+          ...current,
+          accounts: current.accounts.map(entry => (moving.has(entry.id) ? byId.get(surviving[next++]!) ?? entry : entry)),
+        };
       });
       return readPluginEnginePoolView(command.providerId);
     }
