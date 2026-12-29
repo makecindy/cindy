@@ -84,6 +84,7 @@ export function createReadSessionRuntimeProfiles(ports: {
       effort: meta.effort ?? null,
       fastMode: (meta.fastMode === 'ultrafast' ? 'ultrafast' : meta.fastMode === true),
     };
+    let baselineIncomplete = false;
     try {
       const [row] = await getDbClient()
         .drizzle.select({
@@ -108,6 +109,7 @@ export function createReadSessionRuntimeProfiles(ports: {
         };
       }
     } catch (error) {
+      baselineIncomplete = true;
       log.debug('session runtime baseline lookup failed', {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
@@ -134,7 +136,9 @@ export function createReadSessionRuntimeProfiles(ports: {
     const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, effective.agentDeviceId)
       ?? userStagedSelectionProjection(pendingIntent, control.generation, effective.agentDeviceId)
       ?? control.pending;
-    return { baseline, effective, control, pendingMutation };
+    return baselineIncomplete
+      ? { baseline, effective, control, pendingMutation, baselineIncomplete: true }
+      : { baseline, effective, control, pendingMutation };
   };
   return readSessionRuntimeProfiles;
 }

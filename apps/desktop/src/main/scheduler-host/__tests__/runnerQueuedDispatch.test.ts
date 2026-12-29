@@ -5823,6 +5823,45 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(checkModelRoute.mock.calls.every(([, , providerId]) => providerId === null)).toBe(true);
   });
 
+  it('keeps the saved provider route when the runtime baseline read is incomplete', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(harness.session, { agentKind: 'codex', model: 'custom-model' });
+    mocks.getSessionProvider.mockReturnValue(undefined);
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'custom-model',
+      providerId: 'custom-provider',
+      agentDeviceId: null,
+      remoteHostId: null,
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async (_agent, _model, providerId) =>
+      providerId === 'custom-provider' ? { kind: 'pass' } : { kind: 'reject', reason: 'model-disabled' });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'custom-model',
+      checkModelRoute,
+      readSessionRuntimeProfile: async () => ({
+        baselineIncomplete: true,
+        effective: {
+          agentKind: 'codex' as const,
+          agentDeviceId: null,
+          model: 'custom-model',
+          providerId: null,
+          effort: 'high',
+          fastMode: false as const,
+        },
+      }),
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    harness.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(checkModelRoute.mock.calls.every(([, , providerId]) => providerId === 'custom-provider')).toBe(true);
+  });
+
   it('throttles repeated runtime profile read failures and logs recovery', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(harness.session, { agentKind: 'codex', model: 'auto' });

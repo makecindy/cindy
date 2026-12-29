@@ -370,6 +370,7 @@ export interface MakerScheduleRunnerDeps {
       effort?: string | null;
       fastMode?: boolean | 'ultrafast';
     };
+    baselineIncomplete?: boolean;
   } | null>;
   findUsageLimitWait?: (scheduleId: string) => Promise<string | null>;
   acquirePendingAgentSwitch?: (
@@ -775,6 +776,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
         scheduleId: schedule.id,
         sessionId,
       });
+    }
+    if (profile?.baselineIncomplete) {
+      const detail = 'baseline-incomplete';
+      if (this.runtimeProfileFailures.get(sessionId) !== detail) {
+        this.runtimeProfileFailures.set(sessionId, detail);
+        this.deps.logger.warn?.('[runner] session runtime profile read failed (non-fatal)', {
+          scheduleId: schedule.id,
+          sessionId,
+          error: detail,
+        });
+      }
+      return null;
     }
     const effective = profile?.effective;
     if (!effective || !effective.model || effective.agentKind === 'acp') return null;

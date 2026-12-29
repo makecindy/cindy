@@ -196,4 +196,17 @@ describe('runtime plugin pending harness selection', () => {
     });
     await expect(readProfiles('s1')).resolves.toBeNull();
   });
+
+  it('marks a runtime profile incomplete when its saved baseline lookup fails', async () => {
+    dbLimit.mockRejectedValueOnce(new Error('baseline unavailable'));
+    const readProfiles = createReadSessionRuntimeProfiles({
+      maker: { getSessionMeta: async () => currentMeta('codex') as never, getSession: () => undefined },
+      agentSwitchPending: createPendingAgentSwitchRegistry(),
+      log: { debug: vi.fn() } as never,
+    });
+    await expect(readProfiles('s1')).resolves.toMatchObject({
+      baselineIncomplete: true,
+      effective: { providerId: null },
+    });
+  });
 });
