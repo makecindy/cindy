@@ -100,10 +100,12 @@ export function createSchedulerRemoteDeps(deps: {
         const patch = op === 'update' ? args[1] as Record<string, unknown> | undefined : undefined;
         const input = op === 'create' ? args[0] as Record<string, unknown> | undefined : patch;
         const needsGroupDelivery = (op === 'create' || op === 'update') && input?.groupDelivery !== undefined;
-        const needsWebhook = input?.webhookTrigger !== undefined;
-        const pluginEvents = (input?.webhookTrigger as { source?: { preset?: unknown } } | null | undefined)?.source?.preset === 'plugin';
-        const webhookMaxRuns = (input?.webhookTrigger as { maxRuns?: unknown } | null | undefined)?.maxRuns;
+        const webhookTrigger = input?.webhookTrigger as { source?: { preset?: unknown }; maxRuns?: unknown } | null | undefined;
+        const needsWebhook = webhookTrigger !== undefined;
+        const pluginEvents = webhookTrigger?.source?.preset === 'plugin';
+        const webhookMaxRuns = webhookTrigger?.maxRuns;
         const needsWebhookMaxRuns = webhookMaxRuns !== undefined && webhookMaxRuns !== null;
+        let pluginOnlyWebhook = false;
         const needsModelGroup = typeof input?.modelGroup === 'string' && input.modelGroup.trim() !== '';
         const needsModelSelection = patch?.modelAgentKind != null;
         const needsLocationSelection = patch && (Object.prototype.hasOwnProperty.call(patch, 'modelAgentDeviceId')
@@ -127,6 +129,9 @@ export function createSchedulerRemoteDeps(deps: {
             supportsScheduleModelGroup?: boolean;
             supportsScheduleGroupDelivery?: boolean;
           } | null : null;
+          pluginOnlyWebhook = needsWebhook && !pluginEvents && supported?.supportsScheduleWebhookTrigger !== true
+            && supported?.supportsSchedulePluginEventTrigger === true
+            && (webhookTrigger === null || (op === 'update' && webhookTrigger?.source === undefined));
           if ((requestsDesktopNotification || needsGroupDelivery) && !capabilities.ok) {
             return failure(capabilities.error.code, capabilities.error.message, deps.translate);
           }
@@ -155,7 +160,7 @@ export function createSchedulerRemoteDeps(deps: {
           if (input?.prTrigger !== undefined && !supported?.supportsSchedulePrTrigger) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑需要更新才能设置 PR 触发条件' };
           }
-          if (needsWebhook && supported?.supportsScheduleWebhookTrigger !== true) {
+          if (needsWebhook && !pluginEvents && !pluginOnlyWebhook && supported?.supportsScheduleWebhookTrigger !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持 Webhook 触发，请先更新目标电脑' };
           }
           if (pluginEvents && supported?.supportsSchedulePluginEventTrigger !== true) {
@@ -175,7 +180,7 @@ export function createSchedulerRemoteDeps(deps: {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化选择远程或分享供应商，请先更新目标电脑' };
           }
         }
-        if (needsWebhook && input?.webhookTrigger !== null && !pluginEvents) {
+        if (needsWebhook && input?.webhookTrigger !== null && !pluginEvents && !pluginOnlyWebhook) {
           const receiver = await deps.invoke(deviceId, 'maker:schedule:webhook-receiver', [], { preSend: assertCurrent });
           assertCurrent();
           if (!receiver.ok) return failure(receiver.error.code, receiver.error.message, deps.translate);

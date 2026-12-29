@@ -102,6 +102,7 @@
   "computerAuthorization": "パソコンのコールバックが必要です",
   "oauthUpdateRequired": "ブラウザで認証を完了するには、この端末の Cindy を更新してください。",
   "computerAuthorizationHint": "この接続方式はパソコン上のコールバックを使用します。このカードのパソコン入口で接続し、戻って状態を確認してください。",
+  "authorizationDisconnected": "パソコンとの接続が切れたため、認証結果を確認できません。再接続してからもう一度お試しください。",
   "authorizationCheckHint": "設定手順の状態を確認してください。未確認の操作は自動で再送しません。",
   "connectionHost": "接続先（HTTPSドメイン）",
   "connectionToken": "接続トークン",
@@ -127,6 +128,9 @@
   "automationBoundModelSelectionUnsupported": "このデバイスでは、既存のタスクに紐づくスケジュール済みタスクのモデル、プロバイダー、推論設定をまだ上書きできません。",
   "automationUnconfirmed": "保存結果を確認できません。パソコンの自動化一覧を確認してください。このフォームでは重複作成しません。",
   "returnToPlugin": "プラグインに戻る",
+  "minimizePlay": "最小化してチャットに戻る",
+  "resumePlay": "続きを遊ぶ · {{title}}",
+  "endPlay": "お試しプレイを終了",
   "computerPreview": "パソコンからのウェブプレビュー",
   "previewFailed": "プレビューを読み込めません。パソコンの接続とウェブサービスを確認してください。",
   "unsupportedOperation": "このバージョンではこの操作に対応していません。パソコンのプラグイン詳細で利用可能な操作を確認してください。",
@@ -148,6 +152,10 @@
     "computerSettings": "コンピューターの Cindy で「プラグイン」からこのプラグインの詳細を開き、設定してください。",
     "computerSettingsTitle": "コンピューターで設定を完了してください",
     "runtimeIssue": "プラグインが予期せず停止しました。再度開くか、タスクで再試行してください。",
+    "accountReconnect": {
+      "here": "「{{device}}」の Cindy でこのプラグインを開いて再接続するか、しばらくしてからもう一度お試しください。",
+      "source": "このアカウントは別のプラグインが提供しています。「{{device}}」の Cindy でそのプラグインから再接続するか、しばらくしてからもう一度お試しください。"
+    },
     "runtimeFused": "エラーが繰り返し発生したため、プラグインを停止しました。一度無効にしてから再度有効にし、お試しください。",
     "status": {
       "offline": "コンピューターがオフラインです。接続すると使用できます。",
@@ -187,6 +195,8 @@
   "mailAttaching": "添付ファイルを追加中…",
   "mailAttachFailed": "添付ファイルを追加できませんでした。接続を確認して再試行してください。",
   "mailAttachTooLarge": "添付ファイルは1件につき16 MB以下にしてください。",
+  "mailBodyTooLong": "本文が文字数の上限を超えています。短くしてから送信してください。",
+  "mailBodyInvalidCharacter": "本文に未対応の制御文字が含まれています。削除してから送信してください。",
   "mailRemoveAttachment": "{{name}} を削除",
   "management": {
     "checkResult": "結果を確認",
@@ -365,6 +375,7 @@
       "resultUnknown": "結果を確認できません",
       "writeFailed": "設定操作を完了できません",
       "readFailed": "設定を読み込めません",
+      "accountReconnect": "アカウントの再接続が必要な可能性があります",
       "managementFailed": "操作に失敗しました",
       "confirmation": "プラグインの権限を確認"
     },

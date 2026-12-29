@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isValidPluginResourceId, parsePutMyPluginReview, parsePutMyPluginReviewResponse, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { pendingUpdateForGhost } from '../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
@@ -857,8 +858,13 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
       });
     }),
     'plugin-market:snapshot': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true }))),
+    'plugin-market:pending-updates': bindWith({ rejectDeviceLink: true }, async () => {
+      const call = requests.getStore() ?? changed();
+      return call.installed.flatMap(ghost => pendingUpdateForGhost(ghost) ?? []);
+    }),
     'plugin-market:query': bind(({ service, project }, ...args: Parameters<PluginMarketService['query']>) => project(service.query(...args))),
     'plugin-market:recommendations': bind(({ service }, ids?: unknown) => service.recommendations(ids, 'public')),
+    'plugin-market:organization-previews': bind(({ service }, ids: string[]) => service.organizationPreviews(ids)),
     'plugin-market:lookup': bind(({ service, project }, ids: string[]) => project(service.lookup(ids))),
     'plugin-market:detail': bind((
       { service, project },
@@ -870,6 +876,8 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     }))),
     'plugin-market:review-target': bind(({ service }, ...args: Parameters<PluginMarketService['reviewTarget']>) => service.reviewTarget(...args)),
     'plugin-market:reviews': bind(({ service }, ...args: Parameters<PluginMarketService['reviews']>) => service.reviews(...args)),
+    'plugin-market:reviews:v2': bind(({ service }, ...args: Parameters<PluginMarketService['reviews']>) => service.reviews(...args)),
+    'plugin-market:reviews:v3': bind(({ service }, ...args: Parameters<PluginMarketService['reviewsV3']>) => service.reviewsV3(...args)),
     'plugin-market:my-review': bind(({ service }, target: PluginReviewTarget) => service.myReview(target)),
     'plugin-market:put-my-review': bind(({ put }, target: PluginReviewTarget, input: ReviewInput) => put(target, input)),
     reconcileServerRemovals(options?: Parameters<Catalog['reconcileServerRemovals']>[0]) {

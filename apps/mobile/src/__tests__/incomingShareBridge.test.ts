@@ -7,6 +7,8 @@ import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 const mock = vi.hoisted(() => ({
   os: 'ios' as 'ios' | 'android' | 'web',
   linkReceived: undefined as ((event: { url: string }) => void) | undefined,
+  nativeUpdated: undefined as (() => void) | undefined,
+  nativeUnsubscribe: vi.fn(),
   foreground: undefined as ((state: string) => void) | undefined,
   cleanup: vi.fn(), hydrate: vi.fn(), receive: vi.fn(), stop: vi.fn(),
   resolveResumeSource: vi.fn(),
@@ -44,7 +46,13 @@ vi.mock('@/session/incomingShare', () => ({
   useIncomingShareBatch: () => mock.batch,
   watchIncomingShareAccount: () => mock.stop,
 }));
-vi.mock('@/session/incomingShareNative', () => ({}));
+vi.mock('@/session/incomingShareNative', () => ({
+  consumeOpenFileFailure: () => false,
+  subscribeIncomingShareUpdates: (listener: () => void) => {
+    mock.nativeUpdated = listener;
+    return mock.nativeUnsubscribe;
+  },
+}));
 vi.mock('@/session/incomingShareCleanup', () => ({ cleanupExpiredIncomingShares: mock.cleanup }));
 
 let root: Root;
@@ -54,7 +62,7 @@ let mounted: boolean;
 beforeEach(() => {
   vi.clearAllMocks();
   mock.os = 'ios';
-  mock.ownerChanged = undefined; mock.linkReceived = undefined; mock.foreground = undefined;
+  mock.ownerChanged = undefined; mock.linkReceived = undefined; mock.nativeUpdated = undefined; mock.foreground = undefined;
   mock.batch = null; mock.segments = [];
   mock.auth = { initialized: true, isAuthenticated: true };
   mock.switching = false; mock.appState = 'active';
@@ -241,4 +249,16 @@ it('navigates to incoming-share once after cold-start unauthenticated login sett
   await render();
   expect(mock.receive).toHaveBeenCalledTimes(2);
   expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+});
+
+it('refreshes when native open-file intake emits an incoming share update while active', async () => {
+  await render();
+  expect(mock.receive).toHaveBeenCalledTimes(1);
+  expect(typeof mock.nativeUpdated).toBe('function');
+  mock.nativeUpdated!();
+  await flush();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+  await act(() => root.unmount());
+  mounted = false;
+  expect(mock.nativeUnsubscribe).toHaveBeenCalledOnce();
 });

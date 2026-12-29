@@ -122,6 +122,18 @@ describe('plugin entries in the message More menu', () => {
     expect(await screen.findByRole('menuitem', { name: /Analyze message/ })).toBeTruthy();
   });
 
+  it.each([[true, 0], [false, 1]])('separates plugin entries from the companion topic only when More lists it (inline: %s)', async (inline, separators) => {
+    installed.ghosts = [ghost()];
+    const Companion = () => <MessageActionBar pluginUi={usePluginUiMessageCandidates('task-a')} copyText="body" align="left"
+      sessionId="task-a" clientId="message-a" simplifiedBotConversation companionFooter
+      replyAction={{ inline, label: 'Start topic', onClick: vi.fn() }} />;
+    render(<PluginUiProvider><Companion /></PluginUiProvider>);
+    openMenu();
+    expect(await screen.findByRole('menuitem', { name: /Analyze message/ })).toBeTruthy();
+    expect(screen.queryAllByRole('menuitem', { name: 'Start topic' })).toHaveLength(separators);
+    expect(screen.queryAllByRole('separator')).toHaveLength(separators);
+  });
+
   it.each(['none', 'disabled', 'unapproved', 'other-role'])('adds no menu or subscription for %s consumers', mode => {
     const value = ghost(mode === 'other-role' ? 'user' : 'assistant');
     if (mode === 'disabled') value.enabled = false;
@@ -518,7 +530,7 @@ describe('MessageActionBar', () => {
     }
   });
 
-  it('keeps teammate actions visible, exposes Reply, and hides fork and usage', async () => {
+  it('keeps teammate actions visible, exposes Reply, shows usage, and hides fork', async () => {
     const onFork = vi.fn(async () => undefined);
     const onAddToChat = vi.fn();
     const onDelete = vi.fn(async () => undefined);
@@ -550,7 +562,7 @@ describe('MessageActionBar', () => {
     expect(actionBar?.classList.contains('opacity-100')).toBe(true);
     expect(actionBar?.classList.contains('pointer-events-none')).toBe(false);
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
-    expect(screen.queryByText('¥1.50')).toBeNull();
+    expect(screen.getByText('¥1.50')).toBeTruthy();
     expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
 
     const reply = screen.getByRole('button', { name: 'chat.messageActionBar.reply' });
@@ -797,10 +809,10 @@ describe('MessageActionBar', () => {
     };
 
     it.each([
-      { simplifiedBotConversation: true },
-      { companionFooter: true },
       { compact: true },
+      { compact: true, simplifiedBotConversation: true },
       { align: 'right' as const },
+      { align: 'right' as const, simplifiedBotConversation: true, companionFooter: true },
     ])('skips hidden usage work and restores current usage when mode changes: %j', (mode) => {
       const build = vi.spyOn(usageTooltip, 'buildTurnUsageTooltipLines');
       try {
@@ -927,4 +939,137 @@ describe('MessageActionBar', () => {
       expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
     });
   });
+
+  describe('companion one-to-one usage', () => {
+    const details = {
+      inputTokens: 12_400,
+      outputTokens: 8_900,
+      cacheReadTokens: 2_000_000,
+      cacheCreateTokens: 86_400,
+      totalTokens: 2_107_700,
+      cacheHitRate: 0.95,
+    };
+    const renderCompanion = (props: Partial<Parameters<typeof MessageActionBar>[0]> = {}) => render(
+      <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+        copyText="message body"
+        align="left"
+        simplifiedBotConversation
+        companionFooter
+        onFork={vi.fn(async () => undefined)}
+        {...props}
+      />,
+    );
+
+    it('有金额 → 显示金额，不出现 token 回退，且仍不显示 Fork', () => {
+      renderCompanion({
+        turnMoney: { amount: 1.5, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: details,
+      });
+
+      expect(screen.getByText('¥1.50')).toBeTruthy();
+      expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
+    });
+
+    it('无金额但有 token 明细 → 显示 token 与明细', () => {
+      renderCompanion({ turnUsageDetails: details });
+
+      expect(screen.getByText('chat.messageActionBar.turnTokens')).toBeTruthy();
+      const tooltip = screen.getByText(
+        (_, element) =>
+          element?.classList.contains('whitespace-pre-line') === true &&
+          element.textContent?.includes('usageDetails.tokenLine') === true,
+      );
+      expect(tooltip.textContent).toBe(
+        [
+          'usageDetails.tokenLine',
+          'usageDetails.cacheLine',
+          'usageDetails.noBilledCost',
+        ].join('\n'),
+      );
+    });
+
+    it('金额为 0 → 视同无金额，走 token 回退（绝不显示 ¥0.00）', () => {
+      renderCompanion({
+        turnMoney: { amount: 0, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: details,
+      });
+
+      expect(screen.getByText('chat.messageActionBar.turnTokens')).toBeTruthy();
+      expect(screen.queryByText('¥0.00')).toBeNull();
+    });
+
+    it('既无金额也无明细 → 不渲染消耗', () => {
+      renderCompanion();
+
+      expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
+      expect(screen.queryByText(/^¥/)).toBeNull();
+    });
+
+    it('compact 伙伴群聊栏仍不显示消耗', () => {
+      renderCompanion({
+        compact: true,
+        turnMoney: { amount: 1.5, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: details,
+      });
+
+      expect(screen.queryByText('¥1.50')).toBeNull();
+      expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
+    });
+  });
+
+  describe('ultra-narrow compact menu folding', () => {
+    it('moves hidden secondary compact actions into the more menu only when display is none', async () => {
+      const onQuote = vi.fn();
+      const onReply = vi.fn();
+      const { container } = render(
+        <MessageActionBar
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          copyText="message body"
+          align="left"
+          compact
+          simplifiedBotConversation
+          quoteAction={{ onClick: onQuote, label: 'Quote reply' }}
+          replyAction={{ onClick: onReply, label: 'Start topic' }}
+        />,
+      );
+
+      const secondary = container.querySelectorAll<HTMLElement>('[data-chat-toolbar-secondary]');
+      expect(secondary.length).toBe(2);
+
+      const moreTrigger = screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' });
+      fireEvent.pointerDown(moreTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(moreTrigger);
+      expect(screen.queryByRole('menuitem', { name: 'Quote reply' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Start topic' })).toBeNull();
+      fireEvent.keyDown(document.activeElement ?? moreTrigger, { key: 'Escape' });
+
+      secondary.forEach((button) => { button.style.display = 'none'; });
+      fireEvent.pointerDown(moreTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(moreTrigger);
+      const quoteItem = await screen.findByRole('menuitem', { name: 'Quote reply' });
+      expect(screen.getByRole('menuitem', { name: 'Start topic' })).toBeTruthy();
+      fireEvent.click(quoteItem);
+      expect(onQuote).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+it.each([
+  ['left', 'Start topic'], ['left', 'Open topic'], ['right', 'Start topic'], ['right', 'Open topic'],
+] as const)('offers a companion topic once on the %s as %s while keeping quote separate', (align, label) => {
+  const open = vi.fn();
+  const quote = vi.fn();
+  render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="reply" align={align}
+    simplifiedBotConversation companionFooter onAddToChat={quote} onShareAsImage={vi.fn()} onDelete={vi.fn()}
+    replyAction={{ inline: true, label, onClick: open }} />);
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+  expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['chat.shareImage.entry', 'chat.messageActionBar.delete']);
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: label }));
+  expect(open).toHaveBeenCalledOnce();
+  expect(quote).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.messageActionBar.reply' }));
+  expect(quote).toHaveBeenCalledOnce();
 });

@@ -10,6 +10,7 @@ import { CustomMcpProvider } from './custom-mcp-provider.js';
 
 export function createCustomMcpRegistry(ports: {
   listCustomMcpServers: ReturnType<typeof import('../maker-host/custom-mcp-store.js').createCustomMcpStore>['listCustomMcpServers'];
+  oauth?(config: import('../../shared/customMcp.js').CustomMcpConfig): import('../mcp-apps/oauth.js').McpOAuth | undefined;
   readCustomMcpToken(id: string): string | null;
   createAppServerProxy: ReturnType<typeof import('../mcp-apps/serverProxy.js').createAppServerProxyFactory>;
 } & Pick<ReturnType<typeof import('../mcp-apps/runtimeCore.js').createMcpAppsRuntime>, 'registerAppServer' | 'resetAppServers' | 'clearAppServerConfigs'>) {
@@ -103,7 +104,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         skippedNames.add(serverName);
         return [];
       }
-      const provider = new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy);
+      const provider = new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy, ports.oauth?.(config));
       return [provider];
     });
   } catch (err) {

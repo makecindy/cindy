@@ -1,14 +1,26 @@
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-import { parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
-import type {
-  ConversationSearchContentHit,
-  ConversationSearchResultItem,
-  ConversationSearchSessionSummary,
-  ConversationSearchSortBy,
+import {
+  foldConversationSearchCase,
+  parseConversationSearchQuery,
+} from '@cindy/maker-shared/conversation-search';
+import {
+  extractCompoundSearchTokens,
+  type ConversationSearchContentHit,
+  type ConversationSearchResultItem,
+  type ConversationSearchSessionSummary,
+  type ConversationSearchSortBy,
 } from '../../shared/conversationSearch.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import {
+  isOrcaCommunicationObject,
+  isSingleKeyTextObject,
+  isSingleTextBlockObject,
+  isStructuredAssistantContentObject,
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+} from '../../shared/messageContentShape.js';
 
 export type FuzzyTitleMatch = FuzzyMatchResult;
 
@@ -196,8 +208,9 @@ export function normalizeConversationContentPreview(
   query: string,
   max = 180,
   agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
 ): NormalizedConversationContentPreview {
-  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta);
+  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta, options);
   const anchor = primaryKeywordRange(visibleText, query);
   const snippet = anchor ? visibleSnippet(visibleText, anchor, max) : null;
   return {
@@ -207,17 +220,87 @@ export function normalizeConversationContentPreview(
   };
 }
 
-export function visibleMessageTextForConversationSearch(role: string, content: unknown, agentMeta?: string | null): string {
-  const text = visibleMessageText(role, content);
+export function visibleMessageTextForConversationSearch(
+  role: string,
+  content: unknown,
+  agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
+): string {
+  const text = visibleMessageText(role, content, options);
   const meta = tryParseJsonLike(agentMeta ?? '') as { origin?: { kind?: unknown } } | null;
   const displayText = role === 'user' && meta?.origin?.kind === 'session'
     ? forwardedRequestDisplayText(text) : text;
   return displayText.replace(/\s+/g, ' ').trim();
 }
 
-export function visibleMessageText(role: string, content: unknown, options?: { preserveWhitespace?: boolean }): string {
-  const parsed = typeof content === 'string' ? tryParseJsonLike(content) : content;
-  const rawText = roleVisibleText(role, parsed);
+function tryUnwrapSerializedJsonString(value: string): string | null {
+  if (
+    value.length < 2 ||
+    value[0] !== '"' ||
+    value[value.length - 1] !== '"' ||
+    value !== value.trim()
+  ) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return typeof parsed === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function roleVisibleTextFromParsedString(role: string, raw: string, parsed: unknown): string {
+  if (role === 'user') {
+    if (
+      isStructuredUserContentObject(parsed) ||
+      isOrcaCommunicationObject(parsed) ||
+      isSingleTextBlockObject(parsed) ||
+      isStructuredContentBlockArray(parsed)
+    ) {
+      return userVisibleText(parsed);
+    }
+    return isSyntheticTriggerText(raw) ? '' : raw;
+  }
+  if (role === 'assistant') {
+    if (isStructuredContentBlockArray(parsed)) {
+      return textBlocksText(parsed);
+    }
+    if (isSingleTextBlockObject(parsed) || isSingleKeyTextObject(parsed)) {
+      return parsed.text;
+    }
+    if (isStructuredAssistantContentObject(parsed)) {
+      return assistantVisibleText(parsed);
+    }
+    return raw;
+  }
+  return roleVisibleText(role, parsed);
+}
+
+export function visibleMessageText(
+  role: string,
+  content: unknown,
+  options?: { preserveWhitespace?: boolean; alreadyProjected?: boolean },
+): string {
+  let rawText: string;
+  if (typeof content === 'string') {
+    if (options?.alreadyProjected) {
+      rawText = roleVisibleText(role, content);
+    } else {
+      const unwrapped = tryUnwrapSerializedJsonString(content);
+      if (unwrapped !== null) {
+        rawText = role === 'user' && isSyntheticTriggerText(unwrapped) ? '' : unwrapped;
+      } else {
+        const parsed = tryParseJsonLike(content);
+        rawText =
+          parsed === content
+            ? roleVisibleText(role, content)
+            : roleVisibleTextFromParsedString(role, content, parsed);
+      }
+    }
+  } else {
+    rawText = roleVisibleText(role, content);
+  }
   const text = role === 'assistant' ? stripInternalWebCitations(rawText) : rawText;
   return options?.preserveWhitespace ? text : text.trim();
 }
@@ -317,9 +400,6 @@ function preferredObjectText(obj: Record<string, unknown>): string {
     .join(' ');
 }
 
-const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
-const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
-
 function origEndLen(text: string, pos: number): number {
   const ch = text.codePointAt(pos) ?? 0;
   return ch > 0xffff ? 2 : 1;
@@ -329,13 +409,13 @@ function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16:
   const foldOffsetToOrig16: number[] = [];
   let orig16 = 0;
   for (const ch of text) {
-    const foldedLen = ch.toLowerCase().length;
+    const foldedLen = foldConversationSearchCase(ch).length;
     for (let k = 0; k < foldedLen; k += 1) {
       foldOffsetToOrig16.push(orig16);
     }
     orig16 += ch.length;
   }
-  return { lowerText: text.toLowerCase(), foldOffsetToOrig16 };
+  return { lowerText: foldConversationSearchCase(text), foldOffsetToOrig16 };
 }
 
 function findRangesForTokens(
@@ -346,7 +426,7 @@ function findRangesForTokens(
   const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: Array<{ start: number; end: number }> = [];
   for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
+    const lowerToken = foldConversationSearchCase(token);
     if (!lowerToken) continue;
     let index = lowerText.indexOf(lowerToken);
     while (index >= 0) {
@@ -373,9 +453,7 @@ function primaryKeywordRange(text: string, query: string): { start: number; end:
     ].sort((a, b) => b.length - a.length);
     return findRangesForTokens(text, explicitTokens)[0] ?? null;
   }
-  const tokens = [...new Set(query.match(KEYWORD_TOKEN_RUN_RE) ?? [])]
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token))
+  const tokens = extractCompoundSearchTokens(query)
     .sort((a, b) => b.length - a.length);
   if (tokens.length === 0) return null;
   const trimmed = query.trim();

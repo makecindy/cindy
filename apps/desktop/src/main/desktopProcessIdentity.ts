@@ -38,6 +38,7 @@ interface WindowsNativeIdentityApi {
   setLastError: NativeCall;
   getProcessTimes: NativeCall;
   queryFullProcessImageNameW: NativeCall;
+  enumProcesses: NativeCall;
 }
 
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -67,6 +68,7 @@ function loadWindowsNativeIdentityApi(): WindowsNativeIdentityApi | null {
       setLastError: kernel32.func('void SetLastError(uint32_t)'),
       getProcessTimes: kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)'),
       queryFullProcessImageNameW: kernel32.func('int QueryFullProcessImageNameW(uintptr_t, uint32_t, void *, void *)'),
+      enumProcesses: kernel32.func('int K32EnumProcesses(void *, uint32_t, void *)'),
     };
   } catch {
     windowsNativeApi = null;
@@ -192,6 +194,29 @@ export async function readDesktopProcessIdentity(
   } catch {
     return null;
   }
+}
+
+function listWindowsProcessIdsNative(): ReadonlySet<number> | null {
+  const api = loadWindowsNativeIdentityApi();
+  if (!api) return null;
+  for (let capacity = 4_096; capacity <= 262_144; capacity *= 4) {
+    const pids = Buffer.alloc(capacity * 4);
+    const used = Buffer.alloc(4);
+    if (!api.enumProcesses(pids, pids.length, used)) return null;
+    const bytes = used.readUInt32LE(0);
+    if (bytes < pids.length) return new Set(Array.from({ length: bytes / 4 }, (_, index) => pids.readUInt32LE(index * 4)));
+  }
+  return null;
+}
+
+export function isDesktopProcessAbsent(
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+  listProcessIds: () => ReadonlySet<number> | null = listWindowsProcessIdsNative,
+): boolean {
+  if (platform !== 'win32' || !Number.isSafeInteger(pid) || pid <= 0) return false;
+  const known = listProcessIds();
+  return known !== null && known.has(process.pid) && !known.has(pid);
 }
 
 export function isReusedDesktopInstancePid(

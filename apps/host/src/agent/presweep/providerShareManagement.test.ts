@@ -130,7 +130,7 @@ const openLedgerSwap = (swapsLedger: boolean) => ({ skip: swapsLedger && process
 
 test('reads visibility and credential consent from the original files without writing anything', async t => {
   const f = await fixture(t);
-  assert.deepEqual(await f.call(GET), { quota: false, usage: false, revision: 0 });
+  assert.deepEqual(await f.call(GET), { quota: true, usage: false, revision: 0 });
   assert.deepEqual(await f.call({ action: 'get-credential-consent', shareId: 'share-1' }), { skip: false });
   assert.deepEqual(f.files(), []);
   await setProviderShareCredentialConsent('share-1', 'cn', true);
@@ -167,10 +167,10 @@ test('a visibility write commits, then still delivers when a same-account hold l
   f.onOwnerRead(() => {
     if (!triggered && f.files().includes(VISIBILITY)) { triggered = true; f.advanceHold(); f.setHeld(true); }
   });
-  assert.deepEqual(await f.call(SET), { quota: false, usage: true, revision: 1 });
+  assert.deepEqual(await f.call(SET), { quota: true, usage: true, revision: 1 });
   f.onOwnerRead(undefined);
   assert.equal(triggered, true);
-  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { usage: true, revision: 1 } } });
+  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { quota: true, usage: true, revision: 1 } } });
   assert.deepEqual(f.files(), [VISIBILITY]);
   assert.deepEqual(f.announced, [getActiveDataOwnerPushStamp()]);
   assert.deepEqual(f.replies.map(check => check()), [true]);
@@ -183,7 +183,7 @@ test('an older admission without a delivery check stays conservative after the c
     if (!triggered && f.files().includes(VISIBILITY)) { triggered = true; f.setHeld(true); }
   });
   await assert.rejects(f.call(SET), (error: { code?: string }) => code(error) === 'PRECONDITION_FAILED');
-  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { usage: true, revision: 1 } } });
+  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { quota: true, usage: true, revision: 1 } } });
   assert.deepEqual(f.announced, []);
 });
 
@@ -236,7 +236,7 @@ test('an account switch after the commit withholds the result and the announceme
   await assert.rejects(f.call(SET), (error: { code?: string }) => code(error) === 'OWNER_CHANGED');
   f.onOwnerRead(undefined);
   restore?.();
-  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { usage: true, revision: 1 } } });
+  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { quota: true, usage: true, revision: 1 } } });
   assert.deepEqual(f.announced, []);
 });
 
@@ -251,7 +251,7 @@ test('an account switch right before the final delivery check withholds the resu
   f.onOwnerRead(undefined);
   restore?.();
   assert.equal(afterCommit, 2);
-  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { usage: true, revision: 1 } } });
+  assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { quota: true, usage: true, revision: 1 } } });
   assert.deepEqual(f.announced, []);
 });
 
@@ -261,7 +261,7 @@ test('the real route delivers a committed write under a same-account hold and wi
     const send = routeFor(f.source[CHANNEL] as HostIpcBinding);
     const delivered = await send(SET, () => { f.advanceHold(); f.setHeld(true); });
     assert.equal(delivered.status, 200);
-    assert.deepEqual((delivered.body as { result: unknown }).result, { quota: false, usage: true, revision: 1 });
+    assert.deepEqual((delivered.body as { result: unknown }).result, { quota: true, usage: true, revision: 1 });
   });
   for (const [label, perturb] of [
     ['abort', (request: { abort(): void; revokeDocument(): void }) => request.abort()],
@@ -272,7 +272,7 @@ test('the real route delivers a committed write under a same-account hold and wi
       const withheld = await routeFor(f.source[CHANNEL] as HostIpcBinding)(SET, perturb);
       assert.notEqual(withheld.status, 200, label);
       assert.equal(withheld.body.ok, false, label);
-      assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { usage: true, revision: 1 } } });
+      assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { quota: true, usage: true, revision: 1 } } });
     });
   }
   await t.test('account switch', async t => {
@@ -289,7 +289,7 @@ test('the real route delivers a committed write under a same-account hold and wi
       const withheld = await routeFor(f.source[CHANNEL] as HostIpcBinding)(SET, () => { f.setHeld(true); f.loseLease(kind); });
       assert.notEqual(withheld.status, 200, kind);
       assert.equal(withheld.body.ok, false, kind);
-      assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { usage: true, revision: 1 } } });
+      assert.deepEqual(f.stored(), { providers: { [PROVIDER]: { quota: true, usage: true, revision: 1 } } });
     });
   }
 });
@@ -312,7 +312,7 @@ test('the 33 actions without an Electron-free original holder are refused before
   assert.deepEqual(f.files(), []);
   assert.deepEqual(f.replies, []);
   assert.deepEqual(f.announced, []);
-  assert.deepEqual(await f.call(GET), { quota: false, usage: false, revision: 0 });
+  assert.deepEqual(await f.call(GET), { quota: true, usage: false, revision: 0 });
 });
 
 test('reads are refused while the profile is held and touch no file', async t => {
@@ -323,5 +323,5 @@ test('reads are refused while the profile is held and touch no file', async t =>
     (error: { code?: string }) => code(error) === 'PRECONDITION_FAILED');
   assert.deepEqual(f.files(), []);
   f.setHeld(false);
-  assert.deepEqual(await f.call(GET), { quota: false, usage: false, revision: 0 });
+  assert.deepEqual(await f.call(GET), { quota: true, usage: false, revision: 0 });
 });

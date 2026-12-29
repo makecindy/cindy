@@ -61,3 +61,19 @@ it('reads a legacy single deployment and writes the list with a legacy copy olde
   invalidateRelayConfigCache();
   expect(readRelayConfig().deployments).toEqual([deployment(1), second]);
 });
+
+it('persists updateIncomplete only on completed deployments', () => {
+  const completedWithPendingUpdate: RelayDeployment = { ...deployment(1), updateIncomplete: true };
+  const incompleteWithFlag: RelayDeployment = { ...deployment(2), complete: false, updateIncomplete: true };
+  writeRelayConfig({
+    version: 2,
+    host,
+    active: null,
+    deployments: [completedWithPendingUpdate, incompleteWithFlag],
+  });
+  invalidateRelayConfigCache();
+  expect(readRelayConfig().deployments).toEqual([
+    completedWithPendingUpdate,
+    { ...deployment(2), complete: false },
+  ]);
+});
