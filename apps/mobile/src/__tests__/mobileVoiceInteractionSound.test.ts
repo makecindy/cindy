@@ -6,6 +6,8 @@ const soundStoragePrefix = 'xdt.mobileVoiceInteractionSound.v1';
 const soundScopeIndex = `${soundStoragePrefix}.scopes`;
 let beforeStorageWrite: ((key: string) => Promise<void>) | undefined;
 let beforeStorageRead: ((key: string) => Promise<void>) | undefined;
+let beforeStorageRemove: ((key: string) => Promise<void>) | undefined;
+let multiGetOverride: ((keys: readonly string[]) => Promise<unknown>) | undefined;
 
 function delayStorageRead(key: string) {
   let markStarted!: () => void;
@@ -42,13 +44,26 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: async (key: string) => {
       await beforeStorageRead?.(key);
-      return storage.get(key) ?? null;
+      const value = storage.get(key);
+      return value ? value : null;
+    },
+    multiGet: async (keys: readonly string[]) => {
+      if (multiGetOverride) {
+        return multiGetOverride(keys);
+      }
+      const entries: [string, string | null][] = [];
+      for (const key of keys) {
+        await beforeStorageRead?.(key);
+        entries.push([key, storage.has(key) ? (storage.get(key) ?? '') : null]);
+      }
+      return entries;
     },
     setItem: async (key: string, value: string) => {
       await beforeStorageWrite?.(key);
       storage.set(key, value);
     },
     removeItem: async (key: string) => {
+      await beforeStorageRemove?.(key);
       storage.delete(key);
     },
   },
@@ -140,6 +155,8 @@ beforeEach(() => {
   storage.clear();
   beforeStorageWrite = undefined;
   beforeStorageRead = undefined;
+  beforeStorageRemove = undefined;
+  multiGetOverride = undefined;
   mockCreateController.mockReset();
   mockPlayEndCue.mockReset();
   mockCreateAsrProvider.mockReset();
@@ -590,5 +607,219 @@ describe('mobileVoiceInteractionSound', () => {
     const options = mockCreateController.mock.calls[0]?.[0];
     expect(options.credential.settings.playInteractionSound).toBe(false);
     expect(options.onReadyForEndCue).toBeUndefined();
+  });
+
+  it.each(['shrink-succeeds', 'shrink-fails'] as const)('retains failed scope index on removeItem failure and completes cleanup after cold restart (%s)', async (shrinkMode) => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.setMobileVoiceInteractionSound('host-2', false);
+
+    const keyA = `${soundStoragePrefix}.scope.user-a`;
+    const keyB = `${soundStoragePrefix}.scope.user-b`;
+    beforeStorageRemove = async (key) => {
+      if (key === keyA) throw new Error('remove failed');
+    };
+    if (shrinkMode === 'shrink-fails') {
+      beforeStorageWrite = async (key) => {
+        if (key === soundScopeIndex) throw new Error('index shrink failed');
+      };
+    }
+
+    await expect(store.clearAllMobileVoiceInteractionSounds()).resolves.toBeUndefined();
+    expect(storage.has(keyB)).toBe(false);
+    expect(storage.has(keyA)).toBe(true);
+    expect(storage.has(soundScopeIndex)).toBe(true);
+    const retainedIndex = JSON.parse(storage.get(soundScopeIndex) ?? 'null') as string[];
+    expect(retainedIndex).toContain('user-a');
+    if (shrinkMode === 'shrink-succeeds') {
+      expect(retainedIndex).toEqual(['user-a']);
+    }
+
+    beforeStorageRemove = undefined;
+    beforeStorageWrite = undefined;
+    // reset-modules: verify cold-restart cleanup reloads persisted scope index without in-memory cache
+    vi.resetModules();
+    const reloaded = await import('@/session/mobileVoiceInteractionSoundStore');
+    await reloaded.clearAllMobileVoiceInteractionSounds();
+    expect(storage.size).toBe(0);
+  });
+
+  it('refuses to overwrite unreadable or corrupt scope index and avoids unindexed orphans while initializing from null', async () => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const keyA = `${soundStoragePrefix}.scope.user-a`;
+
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    storage.set(soundScopeIndex, JSON.stringify(['user-existing']));
+    beforeStorageRead = async (key) => {
+      if (key === soundScopeIndex) throw new Error('transient read error');
+    };
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+    expect(storage.get(soundScopeIndex)).toBe(JSON.stringify(['user-existing']));
+    expect(storage.has(keyA)).toBe(false);
+    beforeStorageRead = undefined;
+
+    for (const badRaw of ['{bad-json', '{}', '""', '']) {
+      storage.clear();
+      storage.set(soundScopeIndex, badRaw);
+      store.__resetMobileVoiceInteractionSoundCacheForTests();
+      store.setMobileVoiceInteractionSoundAccountScope('user-a');
+      await store.setMobileVoiceInteractionSound('host-1', false);
+      expect(storage.get(soundScopeIndex)).toBe(badRaw);
+      expect(storage.has(keyA)).toBe(false);
+    }
+
+    storage.clear();
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+    expect(JSON.parse(storage.get(soundScopeIndex) ?? 'null')).toEqual(['user-a']);
+    expect(JSON.parse(storage.get(keyA) ?? 'null')).toEqual({ 'host-1': false });
+  });
+
+  it.each(['data', 'index'] as const)('isolates account B writes while keeping failed account A indexed and prevents in-flight %s writes from resurrecting after clearAll', async (phase) => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+
+    const keyA = `${soundStoragePrefix}.scope.user-a`;
+    const keyB = `${soundStoragePrefix}.scope.user-b`;
+    beforeStorageRemove = async (key) => {
+      if (key === keyA) throw new Error('user-a locked');
+    };
+    await store.clearAllMobileVoiceInteractionSounds();
+    beforeStorageRemove = undefined;
+
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.hydrateMobileVoiceInteractionSounds();
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(true);
+    await store.setMobileVoiceInteractionSound('host-2', false);
+
+    expect(JSON.parse(storage.get(keyA) ?? 'null')).toEqual({ 'host-1': false });
+    expect(JSON.parse(storage.get(keyB) ?? 'null')).toEqual({ 'host-2': false });
+    expect(JSON.parse(storage.get(soundScopeIndex) ?? 'null')).toEqual(['user-a', 'user-b']);
+
+    const delayed = delayStorageWrite(phase === 'data' ? keyB : soundScopeIndex);
+    if (phase === 'index') {
+      store.setMobileVoiceInteractionSoundAccountScope('user-c');
+    }
+    const writing = store.setMobileVoiceInteractionSound('host-3', false);
+    await delayed.started;
+    const clearing = store.clearAllMobileVoiceInteractionSounds();
+    delayed.release();
+    await Promise.all([writing, clearing]);
+
+    expect(storage.size).toBe(0);
+    expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-2')).toBe(true);
+    expect(store.resolveMobileVoiceInteractionSound('host-3')).toBe(true);
+  });
+
+  it('preserves a zero-length scope index across save and clear even when native getItem folds empty strings to null', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const keyA = `${soundStoragePrefix}.scope.user-a`;
+    const keyB = `${soundStoragePrefix}.scope.user-b`;
+
+    storage.set(soundScopeIndex, '');
+    expect(await AsyncStorage.getItem(soundScopeIndex)).toBeNull();
+    expect(await AsyncStorage.multiGet([soundScopeIndex])).toEqual([[soundScopeIndex, '']]);
+
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+    expect(storage.get(soundScopeIndex)).toBe('');
+    expect(storage.has(keyB)).toBe(false);
+
+    await store.clearAllMobileVoiceInteractionSounds();
+    expect(storage.has(soundScopeIndex)).toBe(true);
+    expect(storage.get(soundScopeIndex)).toBe('');
+
+    storage.clear();
+    storage.set(soundScopeIndex, JSON.stringify(['user-a', 123]));
+    storage.set(keyA, JSON.stringify({ 'host-1': false }));
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.setMobileVoiceInteractionSound('host-2', false);
+    expect(storage.get(soundScopeIndex)).toBe(JSON.stringify(['user-a', 123]));
+    expect(storage.has(keyB)).toBe(false);
+    await store.clearAllMobileVoiceInteractionSounds();
+    expect(storage.has(keyA)).toBe(false);
+    expect(storage.get(soundScopeIndex)).toBe(JSON.stringify(['user-a', 123]));
+
+    storage.clear();
+    expect(await AsyncStorage.multiGet([soundScopeIndex])).toEqual([[soundScopeIndex, null]]);
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-a');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+    expect(JSON.parse(storage.get(soundScopeIndex) ?? 'null')).toEqual(['user-a']);
+    expect(JSON.parse(storage.get(keyA) ?? 'null')).toEqual({ 'host-1': false });
+    await store.clearAllMobileVoiceInteractionSounds();
+    expect(storage.size).toBe(0);
+  });
+
+  it('fails closed on save and clear when multiGet rejects, returns malformed pairs, or is unavailable', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const keyB = `${soundStoragePrefix}.scope.user-b`;
+    const seededIndex = JSON.stringify(['user-existing']);
+
+    const malformedPayloads: unknown[] = [
+      null,
+      [],
+      [[soundScopeIndex, null], [soundScopeIndex, null]],
+      [soundScopeIndex],
+      [[soundScopeIndex]],
+      [[soundScopeIndex, null, 'extra']],
+      [['other.key', null]],
+      [[soundScopeIndex, undefined]],
+    ];
+
+    for (const payload of malformedPayloads) {
+      storage.clear();
+      storage.set(soundScopeIndex, seededIndex);
+      multiGetOverride = async () => payload;
+      store.__resetMobileVoiceInteractionSoundCacheForTests();
+      store.setMobileVoiceInteractionSoundAccountScope('user-b');
+      await store.setMobileVoiceInteractionSound('host-1', false);
+      expect(storage.get(soundScopeIndex)).toBe(seededIndex);
+      expect(storage.has(keyB)).toBe(false);
+      await store.clearAllMobileVoiceInteractionSounds();
+      expect(storage.get(soundScopeIndex)).toBe(seededIndex);
+    }
+
+    storage.clear();
+    storage.set(soundScopeIndex, seededIndex);
+    multiGetOverride = async () => {
+      throw new Error('multiGet failed');
+    };
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope('user-b');
+    await store.setMobileVoiceInteractionSound('host-1', false);
+    expect(storage.get(soundScopeIndex)).toBe(seededIndex);
+    expect(storage.has(keyB)).toBe(false);
+    await store.clearAllMobileVoiceInteractionSounds();
+    expect(storage.get(soundScopeIndex)).toBe(seededIndex);
+    multiGetOverride = undefined;
+
+    const originalMultiGet = AsyncStorage.multiGet;
+    (AsyncStorage as { multiGet?: typeof originalMultiGet }).multiGet = undefined;
+    try {
+      storage.clear();
+      storage.set(soundScopeIndex, seededIndex);
+      store.__resetMobileVoiceInteractionSoundCacheForTests();
+      store.setMobileVoiceInteractionSoundAccountScope('user-b');
+      await store.setMobileVoiceInteractionSound('host-1', false);
+      expect(storage.get(soundScopeIndex)).toBe(seededIndex);
+      expect(storage.has(keyB)).toBe(false);
+      await store.clearAllMobileVoiceInteractionSounds();
+      expect(storage.get(soundScopeIndex)).toBe(seededIndex);
+    } finally {
+      AsyncStorage.multiGet = originalMultiGet;
+    }
   });
 });

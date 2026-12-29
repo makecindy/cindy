@@ -10,6 +10,7 @@ const memoryCache = new Map<string, boolean>();
 const updatedHostRevisions = new Map<string, number>();
 let revision = 0;
 let cacheEpoch = 0;
+let clearEpoch = 0;
 let hydratedScope: string | null = null;
 let hydrating: { scope: string; epoch: number; promise: Promise<void> } | null = null;
 let persistQueue: Promise<void> = Promise.resolve();
@@ -115,6 +116,7 @@ export function setMobileVoiceInteractionSound(
 function writeMobileVoiceInteractionSound(host: string, enabled: boolean, writeRevision: number): Promise<void> {
   if (!host || typeof enabled !== 'boolean') return Promise.resolve();
   const epoch = cacheEpoch;
+  const writeClearEpoch = clearEpoch;
   const scope = accountScope;
   updatedHostRevisions.set(host, writeRevision);
   memoryCache.set(host, enabled);
@@ -122,18 +124,21 @@ function writeMobileVoiceInteractionSound(host: string, enabled: boolean, writeR
   const writing = persistQueue
     .catch(() => undefined)
     .then(async () => {
-      if (epoch !== cacheEpoch || scope !== accountScope) return;
+      if (epoch !== cacheEpoch || scope !== accountScope || writeClearEpoch !== clearEpoch) return;
       if (memoryCache.get(host) !== enabled) return;
       const storageKey = storageKeyForScope(scope);
       const existing = await readStoredMap(storageKey);
-      if (epoch !== cacheEpoch || scope !== accountScope) return;
+      if (!existing) return;
+      if (epoch !== cacheEpoch || scope !== accountScope || writeClearEpoch !== clearEpoch) return;
       if (memoryCache.get(host) !== enabled) return;
       existing[host] = enabled;
+      let indexed = false;
       try {
-        await addScopeToIndex(scope);
+        indexed = await addScopeToIndex(scope, () => writeClearEpoch === clearEpoch);
       } catch {
         return;
       }
+      if (!indexed || writeClearEpoch !== clearEpoch) return;
       await AsyncStorage.setItem(storageKey, JSON.stringify(existing)).catch(() => undefined);
     })
     .finally(() => {
@@ -147,6 +152,7 @@ function writeMobileVoiceInteractionSound(host: string, enabled: boolean, writeR
 export function clearAllMobileVoiceInteractionSounds(): Promise<void> {
   const scopes = new Set(knownScopes);
   cacheEpoch += 1;
+  clearEpoch += 1;
   memoryCache.clear();
   hydratedScope = null;
   hydrating = null;
@@ -154,11 +160,23 @@ export function clearAllMobileVoiceInteractionSounds(): Promise<void> {
   const clearing = persistQueue.catch(() => undefined).then(async () => {
     const persistedScopes = await readScopeIndex();
     for (const scope of persistedScopes.scopes) scopes.add(scope);
+    const failedScopes: string[] = [];
     await Promise.all(
-      [...scopes].map((scope) =>
-        AsyncStorage.removeItem(storageKeyForScope(scope)).catch(() => undefined),
-      ),
+      [...scopes].map(async (scope) => {
+        try {
+          await AsyncStorage.removeItem(storageKeyForScope(scope));
+        } catch {
+          failedScopes.push(scope);
+        }
+      }),
     );
+    if (failedScopes.length > 0) {
+      for (const scope of failedScopes) knownScopes.add(scope);
+      if (persistedScopes.readable) {
+        await AsyncStorage.setItem(STORAGE_SCOPES_KEY, JSON.stringify(failedScopes)).catch(() => undefined);
+      }
+      return;
+    }
     if (persistedScopes.readable) {
       await AsyncStorage.removeItem(STORAGE_SCOPES_KEY).catch(() => undefined);
     }
@@ -173,6 +191,7 @@ export function clearAllMobileVoiceInteractionSounds(): Promise<void> {
 
 export function __resetMobileVoiceInteractionSoundCacheForTests(): void {
   cacheEpoch += 1;
+  clearEpoch += 1;
   accountScope = '';
   knownScopes.clear();
   knownScopes.add('');
@@ -202,34 +221,50 @@ function parseStoredMap(raw: string): Record<string, boolean> {
   return result;
 }
 
-async function readStoredMap(storageKey: string): Promise<Record<string, boolean>> {
+async function readStoredMap(storageKey: string): Promise<Record<string, boolean> | null> {
   try {
     const raw = await AsyncStorage.getItem(storageKey);
-    return raw ? parseStoredMap(raw) : {};
+    if (raw === null) return {};
+    return parseStoredMap(raw);
   } catch {
-    return {};
+    return null;
   }
 }
 
 async function readScopeIndex(): Promise<{ scopes: string[]; readable: boolean }> {
   try {
-    const raw = await AsyncStorage.getItem(STORAGE_SCOPES_KEY);
-    if (!raw) return { scopes: [], readable: true };
+    if (typeof AsyncStorage.multiGet !== 'function') {
+      return { scopes: [], readable: false };
+    }
+    const entries: unknown = await AsyncStorage.multiGet([STORAGE_SCOPES_KEY]);
+    if (!Array.isArray(entries) || entries.length !== 1) {
+      return { scopes: [], readable: false };
+    }
+    const entry: unknown = entries[0];
+    if (!Array.isArray(entry) || entry.length !== 2 || entry[0] !== STORAGE_SCOPES_KEY) {
+      return { scopes: [], readable: false };
+    }
+    const raw: unknown = entry[1];
+    if (raw === null) return { scopes: [], readable: true };
+    if (typeof raw !== 'string') return { scopes: [], readable: false };
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return { scopes: [], readable: false };
+    const scopes = parsed.filter((item): item is string => typeof item === 'string');
     return {
-      scopes: parsed.filter((item): item is string => typeof item === 'string'),
-      readable: true,
+      scopes,
+      readable: scopes.length === parsed.length,
     };
   } catch {
     return { scopes: [], readable: false };
   }
 }
 
-async function addScopeToIndex(scope: string): Promise<void> {
+async function addScopeToIndex(scope: string, shouldContinue: () => boolean): Promise<boolean> {
   const index = await readScopeIndex();
-  if (index.scopes.includes(scope)) return;
+  if (!index.readable || !shouldContinue()) return false;
+  if (index.scopes.includes(scope)) return true;
   await AsyncStorage.setItem(STORAGE_SCOPES_KEY, JSON.stringify([...index.scopes, scope]));
+  return true;
 }
 
 function storageKeyForScope(scope: string): string {

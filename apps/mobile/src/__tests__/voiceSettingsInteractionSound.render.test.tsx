@@ -25,6 +25,8 @@ const h = vi.hoisted(() => ({
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: async (key: string) => h.storage.get(key) ?? null,
+    multiGet: async (keys: readonly string[]) =>
+      keys.map((key) => [key, h.storage.has(key) ? (h.storage.get(key) ?? '') : null] as [string, string | null]),
     setItem: async (key: string, value: string) => { h.storage.set(key, value); },
     removeItem: async (key: string) => { h.storage.delete(key); },
   },

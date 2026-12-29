@@ -56,6 +56,7 @@ const bridge = vi.hoisted(() => ({
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: vi.fn(async () => null),
+    multiGet: vi.fn(async (keys: readonly string[]) => keys.map((key) => [key, null] as [string, string | null])),
     setItem: vi.fn(async () => undefined),
     removeItem: vi.fn(async () => undefined),
   },
