@@ -4510,7 +4510,41 @@
       "timeRange7d": "Últimos 7 días",
       "timeRange30d": "Últimos 30 días",
       "quickSelect7d": "Seleccionar últimos 7 días ({{count}})",
-      "quickSelectExistingDir": "Solo carpetas existentes"
+      "quickSelectExistingDir": "Solo carpetas existentes",
+      "original": {
+        "title": "Abrir conversaciones originales",
+        "description": "Conversaciones que guardan tus propios motores de plugins. Solo se leen al desplegar un motor. A diferencia de una importación, si continúas en Cindy se escribe en la conversación original.",
+        "refresh": "Actualizar lista",
+        "loading": "Leyendo conversaciones…",
+        "empty": "No hay conversaciones que mostrar",
+        "notListable": "Este motor no ofrece una lista de conversaciones.",
+        "cannotContinue": "Este motor solo enumera sus conversaciones y no permite continuarlas, así que no se pueden abrir en Cindy.",
+        "truncated": "La lista está incompleta. Solo se muestran las conversaciones leídas hasta ahora.",
+        "copied": "Copia ya importada",
+        "open": "Abrir original",
+        "openTask": "Abrir tarea",
+        "more": "Mostrar más",
+        "confirm": {
+          "title": "¿Abrir la conversación original?",
+          "body": "Si continúas en Cindy, se escribe en la conversación original de {{engine}}. Si se está ejecutando en otro lugar, espera a que termine."
+        },
+        "issue": {
+          "engine-unavailable": "Este motor no está disponible ahora. Revísalo en Configuración → Proveedores e inténtalo de nuevo.",
+          "signed-out": "Este motor requiere que vuelvas a iniciar sesión. Hazlo e inténtalo de nuevo.",
+          "timeout": "El motor no respondió a tiempo. Inténtalo de nuevo.",
+          "not-listed": "Esta conversación ya no está en la lista. Actualiza la lista.",
+          "missing-dir": "La carpeta original ya no existe, así que no se puede abrir esta conversación.",
+          "directory-unconfirmed": "No se pudo confirmar si la carpeta original existe. Inténtalo de nuevo.",
+          "cannot-continue": "Este motor no permite continuar sus conversaciones.",
+          "other-account": "Ya pertenece a otra cuenta de este motor, así que no se puede abrir con la cuenta predeterminada.",
+          "failed": "No se pudo conectar con la conversación original. No se ha modificado. Inténtalo de nuevo."
+        },
+        "marker": {
+          "from": "Conversación original de {{source}} · {{date}}",
+          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos se escriben en ella.",
+          "unavailable": "Conectado a la conversación original, pero {{source}} no proporcionó el historial, así que los mensajes anteriores no se ven aquí. Los mensajes nuevos se escriben en ella."
+        }
+      }
     },
     "connections": {
       "codex": {
