@@ -66,11 +66,13 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
   const codec = { encrypt: (s: string) => encryptOsCryptPayload(s, key), decrypt: (s: string) => decryptOsCryptPayload(s, key) };
   const credentials = await createCredentialStore({ userDataDir: profile, codec });
   const poll = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
+  const connectionAbort = new AbortController();
   const runtime = createImRegionalWechat({
     partition: { credentials, owner, realm: 'global', profile,
       assertCurrent() { if (state.partitionBlocked) throw Error('partition lost'); } },
     admission: () => lease, desktopProfile: profile, readOwnerStamp: getActiveDataOwnerPushStamp,
     readRealm: () => 'global', isOwnerBoundaryPending: () => state.ownerPending, holdGeneration: () => state.hold,
+    connectionSignal: connectionAbort.signal,
     version: '1.2.3', config: { agentKind: 'claude-code', defaultModel: 'fixture', defaultPermissionMode: 'default' },
     host: { paths: { feishuMediaDir: ownerRoot }, ipc: { handle: unused, throwIpcError: unused, broadcast() {} }, httpPostForm: unused },
     providers: { wecom: unused, dingtalk: unused, async clearPersonalChannel(_, id, guard) { guard(); assert.equal(id, 'fixture'); } },
@@ -105,6 +107,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
   const hold = () => { state.held = true; state.hold++; };
   let pair: ReturnType<typeof createImRegionalControllers> | undefined;
   let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | undefined;
+  let retireHost: (() => ReturnType<ReturnType<typeof createRegionalOwnership>['retireCleanly']>) | undefined;
   const cleanup: Array<() => void> = [];
   t.after(async () => {
     state.failStop = false;
@@ -152,7 +155,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
     const identity = { profile, dataOwnerId: 'fixture', ownerGeneration: owner.ownerGeneration, realm: 'global' };
     const desk = createRegionalOwnership('desktop', { ...identity, instance: 'desktop' }, lease, evidence);
     const control = { peerInstance: 'host', connectionId: 'test',
-      assertConnectionCurrent() { if (state.connectionBlocked) throw Error('connection lost'); }, assertCurrent() {} };
+      assertConnectionCurrent() { if (connectionAbort.signal.aborted || state.connectionBlocked) throw Error('connection lost'); }, assertCurrent() {} };
     desk.recover(control, 'boot', 0);
     desk.active(control, 'boot', 1);
     desk.prepare(control, 'transfer', 1);
@@ -164,6 +167,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
     const host = createRegionalOwnership('host', { ...identity, instance: 'host' }, lifetime,
       { ...evidence, assertDrained: runtime.assertDrained });
     cleanup.push(host.releaseRetired);
+    retireHost = () => host.retireCleanly();
     const request = { ...control, peerInstance: 'desktop' };
     const { lease: grant } = await host.take(request, 'transfer', 2);
     assert.ok(grant);
@@ -207,7 +211,11 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
       } as unknown as Parameters<typeof createHostTelegramRuntime>[0]);
     }
   }
-  return { telegram, pair, valid, lease, ctx, runtime, invoke, hold, state, retireDoc, ownerRoot, dbPath, poll, aborted };
+  return {
+    telegram, pair, valid, lease, ctx, runtime, invoke, hold, state, retireDoc, ownerRoot, dbPath, poll, aborted,
+    abortConnection: () => connectionAbort.abort(),
+    retireHost: () => retireHost?.() ?? null,
+  };
 }
 
 test('regional notification cold reads never create a member database or launch polling', async t => {
@@ -376,6 +384,18 @@ test('regional retire still fences remote stop when owner, partition, or lease c
   await f.runtime.retire();
   f.runtime.assertDrained();
   assert.deepEqual([f.state.starts, f.state.stops], [1, 1]);
+});
+
+test('regional retire skips remote stop and releases credentials when the lease connection ends permanently', async t => {
+  deactivateImAccountBoundary();
+  const f = await setup(t, 'bound');
+  assert.deepEqual([f.state.starts, f.state.polls], [1, 1]);
+  f.abortConnection();
+  await f.runtime.retire();
+  f.runtime.assertDrained();
+  assert.deepEqual([f.state.starts, f.state.stops], [1, 0]);
+  assert.ok(!getImOrchestrator('wechat'));
+  assert.equal(f.retireHost()?.phase, 'abort');
 });
 
 test('Telegram and both regional runtimes keep the same admitted turns until the last release', async t => {
