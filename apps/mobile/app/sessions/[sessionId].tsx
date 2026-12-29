@@ -766,7 +766,11 @@ import {
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
-import { createQueueEditDraftScope, type QueueEditDraftTarget } from '@/session/queueEditDraft';
+import {
+  createQueueEditDraftScope,
+  type QueueEditDraftTarget,
+  type ResumedQueueEdit,
+} from '@/session/queueEditDraft';
 import { createRemoteQueueEditLock } from '@/session/remoteQueueEditLock';
 import { captureRemoteInputStop } from '@/session/remoteInputStop';
 import {
@@ -1537,6 +1541,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const unresponsiveDevices = useUnresponsiveDevices();
   const maker = useMobileMakerTransport(deviceId);
   const currentSession = useRemoteSessionDetail(deviceId, sessionId);
+  const currentSessionRef = useRef(currentSession);
+  currentSessionRef.current = currentSession;
   const { deviceName, knownDeviceName, knownDevices } = useResolvedDeviceName({
     deviceId,
     routeDeviceName,
@@ -1727,8 +1733,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const [mediaAssetAttachments, setMediaAssetAttachments] = useState<Record<string, string>>({});
+  const mediaAssetAttachmentsRef = useRef(mediaAssetAttachments);
+  mediaAssetAttachmentsRef.current = mediaAssetAttachments;
   const mediaTapAcceptedRef = useRef(false);
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
+  const attachmentPreviewsRef = useRef(attachmentPreviews);
+  attachmentPreviewsRef.current = attachmentPreviews;
   const [composerPreviewAttachmentId, setComposerPreviewAttachmentId] = useState<string | null>(null);
   const syncedComposerDraftRef = useRef<UseSyncedComposerDraftResult | null>(null);
   const [goalBusy, setGoalBusy] = useState(false);
@@ -1795,11 +1805,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ?.decorateUploadedAttachment(rawAttachment, candidate) ?? rawAttachment;
       attachmentsRef.current = insertUploadedAttachment(attachmentsRef.current, attachment);
       if (candidate.kind === 'image') {
-        setAttachmentPreviews((current) => ({ ...current, [attachment.id]: candidate.uri }));
+        setAttachmentPreviews((current) => {
+          const next = { ...current, [attachment.id]: candidate.uri };
+          attachmentPreviewsRef.current = next;
+          return next;
+        });
       }
       if (candidate.sourceId) {
         const sourceId = candidate.sourceId;
-        setMediaAssetAttachments((current) => ({ ...current, [sourceId]: attachment.id }));
+        setMediaAssetAttachments((current) => {
+          const next = { ...current, [sourceId]: attachment.id };
+          mediaAssetAttachmentsRef.current = next;
+          return next;
+        });
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
       syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
@@ -1891,6 +1909,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [sessionSearchPendingOpen, setSessionSearchPendingOpen] = useState(false);
   const [queueSelectedClientId, setQueueSelectedClientId] = useState<string | null>(null);
   const queueEditingRef = useRef<QueueEditingState | null>(null);
+  const sessionRemovedKeyRef = useRef<string | null>(null);
   const discardQueueEditTransientAttachmentResourcesRef = useRef<
     | ((editing: QueueEditingState, attachmentsAtExit: readonly RemoteSerializedAttachment[]) => void) | null
   >(null);
@@ -1898,24 +1917,36 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const queueEditScopeExitAttachmentsRef = useRef<{
     clientId: string;
     attachments: RemoteSerializedAttachment[];
+    attachmentPreviews: Record<string, string>;
+    mediaAssetAttachments: Record<string, string>;
   } | null>(null);
   const discardSessionComposerAttachmentStateRef = useRef<() => void>(() => undefined);
   discardSessionComposerAttachmentStateRef.current = () => {
     const editing = queueEditingRef.current;
     const currentAttachments = [...attachmentsRef.current];
-    const deferQueueEditAttachments = !!editing && !!queueEditSaveInFlightRef.current;
-    if (editing && deferQueueEditAttachments && currentAttachments.length > 0) {
+    const deferQueueEditAttachments = !!editing;
+    const alreadyCaptured = !!editing && queueEditScopeExitAttachmentsRef.current?.clientId === editing.clientId;
+    if (editing && deferQueueEditAttachments && !alreadyCaptured) {
+      const currentAttachmentIds = new Set(currentAttachments.map((attachment) => attachment.id));
       queueEditScopeExitAttachmentsRef.current = {
         clientId: editing.clientId,
         attachments: currentAttachments,
+        attachmentPreviews: Object.fromEntries(
+          Object.entries(attachmentPreviewsRef?.current ?? {}).filter(([id]) => currentAttachmentIds.has(id)),
+        ),
+        mediaAssetAttachments: Object.fromEntries(
+          Object.entries(mediaAssetAttachmentsRef?.current ?? {}).filter(([, id]) => currentAttachmentIds.has(id)),
+        ),
       };
     }
     const attachmentsById = new Map<string, RemoteSerializedAttachment>();
     if (!deferQueueEditAttachments) {
       for (const attachment of currentAttachments) attachmentsById.set(attachment.id, attachment);
     }
-    for (const attachment of editing?.stashedAttachments ?? []) {
-      attachmentsById.set(attachment.id, attachment);
+    if (!alreadyCaptured) {
+      for (const attachment of editing?.stashedAttachments ?? []) {
+        attachmentsById.set(attachment.id, attachment);
+      }
     }
     releaseUploadedSources([...attachmentsById.keys()]);
     attachmentsRef.current = [];
@@ -1933,13 +1964,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
     }
   };
-  useEffect(() => () => {
-    const activeEdit = queueEditingRef.current;
-    if (activeEdit?.draftTarget && !queueEditSaveInFlightRef.current && !sendInFlightRef.current
-      && attachmentsRef.current.length === 0 && !getPendingUploadCount()) {
-      activeEdit.draftTarget.suspend(composerDraftSource.getSnapshot().document);
-    }
-  }, [composerDraftSource]);
   useEffect(() => () => {
     discardAllPendingUploadsForScopeChange();
     discardSessionComposerAttachmentStateRef.current();
@@ -4224,6 +4248,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => () => {
     const editing = queueEditingRef.current;
     if (editing) {
+      const voiceDictationAtExit = voiceDictationMarks.has(voiceDictationScope());
       queueEditingRef.current = null;
       const currentLockOwner = queueEditLockOwnerRef.current;
       const idleLockOwner = currentLockOwner?.clientId === editing.clientId
@@ -4244,18 +4269,55 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const attachmentsSnapshot = scopeExitSnapshot?.clientId === editing.clientId
         ? scopeExitSnapshot.attachments
         : [...attachmentsRef.current];
+      const attachmentPreviewsSnapshot = scopeExitSnapshot?.clientId === editing.clientId
+        ? scopeExitSnapshot.attachmentPreviews
+        : (attachmentPreviewsRef?.current ?? {});
+      const mediaAssetAttachmentsSnapshot = scopeExitSnapshot?.clientId === editing.clientId
+        ? scopeExitSnapshot.mediaAssetAttachments
+        : (mediaAssetAttachmentsRef?.current ?? {});
       const discardQueueEditTransientAttachmentResources =
         discardQueueEditTransientAttachmentResourcesRef.current;
       const finalize = () => {
         discardQueueEditTransientAttachmentResources?.(editing, attachmentsSnapshot);
       };
-      if (lockOwner) void releaseQueueEditLockAfter(lockOwner, inFlightSave).catch(() => undefined);
-      if (inFlightSave) void inFlightSave.then(finalize, finalize);
-      else finalize();
+      const sessionStatus = currentSessionRef?.current?.status;
+      const sessionRemoved = sessionRemovedKeyRef?.current === JSON.stringify([deviceId, sessionId])
+        || sessionStatus === 'archived'
+        || sessionStatus === 'deleted';
+      const suspended = Boolean(
+        !inFlightSave
+        && !sendInFlightRef.current
+        && !sessionRemoved
+        && editing.draftTarget?.suspend({
+          document: composerDraftSource ? composerDraftSource.getSnapshot().document : composerDocumentRef.current,
+          attachments: attachmentsSnapshot,
+          attachmentPreviews: attachmentPreviewsSnapshot,
+          mediaAssetAttachments: mediaAssetAttachmentsSnapshot,
+          messageFileIds: editing.messageFileIds,
+          removedMessageFiles: editing.removedMessageFiles,
+          textState: editing.textState,
+          lockOwner,
+          voiceDictation: voiceDictationAtExit,
+          projection: remoteSessionStore.getInputProjection(sessionId),
+          discardTransientAttachments: (suspendedEditing, suspendedAttachments) => {
+            discardQueueEditTransientAttachmentResources?.(
+              suspendedEditing as QueueEditingState,
+              suspendedAttachments,
+            );
+          },
+        }),
+      );
+      if (suspended) {
+        editing.stopTrackingMessageFiles();
+      } else {
+        if (lockOwner) void releaseQueueEditLockAfter(lockOwner, inFlightSave).catch(() => undefined);
+        if (inFlightSave) void inFlightSave.then(finalize, finalize);
+        else finalize();
+      }
       attachmentsRef.current = [];
       setAttachments([]);
     }
-  }, [sessionId]);
+  }, [composerDraftSource, deviceId, sessionId, voiceDictationMarks, voiceDictationScope]);
 
   useEffect(() => {
     if (canUseRemoteSessionControls) return;
@@ -10109,11 +10171,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }
 
-  const queueEditDraftScope = useMemo(() => Platform.OS === 'android' && deviceId && sessionId
-    && !outboxOwner.switching && !companionChat && !insideSideChat && !isScheduleDetail && !isSharedTaskPeer(deviceId)
+  const queueEditDraftScope = useMemo(() => deviceId && sessionId && !outboxOwner.switching
     ? createQueueEditDraftScope(outboxOwner, deviceId, sessionId) : null,
-  [companionChat, deviceId, insideSideChat, isScheduleDetail, outboxOwner, sessionId]);
-  const beginQueueEdit = useCallback((item: QueuedRemoteMessage, restored?: ComposerDocument) => {
+  [deviceId, outboxOwner, sessionId]);
+  const beginQueueEdit = useCallback((item: QueuedRemoteMessage, restored?: ResumedQueueEdit) => {
     if (queueAvailabilityReason || queueBusy) return;
     if (messageEditingRef.current) return;
     if (queueEditSaveInFlightRef.current) {
@@ -10130,50 +10191,80 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       voiceDictationMarks.clear(voiceDictationScope());
       discardQueueEditTransientAttachments(previous);
     }
-    const textState = createQueueEditTextState(item);
-    const document = restored ?? textState.document;
+    const textState = restored?.textState ?? createQueueEditTextState(item);
+    const document = restored?.document ?? textState.document;
+    const messageFileIds = restored
+      ? new Set([...restored.messageFileIds, ...(item.files ?? []).map((file) => file.id)])
+      : new Set((item.files ?? []).map((file) => file.id));
     const next: QueueEditingState = {
       clientId: item.clientId,
       stashedDraft: previous?.stashedDraft ?? draftRef.current,
       stashedDocument: previous?.stashedDocument ?? composerDocumentRef.current,
       stashedAttachments: previous?.stashedAttachments ?? [...attachmentsRef.current],
-      messageFileIds: new Set((item.files ?? []).map((file) => file.id)),
-      removedMessageFiles: [],
+      messageFileIds,
+      removedMessageFiles: restored ? [...restored.removedMessageFiles] : [],
       stopTrackingMessageFiles: () => undefined,
       textState,
-      draftTarget: queueEditDraftScope?.begin(item, textState.document),
+      draftTarget: queueEditDraftScope?.begin(item),
       resumed: restored !== undefined,
     };
     next.stopTrackingMessageFiles = remoteSessionStore.subscribeInputProjection(sessionId, (projection) => {
       next.messageFileIds = queueEditMessageFileIds(next, projection);
     });
     queueEditingRef.current = next;
-    voiceDictationMarks.clear(voiceDictationScope());
+    if (restored?.voiceDictation) voiceDictationMarks.mark(voiceDictationScope());
+    else voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
     setQueueSelectedClientId(null);
     applyComposerDocument(document, { persist: false });
-    const files = item.files ? [...item.files] : [];
+    const files = restored ? [...restored.attachments] : (item.files ? [...item.files] : []);
     attachmentsRef.current = files;
     setAttachments(files);
+    if (restored) {
+      if (Object.keys(restored.attachmentPreviews).length > 0) {
+        setAttachmentPreviews((current) => {
+          const merged = { ...current, ...restored.attachmentPreviews };
+          attachmentPreviewsRef.current = merged;
+          return merged;
+        });
+      }
+      if (Object.keys(restored.mediaAssetAttachments).length > 0) {
+        setMediaAssetAttachments((current) => {
+          const merged = { ...current, ...restored.mediaAssetAttachments };
+          mediaAssetAttachmentsRef.current = merged;
+          return merged;
+        });
+      }
+    }
     setAttachmentError(null);
-    queueEditLockOwnerRef.current = acquireQueueEditLock(
-      queueEditLockOwnerRef.current,
-      item.clientId,
-      makeQueueEditLockCallback(),
-    );
+    if (restored?.lockOwner) {
+      const existingOwner = queueEditLockOwnerRef.current;
+      if (existingOwner && existingOwner !== restored.lockOwner) {
+        void releaseQueueEditLockAfter(existingOwner, null).catch(() => undefined);
+      }
+      queueEditLockOwnerRef.current = restored.lockOwner;
+    } else {
+      queueEditLockOwnerRef.current = acquireQueueEditLock(
+        queueEditLockOwnerRef.current,
+        item.clientId,
+        makeQueueEditLockCallback(),
+      );
+    }
     composerInputRef.current?.applyDocumentAndSetSelectionToEnd(document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
     queueAvailabilityReason, queueBusy, queueEditDraftScope, makeQueueEditLockCallback, sessionId, t, voiceDictationMarks, voiceDictationScope]);
 
   useEffect(() => {
     if (!queueEditDraftScope || !liveScreensFocused || !composerDraftHydrated || !canUseComposer
-      || routeDraft || queueAvailabilityReason || queueBusy || sending || pendingUploads.length > 0
+      || queueAvailabilityReason || queueBusy || sending || pendingUploads.length > 0
       || queueEditingRef.current || messageEditingRef.current || queueEditSaveInFlightRef.current
+      || currentSessionRef?.current?.status === 'archived'
+      || currentSessionRef?.current?.status === 'deleted'
       || remoteSessionStore.getInputProjection(sessionId) !== inputProjection) return;
     const saved = queueEditDraftScope.take(inputProjection, pendingSendItems);
-    if (saved) beginQueueEdit(saved.item, saved.document);
+    if (saved) beginQueueEdit(saved.item, saved);
   }, [beginQueueEdit, canUseComposer, composerDraftHydrated, inputProjection, liveScreensFocused,
-    pendingSendItems, pendingUploads.length, queueAvailabilityReason, queueBusy, queueEditDraftScope, routeDraft, sending, sessionId]);
+    pendingSendItems, pendingUploads.length, queueAvailabilityReason, queueBusy, queueEditDraftScope, sending, sessionId]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
@@ -10199,7 +10290,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setQueueSelectedClientId, steerQueueItem,
   });
 
-  const exitQueueEdit = useCallback((saved: boolean) => {
+  const exitQueueEdit = useCallback((saved: boolean, options?: { restoreStash?: boolean }) => {
     const editing = queueEditingRef.current;
     if (!editing) return;
     voiceDictationMarks.clear(voiceDictationScope());
@@ -10241,16 +10332,42 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } else {
       discardQueueEditTransientAttachments(editing);
     }
-    composerInputRef.current?.applyDocumentAndSetSelection(
-      restoredDocument, composerDocumentProjectedText(restoredDocument).length,
-    );
-    applyComposerDocument(restoredDocument);
-    attachmentsRef.current = [...editing.stashedAttachments];
-    setAttachments([...editing.stashedAttachments]);
+    if (options?.restoreStash !== false) {
+      composerInputRef.current?.applyDocumentAndSetSelection(
+        restoredDocument, composerDocumentProjectedText(restoredDocument).length,
+      );
+      applyComposerDocument(restoredDocument);
+      attachmentsRef.current = [...editing.stashedAttachments];
+      setAttachments([...editing.stashedAttachments]);
+    } else {
+      attachmentsRef.current = [];
+      setAttachments([]);
+    }
   }, [applyComposerDocument, discardQueueEditTransientAttachments, voiceDictationMarks, voiceDictationScope]);
 
   const cancelQueueEdit = useCallback(() => exitQueueEdit(false), [exitQueueEdit]);
   const finishQueueEditSave = useCallback(() => exitQueueEdit(true), [exitQueueEdit]);
+
+  useEffect(() => remoteSessionStore.onSessionRemoved?.((removedDeviceId, removedSessionId) => {
+    if (removedSessionId !== sessionId) return;
+    if (removedDeviceId && deviceId && removedDeviceId !== deviceId) {
+      const resolve = remoteSessionStore.resolveCanonicalDeviceId;
+      if (!resolve || resolve(removedDeviceId) !== resolve(deviceId)) return;
+    }
+    sessionRemovedKeyRef.current = JSON.stringify([deviceId, sessionId]);
+    if (queueEditingRef.current && !queueEditSaveInFlightRef.current) {
+      exitQueueEdit(false, { restoreStash: false });
+    }
+  }), [deviceId, exitQueueEdit, sessionId]);
+
+  useEffect(() => {
+    if (currentSession?.status !== 'archived' && currentSession?.status !== 'deleted') return;
+    sessionRemovedKeyRef.current = JSON.stringify([deviceId, sessionId]);
+    queueEditDraftScope?.discard();
+    if (queueEditingRef.current && !queueEditSaveInFlightRef.current) {
+      exitQueueEdit(false, { restoreStash: false });
+    }
+  }, [currentSession?.status, deviceId, exitQueueEdit, queueEditDraftScope, sessionId]);
 
   useEffect(() => {
     const editing = queueEditing;

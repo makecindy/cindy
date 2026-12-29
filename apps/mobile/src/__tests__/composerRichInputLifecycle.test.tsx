@@ -30,7 +30,7 @@ const pageCallbacks = new Map<string, string>();
 function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSource) {
   if (sourceFile === pageSource && ts.isCallExpression(node) && node.expression.getText(sourceFile) === 'useEffect') {
     const callback = node.arguments[0]?.getText(sourceFile) ?? '';
-    const name = callback.includes('activeEdit.draftTarget.suspend(') ? 'suspendQueueEdit'
+    const name = callback.startsWith('() => () => {\n    const editing = queueEditingRef.current;') ? 'suspendQueueEdit'
       : callback.includes('queueEditDraftScope.take(') ? 'resumeQueueEdit' : null;
     if (name) pageCallbacks.set(name, ts.transpileModule(`(${callback})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -513,11 +513,14 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
     voiceDictationMarks.mark('task');
     voiceDictationMarks.mark('another-task');
     const bindings: Record<string, unknown> = {
-      sessionId: 'task', deviceId: 'device', currentSession, composerDocumentRef, draftRef,
+      sessionId: 'task', deviceId: 'device', currentSession, currentSessionRef: { current: currentSession },
+      sessionRemovedKeyRef: { current: null }, composerDocumentRef, draftRef,
       queueEditDraftScope: createQueueEditDraftScope(owner, 'device', 'task'),
       queueEditingRef: { current: null }, messageEditingRef: { current: null }, voiceDictationMarks,
       queueEditLockOwnerRef: { current: null }, queueEditSaveOwnerRef: { current: null },
-      queueEditSaveInFlightRef: { current: null }, attachmentsRef: { current: [] },
+      queueEditSaveInFlightRef: { current: null }, queueEditScopeExitAttachmentsRef: { current: null },
+      discardQueueEditTransientAttachmentResourcesRef: { current: null },
+      attachmentsRef: { current: [] }, attachmentPreviewsRef: { current: {} }, mediaAssetAttachmentsRef: { current: {} },
       composerInputRef: { current: { blur: vi.fn(), applyDocumentAndSetSelection: vi.fn(), applyDocumentAndSetSelectionToEnd: vi.fn() } },
       composerDraftSource: createComposerDraftSource(stashed), pendingSkillSelectionRef: { current: null },
       voiceDictionaryLearningTrackerRef: { current: null }, sendInFlightRef: { current: false },
@@ -527,9 +530,10 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
       acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
       queueAvailabilityReason: null, queueBusy: false, pendingUploads: [], attachments: [],
       setQueueEditing: vi.fn(), setQueueSelectedClientId: vi.fn(), setAttachments: vi.fn(), setAttachmentError: vi.fn(),
+      setAttachmentPreviews: vi.fn(), setMediaAssetAttachments: vi.fn(),
       makeQueueEditLockCallback: () => lock, discardQueueEditTransientAttachments: vi.fn(), saveComposerDocumentDraft: vi.fn(), saveComposerDraft: vi.fn(),
       setError: vi.fn(), t: (key: string) => key,
-      remoteSessionStore: { subscribeInputProjection: () => () => undefined },
+      remoteSessionStore: { subscribeInputProjection: () => () => undefined, getInputProjection: () => projection },
     };
     bindings.voiceDictationScope = pageCallback('voiceDictationScope', bindings);
     bindings.applyComposerDocument = pageCallback('applyComposerDocument', bindings);
@@ -538,31 +542,30 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
     const cancel = pageCallback('cancelQueueEdit', bindings);
     const applyDocument = bindings.applyComposerDocument as (document: ComposerDocument, options?: { persist: boolean }) => void;
     const scope = bindings.voiceDictationScope as () => string;
+    const projection = { ...EMPTY_INPUT_PROJECTION, sessionId: 'task', pendingQueue: [original, other] };
     begin(original);
     const editScope = scope();
     const resumed = scenario.startsWith('resume-');
-    const projection = { ...EMPTY_INPUT_PROJECTION, sessionId: 'task', pendingQueue: [original, other] };
     if (resumed) {
+      await (bindings.queueEditLockOwnerRef as { current: ReturnType<typeof acquireQueueEditLock> }).current.ready;
       pageCallback('applyRichComposerChange', bindings)(textComposerDocument('pure typed replacement'));
-      pageCallback('suspendQueueEdit', { ...bindings, getPendingUploadCount: () => 0 })()();
-      const lockRef = bindings.queueEditLockOwnerRef as { current: ReturnType<typeof acquireQueueEditLock> | null };
-      await releaseQueueEditLockAfter(lockRef.current!, null);
-      lockRef.current = null;
-      (bindings.queueEditingRef as { current: unknown }).current = null;
+      pageCallback('suspendQueueEdit', bindings)()();
+      expect(lock.mock.calls).toEqual([['queue-1', true]]);
       applyDocument(stashed, { persist: false });
-      const presentation = buildQueueRowPresentation({ item: original, originalIndex: 0, queueLength: 2, projection });
+      const lockedProjection = { ...projection, queueEditLocks: ['queue-1'] };
+      const presentation = buildQueueRowPresentation({ item: original, originalIndex: 0, queueLength: 2, projection: lockedProjection });
       const pendingSendItems = buildPendingSendItems({
-        queue: projection.pendingQueue, settling: [], outbox: [], hiddenClientIds: new Set(), sendingClientIds: new Set(),
+        queue: lockedProjection.pendingQueue, settling: [], outbox: [], hiddenClientIds: new Set(), sendingClientIds: new Set(),
         editingClientId: null, steeringClientIds: new Set(), presentationByClientId: new Map([[original.clientId, presentation]]),
       });
       const resume = pageCallback('resumeQueueEdit', {
         ...bindings, beginQueueEdit: begin, queueEditDraftScope: createQueueEditDraftScope(owner, 'device', 'task'),
         liveScreensFocused: true, composerDraftHydrated: true, canUseComposer: true, routeDraft: undefined,
-        sending: false, inputProjection: projection, pendingSendItems, remoteSessionStore: { getInputProjection: () => projection },
+        sending: false, inputProjection: lockedProjection, pendingSendItems, remoteSessionStore: { getInputProjection: () => lockedProjection },
       });
       resume();
       await (bindings.queueEditLockOwnerRef as { current: ReturnType<typeof acquireQueueEditLock> }).current.ready;
-      expect(lock.mock.calls).toEqual([['queue-1', true], ['queue-1', false], ['queue-1', true]]);
+      expect(lock.mock.calls).toEqual([['queue-1', true]]);
       expect(draftRef.current).toBe('pure typed replacement');
       expect(original.text).toBe('original typed message');
       expect(bindings.saveComposerDocumentDraft).not.toHaveBeenCalled();

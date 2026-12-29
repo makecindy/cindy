@@ -184,7 +184,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(boundary).toContain('setComposerPreviewAttachmentId(null);');
     expect(boundary).toContain('composerAnnotationsRef.current?.forgetAllAttachments();');
     expect(boundary).toContain('discardMobileUploadedAttachment(attachment');
-    expect(boundary).toContain('const deferQueueEditAttachments = !!editing && !!queueEditSaveInFlightRef.current;');
+    expect(boundary).toContain('const deferQueueEditAttachments = !!editing;');
     expect(boundary).toContain('queueEditScopeExitAttachmentsRef.current = {');
     expect(boundary).toContain('if (!deferQueueEditAttachments) {');
 

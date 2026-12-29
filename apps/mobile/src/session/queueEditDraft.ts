@@ -1,67 +1,321 @@
-import type { MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
-import { composerDocumentProjectedText, textComposerDocument, type ComposerDocument } from './composerDocument';
+import {
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
+import type { ComposerDocument } from './composerDocument';
+import { queueEditMessageFileIds, type QueueEditTextState } from './inputProjection';
 import type { MobilePendingSendItem } from './pendingSendItems';
-import type { InputProjection, QueuedRemoteMessage } from './types';
+import { releaseQueueEditLockAfter, type QueueEditLockOwner } from './queueEditLifecycle';
+import { remoteSessionStore } from './remoteSessionStore';
+import type { InputProjection, QueuedRemoteMessage, RemoteSerializedAttachment } from './types';
 
-interface QueueEditDraft {
+export interface QueueEditTransientDiscardTarget {
   clientId: string;
-  text: string;
-  persistedContent: string;
-  draft: string;
+  messageFileIds: ReadonlySet<string>;
+  stashedAttachments: readonly RemoteSerializedAttachment[];
+  stopTrackingMessageFiles: () => void;
+}
+
+export interface QueueEditSuspendInput {
+  document: ComposerDocument;
+  attachments: readonly RemoteSerializedAttachment[];
+  attachmentPreviews?: Readonly<Record<string, string>>;
+  mediaAssetAttachments?: Readonly<Record<string, string>>;
+  messageFileIds: ReadonlySet<string>;
+  removedMessageFiles: readonly RemoteSerializedAttachment[];
+  textState: QueueEditTextState;
+  lockOwner: QueueEditLockOwner | null;
+  voiceDictation?: boolean;
+  projection?: Pick<InputProjection, 'pendingQueue'> & { sessionId?: string };
+  discardTransientAttachments?: (
+    editing: QueueEditTransientDiscardTarget,
+    attachmentsAtExit: readonly RemoteSerializedAttachment[],
+  ) => void;
+}
+
+export interface ResumedQueueEdit {
+  item: QueuedRemoteMessage;
+  document: ComposerDocument;
+  attachments: RemoteSerializedAttachment[];
+  attachmentPreviews: Record<string, string>;
+  mediaAssetAttachments: Record<string, string>;
+  messageFileIds: Set<string>;
+  removedMessageFiles: RemoteSerializedAttachment[];
+  textState: QueueEditTextState;
+  lockOwner: QueueEditLockOwner | null;
+  voiceDictation: boolean;
 }
 
 export interface QueueEditDraftTarget {
   matches(item: QueuedRemoteMessage | undefined): boolean;
-  suspend(document: ComposerDocument): void;
+  suspend(input: QueueEditSuspendInput): boolean;
 }
 
-const drafts = new WeakMap<MobileAuthOwnerGeneration, Map<string, QueueEditDraft>>();
+interface SuspendedQueueEditEntry {
+  owner: MobileAuthOwnerGeneration;
+  deviceId: string;
+  sessionId: string;
+  clientId: string;
+  baseText: string;
+  basePersistedContent: string;
+  baseFileIds: string[];
+  document: ComposerDocument;
+  attachments: RemoteSerializedAttachment[];
+  attachmentPreviews: Record<string, string>;
+  mediaAssetAttachments: Record<string, string>;
+  messageFileIds: Set<string>;
+  removedMessageFiles: RemoteSerializedAttachment[];
+  textState: QueueEditTextState;
+  lockOwner: QueueEditLockOwner | null;
+  voiceDictation: boolean;
+  discardTransientAttachments?: QueueEditSuspendInput['discardTransientAttachments'];
+  stopWatchingProjection: () => void;
+}
+
+const owners = new Map<MobileAuthOwnerGeneration, Map<string, SuspendedQueueEditEntry>>();
 const maxDraftsPerOwner = 20;
+const noop = () => undefined;
+let listenersBound = false;
 
-function plainText(document: ComposerDocument) {
-  return document.nodes.every(node => node.type === 'text' && !node.slashCommand);
+function fileIdsOf(files: readonly { id: string }[] | undefined): string[] {
+  return Array.isArray(files) ? files.map((file) => file.id) : [];
 }
 
-function matches(base: Omit<QueueEditDraft, 'draft'>, item: QueuedRemoteMessage | undefined) {
-  return item?.clientId === base.clientId && item.text === base.text
-    && item.persistedContent === base.persistedContent && !item.files?.length;
+function sameFileIds(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((id, index) => right[index] === id);
 }
 
-export function createQueueEditDraftScope(owner: MobileAuthOwnerGeneration, deviceId: string, sessionId: string) {
+function matchesBase(
+  base: {
+    clientId: string;
+    baseText: string;
+    basePersistedContent: string;
+    baseFileIds: readonly string[];
+  },
+  item: QueuedRemoteMessage | undefined,
+): boolean {
+  return item?.clientId === base.clientId
+    && item.text === base.baseText
+    && item.persistedContent === base.basePersistedContent
+    && sameFileIds(base.baseFileIds, fileIdsOf(item.files));
+}
+
+function sameDevice(left: string, right: string): boolean {
+  if (!right || left === right) return true;
+  const resolve = remoteSessionStore.resolveCanonicalDeviceId;
+  if (!resolve) return false;
+  return resolve(left) === resolve(right);
+}
+
+function removeEntry(
+  owner: MobileAuthOwnerGeneration,
+  key: string,
+  expected?: SuspendedQueueEditEntry,
+): SuspendedQueueEditEntry | undefined {
+  const entries = owners.get(owner);
+  if (!entries) return undefined;
+  const current = entries.get(key);
+  if (!current || (expected && current !== expected)) return undefined;
+  entries.delete(key);
+  if (entries.size === 0) owners.delete(owner);
+  return current;
+}
+
+function discardEntry(
+  entry: SuspendedQueueEditEntry,
+  options: { releaseLock: boolean; discardAttachments: boolean },
+): void {
+  entry.stopWatchingProjection();
+  if (options.discardAttachments) {
+    entry.discardTransientAttachments?.(
+      {
+        clientId: entry.clientId,
+        messageFileIds: entry.messageFileIds,
+        stashedAttachments: [],
+        stopTrackingMessageFiles: noop,
+      },
+      entry.attachments,
+    );
+  }
+  if (options.releaseLock && entry.lockOwner) {
+    void releaseQueueEditLockAfter(entry.lockOwner, null).catch(() => undefined);
+  }
+}
+
+function discardMatching(
+  predicate: (entry: SuspendedQueueEditEntry) => boolean,
+  options: { releaseLock: boolean; discardAttachments: boolean },
+): void {
+  for (const [owner, entries] of [...owners.entries()]) {
+    for (const [key, entry] of [...entries.entries()]) {
+      if (!predicate(entry)) continue;
+      removeEntry(owner, key, entry);
+      discardEntry(entry, options);
+    }
+  }
+}
+
+function ensureStoreListeners(): void {
+  if (listenersBound) return;
+  listenersBound = true;
+  subscribeMobileAuthOwner(() => {
+    for (const [owner, entries] of [...owners.entries()]) {
+      if (isMobileAuthOwnerCurrent(owner)) continue;
+      owners.delete(owner);
+      for (const entry of entries.values()) {
+        discardEntry(entry, { releaseLock: false, discardAttachments: false });
+      }
+    }
+  });
+  remoteSessionStore.onSessionRemoved?.((removedDeviceId, removedSessionId) => {
+    discardMatching(
+      (entry) => entry.sessionId === removedSessionId && sameDevice(entry.deviceId, removedDeviceId),
+      { releaseLock: true, discardAttachments: true },
+    );
+  });
+  remoteSessionStore.onDeviceRemoved?.((removedDeviceId) => {
+    discardMatching(
+      (entry) => sameDevice(entry.deviceId, removedDeviceId),
+      { releaseLock: true, discardAttachments: true },
+    );
+  });
+}
+
+export function createQueueEditDraftScope(
+  owner: MobileAuthOwnerGeneration,
+  deviceId: string,
+  sessionId: string,
+) {
   const key = JSON.stringify([deviceId, sessionId]);
   return {
-    begin(item: QueuedRemoteMessage, document: ComposerDocument): QueueEditDraftTarget | undefined {
-      drafts.get(owner)?.delete(key);
-      if (item.files?.length || !plainText(document)) return;
-      const { clientId, text, persistedContent } = item;
-      const base = { clientId, text, persistedContent };
+    begin(item: QueuedRemoteMessage): QueueEditDraftTarget {
+      const previous = removeEntry(owner, key);
+      if (previous) discardEntry(previous, { releaseLock: true, discardAttachments: true });
+      const base = {
+        clientId: item.clientId,
+        baseText: item.text,
+        basePersistedContent: item.persistedContent,
+        baseFileIds: fileIdsOf(item.files),
+      };
       return {
-        matches: (current: QueuedRemoteMessage | undefined) => matches(base, current),
-        suspend(current: ComposerDocument) {
-          if (!plainText(current)) return;
-          const draft = composerDocumentProjectedText(current);
-          if (draft === text) return;
-          const entries = drafts.get(owner) ?? new Map<string, QueueEditDraft>();
-          entries.set(key, { ...base, draft });
-          if (entries.size > maxDraftsPerOwner) entries.delete(entries.keys().next().value!);
-          drafts.set(owner, entries);
+        matches: (current: QueuedRemoteMessage | undefined) => matchesBase(base, current),
+        suspend(input: QueueEditSuspendInput): boolean {
+          if (
+            input.projection
+            && (input.projection.sessionId === undefined || input.projection.sessionId === sessionId)
+          ) {
+            const current = input.projection.pendingQueue.find((row) => row.clientId === base.clientId);
+            if (!matchesBase(base, current)) return false;
+          }
+          ensureStoreListeners();
+          const displaced = removeEntry(owner, key);
+          if (displaced) discardEntry(displaced, { releaseLock: true, discardAttachments: true });
+          const attachments = [...input.attachments];
+          const attachmentIds = new Set(attachments.map((file) => file.id));
+          const attachmentPreviews = Object.fromEntries(
+            Object.entries(input.attachmentPreviews ?? {}).filter(([id]) => attachmentIds.has(id)),
+          );
+          const mediaAssetAttachments = Object.fromEntries(
+            Object.entries(input.mediaAssetAttachments ?? {}).filter(([, id]) => attachmentIds.has(id)),
+          );
+          const entry: SuspendedQueueEditEntry = {
+            owner,
+            deviceId,
+            sessionId,
+            ...base,
+            document: input.document,
+            attachments,
+            attachmentPreviews,
+            mediaAssetAttachments,
+            messageFileIds: new Set(input.messageFileIds),
+            removedMessageFiles: [...input.removedMessageFiles],
+            textState: input.textState,
+            lockOwner: input.lockOwner,
+            voiceDictation: input.voiceDictation === true,
+            discardTransientAttachments: input.discardTransientAttachments,
+            stopWatchingProjection: noop,
+          };
+          entry.stopWatchingProjection = remoteSessionStore.subscribeInputProjection?.(
+            sessionId,
+            (nextProjection) => {
+              if (nextProjection.sessionId !== sessionId) return;
+              const current = nextProjection.pendingQueue.find((row) => row.clientId === entry.clientId);
+              if (!matchesBase(entry, current)) {
+                if (removeEntry(owner, key, entry)) {
+                  discardEntry(entry, {
+                    releaseLock: nextProjection.queueEditLocks.includes(entry.clientId),
+                    discardAttachments: true,
+                  });
+                }
+                return;
+              }
+              entry.messageFileIds = queueEditMessageFileIds(entry, nextProjection);
+            },
+          ) ?? noop;
+          const entries = owners.get(owner) ?? new Map<string, SuspendedQueueEditEntry>();
+          entries.set(key, entry);
+          owners.set(owner, entries);
+          if (entries.size > maxDraftsPerOwner) {
+            const oldestKey = entries.keys().next().value;
+            if (oldestKey !== undefined) {
+              const evicted = removeEntry(owner, oldestKey);
+              if (evicted) discardEntry(evicted, { releaseLock: true, discardAttachments: true });
+            }
+          }
+          return true;
         },
       };
     },
-    take(projection: InputProjection, rows: readonly MobilePendingSendItem[]) {
-      const entries = drafts.get(owner);
+    discard(): void {
+      const saved = removeEntry(owner, key);
+      if (saved) discardEntry(saved, { releaseLock: true, discardAttachments: true });
+    },
+    take(projection: InputProjection, rows: readonly MobilePendingSendItem[]): ResumedQueueEdit | undefined {
+      const entries = owners.get(owner);
       const saved = entries?.get(key);
-      if (!saved || projection.sessionId !== sessionId) return;
-      const item = projection.pendingQueue.find(entry => entry.clientId === saved.clientId);
-      if (!item || !matches(saved, item)) {
-        entries?.delete(key);
-        return;
+      if (!saved || projection.sessionId !== sessionId) return undefined;
+      const item = projection.pendingQueue.find((entry) => entry.clientId === saved.clientId);
+      if (!item || !matchesBase(saved, item)) {
+        if (removeEntry(owner, key, saved)) {
+          discardEntry(saved, {
+            releaseLock: projection.queueEditLocks.includes(saved.clientId),
+            discardAttachments: true,
+          });
+        }
+        return undefined;
       }
-      if (projection.queueEditLocks.includes(item.clientId)) return;
-      entries?.delete(key);
-      const row = rows.find(entry => entry.clientId === item.clientId);
-      if (row?.phase !== 'queued' || !row.actions || row.actions.edit.disabled) return;
-      return { item, document: textComposerDocument(saved.draft) };
+      const lockedOnHost = projection.queueEditLocks.includes(item.clientId);
+      if (lockedOnHost && !saved.lockOwner) return undefined;
+      const row = rows.find((entry) => entry.clientId === item.clientId);
+      const editDisabledForOtherReason = Boolean(
+        row?.actions?.edit.disabled && !(lockedOnHost && saved.lockOwner),
+      );
+      if (
+        projection.steeringQueueClientIds.includes(item.clientId)
+        || row?.phase !== 'queued'
+        || !row.actions
+        || editDisabledForOtherReason
+      ) {
+        if (removeEntry(owner, key, saved)) {
+          discardEntry(saved, { releaseLock: lockedOnHost, discardAttachments: true });
+        }
+        return undefined;
+      }
+      removeEntry(owner, key, saved);
+      saved.stopWatchingProjection();
+      return {
+        item,
+        document: saved.document,
+        attachments: [...saved.attachments],
+        attachmentPreviews: { ...saved.attachmentPreviews },
+        mediaAssetAttachments: { ...saved.mediaAssetAttachments },
+        messageFileIds: queueEditMessageFileIds(saved, projection),
+        removedMessageFiles: [...saved.removedMessageFiles],
+        textState: saved.textState,
+        lockOwner: saved.lockOwner,
+        voiceDictation: saved.voiceDictation,
+      };
     },
   };
 }

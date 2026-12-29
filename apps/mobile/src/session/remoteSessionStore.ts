@@ -1058,6 +1058,7 @@ const pendingRefreshSessions = new Map<string, object>();
 const reseedHandlers = new Map<string, Set<() => void>>();
 const sessionListRefreshListeners = new Set<(deviceId: string, sessionId?: string) => void>();
 const sessionRemovalListeners = new Set<(deviceId: string, sessionId: string) => void>();
+const deviceRemovalListeners = new Set<(deviceId: string) => void>();
 const sessionListRefreshArmed = new Set<string>();
 const sessionListRefreshSeen = new Set<string>();
 const subs = new Set<() => void>();
@@ -7360,6 +7361,7 @@ export const remoteSessionStore = {
       }
     }
     const removedSession = indexedDeviceSessionIds.size > 0 || removedTransportState;
+    deviceRemovalListeners.forEach((listener) => listener(deviceId));
     if (
       !hadShard
       && !removedSession
@@ -7518,6 +7520,11 @@ export const remoteSessionStore = {
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
     sessionRemovalListeners.add(listener);
     return () => { sessionRemovalListeners.delete(listener); };
+  },
+
+  onDeviceRemoved(listener: (deviceId: string) => void): () => void {
+    deviceRemovalListeners.add(listener);
+    return () => { deviceRemovalListeners.delete(listener); };
   },
 
   getSessionDeviceId(sessionId: string): string | undefined {
