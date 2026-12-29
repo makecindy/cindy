@@ -5,7 +5,7 @@ import type { AgentInputMakerMessage, AgentInputQueuedMessage } from '../../shar
 import {
   HOST_ONLY_AGENT_PREFIX,
   isOrcaPeerDeliveryItem,
-  isUncertainPeerSteerItem,
+  isUncertainPeerDeliveryItem,
 } from '../../shared/agentInputQueue.js';
 import { isOrcaCollaborationMessage } from './orcaQueueNote.js';
 import { queuedAppMessageGuard } from '../mcp-apps/message.js';
@@ -21,7 +21,7 @@ export const QUEUE_BATCH_SEPARATOR = '\n\n---\n\n';
 const workerHeader = (count: number) => `[Auto-bridged batch: ${count} worker reports]\n\n`;
 
 export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | null {
-  if (isUncertainPeerSteerItem(item)) return null;
+  if (isUncertainPeerDeliveryItem(item)) return null;
   if (item.origin?.kind !== 'orca' && item.origin?.kind !== 'session') return null;
   if (item.sourcePlugin || item.botTaskCoordination || item.sharedTaskAuthor ||
       item.feishuGuestScope || item.channelGuestInput ||

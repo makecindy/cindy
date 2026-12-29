@@ -235,6 +235,8 @@ export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
 export interface OrcaPeerDelivery {
   peerRole: 'peer';
   steerState?: 'uncertain';
+  deliveryState?: 'uncertain';
+  reclaimedUnconsumedSteer?: true;
   steerMessageUuid?: string;
   steerSessionInstanceId?: string;
   steerTurnGeneration?: number;
@@ -261,6 +263,13 @@ export function isUncertainPeerSteerItem(
   item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
 ): boolean {
   return item?.orcaPeerDelivery?.steerState === 'uncertain';
+}
+
+export function isUncertainPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain'
+    || item?.orcaPeerDelivery?.deliveryState === 'uncertain';
 }
 
 export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {

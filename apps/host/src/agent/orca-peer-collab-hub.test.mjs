@@ -155,6 +155,17 @@ async function openHostHubEnv(opts = {}) {
     },
     getPersistedClientIds: getPersistedInputClientIds,
     readPersistedInputReceipts: readPersistedInputReceiptStates,
+    rewindPersistedUserMessageAfterClear: async (sessionId, clientId, rewindOpts) => {
+      if (rewindOpts?.discard) {
+        opened.db
+          .prepare(`DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user'`)
+          .run(sessionId, clientId);
+      } else {
+        opened.db
+          .prepare(`UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ?`)
+          .run(Date.now(), sessionId, clientId);
+      }
+    },
   });
   cleanupQueues.push(inputQueue);
 
@@ -3652,6 +3663,135 @@ test('3.05-C & 3.09-C Host dual-retry audit kkt2k9: real turn-executor pre-hando
     await hStale.coordinator.retryLastError('sh-b');
     await awaitAgentInputQueueSnapshotPersistence('sh-b');
     assert.equal(hStale.deliveredTurns.get('sh-b')?.length ?? 0, 0);
+
+    for (const uncPersisted of [false, true]) {
+      for (const action of ['manual', 'restart']) {
+        const hU = await openHostHubEnv();
+        seedTeam(hU.rawDb, 'team-hunc-direct', 'lead-hunc-direct', [
+          { workerId: 'w-a', sessionId: 'sh-a', label: 'Alice' },
+          { workerId: 'w-b', sessionId: 'sh-b', label: 'Bob' },
+        ]);
+        await hU.hub.setTeamLinks({
+          teamId: 'team-hunc-direct',
+          actor: 'lead',
+          changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+        });
+        await hU.setBusy('sh-b', true);
+        let sendCalls = 0;
+        installSendFailure(hU, 'sh-b', async (sess, _text, sendOpts) => {
+          sendCalls += 1;
+          if (sendCalls > 1) return null;
+          sendOpts.onTurnReserved?.(++sess.generation);
+          await sendOpts.beforeProviderStart?.();
+          if (uncPersisted) await sendOpts.onAccepted?.(sendOpts.signal);
+          throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+            name: 'TurnDispatchUnconfirmedError',
+            code: 'TURN_DISPATCH_UNCONFIRMED',
+          });
+        });
+        const sent = await hU.hub.sendPeerMessage({
+          senderSessionId: 'sh-a',
+          recipientSessionId: 'sh-b',
+          requestId: `hunc-direct-${uncPersisted}-${action}`,
+          body: 'HOST_UNC_NO_SENDER_RETRY',
+        });
+        await hU.setBusy('sh-b', false);
+        await settleUntil(
+          () => sendCalls > 0 && hU.coordinator.getProjection('sh-b').error !== null,
+          `host uncertain direct failed ${uncPersisted}/${action}`,
+        );
+        await settleUntil(
+          () =>
+            hU.rawDb
+              .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+              .get(sent.message.id)?.delivery_status === 'uncertain',
+          `host uncertain persisted in db ${uncPersisted}/${action}`,
+        );
+        await awaitAgentInputQueueSnapshotPersistence('sh-b');
+
+        if (action === 'manual') {
+          const retryOutcome = await hU.coordinator.retryLastErrorWithOutcome('sh-b');
+          assert.equal(retryOutcome.outcome, 'no-progress');
+          await awaitAgentInputQueueSnapshotPersistence('sh-b');
+          assert.equal(sendCalls, 1);
+          assert.equal(hU.deliveredTurns.get('sh-b')?.length ?? 0, 0);
+        } else {
+          const { profileDir: uProfileDir, ownerId: uOwnerId } = hU;
+          await hU.closeWithoutDelete();
+          const hU2 = await openHostHubEnv({ profileDir: uProfileDir, ownerId: uOwnerId });
+          await hU2.coordinator.ensureQueueRestored('sh-b');
+          hU2.coordinator.resume('sh-b');
+          await awaitAgentInputQueueSnapshotPersistence('sh-b');
+          assert.equal(hU2.deliveredTurns.get('sh-b')?.length ?? 0, 0);
+          const second = await hU2.hub.sendPeerMessage({
+            senderSessionId: 'sh-a',
+            recipientSessionId: 'sh-b',
+            requestId: `hunc-follow-${uncPersisted}`,
+            body: 'HOST_FOLLOW_UP_OK',
+          });
+          assert.equal(second.ok, true);
+          await settleUntil(
+            () => (hU2.deliveredTurns.get('sh-b') ?? []).some((t) => t.text.includes('HOST_FOLLOW_UP_OK')),
+            `host follow up delivered ${uncPersisted}`,
+          );
+          assert.equal(
+            (hU2.deliveredTurns.get('sh-b') ?? []).some((t) => t.text.includes('HOST_UNC_NO_SENDER_RETRY')),
+            false,
+          );
+          await hU2.closeWithoutDelete();
+        }
+      }
+    }
+
+    const hReclaim = await openHostHubEnv();
+    seedTeam(hReclaim.rawDb, 'team-hreclaim', 'lead-hreclaim', [
+      { workerId: 'w-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sh-b', label: 'Bob' },
+    ]);
+    await hReclaim.hub.setTeamLinks({
+      teamId: 'team-hreclaim',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    });
+    const busySess = await hReclaim.startBusyTurn('sh-b');
+    const steeredUuids = [];
+    const origSteer = busySess.steer.bind(busySess);
+    busySess.steer = async (msg, opts) => {
+      if (opts?.messageUuid) steeredUuids.push(opts.messageUuid);
+      return origSteer(msg, opts);
+    };
+    const steerSent = await hReclaim.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hreclaim-1',
+      delivery: 'steer',
+      body: 'HOST_RECLAIM_STEER',
+    });
+    assert.equal(steerSent.ok, true);
+    assert.equal(steerSent.dispatchMode, 'steered');
+    assert.equal(steeredUuids.length, 1);
+    assert.equal(
+      hReclaim.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(steerSent.message.id)?.delivery_status,
+      'accepted',
+    );
+    await hReclaim.coordinator.stop('sh-b', { keepQueue: true, pauseQueue: true });
+    hReclaim.coordinator.reclaimDiscardedSteers('sh-b', steeredUuids);
+    await settleUntil(
+      () =>
+        hReclaim.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(steerSent.message.id)?.delivery_status
+        === 'queued',
+      'host reclaimed steer reverted to queued',
+    );
+    await hReclaim.setBusy('sh-b', false);
+    hReclaim.coordinator.resume('sh-b');
+    await settleUntil(
+      () => (hReclaim.deliveredTurns.get('sh-b') ?? []).some((t) => t.text.includes('HOST_RECLAIM_STEER')),
+      'host reclaimed steer delivered as turn',
+    );
+    assert.equal(
+      hReclaim.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(steerSent.message.id)?.delivery_status,
+      'accepted',
+    );
   } finally {
     if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
     else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;

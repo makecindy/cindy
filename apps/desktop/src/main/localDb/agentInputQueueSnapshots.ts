@@ -520,6 +520,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
                IN ('claude-code', 'codex', 'pi', 'acp')
            AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
            AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.steerState'), '') <> 'uncertain'
+           AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.deliveryState'), '') <> 'uncertain'
          ELSE 0 END
        )
        AND NOT EXISTS (

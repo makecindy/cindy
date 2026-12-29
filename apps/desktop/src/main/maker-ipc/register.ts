@@ -27056,9 +27056,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await orcaPeerCollabHubForEvents.markPeerMessageUncertain({ sessionId, item }).catch(() => undefined);
       }
     },
+    onPeerDeliveryUncertain: async (sessionId, item) => {
+      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+        await orcaPeerCollabHubForEvents
+          .markPeerMessageUncertain({
+            sessionId,
+            item,
+            errorCode: 'DELIVERY_UNKNOWN',
+            errorMessage: 'Peer turn dispatch outcome unknown',
+          })
+          .catch(() => undefined);
+      }
+    },
     onPeerSteerReconciled: async (sessionId, item) => {
       if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
         await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'reconcile' }).catch(() => undefined);
+      }
+    },
+    onPeerSteerReclaimed: async (sessionId, item) => {
+      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+        await orcaPeerCollabHubForEvents.reclaimUnconsumedPeerSteer({ sessionId, item }).catch(() => undefined);
       }
     },
     onPeerDeliveryNotHandedOff: async (sessionId, item) => {

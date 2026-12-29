@@ -149,6 +149,7 @@ interface HarnessOptions {
     persistPrepRow: () => Promise<void>,
   ) => Promise<{ kind: 'host-send'; code: string; message: string; ok: false } | null>;
   onSteerToAgent?: (sessionId: string, text: string, sendOpts: Record<string, unknown>) => void | Promise<void>;
+  omitPeerDeliveryUncertainCallback?: boolean;
   omitVoidNoticeCallback?: boolean;
   notifyVoidedMessages?: (notices: OrcaPeerVoidNotice[]) => void | Promise<void>;
 }
@@ -163,6 +164,7 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
   const runningSessions = new Set<string>();
   const deliveredTurns = new Map<string, Array<{ clientId: string; text: string }>>();
   const steeredTurns = new Map<string, Array<{ clientId: string; text: string }>>();
+  const steeredUuids = new Map<string, string[]>();
   const liveSessions = new Map<string, {
     id: string;
     instanceId: string;
@@ -263,8 +265,22 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
       if (opts.onSteerToAgent) {
         await opts.onSteerToAgent(sessionId, text, sendOpts as unknown as Record<string, unknown>);
       }
+      const msgUuid = String((sendOpts as unknown as Record<string, unknown>).messageUuid ?? '');
+      if (msgUuid) {
+        const uuids = steeredUuids.get(sessionId) ?? [];
+        uuids.push(msgUuid);
+        steeredUuids.set(sessionId, uuids);
+      }
+      const steerCid = sendOpts.persistUserMessage?.clientId ?? (msgUuid || 'unknown');
+      rawDb
+        .prepare(
+          `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+           VALUES (?, ?, ?, 'user', ?, ?, ?)`,
+        )
+        .run(randomUUID(), steerCid, sessionId, text, JSON.stringify({ delivery: 'steer' }), Date.now());
+      await sendOpts.persistUserMessage?.onPersisted?.();
       const list = steeredTurns.get(sessionId) ?? [];
-      list.push({ clientId: sendOpts.persistUserMessage?.clientId ?? String((sendOpts as unknown as Record<string, unknown>).messageUuid ?? 'unknown'), text });
+      list.push({ clientId: steerCid, text });
       steeredTurns.set(sessionId, list);
       if (opts.onAfterFakeReceive) {
         await opts.onAfterFakeReceive(
@@ -308,11 +324,35 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
     onSteerAccepted: async (sessionId, item) => {
       if (hubRef) await hubRef.confirmPeerMessageDelivered({ sessionId, item, mode: 'steer' });
     },
+    rewindPersistedUserMessageAfterClear: async (sessionId, clientId, rewindOpts) => {
+      if (rewindOpts?.discard) {
+        rawDb.prepare(`DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user'`).run(sessionId, clientId);
+      } else {
+        rawDb.prepare(`UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ?`).run(Date.now(), sessionId, clientId);
+      }
+    },
     onPeerSteerUncertain: async (sessionId, item) => {
       if (hubRef) await hubRef.markPeerMessageUncertain({ sessionId, item });
     },
+    ...(opts.omitPeerDeliveryUncertainCallback
+      ? {}
+      : {
+          onPeerDeliveryUncertain: async (sessionId: string, item: AgentInputQueuedMessage) => {
+            if (hubRef) {
+              await hubRef.markPeerMessageUncertain({
+                sessionId,
+                item,
+                errorCode: 'DELIVERY_UNKNOWN',
+                errorMessage: 'Peer turn dispatch outcome unknown',
+              });
+            }
+          },
+        }),
     onPeerSteerReconciled: async (sessionId, item) => {
       if (hubRef) await hubRef.confirmPeerMessageDelivered({ sessionId, item, mode: 'reconcile' });
+    },
+    onPeerSteerReclaimed: async (sessionId, item) => {
+      if (hubRef) await hubRef.reclaimUnconsumedPeerSteer({ sessionId, item });
     },
     onPeerDeliveryNotHandedOff: async (sessionId, item) => {
       if (hubRef) await hubRef.reconcileUndispatchedPeerMessage({ sessionId, item });
@@ -475,6 +515,7 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
     runningSessions,
     deliveredTurns,
     steeredTurns,
+    steeredUuids,
     liveSessions,
     voidNotices,
     cancelledSeals,
@@ -4880,5 +4921,250 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       expect(confRetry.effectiveMessage.deliveryStatus).toBe('accepted');
     }
     expect(hConfirmed.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
+  });
+
+  it('audit c5e15e: blocks direct retry and restart re-dispatch on uncertain peer delivery without sender retry, preserves legacy non-peer retry, and recovers reclaimed unconsumed peer steer', async () => {
+    for (const persisted of [false, true]) {
+      for (const omitCallback of [false, true]) {
+        for (const action of ['manual', 'sender-first', 'restart'] as const) {
+          let engineCalls = 0;
+          const h = createDesktopHubHarness({
+            omitPeerDeliveryUncertainCallback: omitCallback,
+            onSendToAgentOverride: async (sid, _cid, _text, persistPrepRow) => {
+              if (sid !== 'sess-b') return null;
+              engineCalls += 1;
+              if (engineCalls > 1) return null;
+              if (persisted) await persistPrepRow();
+              throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+                name: 'TurnDispatchUnconfirmedError',
+                code: 'TURN_DISPATCH_UNCONFIRMED',
+              });
+            },
+          });
+          activeDisposers.push(() => h.dispose(true));
+          seedTeam(h.rawDb, 'team-unc-direct', 'lead-unc-direct', [
+            { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+            { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+          ]);
+          await h.hub.setTeamLinks({
+            teamId: 'team-unc-direct',
+            actor: 'lead',
+            changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+          });
+          h.setBusy('sess-b', true);
+          const sent = await h.hub.sendPeerMessage({
+            senderSessionId: 'sess-a',
+            recipientSessionId: 'sess-b',
+            requestId: `unc-${persisted}-${omitCallback}-${action}`,
+            body: 'UNCERTAIN_DIRECT_BODY',
+          });
+          expect(sent.ok).toBe(true);
+          if (!sent.ok) throw new Error('expected sent ok');
+          h.setBusy('sess-b', false);
+          await settleUntil(
+            () => engineCalls > 0 && h.coordinator.getProjection('sess-b').error !== null,
+            `uncertain direct failed ${persisted}/${omitCallback}/${action}`,
+          );
+          await awaitAgentInputQueueSnapshotPersistence('sess-b');
+          expect(h.coordinator.hasUncertainPeerDeliveryRecovery('sess-b', sent.message.id)).toBe(true);
+          if (!omitCallback) {
+            await settleUntil(
+              () =>
+                (
+                  h.rawDb
+                    .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+                    .get(sent.message.id) as { delivery_status?: string } | undefined
+                )?.delivery_status === 'uncertain',
+              `db marked uncertain ${persisted}/${action}`,
+            );
+          }
+
+          if (action === 'sender-first') {
+            const senderRetry = await h.hub.sendPeerMessage({
+              senderSessionId: 'sess-a',
+              recipientSessionId: 'sess-b',
+              requestId: `unc-${persisted}-${omitCallback}-${action}`,
+              body: 'UNCERTAIN_DIRECT_BODY',
+            });
+            expect(senderRetry.ok).toBe(false);
+            if (!senderRetry.ok) expect(senderRetry.errorCode).toBe('DELIVERY_UNKNOWN');
+            const retryRes = await h.coordinator.retryLastErrorWithOutcome('sess-b');
+            expect(retryRes.outcome).toBe('no-progress');
+            expect(engineCalls).toBe(1);
+            expect(h.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
+          } else if (action === 'manual') {
+            const retryRes = await h.coordinator.retryLastErrorWithOutcome('sess-b');
+            expect(retryRes.outcome).toBe('no-progress');
+            expect(engineCalls).toBe(1);
+            expect(h.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
+          } else {
+            const dbPath = h.dbPath;
+            await h.dispose(false);
+            const h2 = createDesktopHubHarness({ dbPath });
+            activeDisposers.push(() => h2.dispose(true));
+            await h2.coordinator.ensureQueueRestored('sess-b');
+            h2.coordinator.resume('sess-b');
+            await awaitAgentInputQueueSnapshotPersistence('sess-b');
+            expect(h2.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
+            const followUp = await h2.hub.sendPeerMessage({
+              senderSessionId: 'sess-a',
+              recipientSessionId: 'sess-b',
+              requestId: `follow-${persisted}-${omitCallback}`,
+              body: 'INDEPENDENT_FOLLOW_UP',
+            });
+            expect(followUp.ok).toBe(true);
+            await settleUntil(
+              () => (h2.deliveredTurns.get('sess-b') ?? []).some((t) => t.text.includes('INDEPENDENT_FOLLOW_UP')),
+              `follow-up delivered ${persisted}/${omitCallback}`,
+            );
+            expect(
+              (h2.deliveredTurns.get('sess-b') ?? []).some((t) => t.text.includes('UNCERTAIN_DIRECT_BODY')),
+            ).toBe(false);
+          }
+        }
+      }
+    }
+
+    let legacyCalls = 0;
+    const hLegacy = createDesktopHubHarness({
+      onSendToAgentOverride: async (sid, _cid, _text, persistPrepRow) => {
+        if (sid !== 'sess-legacy') return null;
+        legacyCalls += 1;
+        if (legacyCalls > 1) return null;
+        await persistPrepRow();
+        throw Object.assign(new Error('TURN_DISPATCH_UNCONFIRMED'), {
+          name: 'TurnDispatchUnconfirmedError',
+          code: 'TURN_DISPATCH_UNCONFIRMED',
+        });
+      },
+    });
+    activeDisposers.push(() => hLegacy.dispose(true));
+    seedSession(hLegacy.rawDb, 'sess-legacy');
+    hLegacy.coordinator.enqueue('sess-legacy', {
+      clientId: 'legacy-non-peer-1',
+      text: 'LEGACY_USER_MSG',
+      persistedContent: 'LEGACY_USER_MSG',
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/tmp/orca-pr3',
+      chatMessage: {
+        clientId: 'legacy-non-peer-1',
+        role: 'user',
+        content: 'LEGACY_USER_MSG',
+        createdAt: new Date().toISOString(),
+      },
+      createOpts: {
+        agentKind: 'claude-code',
+        workingDir: '/tmp/orca-pr3',
+        model: 'claude-sonnet-4-6',
+        permissionMode: 'default',
+      },
+    });
+    await settleUntil(
+      () => legacyCalls === 1 && hLegacy.coordinator.getProjection('sess-legacy').error !== null,
+      'legacy unconfirmed failed',
+    );
+    const legacyRetry = await hLegacy.coordinator.retryLastErrorWithOutcome('sess-legacy');
+    expect(legacyRetry.outcome).toBe('resumed');
+    await settleUntil(() => (hLegacy.deliveredTurns.get('sess-legacy')?.length ?? 0) === 1, 'legacy retried');
+
+    for (const mode of ['resume', 'disconnect', 'restart'] as const) {
+      const hRec = createDesktopHubHarness();
+      activeDisposers.push(() => hRec.dispose(true));
+      seedTeam(hRec.rawDb, 'team-reclaim', 'lead-reclaim', [
+        { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+        { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      ]);
+      await hRec.hub.setTeamLinks({
+        teamId: 'team-reclaim',
+        actor: 'lead',
+        changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+      });
+      hRec.setBusy('sess-b', true);
+      const steerSent = await hRec.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: `reclaim-${mode}`,
+        delivery: 'steer',
+        body: `RECLAIM_STEER_${mode}`,
+      });
+      expect(steerSent.ok).toBe(true);
+      if (!steerSent.ok) throw new Error('expected steerSent ok');
+      expect(steerSent.dispatchMode).toBe('steered');
+      const uuids = hRec.steeredUuids.get('sess-b') ?? [];
+      expect(uuids).toHaveLength(1);
+      expect(
+        (
+          hRec.rawDb
+            .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+            .get(steerSent.message.id) as { delivery_status?: string } | undefined
+        )?.delivery_status,
+      ).toBe('accepted');
+
+      await hRec.coordinator.stop('sess-b', { keepQueue: true, pauseQueue: true });
+      hRec.coordinator.reclaimDiscardedSteers('sess-b', uuids);
+      await settleUntil(
+        () =>
+          (
+            hRec.rawDb
+              .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+              .get(steerSent.message.id) as { delivery_status?: string } | undefined
+          )?.delivery_status === 'queued',
+        `reclaimed steer reverted to queued (${mode})`,
+      );
+      await awaitAgentInputQueueSnapshotPersistence('sess-b');
+
+      if (mode === 'resume') {
+        hRec.setBusy('sess-b', false);
+        hRec.coordinator.resume('sess-b');
+        await settleUntil(
+          () => (hRec.deliveredTurns.get('sess-b') ?? []).some((t) => t.clientId === steerSent.message.id),
+          'reclaimed steer delivered on resume',
+        );
+        expect(
+          (
+            hRec.rawDb
+              .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+              .get(steerSent.message.id) as { delivery_status?: string } | undefined
+          )?.delivery_status,
+        ).toBe('accepted');
+      } else if (mode === 'disconnect') {
+        await hRec.hub.setTeamLinks({
+          teamId: 'team-reclaim',
+          actor: 'lead',
+          changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'disconnect' }],
+        });
+        hRec.setBusy('sess-b', false);
+        hRec.coordinator.resume('sess-b');
+        await awaitAgentInputQueueSnapshotPersistence('sess-b');
+        expect(hRec.deliveredTurns.get('sess-b')?.length ?? 0).toBe(0);
+        expect(
+          (
+            hRec.rawDb
+              .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+              .get(steerSent.message.id) as { delivery_status?: string } | undefined
+          )?.delivery_status,
+        ).toBe('voided_disconnected');
+      } else {
+        const dbPath = hRec.dbPath;
+        await hRec.dispose(false);
+        const hRec2 = createDesktopHubHarness({ dbPath });
+        activeDisposers.push(() => hRec2.dispose(true));
+        await hRec2.coordinator.ensureQueueRestored('sess-b');
+        hRec2.coordinator.resume('sess-b');
+        await settleUntil(
+          () => (hRec2.deliveredTurns.get('sess-b') ?? []).some((t) => t.clientId === steerSent.message.id),
+          'reclaimed steer delivered after restart',
+        );
+        expect(
+          (
+            hRec2.rawDb
+              .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+              .get(steerSent.message.id) as { delivery_status?: string } | undefined
+          )?.delivery_status,
+        ).toBe('accepted');
+      }
+    }
   });
 });

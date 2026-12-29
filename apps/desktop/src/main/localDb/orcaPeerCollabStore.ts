@@ -99,6 +99,11 @@ export interface OrcaPeerCollabStore {
     mergedBody?: string;
     expectedLinkEpoch?: number;
     markAccepted?: boolean;
+    allowReclaimedSteer?: boolean;
+    now?: number;
+  }): Promise<OrcaPeerCollabTxResult>;
+  reclaimUnconsumedSteer(params: {
+    messageId: string;
     now?: number;
   }): Promise<OrcaPeerCollabTxResult>;
   inspectPeerQueueItems(params: {
@@ -280,6 +285,13 @@ export function createOrcaPeerCollabStore(
         ...(params.mergedBody !== undefined ? { mergedBody: params.mergedBody } : {}),
         ...(params.expectedLinkEpoch !== undefined ? { expectedLinkEpoch: params.expectedLinkEpoch } : {}),
         ...(params.markAccepted !== undefined ? { markAccepted: params.markAccepted } : {}),
+        ...(params.allowReclaimedSteer ? { allowReclaimedSteer: true } : {}),
+        now: params.now ?? Date.now(),
+      }),
+    reclaimUnconsumedSteer: (params) =>
+      runTx({
+        action: 'reclaimUnconsumedSteer',
+        messageId: params.messageId,
         now: params.now ?? Date.now(),
       }),
     inspectPeerQueueItems: async (params) => {

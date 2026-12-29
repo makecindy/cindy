@@ -92,7 +92,13 @@ export interface DispatchOrcaInterAgentMessageParams {
   peerDelivery?: true;
   peerDeliveryMeta?: Omit<
     OrcaPeerDelivery,
-    'peerRole' | 'steerState' | 'steerMessageUuid' | 'steerSessionInstanceId' | 'steerTurnGeneration'
+    | 'peerRole'
+    | 'steerState'
+    | 'deliveryState'
+    | 'reclaimedUnconsumedSteer'
+    | 'steerMessageUuid'
+    | 'steerSessionInstanceId'
+    | 'steerTurnGeneration'
   >;
   silent?: boolean;
   imagePaths?: string[];

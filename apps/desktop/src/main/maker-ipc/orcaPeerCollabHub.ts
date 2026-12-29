@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   isOrcaPeerDeliveryItem,
-  isUncertainPeerSteerItem,
+  isUncertainPeerDeliveryItem,
   type AgentInputQueuedMessage,
   type OrcaPeerMessageKind,
 } from '../../shared/agentInputQueue.js';
@@ -224,7 +224,7 @@ export interface OrcaPeerCollabHub {
   verifyRestoredPeerQueueItems(
     sessionId: string,
     items: readonly AgentInputQueuedMessage[],
-  ): Promise<Map<string, { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'keep' }>>;
+  ): Promise<Map<string, { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'keep'; uncertain?: true }>>;
   validatePeerDequeue(
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -240,6 +240,10 @@ export interface OrcaPeerCollabHub {
     item: AgentInputQueuedMessage;
     errorCode?: string;
     errorMessage?: string;
+  }): Promise<void>;
+  reclaimUnconsumedPeerSteer(params: {
+    sessionId: string;
+    item: AgentInputQueuedMessage;
   }): Promise<void>;
   reconcileUndispatchedPeerMessage(params: {
     sessionId: string;
@@ -383,13 +387,35 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     errorMessage?: string;
   }): Promise<void> {
     if (!isOrcaPeerDeliveryItem(params.item)) return;
+    const ids = new Set<string>([peerMessageIdOf(params.item)]);
+    for (const absorbedId of params.item.mergedDeliveryClientIds ?? []) {
+      if (absorbedId) ids.add(absorbedId);
+    }
+    const ts = now();
+    for (const id of ids) {
+      try {
+        await deps.store.finalizeDelivery({
+          id,
+          nextStatus: 'uncertain',
+          errorCode: params.errorCode ?? 'DELIVERY_UNKNOWN',
+          errorMessage: params.errorMessage ?? 'Peer steer outcome unknown',
+          now: ts,
+        });
+      } catch {
+      }
+    }
+  }
+
+  async function reclaimUnconsumedPeerSteer(params: {
+    sessionId: string;
+    item: AgentInputQueuedMessage;
+  }): Promise<void> {
+    if (!isOrcaPeerDeliveryItem(params.item)) return;
     const messageId = peerMessageIdOf(params.item);
+    pendingDeliveryConfirmations.delete(messageId);
     try {
-      await deps.store.finalizeDelivery({
-        id: messageId,
-        nextStatus: 'uncertain',
-        errorCode: params.errorCode ?? 'DELIVERY_UNKNOWN',
-        errorMessage: params.errorMessage ?? 'Peer steer outcome unknown',
+      await deps.store.reclaimUnconsumedSteer({
+        messageId,
         now: now(),
       });
     } catch {
@@ -908,7 +934,11 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
               existingMessage: reservedMsg,
             };
           }
-          if (coordinator.getInFlightPeerDeliveryClientIds(effectiveMsg.recipientSessionId).includes(effectiveMsg.id)) {
+          if (
+            !coordinator.hasUncertainPeerDeliveryItem(effectiveMsg.recipientSessionId, effectiveMsg.id)
+            && !coordinator.hasUncertainPeerDeliveryRecovery(effectiveMsg.recipientSessionId, effectiveMsg.id)
+            && coordinator.getInFlightPeerDeliveryClientIds(effectiveMsg.recipientSessionId).includes(effectiveMsg.id)
+          ) {
             if (effectiveMsg.deliveryStatus === 'queued') {
               return {
                 ok: true as const,
@@ -934,7 +964,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
               || item.mergedDeliveryClientIds?.includes(effectiveMsg.id),
           );
           if (queuedItem) {
-            if (isUncertainPeerSteerItem(queuedItem)) {
+            if (isUncertainPeerDeliveryItem(queuedItem)) {
               coordinatorUncertain = true;
             } else {
               coordinatorInQueue = true;
@@ -951,7 +981,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
               coordinatorInQueue = true;
             }
           }
-          if (coordinator.hasUncertainPeerSteerItem(effectiveMsg.recipientSessionId, effectiveMsg.id)) {
+          if (coordinator.hasUncertainPeerDeliveryItem(effectiveMsg.recipientSessionId, effectiveMsg.id)) {
             coordinatorUncertain = true;
           }
           if (coordinator.hasUncertainPeerDeliveryRecovery(effectiveMsg.recipientSessionId, effectiveMsg.id)) {
@@ -1202,8 +1232,8 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     const inspection = coordinator.getQueueInspection(params.targetSessionId);
     const consumingIds = new Set(inspection.filter((e) => e.consuming).map((e) => e.queuedMessageId));
     const peerItems = snapshot.pendingQueue.filter(isOrcaPeerDeliveryItem);
-    const regularPeerIds = peerItems.filter((item) => !isUncertainPeerSteerItem(item)).map(peerMessageIdOf);
-    const uncertainPeerIds = peerItems.filter(isUncertainPeerSteerItem).map(peerMessageIdOf);
+    const regularPeerIds = peerItems.filter((item) => !isUncertainPeerDeliveryItem(item)).map(peerMessageIdOf);
+    const uncertainPeerIds = peerItems.filter(isUncertainPeerDeliveryItem).map(peerMessageIdOf);
 
     const inspectedMap = new Map<
       string,
@@ -1264,7 +1294,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       if (isOwn) {
         ownQueuedCount += 1;
         const consuming = consumingIds.has(item.clientId);
-        const uncertain = isUncertainPeerSteerItem(item);
+        const uncertain = isUncertainPeerDeliveryItem(item);
         const record = inspected?.message;
         const isSpecial =
           item.orcaPeerDelivery?.messageKind === 'reply'
@@ -1563,14 +1593,14 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
   ) {
     const verdicts = new Map<
       string,
-      { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'keep' }
+      { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'keep'; uncertain?: true }
     >();
     const peerItems = items.filter(isOrcaPeerDeliveryItem);
     if (peerItems.length === 0) return verdicts;
     if (!checkEnabled()) {
       for (const item of peerItems) {
-        if (isUncertainPeerSteerItem(item)) {
-          verdicts.set(item.clientId, { action: 'keep' });
+        if (isUncertainPeerDeliveryItem(item)) {
+          verdicts.set(item.clientId, { action: 'keep', uncertain: true });
         } else {
           verdicts.set(item.clientId, { action: 'discard', reason: 'PEER_COLLAB_DISABLED' });
         }
@@ -1580,8 +1610,8 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
 
     const regularItems: AgentInputQueuedMessage[] = [];
     for (const item of peerItems) {
-      if (isUncertainPeerSteerItem(item)) {
-        verdicts.set(item.clientId, { action: 'keep' });
+      if (isUncertainPeerDeliveryItem(item)) {
+        verdicts.set(item.clientId, { action: 'keep', uncertain: true });
       } else {
         regularItems.push(item);
       }
@@ -1591,6 +1621,11 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     try {
       await flushPendingDeliveryConfirmations();
       for (const item of regularItems) {
+        if (item.orcaPeerDelivery?.reclaimedUnconsumedSteer) {
+          await deps.store
+            .reclaimUnconsumedSteer({ messageId: peerMessageIdOf(item), now: now() })
+            .catch(() => undefined);
+        }
         if (item.mergedDeliveryClientIds?.length && item.origin?.kind === 'orca' && item.origin.senderSessionId) {
           const senderCtx = await deps.resolveTeamContext(item.origin.senderSessionId);
           if (senderCtx) {
@@ -1625,7 +1660,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
             ...(entry.message ? { updatedText: entry.message.body } : {}),
           });
         } else if (entry.state === 'uncertain') {
-          verdicts.set(item.clientId, { action: 'keep' });
+          verdicts.set(item.clientId, { action: 'keep', uncertain: true });
         } else if (entry.state === 'voided') {
           if (entry.message) voidedToNotify.push(entry.message);
           verdicts.set(item.clientId, { action: 'discard', reason: 'LINK_DISCONNECTED' });
@@ -1660,6 +1695,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
         messageId,
         ...(hasMerged ? { mergedMessageIds: [...item.mergedDeliveryClientIds!], mergedBody: peerRawBodyOf(item) } : {}),
         ...(item.orcaPeerDelivery?.linkEpoch !== undefined ? { expectedLinkEpoch: item.orcaPeerDelivery.linkEpoch } : {}),
+        ...(item.orcaPeerDelivery?.reclaimedUnconsumedSteer ? { allowReclaimedSteer: true } : {}),
         markAccepted: false,
         now: now(),
       });
@@ -1804,6 +1840,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     validatePeerDequeue,
     confirmPeerMessageDelivered,
     markPeerMessageUncertain,
+    reclaimUnconsumedPeerSteer,
     reconcileUndispatchedPeerMessage,
     flushPendingVoidNotices,
     handleWorkerArchivedOrRemoved,

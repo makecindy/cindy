@@ -514,9 +514,26 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         await deps.getOrca?.()?.peerCollabHub.markPeerMessageUncertain({ sessionId: id, item }).catch(() => undefined);
       }
     },
+    onPeerDeliveryUncertain: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub
+          .markPeerMessageUncertain({
+            sessionId: id,
+            item,
+            errorCode: 'DELIVERY_UNKNOWN',
+            errorMessage: 'Peer turn dispatch outcome unknown',
+          })
+          .catch(() => undefined);
+      }
+    },
     onPeerSteerReconciled: async (id, item) => {
       if (isOrcaPeerDeliveryItem(item)) {
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'reconcile' }).catch(() => undefined);
+      }
+    },
+    onPeerSteerReclaimed: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.reclaimUnconsumedPeerSteer({ sessionId: id, item }).catch(() => undefined);
       }
     },
     onPeerDeliveryNotHandedOff: async (id, item) => {
