@@ -3647,13 +3647,20 @@ export function ChatInput({
       if (disabledRef.current || !editorRef.current || editorRef.current.isDestroyed) return;
 
       const currentState = voiceInputStateRef.current;
-      if (isVoiceInputIdleLike(currentState) && !editorRef.current.isFocused) return;
+      const liveState = voiceInputGetStateRef.current();
+      if (
+        isVoiceInputIdleLike(currentState) &&
+        isVoiceInputIdleLike(liveState) &&
+        !editorRef.current.isFocused
+      ) {
+        return;
+      }
       if (payload?.id) {
         window.electronAPI.voiceInput.claimGlobalShortcutTrigger(payload.id);
       }
       const phase = payload?.phase;
       if (
-        (phase === 'tap' || phase === 'end') &&
+        (phase === 'tap' || phase === 'end' || phase === 'cancel') &&
         globalVoiceShortcutSuppressReleaseFromLocalRef.current
       ) {
         globalVoiceShortcutSuppressReleaseFromLocalRef.current = false;
@@ -3672,12 +3679,24 @@ export function ChatInput({
         voiceShortcutSuppressNextReleaseRef.current = false;
         globalVoiceShortcutStartHandledAtRef.current = performance.now();
       }
-      if ((phase === 'tap' || phase === 'end') && voiceShortcutSuppressNextReleaseRef.current) {
+      if (
+        (phase === 'tap' || phase === 'end' || phase === 'cancel') &&
+        voiceShortcutSuppressNextReleaseRef.current
+      ) {
         voiceShortcutSuppressNextReleaseRef.current = false;
         voiceShortcutStartedFromPressRef.current = false;
         return;
       }
       if (currentState === 'submitting' || currentState === 'refining') return;
+
+      if (phase === 'cancel') {
+        voiceShortcutStartedFromPressRef.current = false;
+        voiceShortcutStopAfterStartRef.current = false;
+        if (liveState === 'listening') {
+          void voiceInputCancelRef.current();
+        }
+        return;
+      }
 
       if (phase === 'tap') {
         if (voiceShortcutStartedFromPressRef.current) {
