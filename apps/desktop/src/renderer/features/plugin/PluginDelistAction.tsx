@@ -54,7 +54,10 @@ export function PluginDelistAction({ plugin, revision, ready, submit }: {
     <Dialog.Root open={open} onOpenChange={value => { if (!writing.current) setOpen(value); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
-        <Dialog.Content className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[86dvh] w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto p-6">
+        <Dialog.Content
+          onInteractOutside={event => event.preventDefault()}
+          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[86dvh] w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto p-6"
+        >
           <div>
             <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">{t(`${prefix}.action`)}</Dialog.Title>
             <p className="mt-2 text-14 font-medium [overflow-wrap:anywhere]">{plugin.market.name ?? plugin.pluginId} · {plugin.market.version}</p>
