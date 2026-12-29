@@ -61,6 +61,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const dormantOwner = new Set([
     path.join('agent', 'wave4', 'providerGroup', 'executionGateCore.ts'),
     path.join('assembly', 'provider-group-account-facts.ts'),
+    path.join('assembly', 'provider-group-account-ports.ts'),
     path.join('assembly', 'provider-group-execution.ts'),
     path.join('assembly', 'provider-group-owner.ts'),
     path.join('assembly', 'provider-group-session-switch.ts'),
@@ -70,7 +71,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
   ]);
   const ownerImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && !dormantOwner.has(file))
-    .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-session-switch|provider-group-host|provider-group\/provider-group|owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily|registerHostProviderGroupOwner|registerHostOwnerLifecycle|retireHostOwners|closeHostOwners/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+    .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-account-ports|provider-group-session-switch|provider-group-host|provider-group\/provider-group|owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupAccountPorts|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily|registerHostProviderGroupOwner|registerHostOwnerLifecycle|retireHostOwners|closeHostOwners/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
   assert.deepEqual(ownerImporters, [], '分组属主与执行休眠装配在切换包前不得被任何生产模块引用');
 });
 

@@ -36,6 +36,7 @@ import {
 } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { applyHostNewMakerDraftPref, resetHostDraftPreferencesForTest } from '../agent/remote-draft-preferences.js';
 import { createPlatformClientBridge } from './client-bridge.js';
 
 const headers = { authorization: 'Bearer fixture', 'x-cindy-host-instance': 'fixture' };
@@ -68,7 +69,7 @@ async function openTaskDatabase(cleanup: Pick<TestContext, 'after'>, root: strin
   return db;
 }
 
-async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolean; storedPrefs?: boolean } = {}) {
+async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolean; storedPrefs?: boolean; realDefaults?: boolean } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-workspace-')));
   const cleanup = lifoCleanup(t);
   let database: Database.Database | undefined;
@@ -184,10 +185,10 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
     },
     sessionCreated: (sessionId, workdir) => { created.push({ sessionId, ...(workdir ? { workdir } : {}) }); },
     ...(opts.storedPrefs ? {} : { readTaskConfig: (id: string) => structuredClone(state.configs.get(id) ?? {}) }),
-    readDefaultExecution: async () => {
+    ...(opts.realDefaults ? {} : { readDefaultExecution: async () => {
       state.onDefaultRead?.();
       return state.defaultExecution;
-    },
+    } }),
     now: () => state.now,
     log: { info() {}, warn(message) { warnings.push(message); } },
   });
@@ -227,6 +228,8 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
   };
   const rows = () => db.prepare(`SELECT id, working_dir AS workingDir, source, title, permission_mode AS permissionMode,
     agent_kind AS agentKind, model, provider_id AS providerId, effort FROM sessions ORDER BY created_at, id`).all() as Array<Record<string, unknown>>;
+  const sessionTuning = (id: string) => db.prepare(`SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?`).get(id) as
+    { effort: string | null; fastMode: number } | undefined;
   const sourceTask = async (id: string, body: Record<string, unknown> = {}) => {
     await openSession({ id, deferGitInit: true, body: { agentKind: 'codex', model: 'source-model', providerId: 'source-provider',
       effort: 'high', workingDir: source, workspaceKind: 'project', title: 'Source', ...body } as never });
@@ -235,7 +238,7 @@ async function fixture(t: TestContext, opts: { desktopSupportsWorkspace?: boolea
   const stored = (dir: string) => normalizeWorkingDirForStorage(dir);
   return {
     stored, root, target, source, outside, owner, state, main, desktopDocs, dialogs, focused, platformRequests, registrationControl,
-    created, warnings, confirms, reviews, requests, send, until, opened, settled, rows, sourceTask, callFor,
+    created, warnings, confirms, reviews, requests, send, until, opened, settled, rows, sessionTuning, sourceTask, callFor,
   };
 }
 
@@ -535,4 +538,31 @@ test('concurrent requests keep their own plugin and task, one consent waits at a
   assert.equal(ids.size, 1, 'two requests for one folder end in one task');
   assert.deepEqual(same.map(result => result.ok && result.created).sort(), [false, true]);
   assert.equal(f.rows().filter(row => row.workingDir === f.stored(deep)).length, 1);
+});
+
+test('a workspace draft keeps the Host default route effort and fast mode after tuning-only draft writes', async t => {
+  const f = await fixture(t, { storedPrefs: true, realDefaults: true });
+  await resetHostDraftPreferencesForTest();
+  try {
+    await applyHostNewMakerDraftPref({
+      agent: 'claude-code', providerId: 'prov-provider', modelId: 'prov-model',
+      effort: 'low', fast: false, active: true, markModelChoice: true, selectDraftAgent: true, modelGroup: null,
+    });
+    await applyHostNewMakerDraftPref({
+      agent: 'claude-code', providerId: 'prov-provider', modelId: 'prov-model',
+      effort: 'high', active: true, markModelChoice: false,
+    });
+    await applyHostNewMakerDraftPref({
+      agent: 'claude-code', providerId: 'prov-provider', modelId: 'prov-model',
+      effort: 'high', fast: true, active: true, markModelChoice: false,
+    });
+    const pending = f.send('folder-tool', { mode: 'pick', title: 'Tuned' });
+    (await f.opened(1)).settle();
+    const result = await pending;
+    assert.equal(result.ok && result.created, true, JSON.stringify(result));
+    assert.deepEqual(f.sessionTuning(result.ok ? result.sessionId : ''),
+      { effort: 'high', fastMode: 1 }, 'the new task uses the latest effort and fast mode of the chosen Host default');
+  } finally {
+    await resetHostDraftPreferencesForTest();
+  }
 });

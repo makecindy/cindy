@@ -4331,5 +4331,105 @@
     "file": "cli-manifest.json",
     "before": "        \"required\": false,\n        \"help\": \"Image paths, comma-separated, max 4 (jpg/png/gif/webp)\"\n      }\n    ],\n",
     "after": "        \"required\": false,\n        \"help\": \"Image paths, comma-separated, max 4 (jpg/png/gif/webp)\"\n      },\n      {\n        \"name\": \"video\",\n        \"type\": \"string\",\n        \"required\": false,\n        \"help\": \"One local MP4/MOV video path, max 100 MiB in Cindy. Prefer H.264/AAC. X free accounts: 140 seconds; subscription limits vary. Cannot combine with images.\"\n      }\n    ],\n"
+  },
+  {
+    "file": "clis/twitter/reply-dm.js",
+    "before": "'${conv.user}'",
+    "after": "${JSON.stringify(conv.user)}"
+  },
+  {
+    "file": "clis/bilibili/utils.js",
+    "before": "export async function resolveUid(page, input) {\n    if (/^\\d+$/.test(input))\n        return input;\n    // Search for user by name\n    const payload = await apiGet(page, '/x/web-interface/wbi/search/type', {\n        params: { search_type: 'bili_user', keyword: input },\n        signed: true,\n    });\n    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data) || !Object.hasOwn(payload.data, 'result')) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${input}`);\n    }\n    const results = payload.data.result;\n    if (!Array.isArray(results)) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${input}`);\n    }\n    if (results.length > 0) {\n        const mid = String(results[0]?.mid ?? '').trim();\n        if (!mid) {\n            throw new CommandExecutionError(`Bilibili user search returned malformed mid for ${input}`);\n        }\n        return mid;\n    }\n    throw new EmptyResultError(`bilibili user search: ${input}`, 'User may not exist or username may have changed.');\n}\n",
+    "after": "const MAX_USER_SEARCH_CANDIDATES = 5;\n\nfunction cleanSearchUname(raw) {\n    return String(raw ?? '')\n        .replace(/<[^>]+>/g, '')\n        .replace(/&amp;/g, '&')\n        .replace(/&lt;/g, '<')\n        .replace(/&gt;/g, '>')\n        .replace(/&quot;/g, '\"')\n        .replace(/&#39;|&#x27;|&apos;/gi, \"'\")\n        .trim();\n}\n\nfunction formatUserCandidates(items) {\n    return items.slice(0, MAX_USER_SEARCH_CANDIDATES).map((item) => `${item.name} (${item.mid})`).join(', ');\n}\n\nexport async function resolveUser(page, input) {\n    const trimmed = String(input ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('Bilibili user identifier cannot be empty');\n    }\n    if (/^\\d+$/.test(trimmed))\n        return { mid: trimmed, name: '' };\n    const payload = await apiGet(page, '/x/web-interface/wbi/search/type', {\n        params: { search_type: 'bili_user', keyword: trimmed },\n        signed: true,\n    });\n    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data) || !Object.hasOwn(payload.data, 'result')) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);\n    }\n    const results = payload.data.result;\n    if (!Array.isArray(results)) {\n        throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);\n    }\n    if (results.length === 0) {\n        throw new EmptyResultError(`bilibili user search: ${trimmed}`, 'User may not exist or username may have changed.');\n    }\n    const exactMatches = [];\n    const seenExactMids = new Set();\n    const candidates = [];\n    const seenCandidateMids = new Set();\n    for (const item of results) {\n        const uname = cleanSearchUname(item?.uname);\n        const mid = String(item?.mid ?? '').trim();\n        if (uname === trimmed) {\n            if (!/^\\d+$/.test(mid)) {\n                throw new CommandExecutionError(`Bilibili user search returned malformed mid for ${trimmed}`);\n            }\n            if (!seenExactMids.has(mid)) {\n                seenExactMids.add(mid);\n                exactMatches.push({ mid, name: uname });\n            }\n            continue;\n        }\n        if (uname && /^\\d+$/.test(mid) && !seenCandidateMids.has(mid)) {\n            seenCandidateMids.add(mid);\n            candidates.push({ mid, name: uname });\n        }\n    }\n    if (exactMatches.length === 1) {\n        return exactMatches[0];\n    }\n    if (exactMatches.length > 1) {\n        throw new ArgumentError(\n            `Multiple Bilibili users matched \"${trimmed}\": ${formatUserCandidates(exactMatches)}. Pass a numeric UID instead.`,\n        );\n    }\n    if (candidates.length > 0) {\n        throw new ArgumentError(\n            `No exact Bilibili user match for \"${trimmed}\". Candidates: ${formatUserCandidates(candidates)}. Pass an exact username or numeric UID.`,\n        );\n    }\n    throw new CommandExecutionError(`Bilibili user search returned malformed result for ${trimmed}`);\n}\n\nexport async function resolveUid(page, input) {\n    const { mid } = await resolveUser(page, input);\n    return mid;\n}\n"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "import { apiPost, getSelfUid, requireOkPayload, resolveUid } from './utils.js';",
+    "after": "import { apiPost, getSelfUid, requireOkPayload, resolveUser } from './utils.js';"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "async function resolveTargetMid(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili follow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili follow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return mid;\n    }\n    try {\n        return await resolveUid(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}",
+    "after": "async function resolveTargetUser(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili follow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili follow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return { mid, name: '' };\n    }\n    try {\n        return await resolveUser(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError || error instanceof ArgumentError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "        const mid = await resolveTargetMid(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot follow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        if (attribute === 2 || attribute === 6) {\n            return [{ mid, name: '', status: 'already-following', url }];\n        }",
+    "after": "        const { mid, name } = await resolveTargetUser(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot follow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        if (attribute === 2 || attribute === 6) {\n            return [{ mid, name, status: 'already-following', url }];\n        }"
+  },
+  {
+    "file": "clis/bilibili/follow.js",
+    "before": "        return [{ mid, name: '', status: 'followed', url }];",
+    "after": "        return [{ mid, name, status: 'followed', url }];"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "import { apiPost, getSelfUid, requireOkPayload, resolveUid } from './utils.js';",
+    "after": "import { apiPost, getSelfUid, requireOkPayload, resolveUser } from './utils.js';"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "async function resolveTargetMid(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili unfollow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili unfollow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return mid;\n    }\n    try {\n        return await resolveUid(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}",
+    "after": "async function resolveTargetUser(page, raw) {\n    const trimmed = String(raw ?? '').trim();\n    if (!trimmed) {\n        throw new ArgumentError('bilibili unfollow target cannot be empty');\n    }\n    if (/^(?:https?:\\/\\/)?space\\.bilibili\\.com\\//i.test(trimmed)) {\n        const mid = parseSpaceMidUrl(trimmed);\n        if (!mid) {\n            throw new ArgumentError('bilibili unfollow target must be a valid space.bilibili.com/<uid> URL');\n        }\n        return { mid, name: '' };\n    }\n    try {\n        return await resolveUser(page, trimmed);\n    } catch (error) {\n        if (error instanceof EmptyResultError || error instanceof ArgumentError) throw error;\n        throw new ArgumentError(\n            `Cannot resolve Bilibili target from input: ${trimmed}`,\n            error instanceof Error ? error.message : String(error),\n        );\n    }\n}"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "        const mid = await resolveTargetMid(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot unfollow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        // attribute 2=following, 6=mutual. Anything else means the viewer isn't\n        // currently following — skip the POST and return idempotent status.\n        if (attribute !== 2 && attribute !== 6) {\n            return [{ mid, name: '', status: 'not-following', url }];\n        }",
+    "after": "        const { mid, name } = await resolveTargetUser(page, kwargs.target);\n        const self = await getSelfUid(page);\n        if (mid === self) {\n            throw new ArgumentError('Cannot unfollow yourself');\n        }\n        const attribute = await fetchRelationAttribute(page, mid);\n        const url = `https://space.bilibili.com/${mid}`;\n        // attribute 2=following, 6=mutual. Anything else means the viewer isn't\n        // currently following — skip the POST and return idempotent status.\n        if (attribute !== 2 && attribute !== 6) {\n            return [{ mid, name, status: 'not-following', url }];\n        }"
+  },
+  {
+    "file": "clis/bilibili/unfollow.js",
+    "before": "        return [{ mid, name: '', status: 'unfollowed', url }];",
+    "after": "        return [{ mid, name, status: 'unfollowed', url }];"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "import { apiGet, apiPost, requireOkPayload, resolveBvid, resolveUid } from './utils.js';",
+    "after": "import { apiGet, apiPost, requireOkPayload, resolveBvid, resolveUser } from './utils.js';"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "    columns: ['rpid', 'bvid', 'oid', 'message', 'url'],",
+    "after": "    columns: ['rpid', 'bvid', 'oid', 'message', 'mentions', 'url'],"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "        const atNameToMid = {};\n        for (const match of message.matchAll(/@([^\\s@]+)/g)) {\n            const name = match[1];\n            if (name in atNameToMid)\n                continue;\n            try {\n                const mid = Number(await resolveUid(page, name));\n                if (!Number.isInteger(mid) || mid <= 0) {\n                    throw new CommandExecutionError(`Bilibili user search returned malformed mid for @${name}`);\n                }\n                atNameToMid[name] = mid;\n            }",
+    "after": "        const atNameToMid = {};\n        const mentions = [];\n        for (const match of message.matchAll(/@([^\\s@]+)/g)) {\n            const name = match[1];\n            if (name in atNameToMid)\n                continue;\n            try {\n                const resolved = await resolveUser(page, name);\n                const mid = Number(resolved.mid);\n                if (!Number.isInteger(mid) || mid <= 0) {\n                    throw new CommandExecutionError(`Bilibili user search returned malformed mid for @${name}`);\n                }\n                atNameToMid[name] = mid;\n                mentions.push(resolved.name ? `${resolved.name} (${resolved.mid})` : resolved.mid);\n            }"
+  },
+  {
+    "file": "clis/bilibili/comment.js",
+    "before": "        return [{\n            rpid: String(rpid),\n            bvid,\n            oid: String(oid),\n            message,\n            url: `https://www.bilibili.com/video/${bvid}#reply${rpid}`,\n        }];",
+    "after": "        return [{\n            rpid: String(rpid),\n            bvid,\n            oid: String(oid),\n            message,\n            mentions: mentions.join(', '),\n            url: `https://www.bilibili.com/video/${bvid}#reply${rpid}`,\n        }];"
+  },
+  {
+    "file": "cli-manifest.json",
+    "before": "    \"columns\": [\n      \"rpid\",\n      \"bvid\",\n      \"oid\",\n      \"message\",\n      \"url\"\n    ],\n    \"type\": \"js\",\n    \"modulePath\": \"bilibili/comment.js\",",
+    "after": "    \"columns\": [\n      \"rpid\",\n      \"bvid\",\n      \"oid\",\n      \"message\",\n      \"mentions\",\n      \"url\"\n    ],\n    \"type\": \"js\",\n    \"modulePath\": \"bilibili/comment.js\","
+  },
+  {
+    "file": "src/pipeline/steps/transform.ts",
+    "before": "  return [...data].sort((a, b) => {\n    const left = isRecord(a) ? a[key] : undefined;\n    const right = isRecord(b) ? b[key] : undefined;\n    const cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });\n    return reverse ? -cmp : cmp;\n  });",
+    "after": "  const numericMode = data.every(item => {\n    const value = isRecord(item) ? item[key] : undefined;\n    return value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));\n  });\n  return [...data].sort((a, b) => {\n    const left = isRecord(a) ? a[key] : undefined;\n    const right = isRecord(b) ? b[key] : undefined;\n    let cmp: number;\n    if (numericMode) {\n      const leftEmpty = left === undefined || left === null;\n      const rightEmpty = right === undefined || right === null;\n      if (leftEmpty && rightEmpty) cmp = 0;\n      else if (leftEmpty) cmp = -1;\n      else if (rightEmpty) cmp = 1;\n      else cmp = (left as number) < (right as number) ? -1 : (left as number) > (right as number) ? 1 : 0;\n    } else {\n      cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });\n    }\n    return reverse ? -cmp : cmp;\n  });"
+  },
+  {
+    "file": "src/pipeline/template.ts",
+    "before": "    sandbox.data = sanitizeContext(ctx.data);\n    sandbox.root = sanitizeContext(ctx.root);",
+    "after": "    sandbox.data = /\\bdata\\b/.test(expr) ? sanitizeContext(ctx.data) : undefined;\n    sandbox.root = /\\broot\\b/.test(expr) ? sanitizeContext(ctx.root) : undefined;"
+  },
+  {
+    "file": "clis/jimeng/generate.js",
+    "before": "import { cli, Strategy } from '@jackwener/opencli/registry';\n",
+    "after": "import { cli, Strategy } from '@jackwener/opencli/registry';\nimport { ArgumentError } from '@jackwener/opencli/errors';\n"
+  },
+  {
+    "file": "clis/jimeng/generate.js",
+    "before": "        {\n            name: 'model',\n            type: 'string',\n            default: 'high_aes_general_v50',\n            help: '模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    pipeline: [",
+    "after": "        {\n            name: 'model',\n            type: 'string',\n            help: '暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    validateArgs: (kwargs) => {\n        if (kwargs.model !== undefined && kwargs.model !== null && String(kwargs.model).trim() !== '') {\n            throw new ArgumentError('即梦配方暂不支持指定模型，会使用网页当前选中的模型；请去掉 model 参数');\n        }\n    },\n    pipeline: ["
+  },
+  {
+    "file": "cli-manifest.json",
+    "before": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"default\": \"high_aes_general_v50\",\n        \"required\": false,\n        \"help\": \"模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)\"\n      },",
+    "after": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"required\": false,\n        \"help\": \"暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数\"\n      },"
   }
 ]

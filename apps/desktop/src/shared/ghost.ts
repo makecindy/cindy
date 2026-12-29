@@ -1138,6 +1138,9 @@ export interface InstalledGhost {
   oauthAuthorizationExpired?: {
     expiredAccountCount: number;
   };
+  oauthReauthorizationSuggested?: {
+    sourcePluginName?: string;
+  };
 }
 
 export type GhostTrustLevel = 'cindy-official' | 'reviewed' | 'verified-publisher' | 'unverified';
@@ -1308,8 +1311,12 @@ export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermis
 
 export function allowsRemotePluginStatus(ghost: InstalledGhost, item: NonNullable<GhostHostUi['contributions']>[number]): boolean {
   return ghost.enabled && ghost.approval.state === 'approved' && item.remoteSessions === true &&
-    item.kind === 'status' && (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
-    declaredGhostHostToolGroups(ghost.manifest).includes('history');
+    (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
+    declaredGhostHostToolGroups(ghost.manifest).includes('history') &&
+    (item.kind === 'status' || item.kind === 'button' && (
+      typeof item.tool === 'string' && item.tool.length > 0 ||
+      item.presentation === 'popover' && typeof item.view === 'string' && item.view.length > 0
+    ));
 }
 
 export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | undefined {
@@ -2003,6 +2010,10 @@ export function ghostPermissionBaselineKey(manifest: GhostManifest): string {
   return ghostPermissionProjectionFingerprint(manifest);
 }
 
+export function ghostMayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
+  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
+}
+
 export function diffGhostPermissionItems(
   prev: GhostManifest,
   next: GhostManifest,
@@ -2036,6 +2047,10 @@ function compareGhostPermissionItems(
     }
     if (item.key === 'file-opener' && ghostFileOpenerWithinCap(next.fileOpener, prev.fileOpener)) {
       unchanged.push(item);
+      continue;
+    }
+    if (item.key === 'agent:tasks' && ghostMayStartUnrestrictedTask(next) && !ghostMayStartUnrestrictedTask(prev)) {
+      added.push(item);
       continue;
     }
     if (!prevKeys.has(item.key)) {
@@ -6794,6 +6809,19 @@ export interface GhostPipeBadge {
   type: 'badge';
   unread: boolean;
   summary?: string;
+  needsAction?: boolean;
+}
+
+export interface GhostUnreadEntry {
+  ghostId: string;
+  summary?: string;
+  needsAction?: boolean;
+  at: number;
+}
+
+export interface GhostBadgePush extends Partial<GhostUnreadEntry> {
+  ghostId: string;
+  unread: boolean;
 }
 
 export type GhostPipeBadgeResult = { ok: true } | { ok: false; message: string };
@@ -6902,7 +6930,7 @@ export const GHOST_CINDY_EMBED_MAX_TOTAL_CHARS = 65_536;
 export const GHOST_CINDY_EMBED_TIMEOUT_MS = 60_000;
 
 export const GHOST_DIRECT_MEDIA_OPERATIONS = [
-  'image.generate', 'video.generate', 'video.poll', 'video.content',
+  'image.generate', 'image.edit', 'video.generate', 'video.poll', 'video.content',
   'audio.speech', 'audio.transcribe',
 ] as const;
 export type GhostDirectMediaOperation = (typeof GHOST_DIRECT_MEDIA_OPERATIONS)[number];
@@ -6912,7 +6940,12 @@ export type GhostDirectMediaRequest = {
   kind: 'media_request';
   model: string;
 } & (
-  | { operation: 'image.generate' | 'video.generate' | 'audio.speech'; body: Record<string, unknown> }
+  | { operation: 'image.generate' | 'image.edit' | 'video.generate' | 'audio.speech'; body: Record<string, unknown> }
+  | {
+      operation: 'image.edit';
+      body: Record<string, string | number | boolean | null | undefined>;
+      files: Record<string, string | string[]>;
+    }
   | { operation: 'audio.transcribe'; body: Record<string, string>; audioHash: string }
   | { operation: 'video.poll' | 'video.content'; jobRef: string }
 );

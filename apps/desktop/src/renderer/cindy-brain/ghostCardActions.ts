@@ -52,8 +52,11 @@ export async function dispatchGhostCardAction(
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
     const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
-    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending(callId))
-      return { ok: false, pending: true };
+    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner)) {
+      const retryAfter = refreshGhostCardPending(callId);
+      if (await retryAfter) return { ok: false, pending: true };
+      if (input.prompt !== undefined) return { ok: false, retryAfter };
+    }
     return result;
   } catch (error) {
     if (input.recoverPending && !(entry?.status === 'ready' && entry.remote)
@@ -338,7 +341,7 @@ function startPolling(key: string, lease: Lease, callId: string): void {
       inFlight = false;
     }
     if (!active()) return;
-    if (!current() || Date.now() > deadline()) return stopPolling(key);
+    if (!current()) return stopPolling(key);
     const notices = (result?.notifications ?? []).filter((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.text !== 'string') return false;
       if (!item.text.trim() || poller.seenNotices.has(item.id)) return false;
@@ -350,6 +353,7 @@ function startPolling(key: string, lease: Lease, callId: string): void {
       return true;
     });
     if (notices.length) whenVisible(() => deliverRemoteCardNotices(lease, notices, whenVisible));
+    if (Date.now() > deadline()) return stopPolling(key);
     const intents = result?.intents;
     if (intents) {
       const pendingIds = new Set(intents.map((intent) => intent?.id));

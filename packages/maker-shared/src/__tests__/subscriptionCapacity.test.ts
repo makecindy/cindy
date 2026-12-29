@@ -773,6 +773,30 @@ describe('subscriptionCapacity', () => {
   });
 
   it.each([
+    { basis: 'priced', priced: true, weighted: false },
+    { basis: 'weighted', priced: false, weighted: true },
+    { basis: 'priced with independent weighted coverage', priced: true, weighted: true },
+  ])('reports cache reads from the same samples as the $basis estimate', ({ priced, weighted }) => {
+    const estimate = computeCapacityEstimate({
+      accountScopeKey: 'openai:a', poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: WEEK_MINUTES,
+      updatedAtMs: BASE_MS, active: null,
+      samples: [5, 5, 40].map((deltaPercent, index) => ({
+        resetsAtMs: RESET_MS, deltaPercent, tokens: 1_000_000,
+        cacheReadTokens: index === 2 ? 0 : 900_000,
+        usd: priced ? 5 : 0, fullUsd: priced ? 500 / deltaPercent : 0,
+        fullTokens: 100_000_000 / deltaPercent, turnCount: 1, observedAtMs: BASE_MS + index,
+        ...(weighted ? {
+          weightedTokens: priced ? 80_000 * deltaPercent : 400_000,
+          fullWeightedTokens: priced ? 8_000_000 : 40_000_000 / deltaPercent,
+        } : {}),
+      })),
+    }, { nowMs: BASE_MS + 3 });
+    expect(estimate).toMatchObject({
+      status: 'ready', sampleCount: 2, observedDeltaPercent: 10, cacheReadRatio: 0.9,
+    });
+  });
+
+  it.each([
     { pricedCount: 1, weightedCount: 3, fullUsd: null, fullWeightedTokens: 8_000_000, count: 3 },
     { pricedCount: 3, weightedCount: 1, fullUsd: 100, fullWeightedTokens: undefined, count: 3 },
   ])('reports only the capacity metrics with sufficient independent coverage ($pricedCount priced, $weightedCount weighted)', ({

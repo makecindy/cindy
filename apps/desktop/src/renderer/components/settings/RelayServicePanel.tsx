@@ -1017,10 +1017,11 @@ function DeployDialog({
   const recordId = view === 'form' ? (editing ?? initial)?.relayId : job?.relayId;
   const record = state.deployments.find((deployment) => deployment.relayId === recordId) ?? null;
   const incomplete = Boolean(record && !record.relayVersion);
+  const updatingExisting = Boolean(record && record.relayVersion);
   const target = job?.target ?? record;
   const close = () => onOpenChange(false);
   const abandon = () => {
-    if (!record) return;
+    if (!record || !incomplete) return;
     const relayId = record.relayId;
     close();
     void confirm(t(`${DEPLOY}.abandonTitle`), t(`${DEPLOY}.abandonDescription`), t(`${DEPLOY}.abandon`)).then((ok) => {
@@ -1101,7 +1102,7 @@ function DeployDialog({
                     <p className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]">
                       {job.status === 'running'
                         ? t(`${DIALOG}.running`, { server: target ? hostLabel(hosts, target.sshHostId) : '' })
-                        : t(`${DEPLOY}.failed.deploy`)}
+                        : t(updatingExisting ? `${DEPLOY}.failed.update` : `${DEPLOY}.failed.deploy`)}
                     </p>
                     {elapsed !== null ? (
                       <span className="shrink-0 text-12 tabular-nums text-[var(--text-tertiary)]">
@@ -1117,6 +1118,12 @@ function DeployDialog({
                     </>
                   ) : null}
                 </div>
+                {job.status === 'failed' && updatingExisting && record?.updateIncomplete ? (
+                  <p className="flex items-start gap-2 rounded-lg border border-[var(--border-default)] px-3 py-2.5 text-12 leading-[1.5] text-[var(--text-secondary)]">
+                    <TriangleAlert aria-hidden size={14} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
+                    <span>{t(`${DEPLOY}.updateIncompleteHint`)}</span>
+                  </p>
+                ) : null}
                 <JobSteps job={job} liveDetail={false} />
                 <JobLog job={job} />
               </div>
@@ -1129,7 +1136,7 @@ function DeployDialog({
               ) : (
                 <DialogFooter
                   start={
-                    record ? (
+                    incomplete ? (
                       <Button variant="secondary" size="sm" disabled={controller.busy} onClick={abandon}>
                         {t(`${DEPLOY}.abandon`)}
                       </Button>
@@ -1709,7 +1716,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
     const deploying = running && rowJob.action === 'deploy';
     const removing = running && rowJob.action === 'uninstall';
     const complete = Boolean(deployment.relayVersion);
-    const needsResume = !complete || (rowJob?.action === 'deploy' && rowJob.status === 'failed');
+    const needsResume = !complete;
     const inUse = Boolean(isServer && deployment.active);
     const showStatus = inUse && complete && (deploymentStatus.status || deploymentStatus.checking);
     const hint = deploying ? (
@@ -1774,6 +1781,44 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
       />
     );
     const failedTask = rowJob && rowJob.action !== 'deploy' && rowJob.status === 'failed' ? rowJob : null;
+    const failedUpdateJob = complete && rowJob?.action === 'deploy' && rowJob.status === 'failed' ? rowJob : null;
+    const showUpdateNotice = complete && !running && !failedTask && (Boolean(failedUpdateJob) || Boolean(deployment.updateIncomplete));
+    const updateNotice = showUpdateNotice ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] px-3 py-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2 text-12 leading-[1.5] text-[var(--text-secondary)]">
+          <TriangleAlert aria-hidden size={14} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
+          <span>{t(deployment.updateIncomplete ? `${DEPLOY}.updateIncompleteHint` : `${DEPLOY}.failed.update`)}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {failedUpdateJob && !deployment.updateIncomplete ? (
+            <Button
+              variant="secondary"
+              size="xs"
+              compact
+              disabled={busy}
+              data-settings-search-action="Dismiss the failed update notice for this relay deployment"
+              onClick={() => void controller.run({ type: 'dismiss-deploy-job' })}
+            >
+              {t(`${DEPLOY}.cancel`)}
+            </Button>
+          ) : null}
+          <Button
+            variant="secondary"
+            size="xs"
+            compact
+            disabled={busy}
+            data-settings-search-action="Open the deployment dialog to retry updating this relay"
+            onClick={() =>
+              failedUpdateJob
+                ? openDeploy(null, false)
+                : openDeploy({ sshHostId: deployment.sshHostId, address: deployment.address, name: deployment.name, relayId: deployment.relayId }, true)
+            }
+          >
+            {t(failedUpdateJob ? `${ROUTE}.resume` : `${DEPLOY}.retryUpdate`)}
+          </Button>
+        </div>
+      </div>
+    ) : null;
     return (
       <RouteRow
         key={deployment.relayId}
@@ -1784,7 +1829,14 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         hint={hint}
         side={side}
       >
-        {inUse && complete && !removing ? (
+        {updateNotice && inUse && complete && !removing ? (
+          <div className="flex flex-col gap-2">
+            {updateNotice}
+            <ServerDetails state={state} deployment={deployment} controller={controller} status={deploymentStatus.status} />
+          </div>
+        ) : updateNotice ? (
+          updateNotice
+        ) : inUse && complete && !removing ? (
           <ServerDetails state={state} deployment={deployment} controller={controller} status={deploymentStatus.status} />
         ) : failedTask ? (
           <div className="rounded-lg border border-[var(--border-default)] px-3 py-3">

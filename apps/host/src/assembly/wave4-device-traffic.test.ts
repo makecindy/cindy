@@ -77,8 +77,10 @@ const businessProbeEntry: HostIpcEntry = {
 };
 
 const routeEntries: readonly HostIpcEntry[] = [...productionEntries, businessProbeEntry];
-const pluginUiEntry = HOST_IPC_FAMILIES['plugin-ui']![0]!;
-const fingerprints = new Map([...routeEntries, pluginUiEntry].map(entry => [entry.channel, hostIpcFingerprint(entry)]));
+const pluginUiEntries = HOST_IPC_FAMILIES['plugin-ui']!;
+const [pluginUiEntry, pluginViewsEntry] = ['plugin-ui:native-interest', 'plugin-ui:views']
+  .map(channel => pluginUiEntries.find(entry => entry.channel === channel)!) as [HostIpcEntry, HostIpcEntry];
+const fingerprints = new Map([...routeEntries, ...pluginUiEntries].map(entry => [entry.channel, hostIpcFingerprint(entry)]));
 
 function makeUuidV7(): string {
   const time = Date.now().toString(16).padStart(12, '0');
@@ -96,7 +98,7 @@ async function setupProductionLoopback(
     readonly pluginUi?: boolean;
   } = {},
 ) {
-  const entries: readonly HostIpcEntry[] = options.pluginUi ? [...routeEntries, pluginUiEntry] : routeEntries;
+  const entries: readonly HostIpcEntry[] = options.pluginUi ? [...routeEntries, ...pluginUiEntries] : routeEntries;
   const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'wave4-device-traffic-prod-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -1147,6 +1149,10 @@ test('wave4-device-traffic capture-window endorsement and plugin-ui original-win
   const captureTicket = tickets.get(filesDoc.id);
   assert.ok(captureTicket, 'the capture window document opened through the Host route');
   assert.notEqual((await f.rawCall(pluginUiEntry.channel, filesDoc.id, captureTicket, [{ epoch: '2', entries: [interest] }])).status, 200);
+  const viewCall = [{ action: 'poll', sessionId: 'task', input: { op: 'poll', viewId: 'view' }, sideWindow: false,
+    environment: { region: 'global', window: { visible: true, focused: true } } }];
+  await assert.rejects(f.proxy.invoke(pluginViewsEntry, viewCall, filesDoc), /PERMISSION_DENIED/);
+  assert.notEqual((await f.rawCall(pluginViewsEntry.channel, filesDoc.id, captureTicket, viewCall)).status, 200, 'a capture window cannot reach plugin cards');
   const mainTicket = tickets.get(mainDoc.id)!;
   assert.notEqual((await f.rawCall(pluginUiEntry.channel, filesDoc.id, mainTicket, [{ epoch: '2', entries: [interest] }])).status, 200);
   assert.equal(f.pluginUi.documents.length, 2, 'a capture window document never reaches the plugin-ui subscriber');

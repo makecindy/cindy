@@ -587,6 +587,29 @@ const insights = (quota = true, usage = true, includeUsage = true): ProviderShar
   usage: usage && includeUsage ? { todayKey: '2026-10-19', coverageStart: null, parties: [{ key: 'owner', displayName: 'Shared Owner', avatarUrl: null, isYou: false, isOwner: true, isRelay: false, lastUsedAt: null, days: [] }] } : null,
 });
 describe('shared read-only insights', () => {
+  it.each(['page', 'groupMember'] as const)('lists anonymous accounts and updates incomplete quota notices on %s', async (variant) => {
+    vi.useFakeTimers();
+    const view = insights(true, false);
+    const account = view.quota!.accounts[0]!;
+    const accounts = [account, { ...account, balance: { ...account.balance!, remaining: 56.78 } }];
+    command.mockResolvedValue({ ...view, quota: { group: true, partial: true, accounts } });
+    await act(async () => { render(<ProviderShareInsightsSection variant={variant} share={{ ...share, status: 'active' }} />); });
+    expect(screen.getByText('providerShare.insights.partialQuota')).toBeTruthy();
+    expect(screen.getAllByRole('heading', { level: 4 }).map(el => el.textContent)).toEqual([
+      'providerShare.insights.account:{"number":1}', 'providerShare.insights.account:{"number":2}',
+    ]);
+    expect(screen.getByText('$12.34')).toBeTruthy();
+    expect(screen.getByText('$56.78')).toBeTruthy();
+    expect(document.body.textContent).not.toContain(share.deviceName);
+    command.mockResolvedValue({ ...view, quota: { group: true, partial: false, accounts } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.queryByText('providerShare.insights.partialQuota')).toBeNull();
+    expect(screen.getByText('$56.78')).toBeTruthy();
+    command.mockResolvedValue({ ...view, quota: { group: true, partial: true, accounts: [] } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.getByText('providerShare.insights.noQuota')).toBeTruthy();
+    expect(screen.queryByText('$56.78')).toBeNull();
+  });
   it.each([[false, false], [true, false], [false, true], [true, true]])('renders independent quota=%s usage=%s permissions', async (quota, usage) => {
     const original = command.getMockImplementation()!;
     command.mockImplementation((cmd) => cmd.action === 'insights' ? Promise.resolve(insights(quota, usage, cmd.includeUsage)) : original(cmd));

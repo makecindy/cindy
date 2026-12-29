@@ -1,5 +1,5 @@
 import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskInboxWakeAt, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
-  sessionTaskProjectIconDirectory, automationGroupKey, inboxAutoRunStartedAt, deviceDisplayName } from './protocol.generated';
+  sessionTaskProjectIconDirectory, automationGroupKey, deviceDisplayName } from './protocol.generated';
 import { managementText } from './homeManagement';
 
 const MINUTE_MS = 60000;
@@ -19,7 +19,10 @@ export function homeDirectoryState(state, previous, visible = true) {
     for (const row of state.homeIndex || []) tasks.set(homeTaskKey(row), row);
   }
   const liveHosts = state.liveHosts || [];
+  const empty = !state.homeIndex?.length && !state.companions?.length && !state.shareLabel;
   const next = {
+    homeGuide: empty && !state.networkUnavailable ? state.homeGuide : undefined,
+    directoryStatus: empty ? (state.networkUnavailable ? 'offline' : state.directoryStatus) : undefined,
     account: state.account, devices: state.devices, device: state.device, relay: state.relay, linked: state.linked,
     homeDisplay: state.homeDisplay, homeIndex: state.homeIndex, tasks, companions: state.companions,
     companionsCollapsed: state.companionsCollapsed, showCollapsedCompanionAvatars: state.showCollapsedCompanionAvatars,
@@ -49,7 +52,7 @@ export function formatDeviceLabel(item, devices, locale) {
   return deviceDisplayName(item?.id || '', item?.title, unnamed, sources);
 }
 
-export function activityFields(signal, interrupted, schedule) {
+export function activityFields(signal, interruption, schedule) {
   const running = signal?.isTurnRunning === true || signal?.activityPhase === 'running' || schedule?.running === true;
   const phase = ['running', 'needs-interaction', 'completed', 'error'].includes(signal?.activityPhase) ? signal.activityPhase : undefined;
   const attention = signal?.activityAttention === true;
@@ -57,18 +60,18 @@ export function activityFields(signal, interrupted, schedule) {
   const scheduleUnreadCount = schedule?.unreadCount || 0;
   const scheduleHasUnreadFailedRun = schedule?.hasUnreadFailedRun === true;
   const pendingInteractionCount = phase === 'needs-interaction' ? 1 : 0;
-  const autoRunStartedAtMs = inboxAutoRunStartedAt(schedule, signal ? { phase, autoRunStartedAtMs: signal.autoRunStartedAtMs } : undefined);
-  const rightStatus = interrupted ? 'error' : resolveMobileSessionRightStatus({
-    livePhase: cleared ? undefined : phase, liveAttention: attention,
+  const rightStatus = resolveMobileSessionRightStatus({
+    interruption, livePhase: cleared ? undefined : phase, liveAttention: attention,
     running, pendingInteractionCount, scheduleUnreadCount, scheduleHasUnreadFailedRun,
   });
+  const pending = hasPendingSessionInterruption(interruption);
   return {
-    running, rightStatus,
+    running, rightStatus, interrupted: pending && rightStatus === 'error',
+    ...(pending && rightStatus === 'awaiting' ? { interruptedAwaitingAnswer: true } : {}),
     ...(pendingInteractionCount > 0 ? { pendingInteractionCount } : {}),
     ...(scheduleUnreadCount > 0 ? { scheduleUnreadCount } : {}),
     ...(scheduleHasUnreadFailedRun ? { scheduleHasUnreadFailedRun: true } : {}),
     ...(signal?.turnInboxPolicy ? { turnInboxPolicy: signal.turnInboxPolicy } : {}),
-    ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
   };
 }
 
@@ -77,7 +80,6 @@ export function isHomeTaskListSession(row) {
 }
 
 export function homeTask(row, signal, schedule) {
-  const interrupted = hasPendingSessionInterruption(row);
   const money = resolveSessionTotalMoney(row);
   const automationGenerated = row.source === 'scheduler' || (row.title || '').startsWith('[Schedule] ');
   const companion = row.companion?.id && row.companion?.role ? {
@@ -113,7 +115,7 @@ export function homeTask(row, signal, schedule) {
     created: row.createdAt || '', updated: row.lastActivityAt || row.userSendAt || row.updatedAt || row.createdAt || '',
     agentKind: row.agentKind || '', lead: row.orcaRole === 'lead', attached: row.attached === true || row.deviceLinkAttached === true,
     remote: !!row.agentDeviceId, hasDraft: row.hasDraft === true || row.hasPausedQueue === true || row.composerDraft === true,
-    scheduled: automationGenerated, status: row.status || '', interrupted, ...activityFields(signal || row, interrupted, schedule),
+    scheduled: automationGenerated, status: row.status || '', ...activityFields(signal || row, row, schedule),
   };
 }
 
@@ -136,6 +138,7 @@ function rowAutomationBaseKey(row) {
 
 function pickPrimaryAutomationRow(group) {
   return group.find(row => row.interrupted || row.scheduleHasUnreadFailedRun || row.rightStatus === 'error')
+    || group.find(row => row.interruptedAwaitingAnswer)
     || group.reduce((best, row) => ((Date.parse(row.updated || '') || 0) > (Date.parse(best.updated || '') || 0) ? row : best));
 }
 
@@ -392,11 +395,11 @@ export function inboxGroups(rows, now) {
   const pinned = [];
   for (const row of rows) {
     if (row.pinnedAt) pinned.push(row);
-    const kind = taskInboxSection({ ...row, createdAt: row.created, orcaRole: row.lead ? 'lead' : undefined }, {
+    const kind = taskInboxSection(row, {
       waiting: waiting(row), running: row.running === true, unread: unread(row),
       following: row.followingSchedule === true, teammate: row.teammate,
       projectMuted: row.projectMuted === true, turnInboxPolicy: row.turnInboxPolicy,
-      autoRunStartedAtMs: row.autoRunStartedAtMs, autoRuns: row.autoRuns,
+      autoRuns: row.autoRuns,
     }, now);
     if (kind) sections.get(kind).rows.push(row);
   }

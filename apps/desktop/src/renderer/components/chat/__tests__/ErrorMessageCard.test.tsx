@@ -7,7 +7,14 @@ import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REAS
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { exists: (key: string) => key.startsWith('chat.remoteError.'), language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) => (
+      key.startsWith('logic.errors.toolUseLoopDetectedDetail') && options
+        ? `${key} ${Object.values(options).join(' ')}`
+        : key
+    ),
+    i18n: { exists: (key: string) => key.startsWith('chat.remoteError.'), language: 'en' },
+  }),
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
@@ -159,16 +166,50 @@ describe('ErrorMessageCard', () => {
   });
 
   it('localizes tool-loop terminal errors without exposing the internal category', () => {
+    const raw = '上游模型 m 连续 3 次 Edit 调用因同类参数错误(missing_required_field)被拒';
     render(
       createElement(ErrorMessageCard, {
-        message: '内部熔断详情：missing_required_field',
+        message: raw,
         reason: 'tool_use_loop_detected',
         toolLoop: { kind: 'contract', count: 3 },
       }),
     );
 
     expect(screen.getByText('logic.errors.toolUseLoopDetectedWithCount')).toBeTruthy();
-    expect(screen.queryByText('内部熔断详情：missing_required_field')).toBeNull();
+    expect(screen.queryByText(raw)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(document.querySelector('pre')?.textContent).toBe(raw);
+  });
+
+  it('shows a sanitized invalid-args summary in expandable tool-loop details', () => {
+    const raw = '内部熔断详情：missing_required_field PRIVATE_RAW';
+    const { container } = render(
+      createElement(ErrorMessageCard, {
+        message: raw,
+        reason: 'tool_use_loop_detected',
+        toolLoop: {
+          kind: 'consecutive',
+          count: 4,
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'PRIVATE_FORGED_HINT',
+            sessionId: 'PRIVATE_SESSION',
+          },
+        } as never,
+      }),
+    );
+
+    expect(screen.getByText('logic.errors.toolUseLoopDetectedConsecutiveWithCount')).toBeTruthy();
+    expect(screen.queryByText(/mcp:cindy_helper:call_tool/)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    const details = container.querySelector('pre')?.textContent ?? '';
+    expect(details).toContain('mcp:cindy_helper:call_tool');
+    expect(details).toContain('INVALID_ARGS');
+    expect(details).toContain('args');
+    expect(details).not.toContain('PRIVATE_');
+    expect(details).not.toContain('missing_required_field');
   });
 
   it('uses the count wording for consecutive-call loops', () => {

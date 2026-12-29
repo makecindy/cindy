@@ -1,5 +1,7 @@
 import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readSessionWorktreeSize } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
+import { readSessionUnmergedStatus } from '../../../desktop/src/main/worktree/sessionUnmergedCore.js';
+import type { WorktreeUnmergedStatusRequest } from '../../../desktop/src/shared/worktreeUnmerged.js';
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import path from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
@@ -12,7 +14,7 @@ import {
   listWorktreeStorageOverview,
   type IdleCleanupDeps,
 } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
-import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, readOnlyStatusArgs, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import type { WorktreeListingSizeMode } from '../../../desktop/src/main/worktree/worktreeSizeQueue.js';
@@ -24,6 +26,7 @@ import { resolveBoundWorktreeBaseForSession, readWorktreeRegistryForScope, type 
 import { readOnlyWorktreeStatusArgs } from './worktree-status-read.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 
 export interface WorktreeBrowseRepository {
   physical: string;
@@ -140,30 +143,52 @@ export function createWorktreeBrowseReads(profileDir: string) {
     return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale, demand, skipCautionDetails, page });
   }
 
+  async function boundWorktreeBase(requested: string, { scope, owner }: BrowseScope, onlySessionId?: string) {
+    if (!path.isAbsolute(requested)) return null;
+    const requestedKey = await physicalWorktreeKey(requested);
+    const profile = await realpath(profileDir);
+    const entries = await readWorktreeRegistryForScope(profile);
+    const bound: BoundWorktreeRegistry = {
+      entries,
+      registry: Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object'),
+    };
+    for (const row of scope.sessions.values()) {
+      if (onlySessionId !== undefined && row.id !== onlySessionId) continue;
+      scope.signal?.throwIfAborted();
+      if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) continue;
+      const parsed = parseManagedWorktreePath(row.worktreePath);
+      if (!parsed) continue;
+      const rowBase = await physicalWorktreeKey(parsed.baseRepo).catch(() => null);
+      if (!rowBase || path.relative(rowBase, requestedKey) !== '') continue;
+      const base = await resolveBoundWorktreeBaseForSession(profile, bound, row, owner);
+      if (base && path.relative(await physicalWorktreeKey(base), requestedKey) === '') return base;
+    }
+    return null;
+  }
+
   return {
-    async branchSyncBase(requested: string, { scope, owner }: BrowseScope) {
-      if (!path.isAbsolute(requested)) return null;
-      const requestedKey = await physicalWorktreeKey(requested);
-      const profile = await realpath(profileDir);
-      const entries = await readWorktreeRegistryForScope(profile);
-      const bound: BoundWorktreeRegistry = {
-        entries,
-        registry: Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object'),
-      };
-      for (const row of scope.sessions.values()) {
-        scope.signal?.throwIfAborted();
-        if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) continue;
-        const parsed = parseManagedWorktreePath(row.worktreePath);
-        if (!parsed) continue;
-        const rowBase = await physicalWorktreeKey(parsed.baseRepo).catch(() => null);
-        if (!rowBase || path.relative(rowBase, requestedKey) !== '') continue;
-        const base = await resolveBoundWorktreeBaseForSession(profile, bound, row, owner);
-        if (base && path.relative(await physicalWorktreeKey(base), requestedKey) === '') return base;
-      }
-      return null;
+    async branchSyncBase(requested: string, input: BrowseScope) {
+      return boundWorktreeBase(requested, input);
+    },
+    async sessionGitScope(sessionId: string, { scope, owner }: BrowseScope): Promise<OwnerWorktreeScope> {
+      const row = scope.sessions.get(sessionId);
+      if (!row?.worktreePath || !path.isAbsolute(row.worktreePath)) return scope;
+      const parsed = parseManagedWorktreePath(row.worktreePath);
+      if (!parsed) return scope;
+      if (scope.roots.includes(parsed.baseRepo) || await resolveOwnedDirectory(parsed.baseRepo, scope)) return scope;
+      const base = await runBoundedWorkdirOperation(
+        parsed.baseRepo, Symbol('git-context-session-scope'), 5_000,
+        () => boundWorktreeBase(parsed.baseRepo, { scope, owner }, sessionId),
+      );
+      return base ? { ...scope, roots: [...scope.roots, base] } : scope;
     },
     currentSize(sessionId: string, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
       return readSessionWorktreeSize(input.client, sessionId, signal, () => registry(input), isCurrent);
+    },
+    unmergedStatus(request: WorktreeUnmergedStatusRequest, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
+      return readSessionUnmergedStatus(input.client, request, signal, {
+        readRegistry: () => registry(input), isCurrent, statusArgs: readOnlyStatusArgs,
+      });
     },
     async registeredClutter(repo: string, input: BrowseScope, registeredProjects: readonly string[]) {
       const entries = readWorktreesForRead(profileDir);
