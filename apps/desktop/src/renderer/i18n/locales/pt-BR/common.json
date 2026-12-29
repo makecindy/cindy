@@ -4566,8 +4566,8 @@
         },
         "marker": {
           "from": "Conversa original em {{source}} · {{date}}",
-          "shown": "Tudo acima vem da conversa original. As novas mensagens são gravadas nela.",
-          "unavailable": "Conectado à conversa original, mas {{source}} não forneceu o histórico, por isso as mensagens anteriores não aparecem aqui. As novas mensagens são gravadas nela."
+          "shown": "Tudo acima vem da conversa original. Novas mensagens só são salvas nela enquanto esta tarefa estiver vinculada a essa conversa.",
+          "unavailable": "Ao abrir a conversa original, {{source}} não forneceu o histórico. Novas mensagens só são salvas nela enquanto esta tarefa estiver vinculada a essa conversa."
         }
       }
     },
@@ -21867,6 +21867,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Contexto reorganizado, continuando",
+        "labelNewSession": "Contexto reorganizado. A conversa continua em uma nova sessão do mecanismo",
         "labelTimeout": "O último turno não teve resposta; contexto reorganizado para continuar",
         "labelStrip": "Imagens anteriores reorganizadas",
         "toggleHint": "Ver contexto de transferência",

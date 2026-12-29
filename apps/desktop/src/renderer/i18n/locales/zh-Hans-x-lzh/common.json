@@ -4458,8 +4458,8 @@
         },
         "marker": {
           "from": "{{source}} 之原谈 · {{date}}",
-          "shown": "以上为原谈旧录。续谈则书归原谈。",
-          "unavailable": "已接原谈，然 {{source}} 未供旧录，前言不见于此。续谈则书归原谈。"
+          "shown": "以上为原谈旧录。惟与原谈相接时，新言方录于彼。",
+          "unavailable": "初启时，{{source}} 未供原谈旧录。惟与原谈相接时，新言方录于彼。"
         }
       }
     },
@@ -21506,6 +21506,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "已理上下文而续",
+        "labelNewSession": "已理上下文，另启引擎新谈以续",
         "labelTimeout": "上轮无应，已理而续",
         "labelStrip": "已理旧图",
         "toggleHint": "观交接之文",
