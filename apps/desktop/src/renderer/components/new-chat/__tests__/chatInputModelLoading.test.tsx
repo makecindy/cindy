@@ -4165,6 +4165,30 @@ describe('ChatInput inline Skill selection', () => {
     await waitFor(() => expect(reads).toHaveBeenCalled());
   });
 
+  it('retries a pending Pi catalog when an inline query has no matching Skill yet', async () => {
+    vi.useFakeTimers();
+    roster.commands = [skills[1]];
+    let status: 'pending' | 'loaded' = 'pending';
+    roster.onLoad = (_agentKind, _workingDir, options) => {
+      (options as { onPiRuntimeStatus?: (value: string) => void }).onPiRuntimeStatus?.(status);
+    };
+    render(<ChatInput {...props} sessionId="pi-inline-retry" deviceLinkDeviceId={null}
+      runtimeAgentKind="pi" vendorKey="pi" onSend={vi.fn()} />);
+    const editor = h.editor!;
+    editor.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => {
+      editor.commands.setContent('<p>正文</p>');
+      editor.commands.setTextSelection(3);
+    });
+    await typeSlashQuery(editor, 'demo');
+    expect(screen.queryByRole('button', { name: 'demo' })).toBeNull();
+
+    status = 'loaded';
+    roster.commands = [...roster.commands, { ...skills[0], scope: 'user', origin: 'package' }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(screen.queryByRole('button', { name: 'demo' })).toBeTruthy();
+  });
+
   it.each(['正文', 'abc'])('inserts a selected Skill after %s and preserves text after the caret', async prefix => {
     const onSend = vi.fn().mockResolvedValue(true);
     await mount(onSend);

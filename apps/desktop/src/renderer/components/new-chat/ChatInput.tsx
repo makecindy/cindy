@@ -4993,7 +4993,7 @@ export function ChatInput({
     );
   }, [deviceLinkDeviceId, paletteAgentKind, slashOpen, reloadSlashCommands]);
   useEffect(() => {
-    if (!paletteOpen) {
+    if (!slashTriggered) {
       piRuntimeRetryRef.current = 0;
       return;
     }
@@ -5015,7 +5015,7 @@ export function ChatInput({
     piRuntimeLoadRevision,
     reloadSlashCommands,
     sessionId,
-    paletteOpen,
+    slashTriggered,
   ]);
 
   const panelBridgeRef = useRef<{
