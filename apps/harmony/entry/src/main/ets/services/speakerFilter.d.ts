@@ -3,6 +3,7 @@ export interface SpeakerView {
   enrolled:boolean;
   level:string;
   enabled:boolean;
+  canToggle:boolean;
   clips:number;
   failure?:string;
 }

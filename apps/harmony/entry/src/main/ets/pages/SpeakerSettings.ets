@@ -6,7 +6,7 @@ import { ChoiceRow, PillAction } from './Controls';
 export struct SpeakerSettings {
   speaker?:SpeakerFilter;
   @Prop locale:string='zh-CN';
-  @State private view:SpeakerView={ready:false,enrolled:false,enabled:false,level:'standard',clips:0};
+  @State private view:SpeakerView={ready:false,enrolled:false,enabled:false,canToggle:false,level:'standard',clips:0};
   @State private action:string='';
   @State private enrolling:boolean=false;
   @State private recording:boolean=false;
@@ -104,7 +104,7 @@ export struct SpeakerSettings {
           if (this.view.enrolled) {
             Row() {
               Text(this.text('sectionTitle')).fontSize(16).fontColor($r('app.color.ink')).layoutWeight(1)
-              Toggle({type:ToggleType.Switch,isOn:this.view.enabled && this.view.ready}).enabled(this.view.ready)
+              Toggle({type:ToggleType.Switch,isOn:this.view.enabled}).enabled(this.view.canToggle)
                 .selectedColor($r('app.color.action')).accessibilityText(this.text('label')).id('speaker-enabled')
                 .onChange((on:boolean)=>this.run('toggle',on?'on':'off'))
             }.width('100%').constraintSize({minHeight:48})

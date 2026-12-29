@@ -67,6 +67,7 @@ export class SpeakerFilter {
       session.profile=value;
     };
     const view=()=>({ready:!!session.models,enrolled:!!session.profile,enabled:!!session.profile?.enabled,
+      canToggle:!!session.profile && (!!session.models || session.profile.enabled),
       level:session.profile?.level || 'standard',clips:session.clips.length});
     return {
       close:()=>{ if (this.page===session) this.cancel(); },

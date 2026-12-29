@@ -62,6 +62,38 @@ test('three clips use the shared enrollment and gate, retain only the vector, al
   assert.equal(saved.size,0);
 });
 
+test('a missing model still allows opting out without losing the profile or reactivating on download',async()=>{
+  const {filter,saved,port}=fixture();
+  let models;
+  port.ensureModels=async(_ctx,operation)=>{
+    if (operation) models=[{}];
+    return models;
+  };
+  const embedding=new Float32Array(192).fill(.25);
+  saved.set('one',{enabled:true,level:'strict',embedding});
+  const page=filter.begin();
+  const missing=await page.run('load');
+  assert.equal(missing.ready,false);
+  assert.equal(missing.enrolled,true);
+  assert.equal(missing.enabled,true);
+  assert.equal(missing.canToggle,true);
+  assert.equal(await filter.gate(),undefined);
+  const off=await page.run('toggle','off');
+  assert.equal(off.enabled,false);
+  assert.equal(off.canToggle,false);
+  await assert.rejects(page.run('toggle','on'),/unavailable/);
+  assert.deepEqual(saved.get('one'),{enabled:false,level:'strict',embedding});
+  const reopened=filter.begin();
+  assert.equal((await reopened.run('load')).enabled,false);
+  const downloaded=await reopened.run('download');
+  assert.equal(downloaded.ready,true);
+  assert.equal(downloaded.canToggle,true);
+  assert.equal(downloaded.enabled,false);
+  assert.equal(await filter.gate(),undefined);
+  assert.equal((await reopened.run('toggle','on')).enabled,true);
+  assert.equal((await filter.begin().run('load')).level,'strict');
+});
+
 test('short input, cancellation, account replacement and late recording never replace a profile', async()=>{
   const {filter,port,app,saved}=fixture();
   const page=filter.begin();
