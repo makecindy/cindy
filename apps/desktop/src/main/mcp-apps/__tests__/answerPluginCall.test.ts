@@ -33,7 +33,7 @@ describe('answer-component plugin calls', () => {
       pluginCall: { ghost_id: 'procurement', tool: 'submit_request', args: request.args },
       tool: { name: 'submit_request', title: '采购 · submit_request' },
     });
-    expect(run.mock.calls[0][0]).toMatchObject({ instance: 'procurement@1', revision: 'r1', sessionId: 's1', audience: 'model' });
+    expect(run.mock.calls[0][0]).toMatchObject({ instance: 'procurement@1', revision: 'r1', sessionId: 's1', audience: 'model', usageSource: 'user' });
     expect(authorize.mock.invocationCallOrder[0]).toBeLessThan(run.mock.invocationCallOrder[0]);
   });
 

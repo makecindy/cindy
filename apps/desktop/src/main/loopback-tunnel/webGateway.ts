@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -79,6 +79,24 @@ function pageHtml(page: { title: string; body: string }): string {
   </style></head><body><main><h1>${escapeHtml(page.title)}</h1><p>${escapeHtml(page.body)}</p></main></body></html>`;
 }
 
+function createGatewayCookie() {
+  const name = `cindy_web_${randomBytes(6).toString('hex')}`;
+  const key = randomBytes(32);
+  const sign = (nonce: string) => createHmac('sha256', key).update(nonce).digest();
+  return {
+    name,
+    issue() {
+      const nonce = randomBytes(16).toString('hex');
+      return `${name}=${nonce}.${sign(nonce).toString('hex')}; HttpOnly; SameSite=Strict; Path=/`;
+    },
+    matches(pair: string) {
+      if (!pair.startsWith(`${name}=`)) return false;
+      const match = /^([a-f0-9]{32})\.([a-f0-9]{64})$/.exec(pair.slice(name.length + 1));
+      return match !== null && timingSafeEqual(sign(match[1]!), Buffer.from(match[2]!, 'hex'));
+    },
+  };
+}
+
 export type WebGateways = ReturnType<typeof createWebGateways>;
 
 export function createWebGateways(ports: WebGatewayPorts) {
@@ -112,8 +130,7 @@ export function createWebGateways(ports: WebGatewayPorts) {
   }
 
   async function start(key: string, owner: string, deviceId: string, address: WebTunnelAddress, firstGrant: string): Promise<Gateway> {
-    const cookie = `cindy_web_${randomBytes(6).toString('hex')}`;
-    const secret = randomBytes(24).toString('hex');
+    const cookie = createGatewayCookie();
     const tokens = new Map<string, { path: string; expires: number }>();
     const upgraded = new Set<Duplex>();
     const tunnels = new Set<TunnelSocket>();
@@ -159,13 +176,13 @@ export function createWebGateways(ports: WebGatewayPorts) {
       res.end(navigation && req.method !== 'HEAD' ? pageHtml(ports.page(kind)) : undefined);
     };
 
-    const proxy = createWebProxy(connect, () => ({ remoteOrigin, localOrigin: gateway.origin, gatewayCookie: cookie, isolatedCookies }), {
+    const proxy = createWebProxy(connect, () => ({ remoteOrigin, localOrigin: gateway.origin, gatewayCookie: cookie.name, isolatedCookies }), {
       failed: (_error, req, res) => { if (ended) show('expired', 410, req, res); else show('unreachable', 502, req, res); },
       movedAway: (req, res) => show('moved', 502, req, res),
     });
 
     const hasCookie = (req: http.IncomingMessage) =>
-      (req.headers.cookie ?? '').split(';').some((pair) => pair.trim() === `${cookie}=${secret}`);
+      (req.headers.cookie ?? '').split(';').some((pair) => cookie.matches(pair.trim()));
     const sameOrigin = (req: http.IncomingMessage) => {
       if (req.headers.host !== gateway.origin.slice('http://'.length)) return false;
       if (req.headers.origin !== undefined && req.headers.origin !== gateway.origin) return false;
@@ -188,7 +205,7 @@ export function createWebGateways(ports: WebGatewayPorts) {
         touch();
         res.writeHead(302, {
           Location: gateway.origin + issued.path, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-          'Set-Cookie': `${cookie}=${secret}; HttpOnly; SameSite=Strict; Path=/`,
+          'Set-Cookie': cookie.issue(),
         });
         res.end();
         return;

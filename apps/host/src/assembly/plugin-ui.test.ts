@@ -45,9 +45,12 @@ import { createHostAssemblyContext } from './context.js';
 import { pluginUiFamily } from './plugin-ui.js';
 import { createPluginUiAppInvoker, createPluginUiSubscriber } from './wiring/plugins.js';
 import type { PluginAppWindow } from '../plugins/pluginWindowAppsCore.js';
+import { createHostPluginGateway } from '../plugins/gateway.js';
+import { createHostRemotePluginUi } from '../plugins/remotePluginUiCore.js';
 
 const CHANNEL = 'plugin-ui:native-interest';
 const APP_CHANNEL = 'plugin-ui:views';
+const ACTION_CHANNEL = 'plugin-ui:actions';
 const entries = HOST_IPC_FAMILIES['plugin-ui']!;
 const lifetime = 'internal:document-lifetime';
 const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
@@ -140,12 +143,13 @@ async function createFixture(context: TestContext) {
     mcpApps: {
       ui: { resources: [{ uri: 'ui://view', file: 'ui/view.html' }], tools: {} },
       host: {
-        views: [{ id: 'body', title: 'Body', resourceUri: 'ui://view', scope: 'task' }],
+        views: [{ id: 'body', title: 'Body', resourceUri: 'ui://view', scope: 'task' }, { id: 'page', title: 'Page', resourceUri: 'ui://view' }],
         contributions: [
           { id: 'status', title: 'Status', position: 'statusbar', kind: 'status' },
           { id: 'header', title: 'Header', position: 'session.header', kind: 'status' },
           { id: 'body', title: 'Body', position: 'message.body', view: 'body' },
         ],
+        settings: [{ id: 'color', title: 'Color', type: 'string', default: 'red' }],
       },
     },
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>', 'ui/view.html': '<p>view</p>' });
@@ -160,6 +164,7 @@ async function createFixture(context: TestContext) {
   let bridge: ReturnType<typeof createGhostPageBridge> | undefined;
   const pages = installPageSubstitute(context, message => { delivered.push(message); bridge?.deliver(message); });
   const eventHub = createEventHub();
+  const published: unknown[][] = [];
   const assertWritable = () => { if (admission.reason()) state.refused += 1; admission.assertWritable(); };
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId, manager, log: silentLog, isProfileHeld: () => state.held, assertWritable,
@@ -170,7 +175,7 @@ async function createFixture(context: TestContext) {
     invalidateFileConfirmations() {},
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
-    publish(event: unknown) { eventHub.publish(event as never); },
+    publish(event: unknown, payload: unknown) { published.push([event, payload]); eventHub.publish(event as never); },
   } as never);
   t.after(() => runtime.close());
   let page!: Awaited<ReturnType<typeof pages.page>>;
@@ -324,7 +329,7 @@ async function createFixture(context: TestContext) {
       frames,
       pushes,
       streamId: stream.id,
-      app: (action: string, input: Record<string, unknown> = {}, document?: string, sideWindow = false) => post(APP_CHANNEL, { documentTicket: ticket, args: [{
+      app: (action: string, input: Record<string, unknown> = {}, document?: string, sideWindow = false) => post(action === 'plugin-action' ? ACTION_CHANNEL : APP_CHANNEL, { documentTicket: ticket, args: [{
         action, sessionId: 'sess-a', input: { op: action, ...input }, sideWindow,
         environment: { region: 'global', window: { visible: true, focused: true } },
       }] }, document),
@@ -401,7 +406,7 @@ async function createFixture(context: TestContext) {
         received[indexOf(win.webContents)]!.push(payload as Frame);
       },
     });
-    const entry = entries[0]!;
+    const entry = entries.find(item => item.channel === CHANNEL)!;
     type Registration = Parameters<typeof registerHostIpcProxies>[0];
     type Listener = Parameters<Registration['ipcMain']['handle']>[1];
     const handlers = new Map<string, Listener>();
@@ -441,7 +446,8 @@ async function createFixture(context: TestContext) {
   }
 
   return {
-    id, manager, runtime, state, delivered, archive, attachPage,
+    id, db, manager, runtime, state, delivered, archive, attachPage, published, profile, ownerId, assertWritable,
+    freeze: () => server.freezeOwnerRequests(),
     get bridge() { return bridge!; },
     openWindow, openDesktop, restartHost, settle, until, hostCalls, appCalls,
     raw: (payload: unknown) => page.send('send', payload),
@@ -912,4 +918,265 @@ test('after a Host restart a pinned Desktop proxy sends nothing implicitly and r
   await assert.rejects(d.renderer(0, '2', [statusA]), /CONNECTION_FAILED|CONNECTION_CANCELLED/);
   assert.equal(f.hostCalls.subscribe, calls, 'the pinned proxy never reached the new instance');
   assert.deepEqual(d.received[0], []);
+});
+
+test('a long plugin action uses the same window checks as every other plugin call', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const forged = await f.openWindow('main', { unproven: true });
+  assert.equal((await a.app('open')).status, 200);
+  assert.equal((await a.app('plugin-action')).status, 200);
+  assert.equal(f.appCalls[0]!.window.key, f.appCalls[1]!.window.key);
+  assert.equal((await a.app('plugin-action', { input: { text: 'x'.repeat(2 * 1024 * 1024) } })).status, 200);
+  assert.notEqual((await forged.app('plugin-action')).status, 200);
+  assert.notEqual((await forged.app('plugin-action', {}, a.docId)).status, 200);
+  f.state.held = true;
+  assert.ok(isMcpAppHostBusy(new Error((await a.app('plugin-action')).body.error?.message)));
+  assert.equal(f.appCalls.length, 3);
+});
+
+test('signing out voids the window of a running plugin action before it waits for open requests', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const gate = Promise.withResolvers<void>();
+  f.hostCalls.app = gate.promise;
+  const running = a.app('plugin-action');
+  await f.until(() => f.appCalls.length === 1, 'the action reached the plugin service');
+  assert.equal(f.appCalls[0]!.window.signal.aborted, false);
+  f.freeze();
+  assert.equal(f.appCalls[0]!.window.signal.aborted, true);
+  gate.resolve();
+  assert.notEqual((await running).status, 200);
+});
+
+test('settings go through the real gateway to the plugin that declares them and stop during a hold', async t => {
+  const f = await createFixture(t);
+  const gateway = createHostPluginGateway({
+    runtime: f.runtime, profileDir: f.profile, ownerId: f.ownerId, version: 'test', assertWritable: f.assertWritable,
+    isProfileHeld: () => f.state.held, credentials: { encrypt: (value: string) => value, decrypt: (value: string) => value, read: () => null },
+    getSession: () => undefined, restoreSession: async () => { throw new Error('SESSION_NOT_FOUND'); }, cards: {},
+  } as never);
+  t.after(() => gateway.close());
+  await gateway.refresh();
+  const window: PluginAppWindow = { key: {}, signal: new AbortController().signal, assertCurrent() {}, send: () => true };
+  const settings = (operation: string, patch?: Record<string, unknown>) => gateway.windowApps.invoke(window, { action: 'plugin-settings', sessionId: null,
+    input: { op: 'plugin-settings', instanceId: f.id, operation, patch }, sideWindow: false,
+    environment: { region: 'global', window: { visible: true, focused: true } } }) as Promise<{ state?: { value: unknown } }>;
+  assert.deepEqual((await settings('get')).state?.value, { color: 'red' });
+  f.runtime.kv.write(f.id, { own: 'data' });
+  assert.deepEqual((await settings('update', { color: 'blue' })).state?.value, { color: 'blue' });
+  assert.deepEqual(f.runtime.kv.read(f.id), { own: 'data', color: 'blue' });
+  assert.deepEqual(f.published.filter(([channel]) => channel === 'app-settings:changed').at(-1),
+    ['app-settings:changed', { section: `plugins.${f.id}`, ownerStamp: getActiveDataOwnerPushStamp() }]);
+  assert.throws(() => f.runtime.kv.write(f.id, { color: 5 }), /Invalid registered setting/);
+  f.state.held = true;
+  await assert.rejects(settings('update', { color: 'green' }));
+  await assert.rejects(settings('reset'));
+  f.state.held = false;
+  assert.deepEqual(f.runtime.kv.read(f.id), { own: 'data', color: 'blue' });
+  assert.deepEqual((await settings('reset')).state?.value, { color: 'red' });
+  assert.deepEqual(f.runtime.kv.read(f.id), { own: 'data' });
+});
+
+test('through the real gateway a hold stops the clock of a question the window has already answered', async t => {
+  const f = await createFixture(t);
+  let generation = 0;
+  const gateway = createHostPluginGateway({
+    runtime: f.runtime, profileDir: f.profile, ownerId: f.ownerId, version: 'test', assertWritable: f.assertWritable,
+    isProfileHeld: () => f.state.held, profileHoldGeneration: () => generation,
+    credentials: { encrypt: (value: string) => value, decrypt: (value: string) => value, read: () => null },
+    getSession: () => undefined, restoreSession: async () => { throw new Error('SESSION_NOT_FOUND'); }, cards: {},
+  } as never);
+  t.after(() => gateway.close());
+  await gateway.refresh();
+  const sent: Array<{ requestId: string }> = [];
+  const window: PluginAppWindow = { key: {}, signal: new AbortController().signal, assertCurrent() {},
+    send(_channel, payload) { sent.push(payload as { requestId: string }); return true; } };
+  const call = (input: { op: string } & Record<string, unknown>) => gateway.windowApps.invoke(window, { action: input.op, sessionId: null, input,
+    sideWindow: false, environment: { region: 'global', window: { visible: true, focused: true } } });
+  const { viewId } = await call({ op: 'open-resource', openId: 'open-page', source: { instanceId: f.id, viewId: 'page' } }) as { viewId: string };
+  const message = (body: Record<string, unknown>) => call({ op: 'message', viewId, message: { jsonrpc: '2.0', ...body } });
+  await message({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: {} } });
+  await message({ method: 'ui/notifications/initialized' });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pass = (count: number) => { for (let second = 0; second < count; second += 1) t.mock.timers.tick(1_000); };
+  const ask = async (id: number) => {
+    await message({ id, method: 'tools/call', params: { name: 'cindy.ui.open', arguments: { viewId: 'page' } } });
+    while (sent.length < id - 1) await new Promise(resolve => setImmediate(resolve));
+  };
+  const answer = async (id: number) => {
+    await call({ op: 'host-result', requestId: sent.at(-1)!.requestId, result: { opened: id } });
+    for (let after = 0; ;) {
+      const events = await call({ op: 'poll', viewId, after }) as Array<{ seq: number; message?: { id?: number; method?: string } }>;
+      const reply = events.find(event => event.message?.id === id && event.message.method === undefined);
+      if (reply) return JSON.stringify(reply.message);
+      after = events.at(-1)?.seq ?? after;
+    }
+  };
+  await ask(2);
+  f.state.held = true;
+  pass(5 * 60);
+  f.state.held = false;
+  assert.match(await answer(2), /opened/, 'a long hold');
+  await ask(3);
+  pass(29);
+  generation += 1;
+  pass(3);
+  assert.match(await answer(3), /opened/, 'a hold between two checks');
+  t.mock.timers.reset();
+});
+
+test('through the real gateway viewer-side remote open-resource runs plugin tools with remote deviceId, never restores a same-id local session, and invalidates on disconnect or account change', async t => {
+  const f = await createFixture(t);
+  const remoteArchive = await writeTestCindyPackage(path.join(f.profile, 'remote-viewer.cindy'), {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: 'remote-viewer',
+    name: 'Remote Viewer',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    launch: 'resident',
+    sessionContext: true,
+    agent: { hostTools: ['history'] },
+    tools: [{ name: 'inspect', description: 'Inspect remote task', parameters: { type: 'object' } }],
+    mcpApps: {
+      ui: {
+        resources: [{ uri: 'ui://remote-view', file: 'ui/view.html' }],
+        tools: { inspect: { resourceUri: 'ui://remote-view' } },
+      },
+      host: {
+        views: [{ id: 'remote-pop', title: 'Remote Pop', resourceUri: 'ui://remote-view', scope: 'task' }],
+        contributions: [
+          { id: 'remote-btn', title: 'Remote', position: 'statusbar', kind: 'button', view: 'remote-pop', presentation: 'popover', remoteSessions: true },
+        ],
+      },
+    },
+  }, { 'main.js': '', 'ui/view.html': '<p>remote-viewer</p>' });
+  const installed = await f.manager.install(remoteArchive, { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
+  const viewerId = installedGhostStoragePart(installed.ghost);
+  await f.runtime.reconcile();
+
+  const sharedSessionId = 'same-id-as-local-session';
+  f.db.prepare('INSERT INTO sessions (id, status, source) VALUES (?, ?, ?)').run(sharedSessionId, 'active', 'desktop');
+
+  let restoreCalls = 0;
+  let targetAvailable = true;
+  let closeEpoch = 1;
+  let remoteLinkCurrent = true;
+  const toolRequests: Array<{ ghostId: string; tool: string; sessionId?: string; injectedContext?: { session_id?: string | null; device_id?: string; workdir?: string | null; workdir_is_local?: boolean } }> = [];
+  const origCallGhostTool = f.runtime.dispatcher.callGhostTool.bind(f.runtime.dispatcher);
+  f.runtime.dispatcher.callGhostTool = async (request) => {
+    if (request.ghostId === viewerId) {
+      const injectedContext = (request.args as { session_context?: { session_id?: string | null; device_id?: string; workdir?: string | null; workdir_is_local?: boolean } } | undefined)?.session_context;
+      toolRequests.push({
+        ghostId: request.ghostId,
+        tool: request.tool,
+        sessionId: request.sessionId,
+        injectedContext,
+      });
+      return { ok: true, result: { inspected: request.sessionId, deviceId: injectedContext?.device_id } };
+    }
+    return origCallGhostTool(request);
+  };
+
+  const remoteLink = {
+    isRemotePluginTargetAvailable: (deviceId: string) => targetAvailable && deviceId === 'device-b',
+    getRemoteLinkCloseEpoch: () => closeEpoch,
+    invokeRemoteWorker: async (_peer: string, _channel: string, [sessionId]: unknown[], assertRequestCurrent?: () => void) => {
+      assertRequestCurrent?.();
+      return { ok: true, result: { id: sessionId, status: 'active', remoteHostId: null } };
+    },
+  };
+  const remotePluginUi = createHostRemotePluginUi({
+    link: () => remoteLink,
+    canUseDeviceLink: () => remoteLinkCurrent,
+    isCurrent: () => remoteLinkCurrent && f.runtime.current(),
+  });
+
+  const gateway = createHostPluginGateway({
+    runtime: f.runtime,
+    profileDir: f.profile,
+    ownerId: f.ownerId,
+    version: 'test',
+    assertWritable: f.assertWritable,
+    isProfileHeld: () => f.state.held,
+    credentials: { encrypt: (value: string) => value, decrypt: (value: string) => value, read: () => null },
+    getSession: () => undefined,
+    restoreSession: async () => {
+      restoreCalls += 1;
+      throw new Error('LOCAL_SESSION_MUST_NOT_BE_RESTORED');
+    },
+    remotePluginUi,
+    cards: {},
+  } as never);
+  t.after(() => gateway.close());
+  await gateway.refresh();
+
+  const window: PluginAppWindow = { key: {}, signal: new AbortController().signal, assertCurrent() {}, send: () => true };
+  const call = (input: { op: string } & Record<string, unknown>) => gateway.windowApps.invoke(window, {
+    action: input.op,
+    sessionId: sharedSessionId,
+    input,
+    sideWindow: false,
+    environment: { region: 'global', window: { visible: true, focused: true } },
+  });
+
+  const { viewId } = await call({
+    op: 'open-resource',
+    openId: 'remote-gw-1',
+    source: { instanceId: viewerId, viewId: 'remote-pop' },
+    deviceId: 'device-b',
+  }) as { viewId: string };
+  assert.ok(viewId);
+  assert.equal(restoreCalls, 0);
+
+  const message = (body: Record<string, unknown>) => call({ op: 'message', viewId, message: { jsonrpc: '2.0', ...body } });
+  const waitReply = async (id: number) => {
+    for (let after = 0; ;) {
+      const events = await call({ op: 'poll', viewId, after }) as Array<{ seq: number; message?: { id?: number; method?: string; result?: unknown; error?: unknown } }>;
+      const reply = events.find(event => event.message?.id === id && event.message.method === undefined);
+      if (reply) return reply.message!;
+      after = events.at(-1)?.seq ?? after;
+    }
+  };
+  await message({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: {} } });
+  await message({ method: 'ui/notifications/initialized' });
+  await message({ id: 2, method: 'tools/call', params: { name: 'inspect', arguments: {} } });
+  const toolReply = await waitReply(2);
+  assert.equal(restoreCalls, 0);
+  assert.equal(toolRequests.length, 1);
+  assert.equal(toolRequests[0]!.sessionId, sharedSessionId);
+  assert.equal(toolRequests[0]!.injectedContext?.session_id, sharedSessionId);
+  assert.equal(toolRequests[0]!.injectedContext?.device_id, 'device-b');
+  assert.equal(toolRequests[0]!.injectedContext?.workdir_is_local, false);
+  assert.match(JSON.stringify(toolReply), /same-id-as-local-session/);
+
+  await assert.rejects(call({ op: 'plugin-action', instanceId: viewerId, id: 'remote-btn', deviceId: 'device-b' }), /MCP_APP_REMOTE_DEVICE_UNSUPPORTED/);
+
+  targetAvailable = false;
+  closeEpoch += 1;
+  await message({ id: 3, method: 'tools/call', params: { name: 'inspect', arguments: {} } });
+  await assert.rejects(waitReply(3), /MCP_APP_SESSION_UNAVAILABLE/);
+  assert.equal(toolRequests.length, 1);
+
+  targetAvailable = true;
+  const second = await call({
+    op: 'open-resource',
+    openId: 'remote-gw-2',
+    source: { instanceId: viewerId, viewId: 'remote-pop' },
+    deviceId: 'device-b',
+  }) as { viewId: string };
+  await call({ op: 'message', viewId: second.viewId, message: { jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: {} } } });
+  await call({ op: 'message', viewId: second.viewId, message: { jsonrpc: '2.0', method: 'ui/notifications/initialized' } });
+
+  commitVolatileAppSession('cloud', 'different-owner', true);
+  remoteLinkCurrent = false;
+  await assert.rejects(
+    call({ op: 'message', viewId: second.viewId, message: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'inspect', arguments: {} } } }),
+    /PLUGIN_OWNER_CHANGED/,
+  );
+  assert.equal(toolRequests.length, 1);
+  assert.equal(restoreCalls, 0);
 });

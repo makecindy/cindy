@@ -341,7 +341,7 @@ function startPolling(key: string, lease: Lease, callId: string): void {
       inFlight = false;
     }
     if (!active()) return;
-    if (!current() || Date.now() > deadline()) return stopPolling(key);
+    if (!current()) return stopPolling(key);
     const notices = (result?.notifications ?? []).filter((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.text !== 'string') return false;
       if (!item.text.trim() || poller.seenNotices.has(item.id)) return false;
@@ -353,6 +353,7 @@ function startPolling(key: string, lease: Lease, callId: string): void {
       return true;
     });
     if (notices.length) whenVisible(() => deliverRemoteCardNotices(lease, notices, whenVisible));
+    if (Date.now() > deadline()) return stopPolling(key);
     const intents = result?.intents;
     if (intents) {
       const pendingIds = new Set(intents.map((intent) => intent?.id));

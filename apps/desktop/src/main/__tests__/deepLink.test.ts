@@ -45,9 +45,11 @@ import {
   openMainWindowSession,
   openMainWindowPluginEngineSettings,
   openMainWindowDeviceManagement,
+  sendWindowDeepLink,
   setDeepLinkMainWindow,
   takePendingDeepLink,
   takePendingDeepLinkFromRenderer,
+  mayRegisterWithOs,
   registerDeepLinkProtocol,
 } from '../deepLink';
 import { commitVolatileAppSession, getActiveAppSession } from '../appSessionState';
@@ -97,6 +99,7 @@ describe('OS deep-link registration', () => {
     process.argv = ['cindy', flag];
     try {
       registerDeepLinkProtocol();
+      expect(mayRegisterWithOs()).toBe(false);
       expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
       expect(registerWindowsDeepLinkName).not.toHaveBeenCalled();
     } finally {
@@ -329,6 +332,60 @@ describe('user-initiated main-window focus', () => {
 });
 
 describe('internal main-window navigation', () => {
+  describe('plugin details from a detached group topic', () => {
+    const plugin = { type: 'plugin', pluginId: 'c' + '7'.repeat(24) } as const;
+    const generation = owner.generation;
+
+    function readyWindow(send = vi.fn()) {
+      return {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, isLoading: () => false, send },
+      } as unknown as BrowserWindow;
+    }
+
+    afterEach(() => {
+      takePendingDeepLink();
+      setDeepLinkMainWindow(null);
+      owner.generation = generation;
+    });
+
+    it('makes the plugin available exactly once when the main layout receives the wake-up', () => {
+      const send = vi.fn(() => mountMainLayout());
+      const main = readyWindow(send);
+      setDeepLinkMainWindow(main);
+      expect(sendWindowDeepLink(main, plugin)).toBe(true);
+      expect(send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate', plugin);
+      expect(send).toHaveReturnedWith(plugin);
+      expect(mountMainLayout()).toBeNull();
+    });
+
+    it('drops a plugin request if the account changes before the main layout pulls it', () => {
+      const main = readyWindow();
+      setDeepLinkMainWindow(main);
+      expect(sendWindowDeepLink(main, plugin)).toBe(true);
+      owner.generation++;
+      expect(mountMainLayout()).toBeNull();
+    });
+
+    it('leaves an unrelated pending navigation intact', () => {
+      openMainWindowSession('pending-task');
+      const main = readyWindow();
+      setDeepLinkMainWindow(main);
+      expect(sendWindowDeepLink(main, plugin)).toBe(false);
+      expect(main.webContents.send).not.toHaveBeenCalled();
+      expect(mountMainLayout()).toEqual({ type: 'session', id: 'pending-task' });
+    });
+
+    it('keeps ordinary window navigation direct and out of the main queue', () => {
+      const main = readyWindow();
+      setDeepLinkMainWindow(main);
+      const message = { type: 'chat-message', groupId: 'group', messageId: 'message' } as const;
+      expect(sendWindowDeepLink(main, message)).toBe(true);
+      expect(main.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate', message);
+      expect(mountMainLayout()).toBeNull();
+    });
+  });
+
   it('drops a pending App settings link when the data owner changes', () => {
     const link = parseMcpAppCindyLink('cindy://settings-link/providers?device=test-device');
     expect(link).not.toBeNull();

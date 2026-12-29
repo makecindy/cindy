@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   boundaryPending: vi.fn((): boolean => false),
   modelGroupBinding: vi.fn(async (_id: string): Promise<unknown> => null),
   chatSettings: vi.fn((..._args: unknown[]): unknown => null),
+  chatSettingsList: vi.fn((): unknown[] => []),
   unbindModelGroup: vi.fn((_id: string) => undefined),
 }));
 
@@ -92,7 +93,7 @@ vi.mock('../../../localDb/client/current', () => {
   return { getDbClient: () => ({ drizzle: db }), getCurrentDbClientSnapshot: () => account };
 });
 
-vi.mock('../chatSettingsStore', () => ({ readImChatSettings: mocks.chatSettings }));
+vi.mock('../chatSettingsStore', () => ({ readImChatSettings: mocks.chatSettings, listImChatSettings: mocks.chatSettingsList }));
 
 const { botSessionLinks, sessions } = await import('../../../localDb/schema');
 const {
@@ -1056,6 +1057,7 @@ describe('official bot follows defaults without an extra control', () => {
     expect((await rowOf('official-acp')).agentKind).toBe('acp');
     expect((await rowOf('official-acp')).providerId).toBe(ACP_ROUTE.providerId);
 
+    await db.update(sessions).set({ fastMode: true }).where(eq(sessions.id, 'official-acp'));
     mocks.fingerprint.mockReturnValue('["hook","fp-back-cc"]');
     mocks.resolveDefaults.mockResolvedValue({ ...NEW, fingerprint: '["hook","fp-back-cc"]' });
     await (await officialFollower()).syncUnderLock('official-acp');
@@ -1177,6 +1179,27 @@ describe('已有 IM 任务一起换成默认模型', () => {
       'official-project': { channel: 'telegram', personal: false, workspace: 'cindy', followsDefault: true },
       'official-chat': { channel: 'discord', personal: false, workspace: 'chat', followsDefault: false },
     });
+  });
+
+  it('列出哪些群聊和私聊单独选了项目，移除项目前用来说明影响', async () => {
+    const { registerImChatSource, unregisterImChatSource } = await import('../chatSources');
+    const source = { botId: () => 'bot', connected: () => true };
+    registerImChatSource('telegram', source);
+    mocks.chatSettingsList.mockReturnValue([
+      { chatId: '-1', settings: { projectDir: '/proj/cindy', name: '产品群' } },
+      { chatId: '@dm', settings: { projectDir: '/proj/cindy', name: null } },
+      { chatId: '-2', settings: { projectDir: '/proj/other', name: '别的群' } },
+      { chatId: '-3', settings: { projectDir: null, name: '没选项目' } },
+    ]);
+    try {
+      expect((await listImExistingTasks()).projectUses).toEqual([
+        { workspace: 'cindy', channel: 'telegram', scope: 'chat', name: '产品群' },
+        { workspace: 'cindy', channel: 'telegram', scope: 'dm', name: null },
+      ]);
+    } finally {
+      mocks.chatSettingsList.mockReturnValue([]);
+      unregisterImChatSource('telegram', source);
+    }
   });
 
   it('单独设过模型的群不算在内，也不会被一起换掉', async () => {

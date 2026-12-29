@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import type { LegacyPluginAccountRecord } from '../secrets/legacyPluginAccountRecordCore.js';
 import type { GhostOauthVault } from './ghostOauthAccounts.js';
 import type { LegacyMigrationRead } from './legacyMigrationRead.js';
 
@@ -13,6 +14,7 @@ export interface AtlassianAccountsMigrationDeps {
   readLegacyRefreshToken(): LegacyMigrationRead<string>;
   readLegacyConnection(): LegacyMigrationRead<{ email?: string | null }>;
   vault: GhostOauthVault;
+  record: LegacyPluginAccountRecord;
   log?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
 
@@ -24,11 +26,13 @@ export interface AtlassianAccountsMigrationResult {
 export function migrateAtlassianAccountsWithResult(
   deps: AtlassianAccountsMigrationDeps,
 ): AtlassianAccountsMigrationResult {
-  const { readLegacyRefreshToken, readLegacyConnection, vault, log } = deps;
+  const { readLegacyRefreshToken, readLegacyConnection, vault, record, log } = deps;
+
+  if (record.isHandled()) return { migrated: 0, retryPending: false };
 
   const accountsKey = `${XD_ATLASSIAN_SECRET_KEY}-accounts`;
   if (vault.read(XD_ATLASSIAN_GHOST_ID, accountsKey) !== null) {
-    return { migrated: 0, retryPending: false };
+    return { migrated: 0, retryPending: !record.markHandled() };
   }
 
   const refreshToken = readLegacyRefreshToken();
@@ -59,7 +63,7 @@ export function migrateAtlassianAccountsWithResult(
     return { migrated: 0, retryPending: true };
   }
   log?.info('xd-atlassian 搬账完成:老 Jira/Confluence 集成账号已迁入意识', { hasEmail: email !== null });
-  return { migrated: 1, retryPending: false };
+  return { migrated: 1, retryPending: !record.markHandled() };
 }
 
 export function migrateAtlassianAccounts(deps: AtlassianAccountsMigrationDeps): number {

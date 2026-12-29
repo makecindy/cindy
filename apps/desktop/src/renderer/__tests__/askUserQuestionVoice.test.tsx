@@ -414,7 +414,7 @@ describe('AskUserQuestion voice entry', () => {
 });
 
 describe('voice shortcut ownership across cards', () => {
-  type ShortcutPayload = { id?: string; phase?: 'start' | 'tap' | 'end' };
+  type ShortcutPayload = { id?: string; phase?: 'start' | 'tap' | 'end' | 'cancel' };
   let previousApi: typeof window.electronAPI;
   let listeners: Set<(payload?: ShortcutPayload) => void>;
   let claimed: string[];
@@ -510,6 +510,19 @@ describe('voice shortcut ownership across cards', () => {
     await waitFor(() => expect(start).toHaveBeenCalledOnce());
     expect(voiceIn(0).getAttribute('aria-pressed')).toBe('true');
     expect(voiceIn(1).getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('cancels dictation immediately when cancel follows a global shortcut start within the debounce window', async () => {
+    const { view, voiceIn } = renderPanes();
+    within(view.getByTestId('pane-0')).getByRole('button', { name: /输入其他回答…/ }).focus();
+    await press({ id: 'p1', phase: 'start' });
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(voiceIn(0).getAttribute('aria-pressed')).toBe('true');
+
+    await press({ phase: 'cancel' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    expect(voiceIn(0).getAttribute('aria-pressed')).toBe('false');
   });
 
   it('still acts on a local key press that a sibling composer already prevented', async () => {

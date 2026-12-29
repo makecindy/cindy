@@ -47,6 +47,7 @@ export const imBotSettings = defineSettings({
       'settings.tina.prefs.worktreeModeOnDemandHint',
       'settings.tina.prefs.worktreeModeDirect',
       'settings.tina.prefs.worktreeModeDirectHint',
+      'settings.remoteControl.hook.removeProject.removedTitle',
     ],
     aliases: ['Git worktree', 'worktree', 'direct'],
   },
@@ -207,6 +208,7 @@ export const imBotSettings = defineSettings({
     keywordKeys: [
       'settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description',
       'settings.wechatBot.syncDesktopReplies.title', 'settings.wechatBot.syncDesktopReplies.hint',
+      'settings.wechatBot.longTaskProcessingNotice.title', 'settings.wechatBot.longTaskProcessingNotice.hint',
     ],
     aliases: ['WeChat', '微信', '个人微信'],
   },

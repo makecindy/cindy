@@ -19,6 +19,7 @@ const host = vi.hoisted(() => ({
     description?: string;
     group?: string;
     efforts?: string[];
+    speeds?: string[];
     defaultEffort?: string;
   }>>(),
   modelListeners: new Set<() => void>(),
@@ -548,6 +549,31 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(reset?.models[0]).not.toHaveProperty('declaredDefaultEffort');
   });
 
+  it('publishes declared speeds, fills undeclared ones from the last session and checks them at start', () => {
+    host.cachedModels.set(KEY, [
+      { id: 'declared', displayName: 'Declared', speeds: ['standard', 'fast'] },
+      { id: 'learned', displayName: 'Learned', speeds: ['standard', 'fast'] },
+      { id: 'withdrawn', displayName: 'Withdrawn', speeds: ['standard', 'fast'] },
+    ]);
+    const harness = dsh({
+      models: [
+        { id: 'declared', name: 'Declared', speeds: ['standard', 'ultrafast'] },
+        { id: 'learned', name: 'Learned' },
+        { id: 'plain', name: 'Plain' },
+        { id: 'withdrawn', name: 'Withdrawn', speeds: ['standard'] },
+      ],
+    });
+    const ipc = register([harness]);
+    const expected = [
+      { id: 'declared', displayName: 'Declared', speeds: ['standard', 'ultrafast'] },
+      { id: 'learned', displayName: 'Learned', speeds: ['standard', 'fast'] },
+      { id: 'plain', displayName: 'Plain' },
+      { id: 'withdrawn', displayName: 'Withdrawn' },
+    ];
+    expect(ipc.list()[0]?.models).toEqual(expected);
+    expect(ipc.listFromAnotherDevice()[0]?.models).toEqual(expected);
+  });
+
   it('merges live-discovered cached efforts and defaultEffort onto published models that omit efforts without overriding published declarations', async () => {
     host.cachedModels.set(KEY, [
       { id: 'deepseek-v4', displayName: 'Cached V4', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'low' },
@@ -811,6 +837,7 @@ describe('plugin engines with accounts', () => {
     await usage({}, KEY);
     expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
       reportWorkerFailure: false,
+      onWorkerFailure: expect.any(Function),
     });
     readUsageSpy.mockRestore();
   });

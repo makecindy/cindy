@@ -4,9 +4,9 @@ import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } 
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { useTranslation } from 'react-i18next';
-import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { attachmentPreviewKind, hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
-import { Spinner } from '@/components/ui/spinner';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import {
   canOpenSystemPreview,
@@ -23,10 +23,15 @@ import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetEx
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
-import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
+import { createDownloadProgressTracker, observeFileTransferProgress } from '@/lib/fileTransferProgress';
+import { isRemoteFileOrigin, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
+import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { videoCoverUrl } from '../../../shared/videoCoverUrl';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import {
   isChatFileRevealCandidate,
   isSafetyDowngradedAttachment,
@@ -44,6 +49,7 @@ import {
 import { ImageLightbox } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
 import { ModelLightbox } from './ModelLightbox';
+import { RemoteFileWaiting } from './RemoteFileWaiting';
 import {
   FileSidebarAction,
   openResolvedFileInSidebar,
@@ -87,12 +93,35 @@ export function FileLightbox({
   const [failed, setFailed] = useState(false);
   const [copyStale, setCopyStale] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [progress, setProgress] = useState(initialDownloadProgress);
+  const [unplayable, setUnplayable] = useState<string | null>(null);
   const overlay = useRef<HTMLDivElement>(null);
   useLightboxLayerPresence(trackPresence);
   const name = fileName ?? filePath.split(/[\\/]/).pop() ?? filePath;
   const kind = attachmentPreviewKind(filePath);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const sidebarTarget = useSidebarTargetSessionId(ctx.disableFileSidebar ? undefined : ctx.sessionId);
+  const opensInSidebar =
+    !forceModal && !disabled && !collection && getMediaPreviewOpenPreference() === 'sidebar';
+  const device = remote?.kind === 'device' && !remote.ssh && !isSharedTaskPeer(remote.deviceId) ? remote : null;
+  const deviceUrl = device
+    ? rewriteToRemoteMediaOrigin(
+        kind === 'audio' ? toLocalFileUrl(filePath).replace('xdt-file:', 'xdt-audio:') : toLocalFileUrl(filePath),
+        toRemoteMediaOrigin(device, ctx.workingDir),
+      )
+    : null;
+  const playUrl =
+    deviceUrl &&
+    (kind === 'video' || kind === 'audio') &&
+    refreshToken === 0 &&
+    unplayable !== deviceUrl &&
+    !(opensInSidebar && sidebarTarget)
+      ? deviceUrl
+      : null;
+  const coverUrl = deviceUrl && hasVideoCover(toLocalFileUrl(filePath)) ? videoCoverUrl(deviceUrl) : undefined;
   const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
+  const canOpen = !downloadOnly && !(remote && [filePath, local ?? ''].some(isRemoteFileOpenBlocked));
   const revealPath = local === filePath && isChatFileRevealCandidate(ctx.origin, { name, path: filePath })
     ? filePath : null;
   const rereadLocal = useRef<(() => void) | null>(null);
@@ -108,10 +137,19 @@ export function FileLightbox({
       setLocal(filePath);
       return;
     }
+    if (playUrl) return;
     let cancelled = false;
+    let settled = false;
     setFailed(false);
+    setProgress(initialDownloadProgress());
     if (refreshToken === 0) setLocal(null);
-    void fetchChatFileToCache(remote, ctx.workingDir, filePath)
+    const track = createDownloadProgressTracker();
+    const transfer = observeFileTransferProgress((event) => setProgress(track(event)));
+    void fetchChatFileToCache(remote, ctx.workingDir, filePath, transfer.requestId)
+      .finally(() => {
+        settled = true;
+        transfer.dispose();
+      })
       .then((result) => {
         if (cancelled) return;
         if (!result.ok) {
@@ -135,8 +173,10 @@ export function FileLightbox({
       });
     return () => {
       cancelled = true;
+      transfer.dispose();
+      if (!settled) void window.electronAPI.fileBrowser.chatCancel(transfer.requestId).catch(() => {});
     };
-  }, [remote, ctx.workingDir, filePath, retry, refreshToken, reportRefresh]);
+  }, [remote, ctx.workingDir, filePath, playUrl, retry, refreshToken, reportRefresh]);
   const close = useCallback(() => {
     onClose();
     triggerRef?.current?.focus({ preventScroll: true });
@@ -158,10 +198,10 @@ export function FileLightbox({
         close();
       }
     };
-    if (local && ['image', 'video', 'audio', 'model'].includes(kind)) return;
+    if (playUrl || (local && ['image', 'video', 'audio', 'model'].includes(kind))) return;
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, [close, kind, local]);
+  }, [close, kind, local, playUrl]);
   const fileLocation =
     local && !['image', 'video', 'audio', 'model'].includes(kind) ? splitLocalPath(local) : null;
   const { content, refresh } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
@@ -186,8 +226,6 @@ export function FileLightbox({
     !isImagePath(content.stat.relPath) &&
     !isPdfPath(content.stat.relPath) &&
     !isXlsxPath(content.stat.relPath);
-  const disabled = useAutoSidebarPreviewDisabled();
-  const sidebarTarget = useSidebarTargetSessionId(ctx.disableFileSidebar ? undefined : ctx.sessionId);
   const autoFileTarget =
     local &&
     !['image', 'video', 'audio', 'model'].includes(kind) &&
@@ -196,16 +234,23 @@ export function FileLightbox({
       ? resolveSidebarFileTarget({ target: sidebarTarget, ctx, filePath, name, localPath: local })
       : null;
   const suppressAutoFile = useAutoOpenInSidebar({
-    enabled:
-      !forceModal &&
-      !disabled &&
-      !collection &&
-      getMediaPreviewOpenPreference() === 'sidebar' &&
-      autoFileTarget !== null,
+    enabled: opensInSidebar && autoFileTarget !== null,
     open: (isCurrent) => openResolvedFileInSidebar(autoFileTarget!, isCurrent),
     onOpened: close,
     errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
   });
+  if (playUrl)
+    return (
+      <VideoLightbox
+        src={playUrl}
+        filename={name}
+        kind={kind === 'audio' ? 'audio' : 'video'}
+        trackPresence={false}
+        forceModal={forceModal}
+        onClose={close}
+        onUnplayable={() => setUnplayable(playUrl)}
+      />
+    );
   if (local && kind === 'image')
     return (
       <ImageLightbox
@@ -278,7 +323,7 @@ export function FileLightbox({
                   <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
                 </div>
               </div>
-              {local && !downloadOnly && (
+              {local && canOpen && (
                 <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
               )}
             </div>
@@ -292,19 +337,15 @@ export function FileLightbox({
                 allowEdit={false}
               />
             </DisableAutoSidebarPreviewProvider>
-          ) : (
+          ) : failed ? (
             <div className="flex h-full flex-col items-center justify-center gap-4">
-              {failed ? (
-                <>
-                  <span>{t('logic.errors.openFileFailed')}</span>
-                  <button type="button" onClick={() => setRetry((value) => value + 1)}>
-                    {t('attachmentPreview.retry')}
-                  </button>
-                </>
-              ) : (
-                <Spinner />
-              )}
+              <span>{t('logic.errors.openFileFailed')}</span>
+              <button type="button" onClick={() => setRetry((value) => value + 1)}>
+                {t('attachmentPreview.retry')}
+              </button>
             </div>
+          ) : (
+            <RemoteFileWaiting name={name} coverUrl={coverUrl} progress={progress} />
           )}
         </div>
         {kind !== 'pdf' ? <PreviewFooter collectionOnly /> : null}
@@ -337,7 +378,7 @@ export function FileLightbox({
             <>
               {!unrenderable && (
                 <DropdownMenuItem
-                  disabled={!local || downloadOnly}
+                  disabled={!local || !canOpen}
                   onClick={() => {
                     if (!local) return;
                     if (isCindyPackage) {
@@ -351,7 +392,7 @@ export function FileLightbox({
                   {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'attachmentPreview.open')}
                 </DropdownMenuItem>
               )}
-              {unrenderable && local && !downloadOnly && !isCindyPackage && canOpenSystemPreview() && (
+              {unrenderable && local && canOpen && !isCindyPackage && canOpenSystemPreview() && (
                 <DropdownMenuItem onClick={() => void openSystemPreview(local, t('ccAgent.common.openFailed'))}>
                   {t('ccAgent.workdirBrowse.systemPreview')}
                 </DropdownMenuItem>

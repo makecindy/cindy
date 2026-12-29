@@ -8,6 +8,7 @@ import { withWorktreeGitAdmission } from '../../../desktop/src/main/worktree/git
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { BRANCH_SYNC_ERROR_PREFIX, type BranchSyncReply } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { importExecution, type BoundImportAttachment, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
+import type { OriginalSessionsPorts } from '../../../desktop/src/main/session-import/originalSessionsCore.js';
 import { assertProjectWrite, projectOperationPath } from '../../../desktop/src/main/utils/importProjectOperationLease.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { DrizzleScheduleStorage, withCommittedProjectScheduleRead } from '../../../desktop/src/main/scheduler-host/storage.js';
@@ -248,6 +249,12 @@ export function createImportProjectOperations(ports: {
           assertImportOwner();
           return executor.cancelImport(id);
         }),
+        listOriginal: (originals: OriginalSessionsPorts, input: { providerId: string; cwd?: string }) => execute(async () => {
+          assertImportOwner();
+          return (await import('../../../desktop/src/main/session-import/originalSessionsCore.js')).listOriginalSessions(originals, input);
+        }),
+        openOriginal: (originals: OriginalSessionsPorts, input: { providerId: string; id: string }) => run(async () =>
+          (await import('../../../desktop/src/main/session-import/originalSessionsCore.js')).openOriginalSession(originals, input)),
         relocate: (id: string, dir: string) => run(executor => executor.relocateImportedSession(id, dir), dir),
       };
     },

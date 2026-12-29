@@ -133,12 +133,15 @@ export async function readRegisteredProcessIdentityAsync(
   }
 }
 
+type RegistrationRole = AgentProcessRole | 'task-executor';
+
 interface Registration {
   kind: MonitoredAgentKind;
-  role: AgentProcessRole;
+  role: RegistrationRole;
   sessionId: string | null;
   label: string | null;
   instanceId: string;
+  registeredAtMs: number;
   identity: symbol;
   osIdentity: RegisteredProcessIdentity | null;
   codexChild?: ChildProcess;
@@ -148,11 +151,12 @@ const registrations = new Map<number, Registration>();
 
 export interface AgentProcessRegistration {
   kind: MonitoredAgentKind;
-  role: AgentProcessRole;
+  role: RegistrationRole;
   sessionId: string | null;
   label?: string | null;
   osIdentity?: RegisteredProcessIdentity | null;
   instanceId: string;
+  registeredAtMs?: number;
 }
 
 function normalizeProcessLabel(label: string | null | undefined): string | null {
@@ -185,13 +189,14 @@ export function readInitialTaskHostIdentity(
 export function registerAgentProcess(
   pid: number,
   kind: MonitoredAgentKind,
-  role: AgentProcessRole,
+  role: RegistrationRole,
   sessionId?: string | null,
   codexChild?: ChildProcess,
   label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
-  const windowsService = process.platform === 'win32' && kind === 'codex' && role === 'control-plane-service';
+  const windowsService = process.platform === 'win32' && kind === 'codex' &&
+    (role === 'control-plane-service' || role === 'shared');
   const osIdentity = role === 'task-host' || windowsService ? readInitialTaskHostIdentity(pid) : null;
   const forgetClaude = process.platform === 'win32' && kind === 'claude' && osIdentity
     ? rememberClaudeProcess(pid, osIdentity)
@@ -202,6 +207,7 @@ export function registerAgentProcess(
     sessionId: sessionId ?? null,
     label: normalizeProcessLabel(label),
     instanceId: randomUUID(),
+    registeredAtMs: Date.now(),
     identity,
     osIdentity,
     codexChild,
@@ -215,11 +221,24 @@ export function registerAgentProcess(
   };
 }
 
-export function registerCodexProcessRole(pid: number, role: AgentProcessRole, child?: ChildProcess): () => void {
-  return registerAgentProcess(pid, 'codex', role, null, child);
+export function trackTaskExecutionProcess(child: ChildProcess, kind: MonitoredAgentKind, sessionId: string): void {
+  if (!child.pid || child.exitCode != null || child.signalCode != null) return;
+  const unregister = registerAgentProcess(child.pid, kind, 'task-executor', sessionId);
+  child.once('exit', unregister);
+  child.once('close', unregister);
 }
 
-export function resolveAgentProcessRegistration(pid: number): AgentProcessRegistration | null {
+export function registerCodexProcessRole(
+  pid: number,
+  role: AgentProcessRole,
+  child?: ChildProcess,
+  sessionId?: string | null,
+): () => void {
+  const effectiveRole = role === 'task-host' && sessionId === null ? 'shared' : role;
+  return registerAgentProcess(pid, 'codex', effectiveRole, role === 'task-host' ? sessionId : null, child);
+}
+
+export function resolveAgentProcessRegistration(pid: number, purpose?: 'sample'): AgentProcessRegistration | null {
   const registration = registrations.get(pid);
   if (!registration) return null;
   return {
@@ -228,6 +247,7 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
     sessionId: registration.sessionId,
     ...(registration.label ? { label: registration.label } : {}),
     instanceId: registration.instanceId,
+    ...(purpose === 'sample' ? { registeredAtMs: registration.registeredAtMs } : {}),
     ...(registration.osIdentity ? { osIdentity: { ...registration.osIdentity } } : {}),
   };
 }
@@ -241,6 +261,7 @@ export interface RegisteredLocalAgentProcess {
 export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess[] {
   const rows: RegisteredLocalAgentProcess[] = [];
   for (const [pid, registration] of registrations) {
+    if (registration.role === 'task-executor') continue;
     if (registration.kind !== 'claude' && registration.kind !== 'codex') continue;
     if (
       registration.codexChild &&
@@ -260,7 +281,7 @@ export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess
 export function listCodexProcessPids(): number[] {
   const pids: number[] = [];
   for (const [pid, registration] of registrations) {
-    if (registration.kind === 'codex') pids.push(pid);
+    if (registration.kind === 'codex' && registration.role !== 'task-executor') pids.push(pid);
   }
   return pids;
 }
@@ -280,7 +301,7 @@ export function listCodexProcessReapTargets(): Array<{ pid: number; isCurrent: (
 
 export function resolveCodexProcessRole(pid: number): AgentProcessRole | null {
   const registration = registrations.get(pid);
-  return registration?.kind === 'codex' ? registration.role : null;
+  return registration?.kind === 'codex' && registration.role !== 'task-executor' ? registration.role : null;
 }
 
 export function _resetCodexProcessRegistryForTests(): void {

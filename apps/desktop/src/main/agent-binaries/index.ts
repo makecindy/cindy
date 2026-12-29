@@ -1,6 +1,22 @@
-import { localEngine } from './windows-local.js';
+import { localEngine, windowsSource } from './windows-local.js';
 import fs from 'node:fs';
-import { engineRoot, usesCustomEngineRoot } from './managed-root.js';
+import {
+  activeEngineRoot,
+  configuredEngineRoot,
+  engineRoot,
+  isOwnedCustomEngineRoot,
+  usesCustomEngineRoot,
+} from './managed-root.js';
+import {
+  hasManagedCliFilesOnDisk,
+  isManagedCliKind,
+  parseEnvDisabledEngines,
+  readDisabledEnginesFile,
+  removeManagedCliFiles,
+  writeDisabledEnginesFile,
+  type ManagedCliCleanupFailure,
+  type ManagedCliKind,
+} from './disabledEnginesCore.js';
 import { createPiKernelManager, type PiKernelManager } from './pi-kernel-manager.js';
 
 import path from 'node:path';
@@ -196,6 +212,10 @@ function customBinaryIdentity(kind: 'claude-code' | 'codex', binary: string): st
 }
 
 function rememberReadyPath(kind: AgentBinaryKind, binary: string, downloaded?: boolean): PrepareResult {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return { ready: false, error: 'engine_disabled', downloaded: false };
+  }
   if (kind !== 'pi' && app.isPackaged && usesCustomEngineRoot()) {
     const identity = customBinaryIdentity(kind, binary);
     if (!identity) {
@@ -246,13 +266,189 @@ export async function updateReadyPiBinary(force: boolean): Promise<string> {
   return getPiKernelManager().install({ source: 'upstream', force });
 }
 
+let cachedDisabledEngines: { userDataDir: string; kinds: Set<ManagedCliKind> } | null = null;
+
+function readStoredDisabledEngines(): Set<ManagedCliKind> {
+  const userDataDir = app.getPath('userData');
+  if (cachedDisabledEngines?.userDataDir === userDataDir) {
+    return cachedDisabledEngines.kinds;
+  }
+  const kinds = readDisabledEnginesFile(userDataDir);
+  cachedDisabledEngines = { userDataDir, kinds };
+  return kinds;
+}
+
+export function isManagedCliEnvDisabled(kind: ManagedCliKind): boolean {
+  return parseEnvDisabledEngines(process.env.CINDY_DISABLED_ENGINES).has(kind);
+}
+
+export function isManagedCliDisabled(kind: AgentBinaryKind): boolean {
+  if (!isManagedCliKind(kind)) return false;
+  return isManagedCliEnvDisabled(kind) || readStoredDisabledEngines().has(kind);
+}
+
+export function setManagedCliDisabled(kind: ManagedCliKind, disabled: boolean): void {
+  const userDataDir = app.getPath('userData');
+  const next = new Set(readStoredDisabledEngines());
+  if (disabled) {
+    next.add(kind);
+    lastReadyPath.delete(kind);
+    hotUpdatedKinds.delete(kind);
+  } else {
+    next.delete(kind);
+  }
+  const persisted = writeDisabledEnginesFile(userDataDir, next);
+  cachedDisabledEngines = { userDataDir, kinds: new Set(persisted) };
+}
+
+const activeManagedCliOps = new Map<
+  ManagedCliKind,
+  Set<{ controller: AbortController; promise: Promise<unknown> }>
+>();
+
+function trackManagedCliOp<T>(
+  kind: ManagedCliKind,
+  callerSignal: AbortSignal | undefined,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const signal = callerSignal
+    ? AbortSignal.any([callerSignal, controller.signal])
+    : controller.signal;
+  let set = activeManagedCliOps.get(kind);
+  if (!set) {
+    set = new Set();
+    activeManagedCliOps.set(kind, set);
+  }
+  let entry!: { controller: AbortController; promise: Promise<unknown> };
+  const promise = Promise.resolve()
+    .then(() => run(signal))
+    .finally(() => {
+      const current = activeManagedCliOps.get(kind);
+      current?.delete(entry);
+      if (current && current.size === 0) activeManagedCliOps.delete(kind);
+    });
+  entry = { controller, promise };
+  set.add(entry);
+  return promise;
+}
+
+export async function abortManagedCliOperations(kind: ManagedCliKind): Promise<void> {
+  while (true) {
+    const active = activeManagedCliOps.get(kind);
+    if (!active || active.size === 0) break;
+    const entries = [...active];
+    for (const entry of entries) {
+      entry.controller.abort(new Error('Managed CLI uninstalled'));
+    }
+    await Promise.allSettled(entries.map((entry) => entry.promise));
+  }
+}
+
+function resolveManagedCliCleanupRoots(): {
+  userDataDir: string;
+  verifiedRoots: string[];
+  unverifiedCustomRoots: string[];
+} {
+  const userDataDir = path.resolve(app.getPath('userData'));
+  const verifiedRoots = [userDataDir];
+  const unverifiedCustomRoots: string[] = [];
+  const seenCustomRoots = new Set<string>([userDataDir]);
+
+  for (const rawCustomRoot of [activeEngineRoot(), configuredEngineRoot()]) {
+    if (!rawCustomRoot) continue;
+    const resolved = path.resolve(rawCustomRoot);
+    if (seenCustomRoots.has(resolved)) continue;
+    seenCustomRoots.add(resolved);
+    if (isOwnedCustomEngineRoot(resolved)) {
+      verifiedRoots.push(resolved);
+    } else {
+      unverifiedCustomRoots.push(resolved);
+    }
+  }
+
+  return { userDataDir, verifiedRoots, unverifiedCustomRoots };
+}
+
+export function hasResidualManagedCliFiles(kind: ManagedCliKind): boolean {
+  const { userDataDir, verifiedRoots, unverifiedCustomRoots } = resolveManagedCliCleanupRoots();
+  if (unverifiedCustomRoots.length > 0) return true;
+  return hasManagedCliFilesOnDisk(kind, verifiedRoots, [userDataDir]);
+}
+
+export async function uninstallManagedCli(
+  kind: ManagedCliKind,
+): Promise<{
+  removedPaths: string[];
+  failedPaths: string[];
+  failures: ManagedCliCleanupFailure[];
+}> {
+  setManagedCliDisabled(kind, true);
+  await abortManagedCliOperations(kind);
+  if (process.platform === 'win32') {
+    await windowsSource(kind, 'reset', true).catch(() => undefined);
+  }
+  const { userDataDir, verifiedRoots, unverifiedCustomRoots } = resolveManagedCliCleanupRoots();
+  const result = await removeManagedCliFiles({
+    kind,
+    roots: verifiedRoots,
+    legacyRoots: [userDataDir],
+  });
+  if (unverifiedCustomRoots.length === 0) return result;
+
+  const ownershipFailures: ManagedCliCleanupFailure[] = unverifiedCustomRoots.map((root) => ({
+    path: root,
+    targetKind: 'custom-root',
+    stage: 'ownership',
+    code: 'UNVERIFIED_ROOT',
+  }));
+  return {
+    removedPaths: result.removedPaths,
+    failedPaths: [...result.failedPaths, ...unverifiedCustomRoots],
+    failures: [...result.failures, ...ownershipFailures],
+  };
+}
+
+export async function installManagedCli(
+  kind: ManagedCliKind,
+  signal?: AbortSignal,
+): Promise<PrepareResult> {
+  if (isManagedCliEnvDisabled(kind)) {
+    return { ready: false, error: 'engine_disabled_by_env', downloaded: false };
+  }
+  const wasDisabled = readStoredDisabledEngines().has(kind);
+  setManagedCliDisabled(kind, false);
+  let result: PrepareResult;
+  try {
+    result = await prepare(kind, {
+      signal,
+      broadcastProgress: false,
+      broadcastFailure: false,
+    });
+  } catch (error) {
+    if (wasDisabled) {
+      setManagedCliDisabled(kind, true);
+    }
+    throw error;
+  }
+  if (!result.ready && wasDisabled) {
+    setManagedCliDisabled(kind, true);
+  }
+  return result;
+}
+
 export function resolveCodexCatalogBinary() {
+  if (isManagedCliDisabled('codex')) return undefined;
   const local = localEngine('codex');
   if (local !== undefined) return local ?? undefined;
   return getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath;
 }
 
 export function getReadyBinaryPath(kind: AgentBinaryKind): string | undefined {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return undefined;
+  }
   const local = localEngine(kind);
   if (local !== undefined) return local?.binary;
   const ready = lastReadyPath.get(kind);
@@ -268,128 +464,146 @@ export async function prefetch(
   kind: AgentBinaryKind,
   opts: { manifest?: Manifest; signal?: AbortSignal } = {},
 ): Promise<boolean> {
+  if (isManagedCliDisabled(kind)) return false;
   if (localEngine(kind) !== undefined) return false;
   if (!app.isPackaged) return false;
   if (kind === 'pi' && getPiKernelManager().hasSelection()) {
     await clearPreparedBinaryDownloads('pi').catch(() => undefined);
     return true;
   }
-  return getBase(kind).prefetch(opts);
+  if (!isManagedCliKind(kind)) {
+    return getBase(kind).prefetch(opts);
+  }
+  return trackManagedCliOp(kind, opts.signal, (signal) => {
+    if (isManagedCliDisabled(kind) || signal.aborted) return Promise.resolve(false);
+    return getBase(kind).prefetch({ ...opts, signal });
+  });
 }
 
 export async function hotUpdate(
   kind: 'claude-code' | 'codex',
   opts: { manifest?: Manifest; signal?: AbortSignal } = {},
 ): Promise<HotUpdateResult> {
-  if (localEngine(kind) !== undefined) return { ready: false, applied: false, changed: false };
-  if (!app.isPackaged || !availableEngineRoot(kind)) return { ready: false, applied: false, changed: false };
-  const manifest = opts.manifest ?? getCachedManifest();
-  if (!manifest) return { ready: false, applied: false, changed: false };
-  const cfg = CONFIG[kind];
-  const asset = getVendorAsset(manifest, cfg.manifestField);
-  if (!asset) {
-    await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
-    return { ready: false, applied: false, changed: false };
-  }
-  const assetPlatform = asset.file.match(/\/(linux-x64|linux-arm64|darwin-arm64|darwin-x64|win32-x64|win32-arm64)\//)?.[1];
-  if (assetPlatform && assetPlatform !== getPlatformKey()) {
-    return { ready: false, applied: false, changed: false };
-  }
-  const targetVersion = normalizeBinaryVersion(asset.version);
-  if (!targetVersion) return { ready: false, applied: false, changed: false };
+  return trackManagedCliOp(kind, opts.signal, async (signal) => {
+    if (isManagedCliDisabled(kind) || signal.aborted) return { ready: false, applied: false, changed: false };
+    if (localEngine(kind) !== undefined) return { ready: false, applied: false, changed: false };
+    if (!app.isPackaged || !availableEngineRoot(kind)) return { ready: false, applied: false, changed: false };
+    const manifest = opts.manifest ?? getCachedManifest();
+    if (!manifest) return { ready: false, applied: false, changed: false };
+    const cfg = CONFIG[kind];
+    const asset = getVendorAsset(manifest, cfg.manifestField);
+    if (!asset) {
+      await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
+      return { ready: false, applied: false, changed: false };
+    }
+    const assetPlatform = asset.file.match(/\/(linux-x64|linux-arm64|darwin-arm64|darwin-x64|win32-x64|win32-arm64)\//)?.[1];
+    if (assetPlatform && assetPlatform !== getPlatformKey()) {
+      return { ready: false, applied: false, changed: false };
+    }
+    const targetVersion = normalizeBinaryVersion(asset.version);
+    if (!targetVersion) return { ready: false, applied: false, changed: false };
 
-  const previousPath = getReadyBinaryPath(kind);
-  const previousVersion = previousPath
-    ? await probeBinaryVersion(previousPath, opts.signal).catch(() => null)
-    : null;
-  if (previousPath && !previousVersion) {
-    return {
-      ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
-      applied: false,
-      changed: false,
-    };
-  }
-  if (previousPath && previousVersion && isBinaryVersionNotOlder(previousVersion, targetVersion)) {
-    await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
-    return { ready: true, applied: true, changed: false, path: previousPath, version: previousVersion };
-  }
-
-  const base = getBase(kind);
-  const prefetched = await base.prefetch({ manifest, signal: opts.signal });
-  if (!prefetched) return { ready: false, applied: false, changed: false };
-
-  const prepared = await base.prepare({
-    manifest,
-    checkForUpdates: true,
-    allowDownload: false,
-    preserveExistingVersions: true,
-    verifyBinary: async (binaryPath, signal) => {
-      const version = await probeBinaryVersion(binaryPath, signal).catch(() => null);
-      if (!version) return false;
-      if (!isBinaryVersionNotOlder(version, targetVersion)) return false;
-      if (previousVersion && !isBinaryVersionNotOlder(version, previousVersion)) return false;
-      return true;
-    },
-    signal: opts.signal,
-  });
-  const candidatePath = prepared.ready ? prepared.binaryPath : '';
-  const installedVersion = candidatePath
-    ? await probeBinaryVersion(candidatePath, opts.signal).catch(() => null)
-    : null;
-  if (
-    !candidatePath
-    || !installedVersion
-    || !isBinaryVersionNotOlder(installedVersion, targetVersion)
-    || (previousVersion && !isBinaryVersionNotOlder(installedVersion, previousVersion))
-  ) {
-    return {
-      ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
-      applied: false,
-      changed: false,
-    };
-  }
-
-  const currentReadyPath = getReadyBinaryPath(kind);
-  if (currentReadyPath && currentReadyPath !== previousPath) {
-    const currentVersion = await probeBinaryVersion(currentReadyPath, opts.signal).catch(() => null);
-    if (!currentVersion) {
+    const previousPath = getReadyBinaryPath(kind);
+    const previousVersion = previousPath
+      ? await probeBinaryVersion(previousPath, signal).catch(() => null)
+      : null;
+    if (isManagedCliDisabled(kind) || signal.aborted) return { ready: false, applied: false, changed: false };
+    if (previousPath && !previousVersion) {
       return {
         ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
         applied: false,
         changed: false,
       };
     }
-    if (isBinaryVersionNotOlder(currentVersion, installedVersion)) {
+    if (previousPath && previousVersion && isBinaryVersionNotOlder(previousVersion, targetVersion)) {
+      await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
+      return { ready: true, applied: true, changed: false, path: previousPath, version: previousVersion };
+    }
+
+    const base = getBase(kind);
+    const prefetched = await base.prefetch({ manifest, signal });
+    if (!prefetched || isManagedCliDisabled(kind) || signal.aborted) {
+      return { ready: false, applied: false, changed: false };
+    }
+
+    const prepared = await base.prepare({
+      manifest,
+      checkForUpdates: true,
+      allowDownload: false,
+      preserveExistingVersions: true,
+      verifyBinary: async (binaryPath, verifySignal) => {
+        const version = await probeBinaryVersion(binaryPath, verifySignal).catch(() => null);
+        if (!version) return false;
+        if (!isBinaryVersionNotOlder(version, targetVersion)) return false;
+        if (previousVersion && !isBinaryVersionNotOlder(version, previousVersion)) return false;
+        return true;
+      },
+      signal,
+    });
+    if (isManagedCliDisabled(kind) || signal.aborted) return { ready: false, applied: false, changed: false };
+    const candidatePath = prepared.ready ? prepared.binaryPath : '';
+    const installedVersion = candidatePath
+      ? await probeBinaryVersion(candidatePath, signal).catch(() => null)
+      : null;
+    if (isManagedCliDisabled(kind) || signal.aborted) return { ready: false, applied: false, changed: false };
+    if (
+      !candidatePath
+      || !installedVersion
+      || !isBinaryVersionNotOlder(installedVersion, targetVersion)
+      || (previousVersion && !isBinaryVersionNotOlder(installedVersion, previousVersion))
+    ) {
       return {
-        ready: true,
-        applied: true,
+        ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+        applied: false,
         changed: false,
-        path: currentReadyPath,
-        version: currentVersion,
       };
     }
-  }
 
-  const changed = candidatePath !== currentReadyPath;
-  if (!rememberReadyPath(kind, candidatePath).ready) {
-    return { ready: false, applied: false, changed: false };
-  }
-  if (changed) {
-    hotUpdatedKinds.add(kind);
-    notifyReadyBinaryChanged({
-      kind,
-      previousPath: currentReadyPath,
-      binaryPath: candidatePath,
+    const currentReadyPath = getReadyBinaryPath(kind);
+    if (currentReadyPath && currentReadyPath !== previousPath) {
+      const currentVersion = await probeBinaryVersion(currentReadyPath, signal).catch(() => null);
+      if (isManagedCliDisabled(kind) || signal.aborted) {
+        return { ready: false, applied: false, changed: false };
+      }
+      if (!currentVersion) {
+        return {
+          ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+          applied: false,
+          changed: false,
+        };
+      }
+      if (isBinaryVersionNotOlder(currentVersion, installedVersion)) {
+        return {
+          ready: true,
+          applied: true,
+          changed: false,
+          path: currentReadyPath,
+          version: currentVersion,
+        };
+      }
+    }
+
+    const changed = candidatePath !== currentReadyPath;
+    if (!rememberReadyPath(kind, candidatePath).ready) {
+      return { ready: false, applied: false, changed: false };
+    }
+    if (changed) {
+      hotUpdatedKinds.add(kind);
+      notifyReadyBinaryChanged({
+        kind,
+        previousPath: currentReadyPath,
+        binaryPath: candidatePath,
+        version: installedVersion,
+      });
+    }
+    return {
+      ready: true,
+      applied: true,
+      changed,
+      path: candidatePath,
       version: installedVersion,
-    });
-  }
-  return {
-    ready: true,
-    applied: true,
-    changed,
-    path: candidatePath,
-    version: installedVersion,
-  };
+    };
+  });
 }
 
 function resolveManagedVersionDir(
@@ -412,6 +626,7 @@ export async function cleanupObsoleteVersions(
   kind: 'claude-code' | 'codex',
   activeBinaryPath: string,
 ): Promise<void> {
+  if (isManagedCliDisabled(kind)) return;
   if (localEngine(kind) !== undefined) return;
   if (!app.isPackaged || !activeBinaryPath || hotUpdatedKinds.has(kind)) return;
   const managed = resolveManagedVersionDir(kind, activeBinaryPath);
@@ -449,6 +664,10 @@ function availableEngineRoot(kind: AgentBinaryKind): string | undefined {
 }
 
 export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return { binaryReady: false };
+  }
   const local = localEngine(kind);
   if (local !== undefined) return local ? { binaryReady: true, binaryPath: local.binary } : { binaryReady: false };
   const cfg = CONFIG[kind];
@@ -479,6 +698,31 @@ export async function prepare(
   kind: AgentBinaryKind,
   opts: PrepareOpts = {},
 ): Promise<PrepareResult> {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return { ready: false, error: 'engine_disabled', downloaded: false };
+  }
+  if (!isManagedCliKind(kind)) {
+    return prepareInternal(kind, opts);
+  }
+  return trackManagedCliOp(kind, opts.signal, (signal) => {
+    if (isManagedCliDisabled(kind) || signal.aborted) {
+      lastReadyPath.delete(kind);
+      return Promise.resolve({ ready: false, error: 'engine_disabled', downloaded: false });
+    }
+    return prepareInternal(kind, { ...opts, signal }, opts.signal);
+  });
+}
+
+async function prepareInternal(
+  kind: AgentBinaryKind,
+  opts: PrepareOpts = {},
+  budgetSignal: AbortSignal | undefined = opts.signal,
+): Promise<PrepareResult> {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return { ready: false, error: 'engine_disabled', downloaded: false };
+  }
   const local = localEngine(kind);
   if (local !== undefined) return local
     ? { ready: true, path: local.binary, downloaded: false }
@@ -549,8 +793,8 @@ export async function prepare(
 
   if (process.platform === 'linux' && app.isPackaged && kind !== 'pi') {
     if (opts.checkForUpdates === false && !getCachedManifest()) await probeManifestForPeek();
-    if (opts.signal && !linuxRoundStartBySignal.has(opts.signal)) {
-      linuxRoundStartBySignal.set(opts.signal, lastPeekProbeStartMs > 0 ? lastPeekProbeStartMs : Date.now());
+    if (budgetSignal && !linuxRoundStartBySignal.has(budgetSignal)) {
+      linuxRoundStartBySignal.set(budgetSignal, lastPeekProbeStartMs > 0 ? lastPeekProbeStartMs : Date.now());
     }
     lastPeekProbeStartMs = 0;
     resetPeekManifestProbe();
@@ -586,6 +830,7 @@ export async function prepare(
           broadcastProgress,
           broadcastFailure: false,
           linuxCdnBudget: true,
+          budgetSignal,
         });
       } catch (err) {
         log.warn(`CDN chain failed, falling back to linux runtime fallback: ${String((err as Error)?.message ?? err)}`);
@@ -665,10 +910,12 @@ async function prepareViaCdn(
     broadcastProgress,
     broadcastFailure,
     linuxCdnBudget,
+    budgetSignal = opts.signal,
   }: {
     broadcastProgress: boolean;
     broadcastFailure: boolean;
     linuxCdnBudget: boolean;
+    budgetSignal?: AbortSignal;
   },
 ): Promise<PrepareResult> {
   const cfg = CONFIG[kind];
@@ -690,14 +937,14 @@ async function prepareViaCdn(
   let lastBarProgress = 0;
   let didDownload = false;
 
-  if (linuxCdnBudget && linuxCdnBudgetForSignal(opts.signal) <= 0) {
+  if (linuxCdnBudget && linuxCdnBudgetForSignal(budgetSignal) <= 0) {
     return { ready: false, error: 'cdn_budget_exhausted', downloaded: false };
   }
   const cdnBudget = linuxCdnBudget ? new AbortController() : null;
   let budgetTimer: ReturnType<typeof setTimeout> | null = null;
   const startCdnBudget = (): void => {
     if (!cdnBudget || budgetTimer) return;
-    const budgetMs = linuxCdnBudgetForSignal(opts.signal);
+    const budgetMs = linuxCdnBudgetForSignal(budgetSignal);
     if (budgetMs <= 0) {
       cdnBudget.abort();
       return;
@@ -823,6 +1070,7 @@ export async function peekNeedsDownload(
   kind: AgentBinaryKind,
   opts: Pick<PrepareOpts, 'checkForUpdates'> = {},
 ): Promise<boolean> {
+  if (isManagedCliDisabled(kind)) return false;
   if (localEngine(kind) !== undefined) return false;
   if (!app.isPackaged) return false;
   if (kind !== 'pi' && !availableEngineRoot(kind)) return false;
