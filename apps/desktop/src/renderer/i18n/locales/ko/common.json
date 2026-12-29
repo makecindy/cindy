@@ -23556,6 +23556,12 @@
           "truncatedRowsNotice": "전체 {{totalRows}}행 중 처음 {{shownRows}}행만 표시합니다",
           "truncatedColsNotice": "전체 {{totalCols}}열 중 처음 {{shownCols}}열만 표시합니다"
         },
+        "docx": {
+          "loading": "문서 미리보기를 불러오는 중…",
+          "empty": "이 문서는 비어 있습니다",
+          "truncatedNotice": "문서가 커서 미리보기가 일부만 표시됩니다. 전체 내용은 시스템 앱에서 열어 확인하세요",
+          "numberingIncompleteNotice": "일부 목록 번호를 정확히 복원하지 못해 자동으로 다시 번호를 매기지 않았습니다"
+        },
         "outline": {
           "title": "개요",
           "ariaLabel": "문서 개요",

@@ -4894,6 +4894,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     truncatedColumns: boolean;
   }> => ipcRenderer.invoke('read-spreadsheet-preview', params),
 
+  readDocxPreview: (params: {
+    filePath: string;
+  }): Promise<import('../shared/docxPreview').DocxPreviewData> =>
+    ipcRenderer.invoke('read-docx-preview', params),
+
   peekFileHeader: (params: {
     filePath: string;
     bytes?: number;

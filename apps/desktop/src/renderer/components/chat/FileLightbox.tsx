@@ -19,6 +19,7 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { isDocxPath } from '@/features/cc-agent/workdir-browse/lib/docxExt';
 import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
@@ -225,7 +226,8 @@ export function FileLightbox({
     content.kind === 'binary' &&
     !isImagePath(content.stat.relPath) &&
     !isPdfPath(content.stat.relPath) &&
-    !isXlsxPath(content.stat.relPath);
+    !isXlsxPath(content.stat.relPath) &&
+    !isDocxPath(content.stat.relPath);
   const autoFileTarget =
     local &&
     !['image', 'video', 'audio', 'model'].includes(kind) &&

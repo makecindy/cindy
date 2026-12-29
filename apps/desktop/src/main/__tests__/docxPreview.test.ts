@@ -1,0 +1,1148 @@
+import { fork as forkChildProcess, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
+import JSZip from 'jszip';
+// eslint-disable-next-line no-restricted-imports -- tests need to spy on the Electron utilityProcess fork boundary.
+import { utilityProcess } from 'electron';
+import { markdownToDocxBuffer } from '@cindy/mcps/markdown-docx';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+
+import { isIpcError } from '../../shared/ipc-errors';
+import type { FileHandleLike, FileIdentityStat } from '../fileReadBytes';
+import {
+  _testHooks,
+  parseDocxBufferInWorker,
+  readDocxPreview,
+  type DocxPreviewProcessChildLike,
+  type ReadDocxPreviewDeps,
+} from '../docxPreview';
+import { parseDocxBuffer, respondToDocxPreviewRequest } from '../docxPreviewUtilityProcess';
+
+const ABS = '/workspace/report.docx';
+
+class FakeChild extends EventEmitter {
+  posted: unknown[] = [];
+  killCalls = 0;
+
+  constructor(private readonly autoRespond = true) {
+    super();
+  }
+
+  postMessage(message: unknown): void {
+    this.posted.push(message);
+    if (!this.autoRespond) return;
+    void respondToDocxPreviewRequest(message).then((response) => {
+      if (response && this.killCalls === 0) this.emit('message', response);
+    });
+  }
+
+  kill(): boolean {
+    this.killCalls += 1;
+    return true;
+  }
+}
+
+function asChild(child: FakeChild): DocxPreviewProcessChildLike {
+  return child as unknown as DocxPreviewProcessChildLike;
+}
+
+function inProcessFork(): DocxPreviewProcessChildLike {
+  return asChild(new FakeChild());
+}
+
+class NodeChild extends EventEmitter implements DocxPreviewProcessChildLike {
+  constructor(private readonly process: ChildProcess) {
+    super();
+    process.on('message', (message) => this.emit('message', message));
+    process.on('error', (error) => this.emit('error', 'FatalError', '', String(error)));
+    process.on('exit', (code, signal) => this.emit('exit', code ?? (signal ? 1 : 0)));
+  }
+
+  postMessage(message: unknown): void {
+    this.process.send(message as never);
+  }
+
+  kill(): boolean {
+    return this.process.kill('SIGKILL');
+  }
+}
+
+const tsxLoader = createRequire(import.meta.url).resolve('tsx');
+const tsxLoaderSpecifier = pathToFileURL(tsxLoader).href;
+const childProbePath = path.join(__dirname, 'fixtures', 'docxPreviewChildProbe.mjs');
+const utilityModuleUrl = pathToFileURL(
+  path.resolve(process.cwd(), 'src/main/docxPreviewUtilityProcess.ts'),
+).href;
+
+function realProcessFork(execArgv: string[]) {
+  return () => {
+    const child = forkChildProcess(childProbePath, [], {
+      cwd: os.tmpdir(),
+      env: { ...process.env, CINDY_DOCX_PREVIEW_MODULE: utilityModuleUrl },
+      execArgv: ['--import', tsxLoaderSpecifier, ...execArgv],
+      serialization: 'advanced',
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    return new NodeChild(child);
+  };
+}
+
+async function buildZip(files: Record<string, string | Uint8Array>): Promise<Buffer> {
+  const zip = new JSZip();
+  for (const [name, content] of Object.entries(files)) zip.file(name, content);
+  return Buffer.from(await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' }));
+}
+
+function xmlEscape(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function buildSampleDocx(): Promise<Buffer> {
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Project Report</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Summary &amp; next steps</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Nested bullet</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>Region</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Amount</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>East</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>48000</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+    <w:p><w:r><w:t>Thanks</w:t></w:r></w:p>
+  </w:body>
+</w:document>`;
+  const numberingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+  <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+  <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+</w:numbering>`;
+  return buildZip({
+    '[Content_Types].xml': '<Types/>',
+    'word/document.xml': documentXml,
+    'word/numbering.xml': numberingXml,
+  });
+}
+
+function buildDocxWithForgedDocumentSize(actualXmlBytes: number, declaredUncompressed: number): Buffer {
+  const prefix = '<w:document><w:body><w:p><w:r><w:t>';
+  const suffix = '</w:t></w:r></w:p></w:body></w:document>';
+  const xml = prefix + 'A'.repeat(actualXmlBytes - prefix.length - suffix.length) + suffix;
+  const name = Buffer.from('word/document.xml', 'utf8');
+  const compressed = deflateRawSync(Buffer.from(xml));
+  const localHeader = Buffer.alloc(30);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(8, 8);
+  localHeader.writeUInt32LE(compressed.length, 18);
+  localHeader.writeUInt32LE(declaredUncompressed, 22);
+  localHeader.writeUInt16LE(name.length, 26);
+  const local = Buffer.concat([localHeader, name, compressed]);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(compressed.length, 20);
+  central.writeUInt32LE(declaredUncompressed, 24);
+  central.writeUInt16LE(name.length, 28);
+  const centralEntry = Buffer.concat([central, name]);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralEntry.length, 12);
+  eocd.writeUInt32LE(local.length, 16);
+  return Buffer.concat([local, centralEntry, eocd]);
+}
+
+function fakeStat(size: number, isFile = true): FileIdentityStat {
+  return {
+    dev: 1n,
+    ino: 42n,
+    size: BigInt(size),
+    isFile: () => isFile,
+  };
+}
+
+function makeDeps(
+  bytes: Buffer,
+  overrides: Partial<ReadDocxPreviewDeps> = {},
+): ReadDocxPreviewDeps {
+  const st = fakeStat(bytes.byteLength);
+  const handle: FileHandleLike = {
+    stat: async () => st,
+    read: async (buf, offset, length, position) => {
+      const slice = bytes.subarray(position, position + length);
+      slice.copy(buf, offset);
+      return { bytesRead: slice.length };
+    },
+    close: async () => undefined,
+  };
+  return {
+    isPathAllowed: () => true,
+    realpath: async (p) => p,
+    stat: async () => st,
+    open: async () => handle,
+    fork: inProcessFork,
+    ...overrides,
+  };
+}
+
+async function codeOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+    return 'OK';
+  } catch (err) {
+    if (isIpcError(err)) return err.code;
+    return `NON_IPC:${String(err)}`;
+  }
+}
+
+function patchZipEntryName(archive: Buffer, from: string, to: string): Buffer {
+  expect(from.length).toBe(to.length);
+  const fromBytes = Buffer.from(from, 'utf8');
+  const toBytes = Buffer.from(to, 'utf8');
+  const patched = Buffer.from(archive);
+  let index = 0;
+  while (index < patched.length) {
+    const found = patched.indexOf(fromBytes, index);
+    if (found < 0) break;
+    toBytes.copy(patched, found);
+    index = found + toBytes.length;
+  }
+  expect(patched.indexOf(fromBytes)).toBe(-1);
+  return patched;
+}
+
+describe('readDocxPreview', () => {
+  it('preserves ordered clause numbering across paragraphs and nested levels from markdownToDocxBuffer', async () => {
+    const buffer = Buffer.from(
+      await markdownToDocxBuffer(
+        '1. 甲方付款\n\n说明段落\n\n2. 乙方交付\n   1. 子项一\n   2. 子项二\n3. 违约责任',
+      ),
+    );
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: '甲方付款', marker: '1.' },
+        { kind: 'paragraph', text: '说明段落' },
+        { kind: 'listItem', ordered: true, level: 0, text: '乙方交付', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 1, text: '子项一', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 1, text: '子项二', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '违约责任', marker: '3.' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('tracks multilevel contract clause numbering across paragraphs, tables, restarts, and formats', async () => {
+    const numberingXml = `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="10">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl>
+        <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%3)"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="11">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="第%1条"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="12">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimalZero"/><w:lvlText w:val="%2."/><w:lvlRestart w:val="0"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="13">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1.%2"/><w:isLgl/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="10"><w:abstractNumId w:val="10"/></w:num>
+      <w:num w:numId="11"><w:abstractNumId w:val="10"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>
+      <w:num w:numId="12"><w:abstractNumId w:val="11"/></w:num>
+      <w:num w:numId="13"><w:abstractNumId w:val="12"/></w:num>
+      <w:num w:numId="14"><w:abstractNumId w:val="13"/></w:num>
+    </w:numbering>`;
+    const li = (numId: string, ilvl: string, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const documentXml = `<w:document><w:body>
+      ${li('10', '0', '总则')}
+      ${li('10', '1', '定义')}
+      ${li('10', '2', '术语')}
+      <w:p><w:r><w:t>插入说明段落</w:t></w:r></w:p>
+      <w:tbl><w:tr><w:tc><w:p><w:r><w:t>表头</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+      ${li('10', '1', '适用范围')}
+      ${li('10', '0', '付款')}
+      ${li('10', '1', '金额')}
+      ${li('11', '0', '附件一重启')}
+      ${li('12', '0', '保密义务')}
+      ${li('12', '0', '违约救济')}
+      ${li('13', '0', '甲段')}
+      ${li('13', '1', '不重启一')}
+      ${li('13', '0', '乙段')}
+      ${li('13', '1', '不重启二')}
+      ${li('14', '0', '罗马章')}
+      ${li('14', '1', '法定编号子项')}
+    </w:body></w:document>`;
+    const buffer = await buildZip({
+      'word/document.xml': documentXml,
+      'word/numbering.xml': numberingXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.filter((block) => block.kind === 'listItem')).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '总则', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '定义', marker: '1.1.' },
+      { kind: 'listItem', ordered: true, level: 2, text: '术语', marker: 'a)' },
+      { kind: 'listItem', ordered: true, level: 1, text: '适用范围', marker: '1.2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '付款', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '金额', marker: '2.1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '附件一重启', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '保密义务', marker: '第一条' },
+      { kind: 'listItem', ordered: true, level: 0, text: '违约救济', marker: '第二条' },
+      { kind: 'listItem', ordered: true, level: 0, text: '甲段', marker: 'I.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '不重启一', marker: '01.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '乙段', marker: 'II.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '不重启二', marker: '02.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '罗马章', marker: 'I.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '法定编号子项', marker: '1.1' },
+    ]);
+  });
+
+  it('starts and restarts levels at zero when w:start is omitted', async () => {
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body = [0, 1, 1, 0, 1].map((level) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
+    ).join('');
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    }));
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.map((block) => block.kind === 'listItem' && block.marker)).toEqual([
+      '0.', '0.0.', '0.1.', '1.', '1.0.',
+    ]);
+  });
+
+  it.each(['bullet', 'none'])('restarts decimal children under a new %s parent unless disabled', async (format) => {
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="${format}"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>
+        <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%3)"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body = [0, 1, 1, 2, 0, 1, 2].map((level) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
+    ).join('');
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    }));
+    const parent = format === 'bullet' ? undefined : '';
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.map((block) => block.kind === 'listItem' && block.marker)).toEqual([
+      parent, '1.', '2.', '1)', parent, '1.', '2)',
+    ]);
+  });
+
+  it.each(['bullet', 'none'])('counts %s parents referenced by legal-style children', async (format) => {
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="${format}"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:isLgl/><w:lvlText w:val="%1.%2."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body = [0, 1, 0, 1].map((level) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
+    ).join('');
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    }));
+    const parent = format === 'bullet' ? undefined : '';
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.map((block) => block.kind === 'listItem' && block.marker)).toEqual([
+      parent, '1.1.', parent, '2.1.',
+    ]);
+  });
+
+  it('advances numbering counters for numbered headings and table cells sharing a numId', async () => {
+    const numberingXml = `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="20">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="20"><w:abstractNumId w:val="20"/></w:num>
+    </w:numbering>`;
+    const documentXml = `<w:document><w:body>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr><w:r><w:t>总则标题</w:t></w:r></w:p>
+      <w:tbl>
+        <w:tr><w:tc><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr><w:r><w:t>表内条款</w:t></w:r></w:p></w:tc></w:tr>
+      </w:tbl>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr><w:r><w:t>表后条款</w:t></w:r></w:p>
+    </w:body></w:document>`;
+    const buffer = await buildZip({
+      'word/document.xml': documentXml,
+      'word/numbering.xml': numberingXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '1. 总则标题' },
+      { kind: 'table', rows: [['2. 表内条款']] },
+      { kind: 'listItem', ordered: true, level: 0, text: '表后条款', marker: '3.' },
+    ]);
+  });
+
+  it('keeps empty and drawing-only numbered paragraphs and automatic table columns', async () => {
+    const item = (run = '') =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>${run}</w:p>`;
+    const row = (label: string) =>
+      `<w:tr><w:tc>${item()}</w:tc><w:tc><w:p><w:r><w:t>${label}</w:t></w:r></w:p></w:tc></w:tr>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        ${item('<w:r><w:t>A</w:t></w:r>')}${item()}${item('<w:r><w:drawing/></w:r>')}
+        <w:tbl>${row('x')}${row('y')}</w:tbl>
+        ${item('<w:r><w:t>C</w:t></w:r>')}
+      </w:body></w:document>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+      </w:numbering>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '3.' },
+      { kind: 'table', rows: [['4.', 'x'], ['5.', 'y']] },
+      { kind: 'listItem', ordered: true, level: 0, text: 'C', marker: '6.' },
+    ]);
+    expect(data.numberingIncomplete).toBeUndefined();
+  });
+
+  it('skips deleted and moved-away numbered paragraphs in body and table cells without consuming numbers', async () => {
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const item = (content: string, extraPPr = '') =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr>${extraPPr}</w:pPr>${content}</w:p>`;
+    const parseBody = async (body: string) =>
+      parseDocxBuffer(
+        new Uint8Array(
+          await buildZip({
+            'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+            'word/numbering.xml': numberingXml,
+          }),
+        ),
+      );
+
+    const deletedData = await parseBody(
+      item('<w:r><w:t>A</w:t></w:r>') +
+        item('<w:del w:id="2"><w:r><w:delText>B</w:delText></w:r></w:del>', '<w:rPr><w:del w:id="1"/></w:rPr>') +
+        item('<w:r><w:t>C</w:t></w:r>'),
+    );
+    expect(deletedData).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'C', marker: '2.' },
+      ],
+      truncated: false,
+    });
+
+    const movedData = await parseBody(
+      item('<w:r><w:t>A</w:t></w:r>') +
+        item(
+          '<w:moveFrom w:id="2"><w:r><w:t>B</w:t></w:r></w:moveFrom>',
+          '<w:rPr><w:moveFrom w:id="1"/></w:rPr>',
+        ) +
+        item('<w:r><w:t>C</w:t></w:r>') +
+        item(
+          '<w:moveTo w:id="4"><w:r><w:t>B</w:t></w:r></w:moveTo>',
+          '<w:rPr><w:moveTo w:id="3"/></w:rPr>',
+        ),
+    );
+    expect(movedData).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'C', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '3.' },
+      ],
+      truncated: false,
+    });
+
+    const tableData = await parseBody(
+      '<w:tbl>' +
+        '<w:tr><w:tc>' +
+        item('<w:r><w:t>A</w:t></w:r>') +
+        item('<w:del w:id="2"><w:r><w:delText>B</w:delText></w:r></w:del>', '<w:rPr><w:del w:id="1"/></w:rPr>') +
+        item(
+          '<w:moveFrom w:id="4"><w:r><w:t>D</w:t></w:r></w:moveFrom>',
+          '<w:rPr><w:moveFrom w:id="3"/></w:rPr>',
+        ) +
+        item('<w:r><w:t>C</w:t></w:r>') +
+        '</w:tc></w:tr>' +
+        '<w:tr><w:trPr><w:del w:id="5"/></w:trPr><w:tc>' +
+        item('<w:r><w:t>DeletedRow</w:t></w:r>') +
+        '</w:tc></w:tr>' +
+        '</w:tbl>',
+    );
+    expect(tableData).toEqual({
+      blocks: [{ kind: 'table', rows: [['1. A\n2. C']] }],
+      truncated: false,
+    });
+
+    const emptyAndHistoryData = await parseBody(
+      item('<w:r><w:t>A</w:t></w:r>') +
+        item('') +
+        item(
+          '',
+          '<w:rPr><w:rPrChange w:id="1"><w:rPr><w:del w:id="2"/></w:rPr></w:rPrChange></w:rPr>',
+        ) +
+        item(
+          '',
+          '<w:pPrChange w:id="3"><w:pPr><w:rPr><w:moveFrom w:id="4"/></w:rPr></w:pPr></w:pPrChange>',
+        ) +
+        `<w:tbl><w:tr><w:tc>${item('')}</w:tc></w:tr></w:tbl>` +
+        item('<w:r><w:t>C</w:t></w:r>'),
+    );
+    expect(emptyAndHistoryData).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '', marker: '3.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '', marker: '4.' },
+        { kind: 'table', rows: [['5.']] },
+        { kind: 'listItem', ordered: true, level: 0, text: 'C', marker: '6.' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('flags ambiguous shared templates but honors an explicit restart', async () => {
+    const item = (id: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="${id}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        ${item(1, 'A')}${item(1, 'B')}${item(2, 'C')}${item(2, 'D')}${item(3, 'E')}${item(3, 'F')}
+      </w:body></w:document>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+        <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+        <w:num w:numId="3"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="7"/></w:lvlOverride></w:num>
+      </w:numbering>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.numberingIncomplete).toBe(true);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'C' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'D' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'E', marker: '7.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'F', marker: '8.' },
+    ]);
+  });
+
+  it('marks unresolvable numbering incomplete instead of guessing numbers', async () => {
+    const numberingXml = `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="30">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="cardinalText"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="31">
+        <w:numStyleLink w:val="CustomListStyle"/>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="32">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="30"><w:abstractNumId w:val="30"/></w:num>
+      <w:num w:numId="31"><w:abstractNumId w:val="31"/></w:num>
+      <w:num w:numId="32"><w:abstractNumId w:val="32"/></w:num>
+    </w:numbering>`;
+    const li = (numId: string, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        ${li('30', '未知格式')}
+        ${li('31', '样式链接')}
+        ${li('32', '缺模板')}
+      </w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.numberingIncomplete).toBe(true);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '未知格式' },
+      { kind: 'listItem', ordered: true, level: 0, text: '样式链接' },
+      { kind: 'listItem', ordered: true, level: 0, text: '缺模板' },
+    ]);
+  });
+
+  it('skips deleted table rows from w:trPr w:del while keeping active rows and trPrChange history', async () => {
+    const documentXml = `<w:document><w:body><w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>保留行</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr>
+        <w:trPr><w:del w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"/></w:trPr>
+        <w:tc><w:p><w:r><w:t>已删除行</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:trPr><w:trPrChange w:id="2"><w:trPr><w:del w:id="3"/></w:trPr></w:trPrChange></w:trPr>
+        <w:tc><w:p><w:r><w:t>历史修订行</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc>
+          <w:tbl>
+            <w:tr><w:trPr><w:del w:id="4"/></w:trPr><w:tc><w:p><w:r><w:t>内表删除行</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:p><w:r><w:t>内表保留行</w:t></w:r></w:p></w:tc></w:tr>
+          </w:tbl>
+        </w:tc>
+      </w:tr>
+    </w:tbl></w:body></w:document>`;
+    const buffer = await buildZip({ 'word/document.xml': documentXml });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      {
+        kind: 'table',
+        rows: [['保留行'], ['历史修订行'], ['内表保留行']],
+      },
+    ]);
+  });
+
+  it('skips deleted cells in outer and nested tables without counting them or dropping historical revisions', async () => {
+    const item = (text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const documentXml = `<w:document><w:body>
+      <w:tbl><w:tr>
+        <w:tc><w:tcPr><w:cellDel w:id="1"/></w:tcPr>${item('Removed')}</w:tc>
+        <w:tc>
+          <w:tcPr><w:tcPrChange w:id="2"><w:tcPr><w:cellDel w:id="3"/></w:tcPr></w:tcPrChange></w:tcPr>
+          ${item('Kept')}
+          <w:tbl><w:tr>
+            <w:tc><w:tcPr><w:cellDel w:id="4"/></w:tcPr>${item('Removed nested')}</w:tc>
+            <w:tc><w:p><w:r><w:t>Nested</w:t></w:r></w:p></w:tc>
+          </w:tr></w:tbl>
+          <w:p/>
+        </w:tc>
+      </w:tr></w:tbl>
+      ${item('After')}
+    </w:body></w:document>`;
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': documentXml,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+      </w:numbering>`,
+    }));
+    expect(data.blocks).toEqual([
+      { kind: 'table', rows: [['1. Kept\nNested']] },
+      { kind: 'listItem', ordered: true, level: 0, text: 'After', marker: '2.' },
+    ]);
+  });
+
+  it('ignores old paragraph properties inside w:pPrChange', async () => {
+    const documentXml = `<w:document><w:body>
+      <w:p>
+        <w:pPr>
+          <w:pPrChange w:id="1">
+            <w:pPr><w:pStyle w:val="Heading1"/><w:outlineLvl w:val="0"/><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>
+          </w:pPrChange>
+        </w:pPr>
+        <w:r><w:t>现为正文</w:t></w:r>
+      </w:p>
+      <w:p>
+        <w:pPr>
+          <w:pStyle w:val="Heading2"/>
+          <w:pPrChange w:id="2"><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:pPrChange>
+        </w:pPr>
+        <w:r><w:t>现为二级标题</w:t></w:r>
+      </w:p>
+    </w:body></w:document>`;
+    const stylesXml = `<w:styles>
+      <w:style w:type="paragraph" w:styleId="CustomBody">
+        <w:name w:val="Body"/>
+        <w:pPr><w:pPrChange w:id="3"><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:pPrChange></w:pPr>
+      </w:style>
+    </w:styles>`;
+    const buffer = await buildZip({
+      'word/document.xml': documentXml + '',
+      'word/styles.xml': stylesXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'paragraph', text: '现为正文' },
+      { kind: 'heading', level: 2, text: '现为二级标题' },
+    ]);
+  });
+
+  it('preserves w:noBreakHyphen and bounds malformed or repeated occurrences', async () => {
+    const buffer = await buildZip({
+      'word/document.xml':
+        '<w:document><w:body><w:p><w:r><w:t>A</w:t><w:noBreakHyphen/><w:t>100</w:t></w:r></w:p></w:body></w:document>',
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([{ kind: 'paragraph', text: 'A\u2011100' }]);
+
+    expect(
+      await codeOf(previewBody('<w:p><w:r><w:noBreakHyphen>bad</w:r></w:p>')),
+    ).toBe('INVALID_PARAMS');
+  });
+
+  it('resolves style-linked numbering levels and respects explicit paragraph levels', async () => {
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Heading2"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="7">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1."/></w:lvl>
+          <w:lvl w:ilvl="1"><w:start w:val="1"/><w:pStyle w:val="Heading2"/><w:lvlText w:val="%1.%2."/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="4"><w:abstractNumId w:val="7"/></w:num>
+      </w:numbering>`,
+      'word/document.xml': `<w:document><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>总则</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>定义</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>付款</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="4"/></w:numPr></w:pPr><w:r><w:t>附件</w:t></w:r></w:p>
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '1. 总则' },
+      { kind: 'heading', level: 2, text: '1.1. 定义' },
+      { kind: 'heading', level: 1, text: '2. 付款' },
+      { kind: 'heading', level: 2, text: '3. 附件' },
+    ]);
+    expect(data.numberingIncomplete).toBeFalsy();
+  });
+
+  it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
+    const paragraph = (id: string, text: string, extra = '') =>
+      `<w:p><w:pPr><w:pStyle w:val="${id}"/>${extra}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/></w:style>
+        <w:style w:type="paragraph" w:styleId="2"><w:name w:val="章节"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="3"><w:name w:val="正文"/></w:style>
+        <w:style w:type="paragraph" w:styleId="ListBullet"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('1', '第一章')}${paragraph('2', '第一节')}${paragraph('3', '说明')}
+        ${paragraph('ListBullet', '要点')}${paragraph('ListBullet', '取消编号', '<w:numPr><w:numId w:val="0"/></w:numPr>')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '第一章' },
+      { kind: 'heading', level: 2, text: '第一节' },
+      { kind: 'paragraph', text: '说明' },
+      { kind: 'listItem', ordered: false, level: 0, text: '要点' },
+      { kind: 'paragraph', text: '取消编号' },
+    ]);
+  });
+
+  afterAll(() => {
+    _testHooks.terminateActiveWorker();
+  });
+
+  it('extracts headings, paragraphs, lists, and tables from a docx archive', async () => {
+    const buffer = await buildSampleDocx();
+    const data = await readDocxPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(data).toEqual({
+      blocks: [
+        { kind: 'heading', level: 1, text: 'Project Report' },
+        { kind: 'paragraph', text: 'Summary & next steps' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'First item', marker: '1.' },
+        { kind: 'listItem', ordered: false, level: 1, text: 'Nested bullet' },
+        {
+          kind: 'table',
+          rows: [
+            ['Region', 'Amount'],
+            ['East', '48000'],
+          ],
+        },
+        { kind: 'paragraph', text: 'Thanks' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('ignores embedded objects, deleted text, field codes, and text boxes while keeping run order', async () => {
+    const documentXml = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+  <w:body>
+    <w:p>
+      <w:r><w:t xml:space="preserve">Hello </w:t></w:r>
+      <w:del><w:r><w:delText>removed</w:delText></w:r></w:del>
+      <w:r><w:instrText>HYPERLINK "https://example.invalid"</w:instrText></w:r>
+      <w:r><w:t>${xmlEscape('world')}</w:t></w:r>
+      <w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>textbox</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>
+    </w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Section</w:t></w:r></w:p>
+    <w:p><w:pPr><w:outlineLvl w:val="2"/></w:pPr><w:r><w:t>Subsection</w:t></w:r></w:p>
+  </w:body>
+</w:document>`;
+    const buffer = await buildZip({ 'word/document.xml': documentXml });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'paragraph', text: 'Hello world' },
+      { kind: 'heading', level: 2, text: 'Section' },
+      { kind: 'heading', level: 3, text: 'Subsection' },
+    ]);
+    expect(data.truncated).toBe(false);
+  });
+
+  it('rejects invalid params, disallowed paths, and oversized files without parsing', async () => {
+    const valid = await buildSampleDocx();
+    expect(await codeOf(readDocxPreview(null, makeDeps(valid)))).toBe('INVALID_PARAMS');
+    expect(
+      await codeOf(readDocxPreview({ filePath: 'relative.docx' }, makeDeps(valid))),
+    ).toBe('INVALID_PARAMS');
+    expect(
+      await codeOf(
+        readDocxPreview({ filePath: ABS }, makeDeps(valid, { isPathAllowed: () => false })),
+      ),
+    ).toBe('PERMISSION_DENIED');
+    const largeStat = fakeStat(30 * 1024 * 1024 + 1);
+    const oversized = await codeOf(
+      readDocxPreview(
+        { filePath: ABS },
+        makeDeps(valid, {
+          stat: async () => largeStat,
+          open: async () => ({
+            stat: async () => largeStat,
+            read: async () => ({ bytesRead: 0 }),
+            close: async () => undefined,
+          }),
+        }),
+      ),
+    );
+    expect(oversized).toBe('PRECONDITION_FAILED');
+  });
+
+  it('returns controlled errors for non-zip, corrupt, incomplete, and path-traversal archives', async () => {
+    expect(
+      await codeOf(readDocxPreview({ filePath: ABS }, makeDeps(Buffer.from('not-a-zip')))),
+    ).toBe('INVALID_PARAMS');
+
+    const corruptZip = Buffer.from(await buildZip({ 'word/document.xml': '<w:document><w:body>' }));
+    corruptZip[corruptZip.length - 30] ^= 0xff;
+    expect(await codeOf(parseDocxBufferInWorker(corruptZip, { fork: inProcessFork }))).toBe(
+      'INVALID_PARAMS',
+    );
+
+    const missingDocument = await buildZip({ 'word/styles.xml': '<w:styles/>' });
+    expect(await codeOf(parseDocxBufferInWorker(missingDocument, { fork: inProcessFork }))).toBe(
+      'INVALID_PARAMS',
+    );
+
+    const missingBody = await buildZip({ 'word/document.xml': '<w:document><w:p/></w:document>' });
+    expect(await codeOf(parseDocxBufferInWorker(missingBody, { fork: inProcessFork }))).toBe(
+      'INVALID_PARAMS',
+    );
+
+    const traversal = await buildZip({
+      'word/document.xml': '<w:document><w:body/></w:document>',
+      'xx/evil.txt': 'payload',
+    });
+    expect(
+      await codeOf(
+        parseDocxBufferInWorker(patchZipEntryName(traversal, 'xx/evil.txt', '../evil.txt'), {
+          fork: inProcessFork,
+        }),
+      ),
+    ).toBe('INVALID_PARAMS');
+  });
+
+  it('rejects archives with abnormal compression ratios or too many entries', async () => {
+    const ratioBomb = await buildZip({
+      'word/document.xml': '<w:document><w:body/></w:document>',
+      'word/media/pad.bin': 'A'.repeat(2 * 1024 * 1024),
+    });
+    expect(await codeOf(parseDocxBufferInWorker(ratioBomb, { fork: inProcessFork }))).toBe(
+      'PRECONDITION_FAILED',
+    );
+
+    const files: Record<string, string> = {
+      'word/document.xml': '<w:document><w:body/></w:document>',
+    };
+    for (let i = 0; i < 4097; i += 1) files[`word/media/${i}.txt`] = '';
+    const tooManyEntries = await buildZip(files);
+    expect(await codeOf(parseDocxBufferInWorker(tooManyEntries, { fork: inProcessFork }))).toBe(
+      'PRECONDITION_FAILED',
+    );
+  });
+
+  it('allows small repetitive documents whose compression ratio exceeds 100', async () => {
+    const rowXml =
+      '<w:tr>' +
+      ['Item', 'Active', 'Standard', 'OK']
+        .map((cell) => `<w:tc><w:p><w:r><w:t>${cell}</w:t></w:r></w:p></w:tc>`)
+        .join('') +
+      '</w:tr>';
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body><w:tbl>${rowXml.repeat(200)}</w:tbl></w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.truncated).toBe(false);
+    expect(data.blocks).toHaveLength(1);
+    expect(data.blocks[0]).toEqual({
+      kind: 'table',
+      rows: Array.from({ length: 200 }, () => ['Item', 'Active', 'Standard', 'OK']),
+    });
+  });
+
+  it('returns an empty block list for a self-closing empty body element', async () => {
+    const buffer = await buildZip({
+      'word/document.xml': '<w:document><w:body/></w:document>',
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data).toEqual({ blocks: [], truncated: false });
+  });
+
+  it('rejects forged size headers without inflating the document past its limit', async () => {
+    const bomb = buildDocxWithForgedDocumentSize(30 * 1024 * 1024, 1000);
+    expect(bomb.byteLength).toBeLessThan(1024 * 1024);
+    expect(await codeOf(parseDocxBufferInWorker(bomb, { fork: inProcessFork }))).toBe(
+      'PRECONDITION_FAILED',
+    );
+  });
+
+  async function previewBody(body: string) {
+    const zip = new JSZip();
+    zip.file('word/document.xml', `<w:document><w:body>${body}</w:body></w:document>`);
+    const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
+    return parseDocxBufferInWorker(bytes, { fork: inProcessFork });
+  }
+
+  it.each(['br', 'cr', 'tab', 'noBreakHyphen'])('bounds repeated w:%s entries', async (tag) => {
+    const controls = `<w:${tag}/>`.repeat(500_000);
+    const data = await previewBody(`<w:p><w:r><w:t>A</w:t>${controls}<w:t>B</w:t></w:r></w:p>`);
+    expect(data.truncated).toBe(true);
+    const expected = tag === 'noBreakHyphen' ? `A${'\u2011'.repeat(49_999)}` : 'A';
+    expect(data.blocks).toEqual([{ kind: 'paragraph', text: expected }]);
+  });
+
+  it('bounds empty cells across tables and only truncates when another cell is encountered', async () => {
+    const cell = '<w:tc><w:p/></w:tc>';
+    const row = `<w:tr>${cell.repeat(50)}</w:tr>`;
+    const first = `<w:tbl>${row.repeat(499)}</w:tbl>`;
+    const full = `${first}<w:tbl>${row}</w:tbl>`;
+    expect((await previewBody(full)).truncated).toBe(false);
+    const data = await previewBody(`${full}<w:tbl><w:tr>${cell}</w:tr></w:tbl>`);
+    expect(data.truncated).toBe(true);
+    expect(data.blocks).toHaveLength(2);
+    expect(data.blocks[1]).toEqual({ kind: 'table', rows: [Array(50).fill('')] });
+  });
+
+  it('counts inline controls and cell paragraph separators toward the character limit', async () => {
+    const prefix = 'A'.repeat(499_994);
+    const data = await previewBody(
+      `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>${prefix}</w:t><w:tab/><w:t>B</w:t></w:r></w:p>` +
+        '<w:p><w:r><w:t>C</w:t><w:br/><w:t>DE</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
+    );
+    expect(data.truncated).toBe(true);
+    expect(data.blocks).toEqual([{ kind: 'table', rows: [[`${prefix}\tB\nC\nD`]] }]);
+  });
+
+  it('rejects an unclosed paragraph inside a table cell', async () => {
+    const body = '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>X</w:t></w:r></w:tc></w:tr></w:tbl>';
+    expect(await codeOf(previewBody(body))).toBe('INVALID_PARAMS');
+  });
+
+  it.each(['<w:t>oops', '<w:tab ', '<w:br>', '<w:t>oops</w:r><w:r><w:t>next</w:t>'])(
+    'rejects malformed run content %s and still previews the next document',
+    async (content) => {
+      expect(await codeOf(previewBody(`<w:p><w:r>${content}</w:r></w:p>`))).toBe('INVALID_PARAMS');
+      expect(await previewBody('<w:p><w:r><w:t>OK</w:t></w:r></w:p>')).toEqual({
+        blocks: [{ kind: 'paragraph', text: 'OK' }],
+        truncated: false,
+      });
+    },
+  );
+
+  it('truncates large document output at bounded block text limits', async () => {
+    let seed = 0x12345678;
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const nextChar = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return alphabet[seed % alphabet.length];
+    };
+    const paragraphs = Array.from({ length: 40 }, (_, index) => {
+      let text = '';
+      for (let i = 0; i < 20_000; i += 1) text += nextChar();
+      return `<w:p><w:r><w:t>${index}:${text}</w:t></w:r></w:p>`;
+    }).join('');
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>${paragraphs}</w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.truncated).toBe(true);
+    expect(data.blocks.length).toBeLessThan(40);
+    const totalChars = data.blocks.reduce((sum, block) => {
+      if (block.kind === 'table') return sum;
+      return sum + block.text.length;
+    }, 0);
+    expect(totalChars).toBeLessThanOrEqual(500_000);
+  });
+
+  it('forks the packaged preview entry with a restricted environment, heap limit, and stdio', async () => {
+    const buffer = await buildSampleDocx();
+    const calls: Array<{
+      entry: string;
+      args: string[] | undefined;
+      options: Record<string, unknown> | undefined;
+    }> = [];
+    const forkSpy = vi
+      .spyOn(utilityProcess, 'fork')
+      .mockImplementation(((entry: string, args?: string[], options?: Record<string, unknown>) => {
+        calls.push({ entry, args, options });
+        return asChild(new FakeChild()) as never;
+      }) as typeof utilityProcess.fork);
+    const previous = process.env.DOCX_PREVIEW_TEST_TOKEN;
+    process.env.DOCX_PREVIEW_TEST_TOKEN = 'secret';
+    try {
+      const data = await readDocxPreview(
+        { filePath: ABS },
+        makeDeps(buffer, { fork: undefined }),
+      );
+      expect(data.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+    } finally {
+      if (previous === undefined) delete process.env.DOCX_PREVIEW_TEST_TOKEN;
+      else process.env.DOCX_PREVIEW_TEST_TOKEN = previous;
+      forkSpy.mockRestore();
+    }
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].entry).toBe(
+      path.join(process.cwd(), 'src', 'main', 'docxPreviewUtilityProcess.js'),
+    );
+    expect(calls[0].args).toEqual([]);
+    const options = calls[0].options as {
+      env: Record<string, string | undefined>;
+      cwd: string;
+      execArgv: string[];
+      stdio: string;
+      serviceName: string;
+    };
+    expect(options.cwd).toBe(os.tmpdir());
+    expect(options.execArgv).toEqual(['--max-old-space-size=128', '--max-semi-space-size=8']);
+    expect(options.stdio).toBe('ignore');
+    expect(options.serviceName).toBe('cindy-docx-preview');
+    expect(options.env.DOCX_PREVIEW_TEST_TOKEN).toBeUndefined();
+    for (const key of Object.keys(options.env)) {
+      expect(['PATH', 'SystemRoot', 'WINDIR', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL']).toContain(
+        key,
+      );
+    }
+  });
+
+  it('fails the current preview on timeout, kills the child, and serves the next document', async () => {
+    const buffer = await buildSampleDocx();
+    const child = new FakeChild(false);
+    vi.useFakeTimers();
+    try {
+      const pending = readDocxPreview(
+        { filePath: ABS },
+        makeDeps(buffer, { fork: () => asChild(child), timeoutMs: 500 }),
+      );
+      const outcome = codeOf(pending);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(child.posted).toHaveLength(1);
+      expect(child.killCalls).toBe(0);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await outcome).toBe('PRECONDITION_FAILED');
+      expect(child.killCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const next = await readDocxPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(next.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+  });
+
+  it.each(['error', 'exit'] as const)(
+    'fails the current preview when the child emits %s and starts a new child for the next document',
+    async (event) => {
+      const buffer = await buildSampleDocx();
+      const child = new FakeChild(false);
+      let forkCalls = 0;
+      const fork = () => {
+        forkCalls += 1;
+        return forkCalls === 1 ? asChild(child) : inProcessFork();
+      };
+      const pending = readDocxPreview({ filePath: ABS }, makeDeps(buffer, { fork }));
+      const outcome = codeOf(pending);
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      if (event === 'error') child.emit('error', 'FatalError', '', '');
+      else child.emit('exit', 134);
+
+      expect(await outcome).toBe('INTERNAL');
+      expect(child.killCalls).toBe(1);
+
+      const next = await readDocxPreview({ filePath: ABS }, makeDeps(buffer, { fork }));
+      expect(next.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+      expect(forkCalls).toBe(2);
+    },
+  );
+
+  it('rejects an invalid child payload and kills the child', async () => {
+    const buffer = await buildSampleDocx();
+    const child = new FakeChild(false);
+    const pending = parseDocxBufferInWorker(new Uint8Array(buffer), {
+      fork: () => asChild(child),
+    });
+    const outcome = codeOf(pending);
+    await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+    const posted = child.posted[0] as { id: number };
+    child.emit('message', { id: posted.id, data: { blocks: 'not-blocks', truncated: false } });
+    expect(await outcome).toBe('INTERNAL');
+    expect(child.killCalls).toBe(1);
+
+    const badMarkerChild = new FakeChild(false);
+    const badMarkerPending = parseDocxBufferInWorker(new Uint8Array(buffer), {
+      fork: () => asChild(badMarkerChild),
+    });
+    const badMarkerOutcome = codeOf(badMarkerPending);
+    await vi.waitFor(() => expect(badMarkerChild.posted).toHaveLength(1));
+    const badPosted = badMarkerChild.posted[0] as { id: number };
+    badMarkerChild.emit('message', {
+      id: badPosted.id,
+      data: {
+        blocks: [{ kind: 'listItem', ordered: true, level: 0, text: 'x', marker: '1'.repeat(65) }],
+        truncated: false,
+      },
+    });
+    expect(await badMarkerOutcome).toBe('INTERNAL');
+    expect(badMarkerChild.killCalls).toBe(1);
+  });
+
+  it('keeps the main process alive and serves later documents after rejecting a forged-size archive in the child', async () => {
+    const bomb = buildDocxWithForgedDocumentSize(30 * 1024 * 1024, 1000);
+    const fork = realProcessFork(['--max-old-space-size=128', '--max-semi-space-size=8']);
+    expect(
+      await codeOf(parseDocxBufferInWorker(new Uint8Array(bomb), { fork, timeoutMs: 30_000 })),
+    ).toBe('PRECONDITION_FAILED');
+
+    const normal = await buildSampleDocx();
+    const data = await parseDocxBufferInWorker(new Uint8Array(normal), {
+      fork,
+      timeoutMs: 30_000,
+    });
+    expect(data.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+  }, 120_000);
+});

@@ -2233,6 +2233,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/docxPreviewUtilityProcess.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/windowsBadgeRenderProcess.ts',
           config: 'vite.windows-badge-process.config.ts',
           target: 'preload',
