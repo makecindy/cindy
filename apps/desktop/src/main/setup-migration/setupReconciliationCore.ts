@@ -15,11 +15,12 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   const targets = new Map<string, string>();
   const execution = deps.execution;
   const resumedSettings = new Map<string, Record<string, unknown>>();
-  if (!execution) return { keys, results, targets, resumedSettings };
+  const superseded = new Set<string>();
+  if (!execution) return { keys, results, targets, resumedSettings, superseded };
 
   const handled = new Set<string>();
   async function reconcile(key: string, target: string,
-    matches: SetupReadBack, finish?: () => Promise<void> | undefined) {
+    matches: SetupReadBack, finish?: () => Promise<void> | undefined, supersededTarget?: string) {
     targets.set(key, target);
     targets.set('disable:' + key, target);
     if (!execution?.pending(key) || handled.has(key)) return 'handled';
@@ -27,7 +28,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     keys.delete(key);
     let confirmed: boolean | 'superseded' = false;
     try {
-      confirmed = await execution.reconcile(key, target, matches);
+      confirmed = await execution.reconcile(key, target, matches, supersededTarget);
     } catch {
       await execution.check();
     }
@@ -55,6 +56,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   for (const item of plan.skills) {
     if (!keys.has(item.key) && item.state !== 'present') continue;
     const target = JSON.stringify([item.catalogScope, item.version, item.enabledOnSource]);
+    const flipped = JSON.stringify([item.catalogScope, item.version, !item.enabledOnSource]);
     if (keys.has(item.key) && item.state === 'ready' && item.localTransfer && execution.pending(item.key)) {
       let resumed = false;
       try {
@@ -85,10 +87,12 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       if (!absolutePath) return undefined;
       return execution.effect('disable:' + item.key,
         writer => deps.setSkillEnabled(absolutePath, false, writer), target);
-    });
+    }, flipped);
     if (outcome === 'superseded') {
-      if (item.state === 'ready') keys.add(item.key);
-      else results.push({ key: item.key, outcome: 'skipped' });
+      if (item.state === 'ready') {
+        keys.add(item.key);
+        superseded.add(item.key);
+      } else results.push({ key: item.key, outcome: 'skipped' });
     }
   }
   for (const item of plan.plugins) {
@@ -139,5 +143,5 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       results.push({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' });
     }
   }
-  return { keys, results, targets, resumedSettings };
+  return { keys, results, targets, resumedSettings, superseded };
 }

@@ -105,6 +105,23 @@ export function setupSkillLookup(list: () => Promise<readonly Skill[]>, busy: (n
 }
 
 export type SetupSkillWrite = SetupWriter | ((write: (writer: SetupWriter) => Promise<void>) => Promise<void>);
+export type SetupSkillIdentity = { version: string | null; catalogScope: string | null };
+
+export function setupSkillIdentityLookup(scan: () => Promise<readonly Skill[]>) {
+  return async (absolutePath: string): Promise<SetupSkillIdentity | null> => {
+    const skill = (await scan()).find(candidate => candidate.absolutePath === absolutePath);
+    return skill ? {
+      version: skill.registryEntry?.version ?? null,
+      catalogScope: skill.registryEntry?.catalogScope ?? null,
+    } : null;
+  };
+}
+
+export function setupSkillIdentityMatches(current: SetupSkillIdentity | null, expected: SetupSkillIdentity) {
+  if (!current) return false;
+  const unversioned = expected.catalogScope === null && expected.version === null;
+  return current.catalogScope === expected.catalogScope && (current.version === expected.version || unversioned);
+}
 
 export function runSetupSkillWrite(scope: SetupSkillWrite | undefined, write: (writer?: SetupWriter) => Promise<void>) {
   return typeof scope === 'function' ? scope(write) : write(scope);
@@ -115,14 +132,19 @@ export function setupSkillEnabledSetter(ports: {
   setEnabled(absolutePath: string, enabled: boolean, canMutate: () => boolean, discoveryPaths: readonly string[],
     publishLocked?: SetupWriter['publishLocked']): Promise<void>;
   changed(): void;
+  identify(absolutePath: string): Promise<SetupSkillIdentity | null>;
 }) {
-  return async (absolutePath: string, enabled: boolean, scope?: SetupSkillWrite): Promise<void> => {
+  return async (absolutePath: string, enabled: boolean, scope?: SetupSkillWrite,
+    expected?: SetupSkillIdentity): Promise<void> => {
     const name = absolutePath.split(/[\\/]/).filter(Boolean).pop() ?? absolutePath;
     const release = ports.acquire(name);
     if (!release) throw Object.assign(new Error('Skill busy'), { code: 'SKILL_BUSY' });
     let held = true;
     try {
       await runSetupSkillWrite(scope, async writer => {
+        if (expected && !setupSkillIdentityMatches(await ports.identify(absolutePath), expected)) {
+          throw Object.assign(new Error('Skill content changed during migration'), { code: 'PRECONDITION_FAILED' });
+        }
         await ports.setEnabled(absolutePath, enabled, () => {
           writer?.assertCurrent();
           return true;

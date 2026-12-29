@@ -1,7 +1,7 @@
 import { dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
   runSetupSkillWrite, setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
-  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  setupSkillEnabledSetter, setupSkillIdentityLookup, setupSkillLookup, setupTransferClient,
 } from './setupLocalSkillPortsCore.js';
 import { createSetupApplyFence } from './setupApplyWriterCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
@@ -454,6 +454,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
     setEnabled: setCindySkillEnabled,
     changed: broadcastSkillsChanged,
+    identify: setupSkillIdentityLookup(scanSkills),
   });
 
   const createChecklistDoneChecker = () => {

@@ -60,7 +60,7 @@ import { resolveAttachedServiceProfile } from '../../../desktop/src/main/attache
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createSetupApplyFence, readSetupWriter } from '../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
 import {
-  setupLocalSkillImporter, setupSkillEnabledSetter, setupSkillLookup,
+  setupLocalSkillImporter, setupSkillEnabledSetter, setupSkillIdentityLookup, setupSkillLookup,
   setupTransferClient,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
@@ -2219,7 +2219,8 @@ async function hostExecution(t: TestContext,
         },
         findGhost: () => null, setPluginEnabled: unused,
         setSkillEnabled: setupSkillEnabledSetter({ acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
-          setEnabled: setCindySkillEnabled, changed: () => { effects.onDesktop(++effects.desktop); } }),
+          setEnabled: setCindySkillEnabled, changed: () => { effects.onDesktop(++effects.desktop); },
+          identify: setupSkillIdentityLookup(scan) }),
         async installSkill(name) {
           effects.desktopInstalls++;
           await fs.mkdir(path.join(skillsRoot, name), { recursive: true });
