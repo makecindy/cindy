@@ -11923,6 +11923,9 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       expect(forcedNotifications[0]!.scheduleId).toBe(sch.id);
       expect(forcedNotifications[0]!.errorMsg).toContain('Auto-paused');
       expect(forcedNotifications[0]!.autoPaused).toBe(true);
+      expect(forcedNotifications[0]).toMatchObject({
+        permissionBlocks: { count: 2, tools: ['mcp__cindy__ghost_call', 'Shell'] },
+      });
       expect(forcedNotifications[0]!.errorMsg).toContain('mcp__cindy__ghost_call');
       expect(forcedNotifications[0]!.errorMsg).toContain('Shell');
 
