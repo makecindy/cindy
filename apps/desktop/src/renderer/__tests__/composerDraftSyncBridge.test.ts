@@ -4457,6 +4457,46 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(newer);
   });
 
+  it('retries only the removal after a Host push confirms another window’s dirty text', async () => {
+    const sessionKey = 'remote-sess-confirmed-with-removal';
+    const deviceId = 'mac-mini';
+    const updatedAt = Date.now();
+    const text = plainTextToComposerDocument('confirmed');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(writePersistedRemoteComposerDraft(`${ownerPrefix}${sessionKey}`, {
+      v: 1, deviceId, sessionKey, text, updatedAt, revision: 0,
+      dirtyText: true, pendingRemovedAttachmentIds: ['att-a'],
+    })).toBe(true);
+
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey, op: 'setText', revision: 1, updatedAt,
+        draft: {
+          sessionKey, text: 'confirmed', richDoc: text, richDocText: 'confirmed',
+          attachments: [], revision: 1, updatedAt,
+        },
+      },
+    });
+
+    bridge.resetForTest();
+    activeText.clear();
+    const draft = { sessionKey, text: 'newer Host edit', attachments: [], revision: 3, updatedAt: updatedAt + 2 };
+    remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 3, draft })
+      .mockResolvedValue({ sessionKey, revision: 3, draft });
+    const restarted = createBridge();
+    await restarted.hydrateOwner(ownerId, ownerPrefix);
+    await restarted.syncRemoteDraft(deviceId, sessionKey);
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([
+      [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({ op: 'removeAttachment', sessionKey, attachmentId: 'att-a' }),
+      ]],
+    ]);
+    expect(activeText.get(sessionKey)).toEqual(plainTextToComposerDocument('newer Host edit'));
+  });
+
   it('keeps the previous draft when merging pending removals exceeds the snapshot size limit', () => {
     const sessionKey = 'remote-sess-removal-size-limit';
     const key = `${ownerPrefix}${sessionKey}`;

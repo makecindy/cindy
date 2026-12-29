@@ -340,18 +340,20 @@ export function writePersistedRemoteComposerDraft(
         if (confirmation) {
           const currentRemovedAttachmentIds = [...(current.pendingRemovedAttachmentIds ?? [])].sort();
           const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();
-          const sameSnapshotIntent =
+          const sameTextIntent =
             JSON.stringify(current.text ?? null) === JSON.stringify(snapshot.text ?? null) &&
             current.pendingClear?.reason === snapshot.pendingClear?.reason &&
             current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
-            current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
+            current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt;
+          const sameSnapshotIntent =
+            sameTextIntent &&
             currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
             currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
           const newerThanConfirmed = (updatedAt: number) =>
             confirmation.localUpdatedAt === undefined || updatedAt > confirmation.localUpdatedAt;
           if (
             current.revision > confirmation.revision ||
-            (current.dirtyText && newerThanConfirmed(current.updatedAt) && !sameSnapshotIntent) ||
+            (current.dirtyText && newerThanConfirmed(current.updatedAt) && !sameTextIntent) ||
             (current.pendingClear && newerThanConfirmed(current.pendingClear.clearedAt) && !sameSnapshotIntent)
           ) {
             return false;
