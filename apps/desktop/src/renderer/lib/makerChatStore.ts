@@ -6679,6 +6679,8 @@ export function handleStreamEvent(
   const incomingMeta = event.agentMeta ?? null;
   const isSubagentProgressEvent =
     typeof incomingMeta?.parentUuid === 'string' && incomingMeta.parentUuid.length > 0;
+  const isSubagentStream = typeof incomingMeta?.parentUuid === 'string' &&
+    isSubagentParentToolUseId(incomingMeta.parentUuid);
   const compactingFallbackStatus =
     isSubagentProgressEvent
       ? null
@@ -6730,6 +6732,7 @@ export function handleStreamEvent(
       };
       const snapshot = readRemoteTextSnapshot(event);
       if (snapshot?.truncated) return state;
+      if (isSubagentStream && !event.persistId && isFinal && !text) return state;
       if (snapshot && event.persistId && state.messages.some((message) =>
         message.clientId === event.persistId && message.role === 'assistant' && !message.isStreaming)) return state;
 
@@ -6766,6 +6769,28 @@ export function handleStreamEvent(
         const existing = state.messages.find(
           (message) => message.clientId === event.persistId && message.role === 'assistant',
         );
+        if (isSubagentStream && (!existing || existing.isStreaming)) {
+          if (!existing && !text) return state;
+          const current = existing?.content ?? '';
+          const content = isFinal
+            ? (text && (isFullText || text.startsWith(current)) ? text : current)
+            : reconcileRemoteText(current, text, { snapshot: snapshot !== undefined, durable: false });
+          const message: ChatMessage = {
+            ...existing,
+            clientId: event.persistId,
+            role: 'assistant',
+            content,
+            isStreaming: !isFinal || (existing?.isStreaming === true && !isFullText),
+            createdAt: snapshot?.createdAt ?? existing?.createdAt ?? new Date().toISOString(),
+            ...getAssistantMetaFields(),
+          };
+          return {
+            ...state,
+            messages: existing
+              ? replaceMessageByClientId(state.messages, event.persistId, () => message)
+              : appendMessage(state.messages, message),
+          };
+        }
         if (existing) {
           const assistantMetaFields = getAssistantMetaFields();
           if (!isFinal) {
@@ -7109,7 +7134,7 @@ export function handleStreamEvent(
       });
 
       const { mcpToolName } = (event.data ?? {}) as { mcpToolName?: unknown };
-      const finalized = finalizeStreamingInState(state);
+      const finalized = isSubagentStream ? state : finalizeStreamingInState(state);
       const clientId = event.persistId ?? crypto.randomUUID();
 
       const existingUpdatableToolIdx =
