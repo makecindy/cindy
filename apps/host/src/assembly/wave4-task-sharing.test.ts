@@ -26,6 +26,7 @@ import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionSt
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { awaitBackgroundCheckout } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { resolveProjectsRoot } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -756,6 +757,7 @@ test('attached profile without handover enables collaboration and creates the fi
   const worktreeWorker = f.db.prepare('SELECT team_id, session_id FROM orca_workers WHERE id = ?').get(worktree.workerId) as
     { team_id: string; session_id: string } | undefined;
   assert.deepEqual(worktreeWorker, { team_id: worktree.teamId, session_id: worktree.workerSessionId });
+  await awaitBackgroundCheckout(worktree.workerSessionId);
   const worktreeSession = sessionRow(f, worktree.workerSessionId);
   assert.ok(worktreeSession?.working_dir);
   assert.notEqual(worktreeSession.working_dir, normalizeWorkingDirForStorage(f.workDir));

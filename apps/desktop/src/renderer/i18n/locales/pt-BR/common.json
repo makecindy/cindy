@@ -25342,6 +25342,7 @@
       "multiPrompt_one": "Investigue esta automação bloqueada, descubra a causa raiz e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automação, uso de assinatura, provedores e logs para verificar o estado atual e alternativas saudáveis. Apresente um diagnóstico claro e opções curtas para eu confirmar em uma etapa antes de alterar configurações, trocar o modelo ou executar novamente.",
       "multiPrompt_other": "Investigue estas {{count}} automações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automação, uso de assinatura, provedores e logs para verificar o estado atual e alternativas saudáveis. Apresente um diagnóstico claro e opções curtas para eu confirmar em uma etapa antes de alterar configurações, trocar o modelo ou executá-las novamente."
     },
+    "permissionAutoPaused": "A tarefa foi pausada automaticamente após {{runs}} execuções seguidas sem aprovação da ferramenta{{tools}}. Ative “Revisão automática” ou autorize a ferramenta e retome a tarefa.",
     "groupRunPending": "Execução concluída. O envio ao grupo aguarda confirmação. Abra a automação no computador que a executou.",
     "groupRunHistory": "Um resultado ficou no histórico aguardando a confirmação de envio ao grupo. A confirmação vale para as próximas execuções.",
     "groupConfirmOnDevice": "Abra esta automação em {{device}} para conferir o grupo e o remetente.",
@@ -30235,6 +30236,7 @@
   "crashDiagnosis": {
     "title": "O Cindy encerrou inesperadamente",
     "description": "Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar. Um encerramento forçado ou uma queda de energia também pode ser a causa.",
+    "windowsHangHint": "Se o Visualizador de Eventos do Windows mostrar um evento AppHang do Cindy no horário do encerramento, o aplicativo havia parado de responder.",
     "windowProcessKilled": {
       "title": "O processo de janela do Cindy foi encerrado externamente",
       "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."

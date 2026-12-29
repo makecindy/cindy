@@ -24960,6 +24960,7 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "permissionAutoPaused": "Tugas dijeda otomatis karena penggunaan alat{{tools}} tidak disetujui dalam {{runs}} eksekusi berturut-turut. Aktifkan “Peninjauan otomatis” (“Otomatis” untuk ACP) atau izinkan penggunaan alat, lalu lanjutkan jadwal.",
     "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
     "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
     "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
@@ -29776,6 +29777,7 @@
   "crashDiagnosis": {
     "title": "Cindy terakhir keluar secara tak terduga",
     "description": "Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim. Keluar paksa atau listrik mati juga bisa menyebabkan keluar tak terduga.",
+    "windowsHangHint": "Jika Peraga Peristiwa Windows mencatat AppHang untuk Cindy pada saat aplikasi keluar, berarti aplikasi saat itu tidak merespons.",
     "windowProcessKilled": {
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."

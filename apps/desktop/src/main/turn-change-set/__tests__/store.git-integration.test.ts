@@ -1032,6 +1032,52 @@ describe('turn change-set sidecar store', () => {
     await expect(fs.stat(oldTarget)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each(['clean', 'smudge'])('undoes and reapplies while a %s filter background process keeps running', async (filter) => {
+    await runGit(['init', '-q'], { cwd: workdir });
+    const target = path.join(workdir, 'a.ts');
+    await fs.writeFile(target, 'new\n', 'utf8');
+    const script = path.join(workdir, '.git', 'background-filter');
+    await fs.writeFile(script, `#!/bin/sh
+touch .git/filter-runs/started-$$
+(i=0; while [ ! -f .git/filter-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+touch .git/filter-runs/finished-$$) >/dev/null &
+cat
+`, { mode: 0o755 });
+    await fs.writeFile(path.join(workdir, '.git', 'info', 'attributes'), 'a.ts filter=background\n');
+    await beginTurnChangeSet({ sessionId: 'session-1', anchorClientId: 'user-1', provider: 'codex', cwd: workdir });
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-filter',
+        cwd: workdir,
+        diff: ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n'),
+      },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-filter', 'complete');
+    const [recorded] = await listTurnChangeSets('session-1');
+    const release = path.join(workdir, '.git', 'filter-release');
+    const runs = path.join(workdir, '.git', 'filter-runs');
+    const countRuns = async (state: 'started' | 'finished') =>
+      (await fs.readdir(runs)).filter((name) => name.startsWith(state)).length;
+    await runGit(['config', `filter.background.${filter}`, 'sh .git/background-filter'], { cwd: workdir });
+
+    for (const [action, content, state] of [['undo', 'old\n', 'undone'], ['reapply', 'new\n', 'applied']] as const) {
+      await fs.mkdir(runs);
+      const result = await applyTurnChangeSetAction('session-1', recorded!.id, action);
+
+      const started = await countRuns('started');
+      expect(started).toBeGreaterThan(0);
+      expect(await countRuns('finished')).toBe(0);
+      await fs.writeFile(release, '');
+      await vi.waitFor(async () => expect(await countRuns('finished')).toBe(started), { timeout: 5_000 });
+      expect(result).toMatchObject({ action, changed: true, summary: { workspaceState: state } });
+      expect(await fs.readFile(target, 'utf8')).toBe(content);
+      await fs.rm(release);
+      await fs.rm(runs, { recursive: true });
+    }
+  });
+
   it('does not advertise a binary-only native patch as reversible', async () => {
     await beginTurnChangeSet({
       sessionId: 'session-1',
