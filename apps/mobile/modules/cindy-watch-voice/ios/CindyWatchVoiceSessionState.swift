@@ -1104,17 +1104,18 @@ public struct CindyWatchMutedReconciliation: Sendable, Equatable {
 }
 
 public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
+  public static let maxMuteReconcileRetries = 2
   public private(set) var pendingEnd: CindyWatchPendingEndCommand?
   public private(set) var lastEndedCommand: CindyWatchPendingEndCommand?
   public private(set) var pendingMute: CindyWatchPendingMuteCommand?
   public private(set) var muteNeedsSend = false
+  public private(set) var remainingMuteRetries = 0
 
   public init() {}
 
   @discardableResult
   public mutating func recordEnd(_ command: CindyWatchPendingEndCommand) -> CindyWatchPendingEndCommand {
-    pendingMute = nil
-    muteNeedsSend = false
+    clearPendingMute()
     pendingEnd = command
     lastEndedCommand = command
     return command
@@ -1137,6 +1138,7 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
     let command = CindyWatchPendingMuteCommand(callId: callId, muted: muted)
     pendingMute = command
     muteNeedsSend = true
+    remainingMuteRetries = Self.maxMuteReconcileRetries
     return command
   }
 
@@ -1155,11 +1157,11 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
   public mutating func clearPendingMute() {
     pendingMute = nil
     muteNeedsSend = false
+    remainingMuteRetries = 0
   }
 
   public mutating func handleEmptyLiveSnapshot() {
-    pendingMute = nil
-    muteNeedsSend = false
+    clearPendingMute()
     if case .endCall = lastEndedCommand, pendingEnd == nil {
       lastEndedCommand = nil
     }
@@ -1204,25 +1206,26 @@ public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
       return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
     }
     if !phase.isLive || pendingMute.callId != callId {
-      self.pendingMute = nil
-      muteNeedsSend = false
+      clearPendingMute()
       return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
     }
     if pendingMute.muted == reportedMuted {
-      self.pendingMute = nil
-      muteNeedsSend = false
+      clearPendingMute()
       return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
     }
-    return CindyWatchMutedReconciliation(
-      muted: pendingMute.muted,
-      retryMute: muteNeedsSend ? pendingMute : nil
-    )
+    if muteNeedsSend {
+      return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: pendingMute)
+    }
+    if remainingMuteRetries > 0 {
+      remainingMuteRetries -= 1
+      return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: pendingMute)
+    }
+    return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: nil)
   }
 
   public mutating func reset() {
     pendingEnd = nil
     lastEndedCommand = nil
-    pendingMute = nil
-    muteNeedsSend = false
+    clearPendingMute()
   }
 }
