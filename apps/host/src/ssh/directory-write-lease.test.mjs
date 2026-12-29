@@ -366,6 +366,95 @@ test('SSH directory: Linux btrfs accepts subvolume mounts and anonymous device n
   location.assertCurrent();
 });
 
+test('SSH directory: Linux btrfs rejects bind mounts and subvolumes overlapping SSH directory', async t => {
+  let mountinfo = '';
+  t.mock.method(fs, 'readFileSync', (file) => {
+    assert.equal(file, '/proc/self/mountinfo');
+    return mountinfo;
+  });
+  t.mock.method(fs, 'statfsSync', () => ({ type: 0x9123683en }));
+
+  const f = fixture(t);
+  const sshPath = path.dirname(f.files.userConfig);
+  const physical = new Map([
+    [sshPath, '/home/user/.ssh'],
+    [f.profileDir, '/tmp/profile'],
+    [f.stateDir, '/home/user/.cindy/.locks'],
+  ]);
+  const inodes = new Map([
+    ['/', 256n],
+    ['/home', 256n],
+    ['/home/user', 257n],
+    ['/home/user/.ssh', 258n],
+    ['/home/user/.config', 259n],
+    ['/home/user/.config/Cindy', 260n],
+    ['/home/user/.cindy', 261n],
+    ['/home/user/.cindy/.locks', 262n],
+    ['/tmp', 270n],
+    ['/tmp/profile', 299n],
+  ]);
+  const realpath = fs.realpathSync;
+  const lstat = fs.lstatSync;
+  let sshMissing = false;
+  const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  t.mock.method(fs, 'realpathSync', file => {
+    if (sshMissing && file === sshPath) throw enoent;
+    if (sshMissing && file === path.dirname(sshPath)) return '/home/user';
+    return physical.get(file) ?? realpath(file);
+  });
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    if (sshMissing && file === sshPath) throw enoent;
+    return lstat(file, options);
+  });
+  t.mock.method(fs, 'statSync', file => ({
+    dev: file === '/' || file === '/tmp' ? 38n : 40n,
+    ino: inodes.get(file),
+    isDirectory: () => true,
+  }));
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 1 0:33 /home/user/.ssh/inside /tmp/profile rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 1 0:33 /home/user/.ssh/inside /tmp/profile rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '3 1 0:35 /home/user/.ssh/inside /tmp/profile rw,relatime shared:3 - btrfs /dev/nvme0n1p3 rw,subvol=/home/user/.ssh/inside',
+    '',
+  ].join('\n');
+  inodes.set('/tmp/profile', 256n);
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  physical.set(f.profileDir, '/home/user/.config/Cindy');
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw',
+    '',
+  ].join('\n');
+  await assert.rejects(checkSshDirectoryLocation(f.options, 'linux'), { reason: 'unavailable' });
+
+  sshMissing = true;
+  mountinfo = [
+    '1 0 0:32 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root',
+    '2 1 0:33 /home /home rw,relatime shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home',
+    '',
+  ].join('\n');
+  const location = await checkSshDirectoryLocation(f.options, 'linux', { allowMissingSshDir: true });
+  location.assertCurrent();
+});
+
 test('SSH directory: one asynchronous Windows volume query per operation and none during rechecks', async t => {
   const root = { path: 'C:\\', dev: 0xfedcba98n, ino: 2n };
   const state = { path: 'C:\\state', dev: root.dev, ino: 3n };

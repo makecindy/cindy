@@ -119,6 +119,18 @@ function verifyWindowsVolumesNative(roots: ReadonlyMap<string, bigint>): Map<str
   return verified;
 }
 
+export interface DirectoryLocalOptions {
+  isolateFirstChain?: boolean;
+}
+
+interface LinuxMount {
+  device: string;
+  root: string;
+  mount: string;
+  type: string;
+  superOptions: string;
+}
+
 function mountPath(field: string): string {
   return field.replace(/\\([0-7]{3})/g, (_match, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)));
 }
@@ -129,27 +141,88 @@ function linuxDeviceKey(dev: bigint): string {
   return `${major}:${minor}`;
 }
 
-function linuxDirectoriesAreLocal(directories: readonly LocalDirectoryIdentity[]): boolean {
-  const mounts = fs.readFileSync('/proc/self/mountinfo', 'utf8').trimEnd().split('\n').map(line => {
+function btrfsSubvolumeRoot(superOptions: string): string | null {
+  let found: string | null = null;
+  for (const option of superOptions.split(',')) {
+    if (!option.startsWith('subvol=')) continue;
+    if (found !== null) return null;
+    const raw = mountPath(option.slice('subvol='.length));
+    if (!raw) return null;
+    found = raw.startsWith('/') ? raw : `/${raw}`;
+  }
+  return found;
+}
+
+function isLinuxBtrfsSubvolumeMount(mount: LinuxMount): boolean {
+  if (!mount.root.startsWith('/') || (mount.root !== '/' && mount.root.endsWith('/'))) return false;
+  const subvol = btrfsSubvolumeRoot(mount.superOptions);
+  if (mount.root === '/') return subvol === null || subvol === '/';
+  return subvol !== null && mount.root === subvol;
+}
+
+function linuxMountFsPath(directoryPath: string, mount: LinuxMount): string {
+  const relative = directoryPath === mount.mount
+    ? ''
+    : directoryPath.slice(mount.mount === '/' ? 1 : mount.mount.length + 1);
+  if (!relative) return mount.root;
+  return mount.root === '/' ? `/${relative}` : `${mount.root}/${relative}`;
+}
+
+function isSameOrSubpath(candidate: string, ancestor: string): boolean {
+  return candidate === ancestor || candidate.startsWith(ancestor === '/' ? ancestor : `${ancestor}/`);
+}
+
+function linuxChainsAreLocal(chains: DirectoryChains, options?: DirectoryLocalOptions): boolean {
+  const mounts: LinuxMount[] = fs.readFileSync('/proc/self/mountinfo', 'utf8').trimEnd().split('\n').map(line => {
     const boundary = line.indexOf(' - ');
     if (boundary < 0) throw new Error('Invalid mount metadata');
     const fields = line.slice(0, boundary).split(' ');
-    const [type] = line.slice(boundary + 3).split(' ', 1);
+    const afterBoundary = line.slice(boundary + 3).split(' ');
+    const type = afterBoundary[0];
+    const superOptions = afterBoundary[2] ?? '';
     const [, , device, root, mount] = fields;
     if (!device || !root || !mount || !type) throw new Error('Invalid mount metadata');
-    return { device, root, mount: mountPath(mount), type };
+    return { device, root: mountPath(root), mount: mountPath(mount), type, superOptions };
   });
-  return directories.every(directory => {
+  const resolveMount = (directory: LocalDirectoryIdentity): LinuxMount | null => {
     const coveringMounts = mounts.filter(({ mount }) =>
       directory.path === mount || directory.path.startsWith(mount === '/' ? mount : mount + '/'));
     const closest = coveringMounts.reduce((length, { mount }) => Math.max(length, mount.length), 0);
     const candidates = coveringMounts.filter(({ mount }) => mount.length === closest);
     const chosen = candidates[0];
-    if (candidates.length !== 1 || !chosen) return false;
-    if (chosen.type !== 'btrfs' && (chosen.root !== '/' || chosen.device !== linuxDeviceKey(directory.dev))) return false;
+    if (candidates.length !== 1 || !chosen) return null;
+    if (chosen.type === 'btrfs') {
+      if (!isLinuxBtrfsSubvolumeMount(chosen)) return null;
+    } else if (chosen.root !== '/' || chosen.device !== linuxDeviceKey(directory.dev)) {
+      return null;
+    }
     const magic = LINUX_LOCAL_FILESYSTEMS.get(chosen.type);
-    return magic !== undefined && fs.statfsSync(directory.path, { bigint: true }).type === magic;
-  });
+    if (magic === undefined || fs.statfsSync(directory.path, { bigint: true }).type !== magic) return null;
+    return chosen;
+  };
+  const resolvedChains: { directory: LocalDirectoryIdentity; mount: LinuxMount }[][] = [];
+  for (const chain of chains) {
+    const resolvedChain: { directory: LocalDirectoryIdentity; mount: LinuxMount }[] = [];
+    for (const directory of chain) {
+      const mount = resolveMount(directory);
+      if (!mount) return false;
+      resolvedChain.push({ directory, mount });
+    }
+    resolvedChains.push(resolvedChain);
+  }
+  if (options?.isolateFirstChain && resolvedChains.length > 1) {
+    const firstRoot = resolvedChains[0]?.[0];
+    if (firstRoot && firstRoot.mount.type === 'btrfs') {
+      const firstFsPath = linuxMountFsPath(firstRoot.directory.path, firstRoot.mount);
+      for (const otherChain of resolvedChains.slice(1)) {
+        for (const entry of otherChain) {
+          if (entry.mount.type !== 'btrfs') continue;
+          if (isSameOrSubpath(linuxMountFsPath(entry.directory.path, entry.mount), firstFsPath)) return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 type DirectoryChains = readonly (readonly LocalDirectoryIdentity[])[];
@@ -209,14 +282,18 @@ export async function prepareWindowsVolumeCheck(
   };
 }
 
-export function directoryChainsAreLocal(chains: DirectoryChains, platform: NodeJS.Platform): boolean {
+export function directoryChainsAreLocal(
+  chains: DirectoryChains,
+  platform: NodeJS.Platform,
+  options?: DirectoryLocalOptions,
+): boolean {
   switch (platform) {
     case 'darwin': {
       const isLocal = createDarwinLocalFilesystemCheck();
       return chains.every(chain => chain.every(dir => isLocal(dir.path)));
     }
     case 'linux':
-      return linuxDirectoriesAreLocal(chains.flat());
+      return linuxChainsAreLocal(chains, options);
     default:
       return false;
   }
