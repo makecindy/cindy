@@ -62,6 +62,7 @@ interface Started {
 function fakeAgentHost(name: string, started: Started[], options: {
   trust: (controller: string) => 'guest' | 'owner';
   captureGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['captureGuestExecution'];
+  capturePoolGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['capturePoolGuestExecution'];
   settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
   guestRelayCapable?: boolean;
   purge?: (hostSessionIds: readonly string[], nativeIds: readonly string[]) => Promise<void>;
@@ -158,6 +159,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     controllerTrust: options.trust,
     captureGuestExecution: options.captureGuestExecution,
+    capturePoolGuestExecution: options.capturePoolGuestExecution,
     providerAccess: {
       resolve: options.resolveProvider ?? (async (_kind, _model, providerId) => providerId ?? 'shared-provider'),
       isAllowed: () => true,
@@ -1547,7 +1549,7 @@ describe('provider group relay for shared users', () => {
     const started: Started[] = [];
     const owner = fakeAgentHost('pool-source', started, {
       trust: () => 'guest',
-      captureGuestExecution: peer => capturePoolExecution(peer, record),
+      capturePoolGuestExecution: peer => capturePoolExecution(peer, record),
       resolveProvider: async (_, model, _id, peer) => poolModelAllowed(peer, model) ? agentNetPoolGuest(peer)?.access.providerId ?? null : null,
       directGuestExecution: {
         ownerScope: () => 'B', allocate: async () => null, status: () => {}, release: async () => {},

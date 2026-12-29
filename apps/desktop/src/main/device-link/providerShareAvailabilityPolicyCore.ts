@@ -16,6 +16,10 @@ export function createAvailabilityPolicy(
   disableShareAvailability: (shareId: string) => Promise<void>,
   options?: { assertWritable?: () => void; disableAgentNetPool?: (shareId: string) => Promise<void> },
 ) {
+let disableAgentNetPool = options?.disableAgentNetPool;
+function setAgentNetPoolDisabler(disable: ((shareId: string) => Promise<void>) | undefined): void {
+  disableAgentNetPool = disable;
+}
 const log = createLogger('provider-share-availability');
 const registry = createOverrideSettingsFile<{ shares: Record<string, string> | null }>({
   filePath: () => ownerScopedUserDataPath('provider-share-availability.json'), scopeKey: activeOwnerScopeKey,
@@ -74,8 +78,8 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
         options?.assertWritable?.();
         try {
           if (id.startsWith(POOL_PREFIX)) {
-            if (!options?.disableAgentNetPool) throw new Error('Native pool revocation is unavailable');
-            await options.disableAgentNetPool(id.slice(POOL_PREFIX.length));
+            if (!disableAgentNetPool) throw new Error('Native pool revocation is unavailable');
+            await disableAgentNetPool(id.slice(POOL_PREFIX.length));
           } else await disableShareAvailability(id);
         } catch (error) {
           if (!isShareAvailabilityNotFoundError(error)) throw error;
@@ -103,5 +107,5 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
   });
 }
 
-return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration };
+return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration, setAgentNetPoolDisabler };
 }

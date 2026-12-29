@@ -26,7 +26,8 @@ import { onProviderGroupChanged } from '../provider-group/store.js';
 import { blockedProviderShareSources, confirmProviderShareSourcesWithdrawn, isProviderShareInvocationAllowed,
   isProviderShareSourceBlocked, onRemoteProviderAccessChanged } from '../maker-host/remote-provider-access-store.js';
 import { createProviderShareDeletionCleanup } from './providerShareDeletionCleanupCore.js';
-import { withAvailabilityPolicyLock } from './providerShareAvailabilityPolicy.js';
+import { setAgentNetPoolDisabler, withAvailabilityPolicyLock } from './providerShareAvailabilityPolicy.js';
+import { disableAgentNetPoolPolicy } from './agentNetPoolPublish.js';
 import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import {
@@ -436,6 +437,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   if (!legacyControl.isActive()) return;
   stopAvailabilityPublisher?.();
   resetAllStandbySyncBackoff();
+  setAgentNetPoolDisabler(disableAgentNetPoolPolicy);
   configureAgentNetPoolGuests({
     owner: providerShareOwnerKey,
     host: () => getDeviceId() || '',
@@ -720,6 +722,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
 export function stopProviderShareRuntime(): void {
   poolSync?.stop();
   poolSync = undefined;
+  setAgentNetPoolDisabler(undefined);
   configureAgentNetPoolGuests(null);
   stopAvailabilityPublisher?.();
   stopAvailabilityPublisher = undefined;

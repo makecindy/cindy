@@ -320,6 +320,10 @@ export interface RemoteAgentHostDeps {
   captureGuestExecution?(controller: string): {
     current(): boolean;
     recordGuestUsage: NonNullable<RemoteAgentHostDeps['recordGuestUsage']>;
+  };
+  capturePoolGuestExecution?(controller: string): {
+    current(): boolean;
+    recordGuestUsage: NonNullable<RemoteAgentHostDeps['recordGuestUsage']>;
   } | undefined;
   recordGuestUsage?(controller: string, usage: RunUsageRecord, sessionId?: string): void;
   recordOwnerUsage?(controller: string, usage: RunUsageRecord): void;
@@ -5412,7 +5416,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!decisions) fail('REMOTE_AGENT_UNSUPPORTED', 'remote decisions are unavailable');
         if (request.action === 'read') return remoteDecisionJobs.read(controller, request.requestId, request.relay);
         if (request.action === 'release') {
-          const deliver = !request.relay || !deps.captureGuestExecution || trustOf(controller) !== 'guest'
+          const deliver = !request.relay || (!deps.captureGuestExecution && !deps.capturePoolGuestExecution) || trustOf(controller) !== 'guest'
             || !!safeCall(() => remoteDecisionJobs.read(controller, request.requestId, request.relay));
           const usage = remoteDecisionJobs.release(controller, request.requestId, request.relay);
           return deliver && usage ? { usage } : {};
@@ -5420,7 +5424,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const owner = deps.captureOwner();
         const trust = trustOf(controller);
         const isGuest = trust === 'guest';
-        const guestExecution = isGuest ? deps.captureGuestExecution?.(controller) : undefined;
+        const guestExecution = isGuest ? deps.captureGuestExecution?.(controller) ?? deps.capturePoolGuestExecution?.(controller) : undefined;
         if (request.action === 'list') {
           if (!deps.isOwnerCurrent(owner) || !deps.isControllerAuthorized(controller)
             || (isGuest && request.relay && !deps.reshare?.allows(controller, request.reshareKey))) {
@@ -5775,7 +5779,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         let guestExecution: Run['guestExecution'];
         try {
-          if (controllerTrust === 'guest') guestExecution = deps.captureGuestExecution?.(controller);
+          if (controllerTrust === 'guest') guestExecution = deps.captureGuestExecution?.(controller) ?? deps.capturePoolGuestExecution?.(controller);
         } catch (error) {
           discardPayload(controller, request.payload);
           throw error;

@@ -1063,7 +1063,7 @@ export function installRemoteAgentHost(options: {
       await purgePiHostedSubagentRuns(hostSessionIds, path.join(options.userDataDir, 'pi-agent-home'));
       await groupFastPolicyStore.forgetSessions(hostSessionIds, assertCurrent);
     },
-    captureGuestExecution: controller => capturePoolExecution(controller,
+    capturePoolGuestExecution: controller => capturePoolExecution(controller,
       (shareId, memberId, sample) => usage.record(shareId, memberId, sample)),
     recordGuestUsage: (controller, sample, sessionId) => {
       const peer = parseProviderSharePeer(controller);
