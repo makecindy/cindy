@@ -13,7 +13,7 @@ const modelOverride = { type: 'object', nullable: true, properties: { model: tex
 const modelChain = { type: 'array', items: BOT_MODEL_ROUTE } as const;
 const capabilityMode = { ...text, enum: ['inherit', 'allowlist'] } as const;
 
-const PROFILE: HostIpcSchema = {
+const profile = (extended: boolean): HostIpcSchema => ({
   type: 'object',
   properties: {
     id: text, name: text, description: text, identitySource: text, userContextSource: text,
@@ -26,8 +26,10 @@ const PROFILE: HostIpcSchema = {
     failureReason: nullableText, needsAttention: flag, status: text, templateId: optionalText,
     currentVersion: number, canonicalSessionId: optionalText, homeDir: text,
     lastMessagePreview: nullableText, lastMessageAt: nullableNumber, lastMessageRole: nullableText,
-    unreadMessageIds: { ...texts, optional: true },
-    unreadMessageTimes: { type: 'array', items: number, optional: true },
+    ...(extended ? {
+      unreadMessageIds: { ...texts, optional: true },
+      unreadMessageTimes: { type: 'array', items: number, optional: true },
+    } : {}),
     unreadCount: number, createdAt: number, updatedAt: number, skills: texts,
     inboxSnooze: { type: 'object', optional: true, properties: {
       snoozedUntil: nullableText, snoozedAt: nullableText, userSendAt: nullableText,
@@ -46,12 +48,14 @@ const PROFILE: HostIpcSchema = {
     sessions: { type: 'array', items: { type: 'object', properties: {
       id: text, title: text, kind: text, updatedAt: number, status: text, role: text,
       groupId: optionalText, profileVersion: number,
-      threadLinkArchived: { ...flag, optional: true },
-      unreadCount: { ...number, optional: true },
-      unreadMessageIds: { ...texts, optional: true },
-      unreadMessageTimes: { type: 'array', items: number, optional: true },
-      lastMessageAt: { ...nullableNumber, optional: true },
-      lastMessagePreview: { ...nullableText, optional: true },
+      ...(extended ? {
+        threadLinkArchived: { ...flag, optional: true },
+        unreadCount: { ...number, optional: true },
+        unreadMessageIds: { ...texts, optional: true },
+        unreadMessageTimes: { type: 'array', items: number, optional: true },
+        lastMessageAt: { ...nullableNumber, optional: true },
+        lastMessagePreview: { ...nullableText, optional: true },
+      } : {}),
       threadRoot: { type: 'object', optional: true, properties: { rootSessionId: text, rootClientId: text } },
       runtimeSnapshot: { type: 'object', optional: true, properties: {
         profileVersion: number, agentKind: text, status: text, preparedAt: number,
@@ -61,26 +65,29 @@ const PROFILE: HostIpcSchema = {
       } },
     } } },
   },
-};
+});
 
 const botId = { ...text, nonBlank: true, maxLength: 128 } as const;
 
+const get = (extended: boolean): HostIpcEntry => ({
+  channel: extended ? 'local-db:bots:get:v2' : 'local-db:bots:get', access: 'read', contractVersion: extended ? 2 : 1,
+  audience: ['local'], sender: 'trusted-app-renderer',
+  params: [botId],
+  result: profile(extended),
+});
+const list = (extended: boolean): HostIpcEntry => ({
+  channel: extended ? 'local-db:bots:list:v2' : 'local-db:bots:list', access: 'read', contractVersion: extended ? 2 : 1,
+  audience: ['local'], sender: 'trusted-app-renderer',
+  params: [{ type: 'object', optional: true, nullable: true, properties: {
+    lastReadAtByBotId: { type: 'record', values: json, optional: true },
+    welcomeContext: { ...json, optional: true }, locale: optionalText,
+  } }],
+  result: { type: 'array', items: profile(extended) },
+});
+
 export const BOT_PROFILES_IPC: readonly HostIpcEntry[] = [
-  {
-    channel: 'local-db:bots:get', access: 'read', contractVersion: 1,
-    audience: ['local'], sender: 'trusted-app-renderer',
-    params: [botId],
-    result: PROFILE,
-  },
-  {
-    channel: 'local-db:bots:list', access: 'read', contractVersion: 1,
-    audience: ['local'], sender: 'trusted-app-renderer',
-    params: [{ type: 'object', optional: true, nullable: true, properties: {
-      lastReadAtByBotId: { type: 'record', values: json, optional: true },
-      welcomeContext: { ...json, optional: true }, locale: optionalText,
-    } }],
-    result: { type: 'array', items: PROFILE },
-  },
+  get(false), get(true),
+  list(false), list(true),
   {
     channel: 'local-db:bots:workbench:follow-scopes', access: 'read', contractVersion: 1,
     audience: ['local'], sender: 'trusted-app-renderer', params: [],

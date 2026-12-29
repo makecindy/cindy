@@ -156,6 +156,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteInitialDiscoverySettled: () => h.discoverySettled,
   useRemoteBootstrapLoadingDeviceIds: () => h.remoteLoading,
   useRemoteSessionScheduleInfo: () => undefined,
+  useRemoteFailedScheduleRows: () => new Set<string>(),
   useRemoteSessionScheduleBindings: () => [],
   remoteProjectsStore: {
     getSessionDeviceId: (id: string) => h.remoteSessions.find((s) => s.id === id)?.deviceLinkDeviceId,

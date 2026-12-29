@@ -59,7 +59,7 @@ const LAST_MESSAGE = {
   },
 } as const satisfies HostIpcSchema;
 
-const GROUP = {
+const group = (extended: boolean): HostIpcSchema => ({
   type: 'object',
   properties: {
     conversationKind: { ...text, enum: ['group'] },
@@ -129,12 +129,14 @@ const GROUP = {
     },
     lastMessage: LAST_MESSAGE,
     lastReplyAt: number,
-    incomingMessageIds: { type: 'array', items: text, optional: true },
-    unreadEventsTruncated: optionalFlag,
-    unreadReadPositions: { type: 'array', optional: true, items: { type: 'object',
-      properties: { root: text, seq: text } } },
-    unreadEvents: { type: 'array', optional: true, items: { type: 'object',
-      properties: { id: text, seq: optionalText, root: text, mentioned: flag, listed: flag } } },
+    ...(extended ? {
+      incomingMessageIds: { type: 'array', items: text, optional: true },
+      unreadEventsTruncated: optionalFlag,
+      unreadReadPositions: { type: 'array', optional: true, items: { type: 'object',
+        properties: { root: text, seq: text } } },
+      unreadEvents: { type: 'array', optional: true, items: { type: 'object',
+        properties: { id: text, seq: optionalText, root: text, mentioned: flag, listed: flag } } },
+    } : {}),
     incomingMessageTimes: { type: 'array', items: text },
     serverUnread: {
       type: 'object', optional: true, properties: { count: number, mentioned: flag },
@@ -148,41 +150,44 @@ const GROUP = {
     planningBotId: nullOnly,
     openPlan: nullOnly,
   },
-} as const satisfies HostIpcSchema;
+});
+
+const listGroups = (extended: boolean): HostIpcEntry => ({
+  channel: extended ? 'maker:bot-group:list:v2' : 'maker:bot-group:list',
+  contractVersion: extended ? 2 : 1,
+  audience: ['local'],
+  access: 'read',
+  sender: 'trusted-app-renderer',
+  timeoutMs: 240_000,
+  params: [],
+  result: {
+    type: 'oneOf',
+    variants: [
+      {
+        type: 'object',
+        properties: {
+          ok: { ...flag, literal: true },
+          groups: { type: 'array', items: group(extended) },
+        },
+      },
+      {
+        type: 'object',
+        properties: {
+          ok: { ...flag, literal: false },
+          errorCode: text,
+          message: text,
+          retryAt: { ...number, optional: true },
+          retryAfterMs: optionalNumber,
+          slowmodeScope: { ...optionalText, enum: ['message', 'topic_post'] },
+        },
+      },
+    ],
+  },
+});
 
 export const BOT_DIRECTORY_IPC: readonly HostIpcEntry[] = [
-  {
-    channel: 'maker:bot-group:list',
-    contractVersion: 1,
-    audience: ['local'],
-    access: 'read',
-    sender: 'trusted-app-renderer',
-    timeoutMs: 240_000,
-    params: [],
-    result: {
-      type: 'oneOf',
-      variants: [
-        {
-          type: 'object',
-          properties: {
-            ok: { ...flag, literal: true },
-            groups: { type: 'array', items: GROUP },
-          },
-        },
-        {
-          type: 'object',
-          properties: {
-            ok: { ...flag, literal: false },
-            errorCode: text,
-            message: text,
-            retryAt: { ...number, optional: true },
-            retryAfterMs: optionalNumber,
-            slowmodeScope: { ...optionalText, enum: ['message', 'topic_post'] },
-          },
-        },
-      ],
-    },
-  },
+  listGroups(false),
+  listGroups(true),
   {
     channel: 'maker:chat-server:hiddenGroups', contractVersion: 1, nativeOnly: true,
     audience: ['local'], access: 'write', sender: 'trusted-app-renderer',

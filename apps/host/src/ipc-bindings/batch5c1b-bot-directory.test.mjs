@@ -67,7 +67,7 @@ async function listen(t, server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function fixture(t, chat, { socket, changed, me } = {}) {
+async function fixture(t, chat, { socket, changed, me, legacy = false } = {}) {
   t = lifoCleanup(t);
   const profile = mkdtempSync(path.join(tmpdir(), 'cindy-bot-directory-'));
   t.after(() => rmSync(profile, { recursive: true, force: true }));
@@ -159,6 +159,10 @@ async function fixture(t, chat, { socket, changed, me } = {}) {
     readOwner: getAuthState, applyAuthState() {},
     async fetch(input, options) {
       const response = await fetch(input, options);
+      if (legacy && String(input).endsWith('/control/ipc-manifest')) {
+        const manifest = await response.json();
+        return Response.json({ ...manifest, entries: manifest.entries.filter(row => row.channel !== CHANNEL + ':v2') });
+      }
       if (String(input).startsWith(baseUrl + '/api/ipc/')) {
         replies.push({ status: response.status, body: await response.clone().json() });
       }
@@ -207,7 +211,7 @@ test('the Host roster paginates joined groups and serves the same read-only summ
   assert.deepEqual(result.groups[0].serverUnread, { count: 1, mentioned: false });
   assert.deepEqual(result.groups[0].unreadReadPositions, [{ root: '', seq: '2' }]);
   assert.deepEqual(result.groups[0].unreadEvents, [{ id: message.id, seq: '5', root: '', mentioned: false, listed: true }]);
-  const schema = findHostIpcEntry(CHANNEL).result;
+  const schema = findHostIpcEntry(CHANNEL + ':v2').result;
   assert.equal(checkHostIpcValue(schema, result), null);
   for (const bad of [
     { unreadEvents: [{ ...result.groups[0].unreadEvents[0], seq: 5 }] },
@@ -573,5 +577,22 @@ test('the Host roster reports truncation for 100 unlisted thread replies', async
   assert.equal(group.unreadEventsTruncated, true);
   assert.equal(Object.hasOwn(group, 'unreadEvents'), false);
   assert.deepEqual(group.unreadReadPositions, [{ root: '', seq: '2' }]);
+  h.assertValidResult();
+});
+
+test('a legacy roster keeps unread totals without exposing v2 event fields', async t => {
+  const room = makeRoom(1);
+  const h = await fixture(t, route => {
+    if (route === '/conversation-list-state') return [];
+    if (route === '/conversations') return [room];
+    if (route === `/conversations/${room.id}/snapshot`) return snapshot(room);
+    throw new Error('Unexpected Chat read');
+  }, { legacy: true });
+  const result = await h.invoke();
+  assert.equal(result.ok, true);
+  assert.equal(checkHostIpcValue(findHostIpcEntry(CHANNEL).result, result), null);
+  assert.deepEqual(result.groups[0].serverUnread, { count: 1, mentioned: false });
+  assert.equal(result.groups[0].unreadEvents, undefined);
+  assert.equal(result.groups[0].unreadReadPositions, undefined);
   h.assertValidResult();
 });

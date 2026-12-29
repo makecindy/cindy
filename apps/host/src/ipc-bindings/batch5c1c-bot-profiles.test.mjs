@@ -37,7 +37,7 @@ const TOKEN = 'local-fixture';
 const ROUTE = { harness: 'claude', model: 'fixture-model', providerId: null, effort: '', fastMode: false };
 const log = { info() {}, debug() {}, warn() {}, error() {} };
 
-async function fixture(t) {
+async function fixture(t, legacy = false) {
   t = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(tmpdir(), 'cindy-bot-profiles-'));
   t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
@@ -97,6 +97,11 @@ async function fixture(t) {
     readOwner: getAuthState, applyAuthState() {},
     async fetch(input, options) {
       const response = await fetch(input, options);
+      if (legacy && String(input).endsWith('/control/ipc-manifest')) {
+        const manifest = await response.json();
+        return Response.json({ ...manifest, entries: manifest.entries.filter(row =>
+          row.channel !== LIST + ':v2' && row.channel !== GET + ':v2') });
+      }
       if (String(input).includes('/api/ipc/')) replies.push({ status: response.status, body: await response.clone().json() });
       return response;
     },
@@ -192,7 +197,7 @@ test('directory IPC preserves valid private-chat topic roots and omits other roo
   for (const channel of [GET, LIST]) {
     const check = extra => {
       const value = { ...profile, sessions: [{ ...topic, ...extra }] };
-      return checkHostIpcValue(findHostIpcEntry(channel).result, channel === LIST ? [value] : value);
+      return checkHostIpcValue(findHostIpcEntry(channel + ':v2').result, channel === LIST ? [value] : value);
     };
     assert.equal(check({}), null);
     assert.ok(check({ unreadMessageIds: [10] }));
@@ -397,4 +402,21 @@ test('a preparation whose owner lost write authority is refused and still drains
   await release();
   assert.deepEqual(companionRows(h), []);
   assert.equal(fs.existsSync(botProfileDir(h.ownerRoot, 'cindy-default')), false);
+});
+
+test('a legacy Host still serves the original bot list and get results', async t => {
+  const h = await fixture(t, true);
+  await addTask(h, 'canonical-task');
+  await addProfile(h, 'cin', { canonicalSessionId: 'canonical-task' });
+  await h.db.insert(botSessionLinks).values({
+    id: 'canonical-task', botId: 'cin', sessionId: 'canonical-task', role: 'canonical', createdAt: 1,
+  }).run();
+  await h.db.insert(messages).values({ id: 'reply', clientId: 'reply', sessionId: 'canonical-task',
+    role: 'assistant', content: JSON.stringify('answer'), createdAt: 1000, agentMeta: '{"turnCompleted":true}' }).run();
+  const profiles = await h.invoke(LIST, { lastReadAtByBotId: { cin: 900 } });
+  assert.equal(profiles[0].unreadCount, 1);
+  assert.equal(profiles[0].unreadMessageIds, undefined);
+  assert.equal(checkHostIpcValue(findHostIpcEntry(LIST).result, profiles), null);
+  assert.equal(checkHostIpcValue(findHostIpcEntry(GET).result, await h.invoke(GET, 'cin')), null);
+  h.assertShape();
 });

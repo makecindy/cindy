@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useContext } from 'react';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -133,6 +134,7 @@ function stub(path = ''): unknown {
 }
 
 beforeEach(() => {
+  applyRemoteSessionActivity('dev-r', { sessionId: 'r-a', phase: 'completed', attention: true, compactDetail: '' });
   clearWorkerProjectionStore();
   const api = stub() as Record<string, unknown>;
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: new Proxy(api, {
@@ -140,11 +142,12 @@ beforeEach(() => {
   }) });
   Object.assign(state, {
     local: [row('l-a')], remote: [row('r-a', { deviceLinkDeviceId: 'dev-r' })],
-    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], workers: [], workerQueries: [],
+    notifications: new Set(['l-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], workers: [], workerQueries: [],
   });
 });
 afterEach(() => {
   cleanup();
+  clearRemoteSessionActivity();
   clearWorkerProjectionStore();
 });
 
@@ -189,7 +192,7 @@ describe('inbox device lamps', () => {
     state.mode = 'tasks';
     state.filter = { status: 'archived' };
     state.local = [row('l-old', { status: 'archived' })];
-    state.notifications = new Set(['l-old', 'r-a']);
+    state.notifications = new Set(['l-old']);
     expect(mount()).toEqual({ local: 'done', remote: null });
   });
 

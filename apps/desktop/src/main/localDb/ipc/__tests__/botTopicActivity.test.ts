@@ -306,8 +306,8 @@ it('keeps distinct unread identities for simultaneous direct replies and topics'
   }
   const result = await read();
   const wire = JSON.parse(JSON.stringify([result]));
-  expect(checkHostIpcValue(findHostIpcEntry('local-db:bots:list')!.result!, wire)).toBeNull();
-  expect(checkHostIpcValue(findHostIpcEntry('local-db:bots:get')!.result!, wire[0])).toBeNull();
+  expect(checkHostIpcValue(findHostIpcEntry('local-db:bots:list:v2')!.result!, wire)).toBeNull();
+  expect(checkHostIpcValue(findHostIpcEntry('local-db:bots:get:v2')!.result!, wire[0])).toBeNull();
   expect(result.unreadMessageTimes).toEqual([60, 60]);
   expect(topicOf(result, 't1')?.unreadMessageTimes).toEqual([60, 60]);
   expect(result.unreadMessageIds?.slice().sort()).toEqual(['main-60-first', 'main-60-second']);

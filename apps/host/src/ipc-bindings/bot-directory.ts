@@ -19,7 +19,7 @@ export interface BotDirectoryDeps {
   readDesktopGroups(): ReturnType<ReadGroups> | undefined;
 }
 
-export const BOT_DIRECTORY_RESULT_FIELDS = {
+const DIRECTORY_FIELDS = {
   'maker:chat-server:hiddenGroups': {
     'result|0': { ok: 'required', groups: 'required' },
     'result|0.groups[]': { id: 'required', name: 'required', revision: 'required' },
@@ -159,11 +159,35 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
   },
 } as const;
 
+const {
+  'result|0.groups[].unreadReadPositions[]': _positions,
+  'result|0.groups[].unreadEvents[]': _events,
+  'result|0.groups[]': groupFields,
+  ...commonFields
+} = DIRECTORY_FIELDS['maker:bot-group:list'];
+
+function legacyGroup<T extends Partial<Record<'incomingMessageIds' | 'unreadEventsTruncated' | 'unreadReadPositions' | 'unreadEvents', unknown>>>(
+  { incomingMessageIds: _ids, unreadEventsTruncated: _truncated, unreadReadPositions: _reads, unreadEvents: _events, ...group }: T,
+) {
+  return group;
+}
+
+export const BOT_DIRECTORY_RESULT_FIELDS = {
+  ...DIRECTORY_FIELDS,
+  'maker:bot-group:list:v2': DIRECTORY_FIELDS['maker:bot-group:list'],
+  'maker:bot-group:list': { ...commonFields, 'result|0.groups[]': legacyGroup(groupFields) },
+} as const;
+
 export function botDirectoryIpcBindings(deps: BotDirectoryDeps): Record<string, HostIpcBinding> {
+  const list = async (): Promise<BotGroupListResult> => await deps.readDesktopGroups()
+    ?? { ok: false, errorCode: 'HOST_NOT_READY', message: 'HOST_NOT_READY' };
   return {
     'maker:chat-server:hiddenGroups': async ([action], ctx) => await deps.hiddenChatGroups(action, ctx)
       ?? { ok: false, errorCode: 'HOST_NOT_READY' },
-    'maker:bot-group:list': async (): Promise<BotGroupListResult> => await deps.readDesktopGroups()
-      ?? { ok: false, errorCode: 'HOST_NOT_READY', message: 'HOST_NOT_READY' },
+    'maker:bot-group:list:v2': list,
+    'maker:bot-group:list': async () => {
+      const result = await list();
+      return result.ok ? { ...result, groups: result.groups.map(legacyGroup) } : result;
+    },
   };
 }
