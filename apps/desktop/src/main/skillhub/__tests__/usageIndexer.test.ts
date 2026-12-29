@@ -869,4 +869,48 @@ describe('discoverTranscriptSources', () => {
       db.close();
     }
   });
+
+  it('preserves skill usage from JSONL lines containing U+2028/U+2029, CRLF, malformed lines, and long unterminated tail lines', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    const transcriptFile = path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-unicode-sep.jsonl');
+    await mkdir(path.dirname(transcriptFile), { recursive: true });
+    const makeLine = (name: string, body: string) => codexLine({
+      type: 'response_item',
+      payload: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: codexSkillInjection(name, path.join(root, 'skills', name), skillDocument(name, body)) }],
+      },
+    });
+    const content = [
+      makeLine('line-sep-skill', 'before\u2028after'),
+      makeLine('para-sep-skill', 'before\u2029after') + '\r',
+      '{malformed-json',
+      makeLine('long-tail-skill', 'x'.repeat(70_000) + '\u2028tail'),
+    ].join('\n');
+    await writeFile(transcriptFile, content, 'utf-8');
+    const time = new Date(nowMs);
+    await utimes(transcriptFile, time, time);
+    const db = createUsageDb();
+
+    try {
+      await refreshLocalSkillUsageAnalytics(db, {
+        homeDir,
+        appDataDir: path.join(root, 'roaming'),
+        userDataDir: path.join(root, 'userData'),
+        platform: 'win32',
+        env: { CODEX_HOME: codexHome },
+        nowMs,
+      });
+
+      const names = db.prepare(`
+        SELECT skill_name FROM skill_usage_exposures ORDER BY skill_name
+      `).pluck().all();
+      expect(names).toEqual(['line-sep-skill', 'long-tail-skill', 'para-sep-skill']);
+    } finally {
+      db.close();
+    }
+  });
 });
