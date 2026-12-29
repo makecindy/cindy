@@ -3194,8 +3194,8 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
   return (ctx) => {
     try { maybeRecordXaiRateLimit(ctx); } catch { }
     if (ctx.method !== 'POST') return null;
-    const path = ctx.url.split('?', 1)[0] ?? ctx.url;
-    if (!path.endsWith('/responses') && path !== '/responses') return null;
+    const path = (ctx.url.split('?', 1)[0] ?? ctx.url).replace(/\/+$/, '');
+    if (!path.endsWith('/responses')) return null;
     if (ctx.status < 200 || ctx.status >= 300) return null;
     const contentType = headerValue(ctx.responseHeaders, 'content-type').toLowerCase();
     const isSse = contentType.includes('text/event-stream');

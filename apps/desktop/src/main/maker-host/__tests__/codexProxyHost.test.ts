@@ -10362,9 +10362,9 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
     const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
     const seededHistory = mockState.capturedSeededHistory!;
-    const startJsonSink = (reqId: number, threadId: string, conversationId = 'conv-json') => {
+    const startJsonSink = (reqId: number, threadId: string, conversationId = 'conv-json', url = '/v1/responses') => {
       const sink = observer({
-        reqId, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test', status: 200,
+        reqId, method: 'POST', url, upstreamBase: 'https://example.test', status: 200,
         requestHeaders: { 'thread-id': threadId },
         responseHeaders: { 'content-type': 'application/json' },
         requestBody: Buffer.from(JSON.stringify({
@@ -10413,6 +10413,11 @@ describe('codex proxy host', () => {
     sinkTruncatedId?.onData?.(Buffer.from(`ated_id","output":"${'x'.repeat(2 * 1024 * 1024)}"}`));
     sinkTruncatedId?.onEnd?.();
     expect(seededHistory.hasResponseSeed('resp_truncated_id', 'PRODUCT_PROMPT')).toBe(false);
+
+    const sinkTrailingSlash = startJsonSink(77, 'thread-json-slash', 'conv-json', '/v1/responses/');
+    sinkTrailingSlash?.onData?.(Buffer.from('{"id":"resp_slash_ok","object":"response","status":"completed"}'));
+    sinkTrailingSlash?.onEnd?.();
+    expect(seededHistory.hasResponseSeed('resp_slash_ok', 'PRODUCT_PROMPT')).toBe(true);
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {
