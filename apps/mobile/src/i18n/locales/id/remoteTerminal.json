@@ -14,6 +14,7 @@
   "reconnect": "Hubungkan lagi",
   "restart": "Mulai ulang",
   "retry": "Coba lagi",
+  "confirmMultiline": "Kirim beberapa baris? Perintah bisa langsung dijalankan.",
   "send": "Kirim",
   "inputPlaceholder": "Ketik perintah atau masukan…",
   "ctrlArmedPlaceholder": "Ctrl aktif — ketik tombol (mis. d, l, z)…",

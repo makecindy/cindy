@@ -14,7 +14,8 @@ import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
-  props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
+  props: {} as any, image: null as any, layout: null as any, layouts: [] as ((event: any) => void)[],
+  mounts: 0, live: 0, imageLive: 0, height: 0,
   dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
   postMessage: vi.fn(), stopLoading: vi.fn(),
   appState: 'active' as 'active' | 'background',
@@ -24,7 +25,7 @@ vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
   return {
     View: (props: any) => {
-      if (props.onLayout) state.layout = props.onLayout;
+      if (props.onLayout) { state.layout = props.onLayout; state.layouts.push(props.onLayout); }
       state.height = props.style?.find((style: any) => typeof style?.height === 'number')?.height;
       return props.children;
     },
@@ -90,13 +91,37 @@ function message(props: any, payload: unknown) { act(() => props.onMessage({ nat
 beforeEach(() => {
   vi.useFakeTimers(); runtime = new RichContentRuntime();
   state.appState = 'active';
-  state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
+  state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.layouts = []; state.dark = false;
   state.openURL.mockClear(); state.play = null;
   state.postMessage.mockClear(); state.stopLoading.mockClear();
   container = document.createElement('div');
   root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
+
+it('reports a terminated inline audio renderer once without replaying it or failing its replacement', () => {
+  const onStatusChange = vi.fn();
+  const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio', url: `https://fixture.invalid/${name}.mp3`, onStatusChange,
+  })));
+  show('first');
+  const first = state.props;
+  expect(first.source.html).toContain('<audio controls');
+  act(() => {
+    first.onContentProcessDidTerminate();
+    first.onContentProcessDidTerminate();
+  });
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+  expect(state.mounts).toBe(1);
+
+  show('second');
+  const second = state.props;
+  onStatusChange.mockClear();
+  act(() => first.onContentProcessDidTerminate());
+  expect(onStatusChange).not.toHaveBeenCalled();
+  act(() => second.onContentProcessDidTerminate());
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+});
 
 it('preserves one video renderer retry after resuming an interrupted load and reports a second termination', () => {
   const onStatusChange = vi.fn();
@@ -324,12 +349,27 @@ it('keeps the live view when snapshots fail or exceed the cache budget, and fall
   expect(state.props.source.html).toContain('if (!false) return;');
 });
 
-function RichHistory({ active = true, diagram = false }: { active?: boolean; diagram?: boolean }) {
-  useMessageRichContentLifecycle(runtime, active, false);
+function RichHistory({ active = true, diagram = false, companion = false }: { active?: boolean; diagram?: boolean; companion?: boolean }) {
+  useMessageRichContentLifecycle(runtime, active, companion);
   return <RichContentContext.Provider value={runtime}>
     {diagram ? <MermaidDiagramWebView active={active} cachePreview source="graph TD; A-->B" />
       : <MathFormulaWebView active={active} source="x^2" />}
   </RichContentContext.Provider>;
+}
+
+function RichQueue({ companion, historyActive = true, active = true, sources }: {
+  companion: boolean; historyActive?: boolean; active?: boolean; sources: string[];
+}) {
+  useMessageRichContentLifecycle(runtime, historyActive, companion);
+  return <RichContentContext.Provider value={runtime}>
+    {sources.map(source => <MathFormulaWebView key={source} active={active} source={source} />)}
+  </RichContentContext.Provider>;
+}
+
+function layoutAll(width = 360) {
+  act(() => {
+    for (const onLayout of [...state.layouts]) onLayout({ nativeEvent: { layout: { width } } });
+  });
 }
 
 function changeAppState(next: typeof state.appState) {
@@ -387,6 +427,101 @@ it('removes the listener and resumed timer if the history unmounts before admiss
   expect(state.mounts).toBe(0);
 });
 
+it.each([false, true])('starts companion histories paused in background and resumes at the first interval (diagram=%s)', diagram => {
+  state.appState = 'background';
+  act(() => root.render(<RichHistory companion diagram={diagram} />));
+  layoutAll();
+  tick(500);
+  expect(state.mounts).toBe(0);
+  expect(state.live).toBe(0);
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('active');
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
+  expect(state.live).toBe(1);
+});
+
+it.each([false, true])('keeps mounted companion content across background transitions without rebuilding (diagram=%s)', diagram => {
+  act(() => root.render(<RichHistory companion diagram={diagram} />));
+  layoutAll();
+  tick(40);
+  expect(state.mounts).toBe(1);
+  const mounted = state.props;
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('background');
+  tick(500);
+  expect(state.live).toBe(1);
+  expect(state.mounts).toBe(1);
+  expect(state.props).toBe(mounted);
+  changeAppState('active');
+  tick(500);
+  expect(state.live).toBe(1);
+  expect(state.mounts).toBe(1);
+  expect(state.props).toBe(mounted);
+});
+
+it('keeps companion waiters in order, honors the stagger interval on return and drops unmounted work', () => {
+  act(() => root.render(<RichQueue companion sources={['first-formula', 'second-formula', 'hidden-formula']} />));
+  layoutAll();
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('background');
+  act(() => root.render(<RichQueue companion sources={['first-formula', 'second-formula']} />));
+  tick(500);
+  expect(state.mounts).toBe(0);
+  changeAppState('active');
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
+  expect(state.props.source.html).toContain('first-formula');
+  tick(99);
+  expect(state.mounts).toBe(1);
+  tick(1);
+  expect(state.mounts).toBe(2);
+  expect(state.props.source.html).toContain('second-formula');
+  tick(500);
+  expect(state.mounts).toBe(2);
+  expect(state.props.source.html).not.toContain('hidden-formula');
+});
+
+it('cancels offscreen companion work while backgrounded and admits fresh requests on return', () => {
+  act(() => root.render(<RichQueue companion sources={['first-formula']} />));
+  layoutAll();
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('background');
+  act(() => root.render(<RichQueue companion active={false} sources={['first-formula']} />));
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('active');
+  tick(500);
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichQueue companion sources={['first-formula']} />));
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
+});
+
+it('discards pending companion work when history becomes inactive and stops listening', () => {
+  state.appState = 'background';
+  act(() => root.render(<RichHistory companion />));
+  layoutAll();
+  tick(500);
+  expect(state.mounts).toBe(0);
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  act(() => root.render(<RichHistory companion active={false} />));
+  expect(state.onAppStateChange).toBeUndefined();
+  state.appState = 'active';
+  tick(500);
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichHistory companion />));
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
+});
+
 it('keeps immediate formula mounting and measured height reuse without the Android runtime', () => {
   const formula = () => createElement(MathFormulaWebView, { source: 'non-android-formula' });
   act(() => root.render(formula()));
@@ -414,6 +549,30 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('script.textContent =');
   expect(state.props.source.html).toContain('overflow-x: auto');
   expect(state.props.source.html).not.toContain('wrong');
+});
+
+it('restores a visible iOS formula after WebKit termination and shows its source after the retry is exhausted', () => {
+  const show = (source: string) => act(() => root.render(createElement(MathFormulaWebView, { source })));
+  show('x^2 + y^2 = z^2');
+  expect(state.live).toBe(1);
+  const first = state.props;
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.mounts).toBe(2);
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('x^2 + y^2 = z^2');
+  act(() => first.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+
+  const replacement = state.props;
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(0);
+  expect(container.textContent).toContain('x^2 + y^2 = z^2');
+
+  show('E = mc^2');
+  expect(state.live).toBe(1);
+  act(() => replacement.onContentProcessDidTerminate?.({ nativeEvent: {} }));
+  expect(state.live).toBe(1);
+  expect(state.props.source.html).toContain('E = mc^2');
 });
 
 it('shows formula source after bounded recovery and exposes retry for mermaid when the Android renderer exits', () => {

@@ -10,6 +10,7 @@ let cachedMermaid: string | null = null;
 let cachedDrawio: string | null = null;
 let cachedPdf: MobilePdfRuntime | null = null;
 let cachedModelViewer: string | null = null;
+let cachedRecap: string | null = null;
 
 function readCompressedRuntimeSync(filename: string): string {
   const filePath = resolve(
@@ -69,6 +70,7 @@ export function clearWebViewRuntimeCache(): void {
   cachedDrawio = null;
   cachedPdf = null;
   cachedModelViewer = null;
+  cachedRecap = null;
 }
 
 export function resetWebViewRuntimeCacheForTests(): void {
@@ -76,5 +78,6 @@ export function resetWebViewRuntimeCacheForTests(): void {
 }
 
 export async function loadRecapRuntime(): Promise<string> {
-  return readCompressedRuntimeSync('year-recap.cgz');
+  cachedRecap ??= readCompressedRuntimeSync('year-recap.cgz');
+  return cachedRecap;
 }

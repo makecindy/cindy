@@ -7,6 +7,7 @@ import {
   desktopVideoFramerate,
   desktopVideoProfile,
   withDesktopBitrateHints,
+  withOpusStereoHints,
 } from '../remoteDesktopQuality';
 
 const offer = [
@@ -27,10 +28,25 @@ const offer = [
 ].join('\r\n');
 
 describe('remote desktop quality tiers', () => {
+  it('adds stereo Opus fmtp hints to answers while keeping other audio and video parameters', () => {
+    const answer = withOpusStereoHints(offer);
+    expect(answer).toContain('a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1');
+    expect(answer).toContain('a=fmtp:96 packetization-mode=1;x-google-min-bitrate=30');
+    expect(answer).not.toContain('a=fmtp:97 stereo=1');
+    expect(withOpusStereoHints(answer)).toBe(answer);
+    expect(withOpusStereoHints(offer, ['stereo=1'])).toContain('a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r\n');
+    const withoutFmtp = offer.replace('a=fmtp:111 minptime=10;useinbandfec=1\r\n', '');
+    expect(withOpusStereoHints(withoutFmtp)).toContain('a=fmtp:111 stereo=1;sprop-stereo=1');
+    const mono = offer.replace('minptime=10;useinbandfec=1', 'minptime=10;stereo=0');
+    expect(withOpusStereoHints(mono)).toContain('a=fmtp:111 minptime=10;stereo=1;sprop-stereo=1');
+    const videoOnly = ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=rtpmap:96 H264/90000', ''].join('\r\n');
+    expect(withOpusStereoHints(videoOnly)).toBe(videoOnly);
+  });
+
   it('lets the host own each tier while the viewer owns the frame rate', () => {
     expect(desktopVideoProfile()).toMatchObject({
       degradation: 'balanced',
-      contentHint: 'motion',
+      contentHint: 'detail',
       captureMaxEdge: 2560,
     });
     expect(desktopVideoProfile({ fps: 60, quality: 'saver', audio: false })).toMatchObject({
@@ -97,7 +113,7 @@ describe('remote desktop quality tiers', () => {
     ].join('\n');
     const lines = withDesktopBitrateHints(reordered, profile).split('\n');
     expect(lines.filter((line) => line.startsWith('a=fmtp:100'))).toEqual([
-      'a=fmtp:100 x-google-start-bitrate=4000;x-google-min-bitrate=1000;x-google-max-bitrate=20000',
+      'a=fmtp:100 x-google-start-bitrate=6000;x-google-min-bitrate=1000;x-google-max-bitrate=20000',
     ]);
     expect(lines.at(-1)).toBe('');
   });

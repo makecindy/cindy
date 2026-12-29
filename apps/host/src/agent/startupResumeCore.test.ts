@@ -23,6 +23,10 @@ import { markSessionTurnStartedDurable } from '../../../desktop/src/main/localDb
 import { imClaimPersistence } from '../message-store.js';
 import { createImUserMessagePersistence } from '../../../desktop/src/main/im/messagePersistenceCore.js';
 import { goalOwnsAutomaticRecovery } from './goal-runtime.js';
+import { commitVolatileAppSession, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import {
+  consumeStartupInterruptedResumeMarker, requestStartupInterruptedResumeMarker,
+} from '../../../desktop/src/main/maker-host/startupInterruptedResume.js';
 
 const quiet = { info() {} };
 
@@ -158,7 +162,9 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     if (outcome === 'lost-reply') throw new Error('reply lost after commit');
     return 'accepted' as const;
   };
+  let cancelSession: ((sessionId: string) => void) | undefined;
   const dispatcher: StartupResumeDispatcher = {
+    bindSessionCancellation(cancel) { cancelSession = cancel; },
     async receipt(sessionId) {
       calls.receipt += 1;
       if (control.unreadable.has(sessionId)) throw new Error('receipt store unavailable');
@@ -201,13 +207,16 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
       return control.released ? 'released' : 'refused';
     },
   };
-  return { dispatcher, calls, control };
+  return { dispatcher, calls, control, cancelSession: (id: string) => {
+    assert.ok(cancelSession);
+    cancelSession(id);
+  } };
 }
 
 function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   const state = {
     scope: 'owner-a:1', held: false, holdGeneration: 0, declared: true,
-    runtimeReady: true,
+    runtimeReady: true, deviceLinked: true,
     companionShadow: (): ((botId: string) => boolean) | null => null,
     waitForCompanionShadow: async (): Promise<((botId: string) => boolean) | null> => null,
     heldSeen: Promise.withResolvers<void>(),
@@ -218,18 +227,20 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
   const timers = manualTimers();
   const patches: Array<{ sessionId: string; patch: Record<string, unknown> }> = [];
   const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
-  const { dispatcher, calls, control } = testDispatcher(store);
+  const { dispatcher, calls, control, cancelSession } = testDispatcher(store);
   const create = () => {
     const ports = hostStartupResumePorts({
       dispatcher: null,
       profileDir: root,
+      version: '9.9.9',
       isHeld: () => {
         if (state.held) state.heldSeen.resolve();
         return state.held;
       },
       holdGeneration: () => state.holdGeneration,
       isDeclared: () => state.declared,
-      canStart: () => state.runtimeReady,
+      isReady: () => state.runtimeReady,
+      hasDeviceLink: () => state.deviceLinked,
       companionShadow: () => state.companionShadow(),
       waitForCompanionShadow: () => state.waitForCompanionShadow(),
       publish: (event) => {
@@ -259,7 +270,7 @@ function harness(root: string, store: Map<string, StartupResumeReceipt>) {
       clearTimer: timers.clearTimer,
     });
   };
-  return { state, timers, patches, logs, calls, control, create };
+  return { state, timers, patches, logs, calls, control, create, cancelSession };
 }
 
 test('a rejected IM claim survives writer loss before or after its message insert', async t => {
@@ -397,8 +408,8 @@ test('production assembly leaves candidates and the summary as on main and dispa
   seed(client, 'plain-task', 2_000);
   const published: Record<string, unknown>[] = [];
   const core = createStartupResumeCore(hostStartupResumePorts({
-    dispatcher: null, profileDir: root, isHeld: () => false, holdGeneration: () => 0, isDeclared: () => true, companionShadow: () => null,
-    canStart: () => true, waitForCompanionShadow: async () => null,
+    dispatcher: null, profileDir: root, version: '9.9.9', isHeld: () => false, holdGeneration: () => 0, isDeclared: () => true, companionShadow: () => null,
+    isReady: () => true, hasDeviceLink: () => true, waitForCompanionShadow: async () => null,
     publish: event => published.push(event), log: quiet,
   }));
   core.start();
@@ -428,6 +439,195 @@ test('with the resume switch off a test dispatcher is never consulted', { timeou
 
   assert.deepEqual(h.calls, { receipt: 0, probe: 0, resume: [], park: [], models: 0, released: [] });
   assert.deepEqual(h.patches, []);
+});
+
+async function updatedWithAutoResumeOff(t: TestContext) {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'task', 1_000);
+  const marker = path.join(root, 'resume-interrupted-tasks-on-startup.json');
+  const setAutoResume = (enabled: boolean) => {
+    fs.writeFileSync(path.join(root, 'interrupted-turn-auto-resume-settings.json'), JSON.stringify({ enabled }));
+  };
+  setAutoResume(false);
+  commitVolatileAppSession('cloud', 'owner-a');
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  const restart = async (prepare: (h: ReturnType<typeof harness>) => void = () => {}) => {
+    const h = harness(root, new Map());
+    prepare(h);
+    const core = h.create();
+    core.start();
+    const summary = await settledBeforeDrain(core.summary());
+    h.timers.flushStagger();
+    await settledBeforeDrain(core.settled());
+    core.cancel();
+    return { mode: summary.mode, resumed: h.calls.resume.length };
+  };
+  return { root, open, marker, setAutoResume, restart };
+}
+
+const UPDATED = { version: '9.9.9', ownerId: 'owner-a' };
+const RESUMED = { mode: 'resumed', resumed: 1 };
+const LEFT_TO_USER = { mode: 'disabled', resumed: 0 };
+
+test('an update continues the task it interrupted once although automatic continuation is off', { timeout: 10_000 }, async (t) => {
+  const { root, marker, restart } = await updatedWithAutoResumeOff(t);
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+
+  assert.deepEqual(await restart(), RESUMED);
+  assert.equal(fs.existsSync(marker), false);
+  assert.deepEqual(await restart(), LEFT_TO_USER);
+});
+
+test('an update that was cancelled, did not install or happened long ago continues nothing', { timeout: 10_000 }, async (t) => {
+  const { root, marker, restart } = await updatedWithAutoResumeOff(t);
+  requestStartupInterruptedResumeMarker(root, UPDATED)?.();
+  assert.deepEqual(await restart(), LEFT_TO_USER);
+
+  requestStartupInterruptedResumeMarker(root, { ...UPDATED, version: '9.9.10' });
+  const logs: Array<{ message: string; fields?: Record<string, unknown> }>[] = [];
+  assert.deepEqual(await restart(h => { logs.push(h.logs); }), LEFT_TO_USER);
+  assert.deepEqual(logs[0].filter(({ message }) => message.startsWith('update resume skipped')).map(({ fields }) => fields),
+    [{ requested: '9.9.10', running: '9.9.9' }]);
+  assert.equal(fs.existsSync(marker), false);
+
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  const request = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  fs.writeFileSync(marker, JSON.stringify({ ...request, at: request.at - 31 * 60_000 }));
+  assert.deepEqual(await restart(), LEFT_TO_USER);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test('an update made under one account never continues tasks of another', { timeout: 10_000 }, async (t) => {
+  const { root, open, restart } = await updatedWithAutoResumeOff(t);
+  seed(await open('owner-b'), 'other-task', 1_000);
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  commitVolatileAppSession('cloud', 'owner-b');
+  assert.deepEqual(await restart(), LEFT_TO_USER);
+  commitVolatileAppSession('cloud', 'owner-a');
+  assert.deepEqual(await restart(), LEFT_TO_USER);
+});
+
+for (const [away, leave] of [
+  ['switching to another account', () => { commitVolatileAppSession('cloud', 'owner-b'); }],
+  ['signing out', () => { commitVolatileAppSession('signed-out'); }],
+] as const) {
+  test(`${away} ends the one continuation of the updated account`, { timeout: 10_000 }, async (t) => {
+    const { root } = await updatedWithAutoResumeOff(t);
+    requestStartupInterruptedResumeMarker(root, UPDATED);
+    const h = harness(root, new Map());
+    const core = h.create();
+    core.start();
+    assert.equal((await settledBeforeDrain(core.summary())).mode, 'resumed');
+    core.cancel();
+    leave();
+    commitVolatileAppSession('cloud', 'owner-a');
+    h.state.scope = 'owner-a:3';
+    core.start();
+    assert.equal((await settledBeforeDrain(core.summary())).mode, 'disabled');
+  });
+}
+
+test('the update grants one batch even while the same account stays signed in', { timeout: 10_000 }, async (t) => {
+  const { root, open } = await updatedWithAutoResumeOff(t);
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  const h = harness(root, new Map());
+  const core = h.create();
+  core.start();
+  assert.equal((await settledBeforeDrain(core.summary())).mode, 'resumed');
+  h.timers.flushStagger();
+  await settledBeforeDrain(core.settled());
+  assert.equal(h.calls.resume.length, 1);
+
+  h.state.held = true;
+  h.state.holdGeneration += 1;
+  h.state.held = false;
+  core.resumeAfterHold();
+  seed(await open('owner-a'), 'later-task', 2_000);
+  core.resumeAfterHold();
+  core.start();
+  assert.equal((await settledBeforeDrain(core.summary())).mode, 'disabled');
+  h.timers.flushStagger();
+  await settledBeforeDrain(core.settled());
+  assert.equal(h.calls.resume.length, 1);
+  assert.deepEqual((await core.candidates()).map(row => row.sessionId).sort(), ['later-task', 'task']);
+  core.cancel();
+});
+
+test('a Host that is signed in only long after the update continues nothing', { timeout: 10_000 }, async (t) => {
+  const { root, marker } = await updatedWithAutoResumeOff(t);
+  const signIn = async (afterMs: number) => {
+    commitVolatileAppSession('signed-out');
+    requestStartupInterruptedResumeMarker(root, UPDATED);
+    const h = harness(root, new Map());
+    const core = h.create();
+    core.start();
+    assert.equal(fs.existsSync(marker), false);
+    const at = Date.now();
+    const clock = t.mock.method(Date, 'now', () => at + afterMs);
+    commitVolatileAppSession('cloud', 'owner-a');
+    core.start();
+    const { mode } = await settledBeforeDrain(core.summary());
+    core.cancel();
+    clock.mock.restore();
+    return mode;
+  };
+  assert.equal(await signIn(60_000), 'resumed');
+  assert.equal(await signIn(26 * 60 * 60_000), 'disabled');
+});
+
+test('without an account the Host continues tasks although it never gets a device link', { timeout: 10_000 }, async (t) => {
+  const { root, setAutoResume, restart } = await updatedWithAutoResumeOff(t);
+  commitVolatileAppSession('local');
+  const local = (h: ReturnType<typeof harness>) => { h.state.deviceLinked = false; };
+  requestStartupInterruptedResumeMarker(root, { ...UPDATED, ownerId: getActiveAppSession().dataOwnerId });
+  assert.deepEqual(await restart(local), RESUMED);
+  setAutoResume(true);
+  assert.deepEqual(await restart(local), RESUMED);
+});
+
+test('a signed-in Host waits for its device link before continuing tasks', { timeout: 10_000 }, async (t) => {
+  const { root } = await updatedWithAutoResumeOff(t);
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  const h = harness(root, new Map());
+  h.state.deviceLinked = false;
+  const core = h.create();
+  core.start();
+  await core.settled();
+  assert.equal(h.calls.receipt, 0);
+  h.state.deviceLinked = true;
+  core.start();
+  assert.equal((await settledBeforeDrain(core.summary())).mode, 'resumed');
+  core.cancel();
+});
+
+test('the Host leaves the update marker to a desktop that is not attached or holds the profile', { timeout: 10_000 }, async (t) => {
+  const { root, restart } = await updatedWithAutoResumeOff(t);
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  assert.deepEqual(await restart(h => { h.state.declared = false; }), LEFT_TO_USER);
+  assert.deepEqual(await restart(h => { h.state.held = true; }), LEFT_TO_USER);
+  assert.equal(consumeStartupInterruptedResumeMarker(root), true);
+  assert.deepEqual(await restart(), LEFT_TO_USER);
+});
+
+test('with automatic continuation on the update marker is spent and grants nothing after it is switched off', { timeout: 10_000 }, async (t) => {
+  const { root, setAutoResume, restart } = await updatedWithAutoResumeOff(t);
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  setAutoResume(true);
+  assert.deepEqual(await restart(), RESUMED);
+  setAutoResume(false);
+  assert.deepEqual(await restart(), LEFT_TO_USER);
+
+  requestStartupInterruptedResumeMarker(root, UPDATED);
+  setAutoResume(true);
+  const h = harness(root, new Map());
+  h.state.runtimeReady = false;
+  const core = h.create();
+  core.start();
+  setAutoResume(false);
+  h.state.runtimeReady = true;
+  core.start();
+  assert.equal((await settledBeforeDrain(core.summary())).mode, 'disabled');
+  assert.deepEqual(h.calls.resume, []);
 });
 
 test('one batch result drives the summary, the pending marker and the manual candidates', async (t) => {
@@ -460,6 +660,40 @@ test('one batch result drives the summary, the pending marker and the manual can
   assert.deepEqual(h.patches, [{
     type: 'session_changed', sessionId: 'failed-task', patch: { interruptedTurnStartedAt: 2_000, autoContinuePending: false },
   }]);
+});
+
+test('cancelling during the startup probe restores the interruption once without dispatch', async t => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'task', 1_000);
+  const h = harness(root, new Map());
+  const probe = Promise.withResolvers<void>();
+  h.control.probeGate = probe.promise;
+  const core = h.create();
+  const expected = [{
+    type: 'session_changed', sessionId: 'task',
+    patch: { interruptedTurnStartedAt: 1_000, autoContinuePending: false },
+  }];
+  core.start();
+  try {
+    await drain();
+    assert.equal(h.calls.probe, 1);
+    assert.equal(core.isAutoContinuePending('task', 1_000), true);
+    h.cancelSession('task');
+    assert.equal(core.isAutoContinuePending('task', 1_000), false);
+    assert.deepEqual(h.patches, expected);
+
+    probe.resolve();
+    assert.deepEqual(await core.summary(), { mode: 'none', count: 0 });
+    h.timers.flushStagger();
+    await core.settled();
+    assert.deepEqual(h.patches, expected);
+    assert.deepEqual(h.calls.resume, []);
+    assert.deepEqual(h.calls.park, []);
+    assert.equal(h.calls.models, 0);
+  } finally {
+    probe.resolve();
+    core.cancel();
+  }
 });
 
 test('a registered network wait counts once across hold release, restart and A→B→A', async (t) => {

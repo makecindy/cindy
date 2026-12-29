@@ -4,9 +4,10 @@ import {
   markdownWrapMarkerFromPrefix,
 } from '@cindy/maker-shared/url-text-boundary';
 import {
-  SESSION_DEEP_LINK_RE_SOURCE,
+  MESSAGE_LINK_SOURCE,
   PROJECT_DEEP_LINK_RE_SOURCE,
   parseSessionDeepLinkHref,
+  parseGroupThreadLink,
   parseProjectDeepLinkHref,
   findMarkdownLabelStart,
   unescapeMarkdownLabelBrackets,
@@ -17,9 +18,9 @@ import { stripDeepLinkPathPrefix } from '../../../shared/deepLinkSchemes';
 const URL_RE = new RegExp(`(${BARE_HTTP_URL_RE_SOURCE})`, 'g');
 const IMG_PATH_RE =
   /(?:[A-Za-z]:[\\/]|\/)[^\s<>"']*?\.(?:png|jpe?g|gif|webp|svg|bmp|ico)\w*(?:[.-]\w+)*/gi;
-const SESSION_URL_RE = new RegExp(SESSION_DEEP_LINK_RE_SOURCE, 'g');
+const SESSION_URL_RE = new RegExp(MESSAGE_LINK_SOURCE, 'g');
 const SESSION_MD_CLOSE_RE = new RegExp(
-  `\\]\\((${SESSION_DEEP_LINK_RE_SOURCE})\\)`,
+  `\\]\\((${MESSAGE_LINK_SOURCE})\\)`,
   'g',
 );
 const PROJECT_URL_RE = new RegExp(PROJECT_DEEP_LINK_RE_SOURCE, 'g');
@@ -86,7 +87,7 @@ export function findLinkifyMatches(text: string): LinkifyMatch[] {
   SESSION_MD_CLOSE_RE.lastIndex = 0;
   while ((m = SESSION_MD_CLOSE_RE.exec(text)) !== null) {
     const href = m[1];
-    if (!parseSessionDeepLinkHref(href)) continue;
+    if (!parseSessionDeepLinkHref(href) && !parseGroupThreadLink(href)) continue;
     const open = findMarkdownLabelStart(text, m.index);
     if (open < 0) continue;
     const label = unescapeMarkdownLabelBrackets(text.slice(open + 1, m.index)).trim();
@@ -103,7 +104,7 @@ export function findLinkifyMatches(text: string): LinkifyMatch[] {
   SESSION_URL_RE.lastIndex = 0;
   while ((m = SESSION_URL_RE.exec(text)) !== null) {
     const trimmed = m[0].replace(/[.,;:!?]+$/, '');
-    if (!stripDeepLinkPathPrefix(trimmed, 'session/')) continue;
+    if (!stripDeepLinkPathPrefix(trimmed, 'session/') && !parseGroupThreadLink(trimmed)) continue;
     matches.push({
       kind: 'session',
       index: m.index,

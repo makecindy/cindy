@@ -27,6 +27,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
+import { assembleHostStop } from '../assembly/host-stop.js';
 
 type ActivityCategory = 'terminal' | 'ghost' | 'slot' | 'remote';
 type ActivityState = 'busy' | 'unknown';
@@ -216,9 +217,7 @@ const server = createHostServer({
       storage: ownerReady ? 'ready' : 'unopened',
     },
   }),
-  requestStop: () => {
-    void stop();
-  },
+  claimStop: assembleHostStop(() => { void stop(); }, process).claimStop,
 });
 serverRef = server;
 
@@ -248,8 +247,6 @@ async function stop(): Promise<void> {
   process.exit(0);
 }
 
-process.once('SIGINT', () => { void stop(); });
-process.once('SIGTERM', () => { void stop(); });
 
 await new Promise<void>((resolve, reject) => {
   server.once('error', reject);

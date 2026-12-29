@@ -279,6 +279,10 @@ export function getDesktopProtectedComposerMediaUrlsSync(): string[] {
   return [...urls];
 }
 
+export function getDesktopProtectedComposerDraftSessionKeysSync(): string[] {
+  return getComposerDraftStore().getProtectedDraftSessionKeysSync({ requireOwner: true });
+}
+
 export function resetDesktopComposerDraftCaches(): void {
   composerDraftStoreInstance?.resetCache();
 }

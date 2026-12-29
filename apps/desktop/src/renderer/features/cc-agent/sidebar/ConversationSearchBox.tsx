@@ -678,6 +678,7 @@ export function useConversationSearch({
     matchAll,
     setMatchAll,
     trimmed,
+    requestQuery,
     sortBy,
     setSortBy,
     statusFilter,
@@ -707,6 +708,7 @@ export type { SearchResultTaskMenuActions };
 
 export function SearchResultsBody({
   trimmed,
+  highlightQuery,
   status,
   results,
   onSelect,
@@ -721,6 +723,7 @@ export function SearchResultsBody({
 }: {
   poolCapped?: boolean;
   trimmed: string;
+  highlightQuery?: string;
   status: 'idle' | 'searching' | 'done' | 'error';
   results: ConversationSearchResultItem[];
   onSelect: (
@@ -738,21 +741,18 @@ export function SearchResultsBody({
 }) {
   const { t } = useTranslation();
   const [mutationState, setMutationState] = useState<{
-    resultsRef: ConversationSearchResultItem[];
     localPatches: ReadonlyMap<string, Partial<Session>>;
     remotePatches: ReadonlyMap<string, Partial<Session>>;
     localDeletedIds: ReadonlySet<string>;
-    remoteDeletedIds: ReadonlySet<string>;
+    remoteDeletedKeys: ReadonlySet<string>;
   }>(() => ({
-    resultsRef: results,
     localPatches: new Map(),
     remotePatches: new Map(),
     localDeletedIds: new Set(),
-    remoteDeletedIds: new Set(),
+    remoteDeletedKeys: new Set(),
   }));
 
   useEffect(() => {
-    if (results.length === 0) return undefined;
     const localIds = new Set(
       results.filter((item) => !item.session.deviceLinkDeviceId).map((item) => item.session.id),
     );
@@ -761,83 +761,68 @@ export function SearchResultsBody({
         .filter((item) => Boolean(item.session.deviceLinkDeviceId))
         .map((item) => `${item.session.deviceLinkDeviceId}:${item.session.id}`),
     );
-    const remoteIds = new Set(
-      results.filter((item) => Boolean(item.session.deviceLinkDeviceId)).map((item) => item.session.id),
-    );
-    const resetBase = () => ({
-      resultsRef: results,
-      localPatches: new Map<string, Partial<Session>>(),
-      remotePatches: new Map<string, Partial<Session>>(),
-      localDeletedIds: new Set<string>(),
-      remoteDeletedIds: new Set<string>(),
+    setMutationState((prev) => (
+      prev.localPatches.size === 0 && prev.remotePatches.size === 0
+        ? prev
+        : { ...prev, localPatches: new Map(), remotePatches: new Map() }
+    ));
+    const unsubLocal = sessionsStore.subscribePatches?.((sessionId, patch) => {
+      setMutationState((prev) => {
+        const inResults = localIds.has(sessionId);
+        if (!inResults) {
+          if (!prev.localDeletedIds.has(sessionId)) return prev;
+          if (patch.status === undefined || patch.status === 'deleted') return prev;
+          const nextDeleted = new Set(prev.localDeletedIds);
+          nextDeleted.delete(sessionId);
+          return { ...prev, localDeletedIds: nextDeleted };
+        }
+        const nextPatches = new Map(prev.localPatches);
+        const existing = nextPatches.get(sessionId);
+        nextPatches.set(sessionId, existing ? { ...existing, ...patch } : patch);
+        const nextDeleted = new Set(prev.localDeletedIds);
+        if (patch.status === 'deleted') nextDeleted.add(sessionId);
+        else if (patch.status !== undefined) nextDeleted.delete(sessionId);
+        return {
+          ...prev,
+          localPatches: nextPatches,
+          localDeletedIds: nextDeleted,
+        };
+      });
     });
-    const unsubLocal =
-      localIds.size > 0
-        ? sessionsStore.subscribePatches?.((sessionId, patch) => {
-            if (!localIds.has(sessionId)) return;
-            setMutationState((prev) => {
-              const base = prev.resultsRef === results ? prev : resetBase();
-              const nextPatches = new Map(base.localPatches);
-              const existing = nextPatches.get(sessionId);
-              nextPatches.set(sessionId, existing ? { ...existing, ...patch } : patch);
-              const nextDeleted = new Set(base.localDeletedIds);
-              if (patch.status === 'deleted') nextDeleted.add(sessionId);
-              return {
-                ...base,
-                localPatches: nextPatches,
-                localDeletedIds: nextDeleted,
-              };
-            });
-          })
-        : undefined;
-    const unsubRemotePatch =
-      remoteKeys.size > 0
-        ? remoteProjectsStore.subscribePatches?.((deviceId, sessionId, patch) => {
-            const key = `${deviceId}:${sessionId}`;
-            if (!remoteKeys.has(key)) return;
-            setMutationState((prev) => {
-              const base = prev.resultsRef === results ? prev : resetBase();
-              const nextPatches = new Map(base.remotePatches);
-              const existing = nextPatches.get(key);
-              nextPatches.set(key, existing ? { ...existing, ...patch } : patch);
-              const nextDeleted = new Set(base.remoteDeletedIds);
-              if (patch.status === 'deleted') nextDeleted.add(sessionId);
-              return {
-                ...base,
-                remotePatches: nextPatches,
-                remoteDeletedIds: nextDeleted,
-              };
-            });
-          })
-        : undefined;
-    const unsubRemoteRemoved =
-      remoteIds.size > 0
-        ? remoteProjectsStore.subscribeRemoved?.((sessionId) => {
-            if (!remoteIds.has(sessionId)) return;
-            setMutationState((prev) => {
-              const base = prev.resultsRef === results ? prev : resetBase();
-              if (base.remoteDeletedIds.has(sessionId)) return base;
-              const nextDeleted = new Set(base.remoteDeletedIds);
-              nextDeleted.add(sessionId);
-              return { ...base, remoteDeletedIds: nextDeleted };
-            });
-          })
-        : undefined;
+    const unsubRemotePatch = remoteProjectsStore.subscribePatches?.((deviceId, sessionId, patch) => {
+      const key = `${deviceId}:${sessionId}`;
+      setMutationState((prev) => {
+        const inResults = remoteKeys.has(key);
+        if (!inResults) {
+          if (!prev.remoteDeletedKeys.has(key)) return prev;
+          if (patch.status === undefined || patch.status === 'deleted') return prev;
+          const nextDeletedKeys = new Set(prev.remoteDeletedKeys);
+          nextDeletedKeys.delete(key);
+          return { ...prev, remoteDeletedKeys: nextDeletedKeys };
+        }
+        const nextPatches = new Map(prev.remotePatches);
+        const existing = nextPatches.get(key);
+        nextPatches.set(key, existing ? { ...existing, ...patch } : patch);
+        const nextDeletedKeys = new Set(prev.remoteDeletedKeys);
+        if (patch.status === 'deleted') nextDeletedKeys.add(key);
+        else if (patch.status !== undefined) nextDeletedKeys.delete(key);
+        return {
+          ...prev,
+          remotePatches: nextPatches,
+          remoteDeletedKeys: nextDeletedKeys,
+        };
+      });
+    });
     return () => {
       unsubLocal?.();
       unsubRemotePatch?.();
-      unsubRemoteRemoved?.();
     };
   }, [results]);
 
-  const activeLocalPatches =
-    mutationState.resultsRef === results ? mutationState.localPatches : null;
-  const activeRemotePatches =
-    mutationState.resultsRef === results ? mutationState.remotePatches : null;
-  const activeLocalDeletedIds =
-    mutationState.resultsRef === results ? mutationState.localDeletedIds : null;
-  const activeRemoteDeletedIds =
-    mutationState.resultsRef === results ? mutationState.remoteDeletedIds : null;
+  const activeLocalPatches = mutationState.localPatches;
+  const activeRemotePatches = mutationState.remotePatches;
+  const activeLocalDeletedIds = mutationState.localDeletedIds;
+  const activeRemoteDeletedKeys = mutationState.remoteDeletedKeys;
 
   const patchForItem = (item: ConversationSearchResultItem): Partial<Session> | undefined =>
     item.session.deviceLinkDeviceId
@@ -850,7 +835,7 @@ export function SearchResultsBody({
       const isRemote = Boolean(item.session.deviceLinkDeviceId);
       if (
         isRemote
-          ? activeRemoteDeletedIds?.has(item.session.id)
+          ? activeRemoteDeletedKeys?.has(`${item.session.deviceLinkDeviceId}:${item.session.id}`)
           : activeLocalDeletedIds?.has(item.session.id)
       ) {
         return false;
@@ -871,7 +856,7 @@ export function SearchResultsBody({
   }, [
     activeLocalDeletedIds,
     activeLocalPatches,
-    activeRemoteDeletedIds,
+    activeRemoteDeletedKeys,
     activeRemotePatches,
     results,
     statusFilter,
@@ -895,7 +880,7 @@ export function SearchResultsBody({
             <SearchResultRow
               key={conversationSearchResultKey(item)}
               item={item}
-              query={trimmed}
+              query={highlightQuery ?? trimmed}
               onSelect={onSelect}
               taskMenu={taskMenu}
               sessionPatch={patchForItem(item)}
@@ -941,7 +926,7 @@ export function SearchResultsBody({
         <SearchResultRow
           key={conversationSearchResultKey(item)}
           item={item}
-          query={trimmed}
+          query={highlightQuery ?? trimmed}
           onSelect={onSelect}
           taskMenu={taskMenu}
           sessionPatch={patchForItem(item)}
@@ -1243,6 +1228,7 @@ export function ConversationSearchBox({
         <SearchResultsBody
           poolCapped={search.poolCapped}
           trimmed={search.trimmed}
+          highlightQuery={search.requestQuery}
           status={search.status}
           results={search.results}
           onSelect={search.handleSelect}
@@ -1775,9 +1761,6 @@ function SearchResultRow({
       if (!canOpenMenu) return;
       event.preventDefault();
       event.stopPropagation();
-      if (resolvedSession.deviceLinkDeviceId) {
-        remoteProjectsStore.pinSessionOrigin(resolvedSession.deviceLinkDeviceId, resolvedSession.id);
-      }
       if (!isSharedTaskPeer(resolvedSession.deviceLinkDeviceId ?? '')) {
         prefetchDirtyWorktreeForRemoval(resolvedSession.id, resolvedSession.deviceLinkDeviceId);
       }

@@ -1,11 +1,31 @@
+import { isWorkdirMissingProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
+
+export function resolveWorkdirBlockedQueueHeadClientId(input: {
+  inputRecovery: { kind: string; clientId?: string } | null | undefined;
+  queueHeadClientId: string | undefined;
+  error: string | null | undefined;
+  recoverableError?: string | null;
+}): string | null {
+  if (
+    input.inputRecovery?.kind !== 'queue-head' ||
+    !input.queueHeadClientId ||
+    input.inputRecovery.clientId !== input.queueHeadClientId ||
+    input.recoverableError ||
+    !isWorkdirMissingProjectionError(input.error)
+  ) {
+    return null;
+  }
+  return input.queueHeadClientId;
+}
 
 export function hasUnpausedQueuedInput(input: {
   queuedCount: number;
   queuePaused: boolean;
   queueInteractionLocks?: readonly string[];
+  queueHeadBlocked?: boolean;
 }): boolean {
-  return input.queuedCount > 0 && !isQueueEffectivelyPaused(input);
+  return input.queuedCount > 0 && !input.queueHeadBlocked && !isQueueEffectivelyPaused(input);
 }
 
 type ComposerRuntimeInput = {

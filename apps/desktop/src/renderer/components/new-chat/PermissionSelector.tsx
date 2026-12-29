@@ -38,6 +38,7 @@ interface PermissionSelectorProps {
   vendorKey?: 'cc' | 'codex' | 'pi';
   deviceId?: string;
   disabled?: boolean;
+  readOnlySnapshot?: boolean;
   dense?: boolean;
   iconOnly?: boolean;
   visualVariant?: 'default' | 'create-agent';
@@ -74,6 +75,7 @@ export function PermissionSelector({
   vendorKey = 'cc',
   deviceId,
   disabled = false,
+  readOnlySnapshot = false,
   dense = false,
   iconOnly = false,
   visualVariant = 'default',
@@ -266,6 +268,17 @@ export function PermissionSelector({
         </Tip>
   );
 
+  const snapshotStatus = readOnlySnapshot && (
+    <span className="shrink-0 whitespace-nowrap text-12 text-[var(--text-secondary)]">
+      {t('newChat.permissionSelector.readOnlySnapshot')}
+    </span>
+  );
+  const snapshotDescription = readOnlySnapshot && (
+    <p className="px-3 py-2 text-12 text-[var(--text-secondary)]">
+      {t('newChat.permissionSelector.readOnlySnapshotDescription')}
+    </p>
+  );
+
   const optionsList = (
       <div
         ref={listRef}
@@ -371,39 +384,36 @@ export function PermissionSelector({
       </div>
   );
 
-  if (anchoredPopover) {
-    return (
-      <Popover open={open && !disabled} onOpenChange={(next) => setOpen(disabled ? false : next)}>
-        <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
-        <PopoverContent
-          side="bottom"
-          align={isFieldTrigger ? 'end' : 'start'}
-          sideOffset={4}
-          collisionPadding={8}
-          onOpenAutoFocus={(event) => {
-            if (selectedOptionRef.current) {
-              event.preventDefault();
-              selectedOptionRef.current.focus({ preventScroll: true });
-            }
-          }}
-          className={cn(
-            isFieldTrigger
-              ? 'w-[var(--radix-popover-trigger-width)]'
-              : 'w-[300px] max-w-[calc(100vw-16px)]',
-            'max-h-[var(--radix-popover-content-available-height)] overflow-y-auto',
-            'rounded-xl p-2',
-            'bg-[var(--model-dropdown-bg)]',
-            'border border-[var(--model-dropdown-border)]',
-          )}
-        >
-          {optionsList}
-          {footerContent}
-        </PopoverContent>
-      </Popover>
-    );
-  }
-
-  return (
+  const selector = anchoredPopover ? (
+    <Popover open={open && !disabled} onOpenChange={(next) => setOpen(disabled ? false : next)}>
+      <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
+      <PopoverContent
+        side="bottom"
+        align={isFieldTrigger ? 'end' : 'start'}
+        sideOffset={4}
+        collisionPadding={8}
+        onOpenAutoFocus={(event) => {
+          if (selectedOptionRef.current) {
+            event.preventDefault();
+            selectedOptionRef.current.focus({ preventScroll: true });
+          }
+        }}
+        className={cn(
+          isFieldTrigger
+            ? 'w-[var(--radix-popover-trigger-width)]'
+            : 'w-[300px] max-w-[calc(100vw-16px)]',
+          'max-h-[var(--radix-popover-content-available-height)] overflow-y-auto',
+          'rounded-xl p-2',
+          'bg-[var(--model-dropdown-bg)]',
+          'border border-[var(--model-dropdown-border)]',
+        )}
+      >
+        {snapshotDescription}
+        {optionsList}
+        {footerContent}
+      </PopoverContent>
+    </Popover>
+  ) : (
     <MorphPopover
       open={open && !disabled}
       onOpenChange={(next) => setOpen(disabled ? false : next)}
@@ -415,8 +425,16 @@ export function PermissionSelector({
       wrapperClassName={cn('max-w-full shrink', isIconOnly ? 'min-w-[34px]' : 'min-w-[72px]')}
       trigger={triggerButton}
     >
+      {snapshotDescription}
       {optionsList}
       {footerContent}
     </MorphPopover>
+  );
+
+  return (
+    <>
+      {selector}
+      {snapshotStatus}
+    </>
   );
 }

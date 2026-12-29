@@ -179,13 +179,30 @@ describe('composerDraft protocol', () => {
           ext: '.png',
           category: 'image',
           mediaUrl: VALID_BLOB,
+          cacheUrlShared: true,
           addedAt: 123,
+        },
+        {
+          id: 'att-2',
+          name: 'deploy.sh',
+          mimeType: 'text/plain',
+          size: 32,
+          ext: '.sh',
+          category: 'file',
+          stagedPath: '/tmp/chat-attachment-cache/owner-a/abc.bin',
+          stagedPathShared: true,
+          cacheUrlShared: false,
+          addedAt: 124,
         },
       ],
       revision: 4,
       updatedAt: 456,
     });
-    expect(draft?.attachments).toHaveLength(1);
+    expect(draft?.attachments).toHaveLength(2);
+    expect(draft?.attachments[0]?.cacheUrlShared).toBe(true);
+    expect(draft?.attachments[0]?.stagedPathShared).toBeUndefined();
+    expect(draft?.attachments[1]?.stagedPathShared).toBe(true);
+    expect(draft?.attachments[1]?.cacheUrlShared).toBeUndefined();
     expect(
       parseComposerDraftGetResult({ sessionKey: 'sess-1', draft, revision: 4, clearedAt: 100 }),
     ).toEqual({ sessionKey: 'sess-1', draft, revision: 4, clearedAt: 100 });

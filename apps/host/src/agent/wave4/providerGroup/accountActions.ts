@@ -18,7 +18,7 @@ import { placeSubscriptionAccount, providerAccounts, readMergedProviderAccount, 
 import { readPool, updatePool } from '../../../../../desktop/src/main/subscription-accounts/store.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import { openAiAccountGroupKind, type OpenAiGroupAccount, type OpenAiGroupApiAgent, type OpenAiGroupProbeResult } from '../../../../../desktop/src/shared/openAiAccountGroup.js';
-import { PROVIDER_GROUP_DEFAULT_LIMIT, PROVIDER_GROUP_DEFAULT_WEIGHT, PROVIDER_GROUP_STORAGE_MEMBER_CAP, type ProviderGroupConfig } from '../../../../../desktop/src/shared/providerGroup.js';
+import { PROVIDER_GROUP_DEFAULT_LIMIT, PROVIDER_GROUP_DEFAULT_WEIGHT, PROVIDER_GROUP_STORAGE_MEMBER_CAP, type ProviderGroupCommand, type ProviderGroupConfig } from '../../../../../desktop/src/shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
 import { subscriptionBrandName } from '../../../../../desktop/src/shared/subscriptionProviderName.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../../assembly/domain-admission.js';
@@ -32,6 +32,12 @@ export type AccountActionControl = { readonly signal: AbortSignal; canWrite(): b
 export type RebalanceDecisionControl = AccountActionControl & { writeAutoRebalance(): Promise<void>; markCommitted(): void };
 export type RebalancePreferenceControl = AccountActionControl & { writeEnabled(): Promise<void>; markCommitted(): void };
 export type AccountQuotaPoolView = { accounts: readonly { id: string; identity?: unknown; usage?: unknown }[] };
+export interface ProviderGroupLinkedAccountSource {
+  readonly owner: { readonly dataOwnerId: string | null; readonly ownerGeneration: number };
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  assertBeforeCommit(): void;
+}
 export interface ProviderGroupAccountActionsPorts {
   profileDir: string; lease(): ProviderGroupAccountLease | null; scope(ctx: HostIpcHandlerContext): ProviderGroupRequestScope | null;
   isHeld(): boolean; holdGeneration(): number; assertWritable?(): void; ownerKey?(): string; now?(): number;
@@ -173,6 +179,30 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
     return { control, assertDelivery, assertWritable };
   }
 
+  function captureLinked(link: ProviderGroupLinkedAccountSource) {
+    assertAuthority();
+    if (!getDeviceLinkInvokeContext() || !sameOwner(link.owner)) rejectScope();
+    const holdGen = ports.holdGeneration();
+    if (!Number.isSafeInteger(holdGen) || holdGen < 0) rejectScope();
+    const signal = AbortSignal.any([lifetime.signal, link.signal]);
+    const assertDelivery = () => {
+      if (!getDeviceLinkInvokeContext() || signal.aborted) rejectScope();
+      assertAuthority();
+      link.assertCurrent();
+      if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent(); else lease.assertCurrent();
+    };
+    const assertWritable = () => {
+      assertDelivery();
+      if (ports.isHeld() || ports.holdGeneration() !== holdGen) rejectScope('Provider group write held');
+      link.assertBeforeCommit();
+      ports.assertWritable?.();
+      captureDomainAdmission(ports.profileDir, lease)();
+    };
+    assertWritable();
+    const control: AccountActionControl = { signal, canWrite: () => { try { assertWritable(); return true; } catch { return false; } }, assertWritable, assertDelivery };
+    return { control, assertDelivery, assertWritable };
+  }
+
   const readAccounts = async () => ({ views: [...new Map((await ports.listLocalAccounts()).map(view => [view.id, view])).values()], groups: ports.listGroups() });
   const keyGuard = (id: string, control: AccountActionControl) => {
     const revision = getProviderRouteCredentialRevision(id);
@@ -182,6 +212,44 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
     return { assertKey, assertCurrent, canWrite, scoped: { ...control, assertWritable: assertCurrent, canWrite } };
   };
 
+  type RebalanceCommand = Extract<ProviderGroupCommand, { action: 'rebalance-preference' | 'rebalance-decision' }>;
+  async function runRebalance(command: RebalanceCommand, control: AccountActionControl, assertDelivery: () => void, assertWritable: () => void) {
+    let committed = false;
+    const commit = () => { assertWritable(); committed = true; };
+    const updatePrefs = async (edit: (value: SessionPrefsFile) => Partial<SessionPrefsFile>) => {
+      assertWritable();
+      await sessionPrefsStore.updateAtomic(({ value }) => { assertWritable(); return edit(value); }, { assertWritable });
+      committed = true;
+    };
+    const run = () => command.action === 'rebalance-preference'
+      ? ports.rebalancePreference(command.sessionId, command.enabled, {
+        ...control, markCommitted: commit,
+        writeEnabled: () => updatePrefs(value => {
+          const disabledRebalance = { ...value.disabledRebalance };
+          if (command.enabled) delete disabledRebalance[command.sessionId]; else disabledRebalance[command.sessionId] = now();
+          return { ...value, disabledRebalance: pruneSessions(disabledRebalance) };
+        }),
+      })
+      : ports.rebalanceDecision(command.sessionId, command.memberKey, command.remember, command.clientId, {
+        ...control, markCommitted: commit,
+        writeAutoRebalance: () => updatePrefs(value => ({ ...value, autoRebalance: pruneSessions({ ...value.autoRebalance, [command.sessionId]: now() }) })),
+      });
+    const ok = await (ports.withWriter ? ports.withWriter(run) : run());
+    if (!committed) assertWritable();
+    assertDelivery();
+    return { ok };
+  }
+
+  async function executeLinked(link: ProviderGroupLinkedAccountSource, raw: unknown): Promise<unknown> {
+    const { control, assertDelivery, assertWritable } = captureLinked(link);
+    const command = parseProviderGroupCommand(raw);
+    if (command.action !== 'rebalance-preference' && command.action !== 'rebalance-decision') {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Only rebalance choices are available to linked computers');
+    }
+    assertWritable();
+    return runRebalance(command, control, assertDelivery, assertWritable);
+  }
+
   async function execute(ctx: HostIpcHandlerContext, raw: unknown): Promise<unknown> {
     const { control, assertDelivery, assertWritable } = capture(ctx);
     const command = parseProviderGroupCommand(raw);
@@ -189,38 +257,18 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
     assertWritable();
 
     if (command.action === 'rebalance-preference' || command.action === 'rebalance-decision') {
-      let committed = false;
-      const commit = () => { assertWritable(); committed = true; };
-      const updatePrefs = async (edit: (value: SessionPrefsFile) => Partial<SessionPrefsFile>) => {
-        assertWritable();
-        await sessionPrefsStore.updateAtomic(({ value }) => { assertWritable(); return edit(value); }, { assertWritable });
-        committed = true;
-      };
-      const run = () => command.action === 'rebalance-preference'
-        ? ports.rebalancePreference(command.sessionId, command.enabled, {
-          ...control, markCommitted: commit,
-          writeEnabled: () => updatePrefs(value => {
-            const disabledRebalance = { ...value.disabledRebalance };
-            if (command.enabled) delete disabledRebalance[command.sessionId]; else disabledRebalance[command.sessionId] = now();
-            return { ...value, disabledRebalance: pruneSessions(disabledRebalance) };
-          }),
-        })
-        : ports.rebalanceDecision(command.sessionId, command.memberKey, command.remember, command.clientId, {
-          ...control, markCommitted: commit,
-          writeAutoRebalance: () => updatePrefs(value => ({ ...value, autoRebalance: pruneSessions({ ...value.autoRebalance, [command.sessionId]: now() }) })),
-        });
-      const ok = await (ports.withWriter ? ports.withWriter(run) : run());
-      if (!committed) assertWritable();
-      assertDelivery();
-      return { ok };
+      return runRebalance(command, control, assertDelivery, assertWritable);
     }
 
     if (command.action === 'account-quota') {
-      const { views, groups } = await readAccounts();
-      assertWritable();
-      const account = accountDirectory(views, groups, command.providerId, canonical).find(item => item.id === command.accountId), refresh = ports.refreshAccountQuota;
-      if (!account?.included || account.kind !== 'subscription' || !refresh) rejectScope('Subscription account unavailable');
-      const view = await refresh(account.id, true, control);
+      const run = async () => {
+        const { views, groups } = await readAccounts();
+        assertWritable();
+        const account = accountDirectory(views, groups, command.providerId, canonical).find(item => item.id === command.accountId), refresh = ports.refreshAccountQuota;
+        if (!account?.included || account.kind !== 'subscription' || !refresh) rejectScope('Subscription account unavailable');
+        return refresh(account.id, true, control);
+      };
+      const view = await (ports.withWriter ? ports.withWriter(run) : run());
       assertDelivery();
       return view.accounts.map(({ id, identity, usage }) => ({ id, identity, usage }));
     }
@@ -295,7 +343,7 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
   }
 
   return {
-    execute, hasAction: isAccountAction,
+    execute, executeLinked, hasAction: isAccountAction,
     inFlightMerges() { sweepInFlightMerges(); return accountMergesInFlight.size; },
     close() { lifetime.abort(); for (const [key, entry] of accountMergesInFlight) if (entry.factory === factory) accountMergesInFlight.delete(key); },
   };

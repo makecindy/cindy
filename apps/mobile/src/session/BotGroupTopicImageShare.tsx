@@ -125,9 +125,18 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
         const source = message.threadShare;
         if (message.deleted || source && source.status !== 'available') continue;
         const attachments = [];
-        for (const attachment of source?.attachments ?? message.attachments ?? []) {
-          const media = resolveMedia ? await resolveMedia(attachment.id, active.controller.signal) : attachment;
+        const resolved = [...(source?.attachments ?? message.attachments ?? [])];
+        if (resolveMedia && resolved.length) {
+          let next = 0;
+          await Promise.all(Array.from({ length: Math.min(3, resolved.length) }, async () => {
+            while (valid() && next < resolved.length) {
+              const index = next++;
+              resolved[index] = await resolveMedia(resolved[index].id, active.controller.signal);
+            }
+          }));
           if (!valid()) return;
+        }
+        for (const media of resolved) {
           const image = media.mimeType.startsWith('image/');
           if (image && resolveMedia && media.url) authorized.set(media.url, media);
           attachments.push({ kind: image ? 'image' as const : 'file' as const, name: media.name,

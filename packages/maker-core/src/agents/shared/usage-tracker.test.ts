@@ -303,3 +303,156 @@ it('retains per-model metering across turn boundaries without recounting split f
     { model: 'sol', inputTokens: 3, outputTokens: 2 },
   ]);
 });
+
+it('preserves initial requestedAt across incremental upsertApiCallUsage updates', () => {
+  const tracker = new UsageTracker();
+  const dispatchedAt = Date.parse('2026-12-22T11:59:59+08:00');
+  const finishedAt = Date.parse('2026-12-22T12:00:05+08:00');
+  tracker.upsertApiCallUsage('req-1', {
+    model: 'deepseek-v4-pro',
+    inputTokens: 100_000,
+    outputTokens: 0,
+    requestedAt: dispatchedAt,
+  });
+  tracker.upsertApiCallUsage('req-1', {
+    model: 'deepseek-v4-pro',
+    inputTokens: 100_000,
+    outputTokens: 500,
+    requestedAt: finishedAt,
+    complete: true,
+  });
+  expect(tracker.getTurnUsageSegments()[0]).toMatchObject({
+    id: 'req-1',
+    requestedAt: dispatchedAt,
+    outputTokens: 500,
+    complete: true,
+  });
+});
+
+it('does not mark context measured when prompt tokens are all zero', () => {
+  const fromDelta = new UsageTracker();
+  fromDelta.upsertApiCallUsage('req-1', {
+    model: 'deepseek-v4-flash-promo',
+    inputTokens: 0,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    complete: true,
+  }, { streamPrompt: 'final' });
+  expect(fromDelta.hasMeasuredContext).toBe(false);
+  expect(fromDelta.snapshot().contextTokens).toBe(0);
+
+  const fromEndTurn = new UsageTracker();
+  fromEndTurn.endTurn({
+    inputTokens: 0,
+    outputTokens: 5,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+  });
+  expect(fromEndTurn.hasMeasuredContext).toBe(false);
+  expect(fromEndTurn.snapshot().contextTokens).toBe(0);
+
+  const fromCacheCompletion = new UsageTracker();
+  fromCacheCompletion.endTurn({
+    inputTokens: 0,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    lastApiCacheCompletion: { inputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+  });
+  expect(fromCacheCompletion.hasMeasuredContext).toBe(false);
+  expect(fromCacheCompletion.snapshot().contextTokens).toBe(0);
+
+  fromEndTurn.endTurn({
+    inputTokens: 10,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+  });
+  expect(fromEndTurn.hasMeasuredContext).toBe(true);
+});
+
+it('keeps a measured context across later all-zero prompt snapshots and stop results', () => {
+  const tracker = new UsageTracker();
+  tracker.setContextWindow(1_048_576);
+  tracker.upsertApiCallUsage('req-1', {
+    model: 'claude-opus-4-6',
+    inputTokens: 320_000,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    complete: false,
+  }, { streamPrompt: 'provisional' });
+  tracker.upsertApiCallUsage('req-1', {
+    model: 'claude-opus-4-6',
+    inputTokens: 0,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    complete: true,
+  }, { streamPrompt: 'final' });
+  expect(tracker.snapshot().contextTokens).toBe(320_000);
+  expect(tracker.hasMeasuredContext).toBe(true);
+
+  const stopped = tracker.endTurn({
+    inputTokens: 0,
+    outputTokens: 5,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    replaceLastApi: true,
+  });
+  expect(stopped.contextTokens).toBe(320_000);
+  expect(tracker.snapshot().contextTokens).toBe(320_000);
+});
+
+it('keeps a measured context across zero cache completion and later zero-prompt turns', () => {
+  const tracker = new UsageTracker();
+  tracker.setContextWindow(1_048_576);
+  tracker.endTurn({
+    inputTokens: 320_000,
+    outputTokens: 12,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    replaceLastApi: true,
+  });
+  expect(tracker.snapshot().contextTokens).toBe(320_000);
+
+  const cacheCompletion = tracker.endTurn({
+    inputTokens: 10,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    replaceLastApi: false,
+    lastApiCacheCompletion: { inputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+  });
+  expect(cacheCompletion.contextTokens).toBe(320_000);
+
+  tracker.upsertApiCallUsage('next', {
+    model: 'claude-opus-4-6',
+    inputTokens: 0,
+    outputTokens: 1,
+    cacheReadTokens: 0,
+    cacheCreateTokens: 0,
+    complete: true,
+  }, { streamPrompt: 'final' });
+  expect(tracker.snapshot().contextTokens).toBe(320_000);
+});
+
+it('updates context to a smaller positive reading after compaction', () => {
+  const compacted = new UsageTracker();
+  compacted.setContextWindow(1_048_576);
+  compacted.upsertApiCallUsage('before', { inputTokens: 320_000, outputTokens: 1 });
+  compacted.setContextTokensAfterCompact(120_000);
+  expect(compacted.snapshot().contextTokens).toBe(120_000);
+  compacted.upsertApiCallUsage('after', { inputTokens: 80_000, outputTokens: 1 });
+  expect(compacted.snapshot().contextTokens).toBe(80_000);
+  expect(compacted.hasMeasuredContext).toBe(true);
+
+  const pending = new UsageTracker();
+  pending.setContextWindow(1_048_576);
+  pending.upsertApiCallUsage('before', { inputTokens: 320_000, outputTokens: 1 });
+  pending.setContextTokensAfterCompact(0);
+  pending.endTurn({ inputTokens: 100_000, outputTokens: 2, cacheReadTokens: 0, cacheCreateTokens: 0 });
+  expect(pending.snapshot().contextTokens).toBe(100_000);
+  expect(pending.hasMeasuredContext).toBe(true);
+});

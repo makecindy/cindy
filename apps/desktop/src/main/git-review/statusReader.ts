@@ -257,7 +257,6 @@ export function parsePorcelainV2Status(stdout: string, baseScope: ReviewScope): 
 
 const OPERATION_MARKERS: Array<{ name: string; kind: GitOperationKind }> = [
   { name: 'MERGE_HEAD', kind: 'merge' },
-  { name: 'REBASE_HEAD', kind: 'rebase' },
   { name: 'rebase-merge', kind: 'rebase' },
   { name: 'rebase-apply', kind: 'rebase' },
   { name: 'CHERRY_PICK_HEAD', kind: 'cherry-pick' },

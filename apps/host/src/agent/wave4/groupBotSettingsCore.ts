@@ -12,6 +12,7 @@ import {
   extractGroupBotProfileFallback,
   normalizeGroupBotRuntimeState,
   normalizeGroupBotSettings,
+  type GroupBotModelRouteOverride,
   type GroupBotProfileFallback,
   type GroupBotSettingsEntry,
   type GroupBotSettingsView,
@@ -58,6 +59,7 @@ export interface GroupBotSettingsCorePorts {
   profileDir: string;
   getGroupProjectDir(groupId: string): Promise<string | null>;
   readEffectiveBotModelChain(config: Record<string, unknown>): Promise<BotModelRoute[]>;
+  fillModelGroupRoute?: (route: GroupBotModelRouteOverride) => Promise<GroupBotModelRouteOverride>;
   listVisibleProjectPaths?: () => Promise<readonly string[]>;
   validateProjectDir?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false; errorCode?: string }>;
   lockWaitMs?: number;
@@ -213,7 +215,15 @@ export function createGroupBotSettingsCore(ports: GroupBotSettingsCorePorts) {
       }
       const [primary] = await ports.readEffectiveBotModelChain(parsed).catch(() => [] as BotModelRoute[]);
       check();
-      return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+      const fallback = extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+      if (!fallback) return undefined;
+      return {
+        agentKind: fallback.agentKind,
+        model: fallback.model,
+        providerId: fallback.providerId ?? null,
+        agentDeviceId: fallback.agentDeviceId ?? null,
+        effort: fallback.effort ?? null,
+      };
     }
 
     async function firstLinkedProjectDir(check: () => void): Promise<string | null> {
@@ -304,6 +314,10 @@ export function createGroupBotSettingsCore(ports: GroupBotSettingsCorePorts) {
             if (!checked.ok) throwIpcError('INVALID_PARAMS', '所选项目目录不可用');
             patch.projectDir = checked.dir;
           }
+        }
+        if (patch.modelRoute?.modelGroup && ports.fillModelGroupRoute) {
+          captured.admitWrite();
+          patch.modelRoute = await ports.fillModelGroupRoute(patch.modelRoute).catch(() => patch.modelRoute!);
         }
         captured.admitWrite();
         const saved = saveGroupBotSettingsPatch(parsed.data.groupId, parsed.data.botId, patch, captured.ownerDir);

@@ -22,6 +22,9 @@ let pendingPdf: Promise<MobilePdfRuntime> | null = null;
 let cachedModelViewer: string | null = null;
 let pendingModelViewer: Promise<string> | null = null;
 
+let cachedRecap: string | null = null;
+let pendingRecap: Promise<string> | null = null;
+
 async function readCompressedAssetText(assetModule: number, maxChars: number): Promise<string> {
   const asset = Asset.fromModule(assetModule);
   await asset.downloadAsync();
@@ -127,6 +130,7 @@ export function clearWebViewRuntimeCache(): void {
   cachedDrawio = null;
   cachedPdf = null;
   cachedModelViewer = null;
+  cachedRecap = null;
 }
 
 export function resetWebViewRuntimeCacheForTests(): void {
@@ -135,8 +139,21 @@ export function resetWebViewRuntimeCacheForTests(): void {
   pendingDrawio = null;
   pendingPdf = null;
   pendingModelViewer = null;
+  pendingRecap = null;
 }
 
-export function loadRecapRuntime(): Promise<string> {
-  return readCompressedAssetText(require('../../assets/webview-runtimes/year-recap.cgz') as number, 8 * 1024 * 1024);
+export async function loadRecapRuntime(): Promise<string> {
+  if (cachedRecap !== null) return cachedRecap;
+  if (!pendingRecap) {
+    const assetModule = require('../../assets/webview-runtimes/year-recap.cgz') as number;
+    pendingRecap = readCompressedAssetText(assetModule, 8 * 1024 * 1024)
+      .then((text) => {
+        cachedRecap = text;
+        return text;
+      })
+      .finally(() => {
+        pendingRecap = null;
+      });
+  }
+  return pendingRecap;
 }

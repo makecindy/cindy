@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronRight, Monitor, QrCode, Settings2, Smartphone, X } from 'lucide-react';
 import * as QRCode from 'qrcode';
 
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import cindyIconUrl from '@/../../resources/icon.png?url';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -50,7 +51,7 @@ export interface MobileRemotePresentation {
 }
 
 function isMobileDevice(device: DeviceLinkDeviceView): boolean {
-  return device.platform === 'ios' || device.platform === 'android';
+  return isMobilePlatform(device.platform);
 }
 
 export function resolveMobileRemotePresentation(

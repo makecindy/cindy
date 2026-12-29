@@ -19,7 +19,8 @@ describe('mobile cross-device quote wiring', () => {
     expect(bubbleSource).toContain("segment.kind === 'quote' ? [segment.quote] : []");
     expect(bubbleSource).toContain('joinChatQuoteTextSegments(quoteSegments)');
     expect(bubbleSource).toContain('actions.onPreviewRewind?.(clientId, {');
-    expect(bubbleSource).toContain('const draftBody = item.message.draftBody ?? item.message.body;');
+    expect(bubbleSource).toContain('const message = sourceItem.message;');
+    expect(bubbleSource).toContain('const draftBody = message.draftBody ?? message.body;');
     expect(bubbleSource).toContain('{ orderedBody: draftBody }');
   });
 
@@ -34,7 +35,8 @@ describe('mobile cross-device quote wiring', () => {
     expect(source).toContain('saveComposerDocumentDraft(\n        draftSessionId,\n        recovery.document,');
     expect(source).toContain('createQueueEditTextState(item)');
     expect(source).toContain('resolveQueueEditTextSubmission(queueEditAtSendStart.textState, documentAtSend)');
-    expect(source).toContain('applyComposerDocument(textState.document, { persist: false })');
+    expect(source).toContain('const document = restored ?? textState.document;');
+    expect(source).toContain('applyComposerDocument(document, { persist: false })');
     expect(source).toContain('quotesEncoded: queueEditPreservesEncodedQuotes');
   });
 

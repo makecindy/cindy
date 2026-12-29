@@ -1,3 +1,4 @@
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
@@ -42,20 +43,24 @@ import {
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
 import { scopedWindowApplies, type ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
+import { resolveModelGroupWithRemoteRecheck } from '../../../desktop/src/main/model-groups/remoteRecheckCore.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
   bindModelGroupSession,
+  isModelGroupSessionBound,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
+  readModelGroupSessionBindingRevision,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
+import { recordModelGroupStartFailure } from '../../../desktop/src/main/model-groups/startRetry.js';
 import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import {
@@ -73,8 +78,9 @@ import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subsc
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
-import { readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
+import { readClaudeSubscriptionUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
+import { readHostCodexAccountUsage } from './codexAccountUsageCore.js';
 
 const log = createLogger('host-model-groups');
 
@@ -83,7 +89,7 @@ function modelGroupWindows(windows: readonly MenubarWindowInput[]) {
     ({ usedPercent, resetAtMs: resetsAtMs, windowMs: windowMinutes * 60_000 }));
 }
 
-async function readLocalSubscriptionQuota(
+export async function readLocalSubscriptionQuota(
   view: ProviderView,
   accountId: string | undefined,
   now: number,
@@ -109,7 +115,7 @@ async function readLocalSubscriptionQuota(
       const snapshot = await readClaudeSubscriptionUsageSnapshot();
       return snapshot ? { credits: false, windows: applicableWindows(claudeSource(view, snapshot, now).windows) } : null;
     }
-    const snapshot = await readCodexAccountUsageSnapshot(view.id);
+    const snapshot = await readHostCodexAccountUsage(view.id);
     if (!snapshot) return null;
     const usage = codexSource(view, snapshot, now, model);
     return {
@@ -256,6 +262,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
   });
 
   const runtime = createModelGroupRuntime({
+    readSourceDisableOverrides: () => readModelDisableOverrides(),
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
@@ -337,6 +344,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const sessionStart = createModelGroupSessionStart({
     resolve: (request, limits) => runtime.resolver.resolve(request, limits),
+    resolveForStart: (request, limits) => resolveModelGroupWithRemoteRecheck(runtime, request, limits),
     discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {
@@ -346,22 +354,9 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       }
     },
     bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
-    isBound: (sessionId, groupId) => {
-      const binding = peekModelGroupSessionBinding(sessionId);
-      return Boolean(binding && (!groupId || (binding.selection.type === 'route' && binding.selection.id === groupId)));
-    },
-    recordFailure: (target, options) => {
-      const scope = activeOwnerScopeKey();
-      if (options?.unavailableDeviceId) {
-        recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
-      } else if (options?.connectionUnreachable) {
-        recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
-      } else if (options?.accountUnavailable) {
-        recordRouteSourceFailure(scope, target, 'connection');
-      } else {
-        recordRouteSourceFailure(scope, target, 'model');
-      }
-    },
+    isBound: (...args) => isModelGroupSessionBound(...args),
+    bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
+    recordFailure: (target, options) => recordModelGroupStartFailure(activeOwnerScopeKey(), target, options),
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);
@@ -585,6 +580,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readAutoSwitchMode,
     readFallbackCandidate,
     readBeforeSendSessionRow,
+    async isChannelBoundSourceDisabled(sessionId: string): Promise<boolean> {
+      const row = await readBeforeSendSessionRow(sessionId);
+      if (!row || row.scheduledModelBaseline || !row.providerId || !row.model
+        || (row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && row.agentKind !== 'acp')) return false;
+      return runtime.isBoundSourceDisabled(sessionId, {
+        ...row, agentKind: row.agentKind, providerId: row.providerId, model: row.model,
+      });
+    },
     evaluateTurnRouting: runtime.evaluateTurnRouting,
     resolveBoundScheduleModelGroup,
     pickModelGroupRoute: runtime.pickModelGroupRoute,

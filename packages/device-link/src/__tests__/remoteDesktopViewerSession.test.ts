@@ -17,6 +17,15 @@ it("keeps transport refusals separate from version and permission failures", () 
   expect(remoteDesktopFailureKey("CHANNEL_NOT_ALLOWED")).toBe("upgrade");
 });
 
+it("keeps field detection for a handed-off window but not for a plugin screen", () => {
+  const caps: RemoteDesktopCapabilities = {
+    version: 1, enabled: true, canControl: true, platform: "darwin", displays: [], editableClick: true,
+  };
+  expect(handoffWindowCapabilities(caps).editableClick).toBe(true);
+  expect(handoffWindowCapabilities({ ...caps, editableClick: undefined })).not.toHaveProperty("editableClick");
+  expect(liveScreenCapabilities(caps)).not.toHaveProperty("editableClick");
+});
+
 it.each([handoffWindowCapabilities, liveScreenCapabilities])(
   "keeps regional ICE in the restricted media capability projection %p",
   project => {
@@ -114,7 +123,42 @@ it("never submits a new window operation on an older host", async () => {
   expect(session.takeWindowDisplay({ id: "other", serial: 1 })).toBeNull();
   await expect(session.moveWindowHere()).resolves.toBe(false);
   await expect(session.switchDisplay("other")).resolves.toBeNull();
+  await expect(session.switchInputSource()).resolves.toBe(false);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("forwards switchInputSource only when advertised and preserves extended keys for handoff windows", async () => {
+  const { request, session } = fixture();
+  request.mockResolvedValueOnce({ ...caps, extendedKeys: true, switchInputSource: true });
+  await session.connect({ isCurrent: () => true });
+  await session.control(true);
+  request.mockResolvedValueOnce({ switched: true });
+  await expect(session.switchInputSource()).resolves.toBe(true);
+  expect(request).toHaveBeenLastCalledWith(
+    { op: "switchInputSource", lease: "lease" },
+    expect.any(Function),
+  );
+  const projected = handoffWindowCapabilities({
+    version: 1,
+    enabled: true,
+    platform: "darwin",
+    canControl: true,
+    displays: [],
+    extendedKeys: true,
+    switchInputSource: true,
+  });
+  expect(projected).toMatchObject({ extendedKeys: true, switchInputSource: true });
+  expect(
+    liveScreenCapabilities({
+      version: 1,
+      enabled: true,
+      platform: "darwin",
+      canControl: true,
+      displays: [],
+      extendedKeys: true,
+      switchInputSource: true,
+    }),
+  ).not.toHaveProperty("switchInputSource");
 });
 
 it("uses the same peer protocol for a normal start, explicit takeover and an older host", async () => {
@@ -576,4 +620,38 @@ it("sends multiDisplay only when host advertises it and strictly enforces requir
       isCurrent: () => true,
     }),
   ).rejects.toThrow("DESKTOP_DISPLAY_MISSING");
+});
+
+it("returns null without sending switchDisplay on a protected privacyActive multiDisplay lease", async () => {
+  const winProtectedCaps = {
+    ...caps,
+    platform: "win32" as const,
+    canControl: true,
+    autoControl: true,
+    privacyScreen: true,
+    privacyScreenOnStart: true,
+    multiDisplay: true as const,
+    displays: [
+      { id: "d1", name: "Main", width: 1920, height: 1080 },
+      { id: "d2", name: "Side", width: 1920, height: 1080 },
+    ],
+  };
+  const f = fixture();
+  f.request.mockResolvedValueOnce(winProtectedCaps).mockResolvedValueOnce({
+    lease: "protected-lease",
+    display: winProtectedCaps.displays[0],
+    controlling: true,
+    privacyActive: true,
+  });
+  await f.session.connect({
+    displayId: "d1",
+    multiDisplay: true,
+    control: true,
+    requirePrivacy: () => true,
+    isCurrent: () => true,
+  });
+  f.request.mockClear();
+
+  await expect(f.session.switchDisplay("d2")).resolves.toBeNull();
+  expect(f.request).not.toHaveBeenCalled();
 });

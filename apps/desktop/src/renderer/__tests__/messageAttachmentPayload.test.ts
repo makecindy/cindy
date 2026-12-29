@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import type { AttachedFile, SerializedAttachedFile } from '@/lib/fileTypes';
+import { parseUserContent, stringifyUserContent } from '@/lib/imageRef';
 import {
   buildMakerUserContentBlocks,
   buildMakerUserMessage,
@@ -102,6 +103,42 @@ describe('messageAttachmentPayload', () => {
     expect(payload.serializedFiles?.[0]).not.toHaveProperty('annotationSourceUrl');
     expect(payload.serializedFiles?.[0]).not.toHaveProperty('annotationStrokes');
     expect(payload.serializedFiles?.[1]).not.toHaveProperty('annotationRegions');
+  });
+
+  it('restores shapes and the crop from a sent message, and tells the model about the crop', () => {
+    const marks: AttachedFile['annotationStrokes'] = [
+      { kind: 'rect', ink: 'blue', points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'step', step: 1, points: [{ x: 0.4, y: 0.4 }] },
+      { kind: 'crop', points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+    ];
+    const crop = { x0: 0.3, y0: 0.2, x1: 0.7, y1: 0.8 };
+    const payload = buildUserMessageAttachmentPayload([
+      attachment({
+        name: 'shot-annotated.png',
+        ext: '.png',
+        category: 'image',
+        mimeType: 'image/png',
+        url: 'cindy-media://blobs/burned.png',
+        annotated: true,
+        annotationSourceUrl: 'cindy-media://blobs/source.png',
+        annotationStrokes: marks,
+        annotationCrop: crop,
+      }),
+    ]);
+    expect(payload.serializedFiles?.[0]).toMatchObject({ annotated: true, annotationCrop: crop });
+    expect(payload.persistImageRefs[0]).not.toHaveProperty('annotationStrokes');
+
+    const { images } = parseUserContent(stringifyUserContent('看这里', payload.persistImageRefs));
+    expect(images).toEqual([
+      {
+        url: 'cindy-media://blobs/burned.png',
+        mimeType: 'image/png',
+        originalName: 'shot-annotated.png',
+        annotationSourceUrl: 'cindy-media://blobs/source.png',
+        annotationStrokes: marks,
+      },
+    ]);
+    expect(images).toEqual(payload.imageAttachments);
   });
 
   it('sends a base-annotated image (lost source, burned pixels) as annotated without regions', () => {

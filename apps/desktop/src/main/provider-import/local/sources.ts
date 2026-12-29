@@ -461,7 +461,7 @@ async function read(
       const target = entries.find((e) => e.ref === id);
       if (!target) continue;
       const path = str(profile.model_catalog_json);
-      const full = path.startsWith('~/')
+      const full = path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'))
         ? join(c.home, path.slice(2))
         : isAbsolute(path)
           ? path

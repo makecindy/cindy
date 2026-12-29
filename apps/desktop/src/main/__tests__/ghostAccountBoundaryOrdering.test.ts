@@ -9,7 +9,7 @@ describe('Ghost account-boundary teardown ordering', () => {
   afterEach(() => vi.useRealTimers());
   it.each(['success', 'revoke', 'timeout', 'both'] as const)('reports actual retirement outcome after production account cleanup: %s', async mode => {
     vi.useFakeTimers();
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {},
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {},
       timeoutMs: 5, revoke: async () => { if (mode === 'revoke' || mode === 'both') throw Error('exit unconfirmed'); } });
     const old = gate.begin('plugin');
     if (mode !== 'timeout') old.release();
@@ -57,7 +57,7 @@ describe('Ghost account-boundary teardown ordering', () => {
   it.each([11_000, 14_500])('allows a %s ms plugin drain plus cleanup before handing over', async drainMs => {
     vi.useFakeTimers();
     let finish!: () => void;
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'old', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     const operation = gate.begin('plugin');
     const events: string[] = [];
     const { teardownGhostProjectionBoundary } = createGhostProductionCallbacks<{

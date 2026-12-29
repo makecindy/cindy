@@ -4,13 +4,17 @@ export type McpCallerKind = 'root' | 'descendant' | 'unknown';
 
 export interface McpProviderContext {
   agentKind: AgentKind;
+  claudeToolSearch?: string;
   workingDir: string;
   memoryScopeKey?: string;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   vendorOptions?: Record<string, unknown>;
   sessionId?: string;
   sessionInstanceId?: string;
   mcpCallerKind?: McpCallerKind;
   mcpCallerAttested?: boolean;
+  systemGhostRosterPrompt?: string;
   getSessionContext?: () => McpProviderContext | undefined;
 }
 
@@ -23,7 +27,9 @@ export interface CodexHttpMcpServerConfig {
 
 export interface McpProvider {
   name: string;
+  readonly compactWhenClaudeToolSearchDisabled?: boolean;
   displayName?: string;
+  readonly remoteCustomMcp?: boolean;
   capability?: {
     title: string;
     description: string;

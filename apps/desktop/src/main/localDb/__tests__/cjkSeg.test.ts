@@ -155,6 +155,12 @@ describe('buildSnippetFromContent', () => {
         expect(hit).toContain(id);
         expect(buildSnippetFromContent(orig, extractMessagesFtsTokens(query))).toBe(expectSnippet);
       }
+      expect(buildSnippetFromContent('prefix οδος suffix', ['ΟΔΟΣ'])).toBe(
+        'prefix <mark>οδος</mark> suffix',
+      );
+      expect(buildSnippetFromContent('prefix ΟΣΑ suffix', ['ΟΣ'])).toBe(
+        'prefix <mark>ΟΣ</mark>Α suffix',
+      );
     } finally {
       db.close();
     }

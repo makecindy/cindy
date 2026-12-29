@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { AbortController as BundledAbortController } from './abort-controller.mjs';
+import traditionalStrings from '../entry/src/main/resources/lzh/element/string.json' with { type: 'json' };
+import simplifiedStrings from '../entry/src/main/resources/lzh_CN/element/string.json' with { type: 'json' };
 
 test('drawer content avoids the innermost edge of overlapping window obstructions at display density', async () => {
   const source = new URL('../entry/src/main/ets/pages/homeDrawerInsets.ts', import.meta.url);
@@ -15,6 +19,21 @@ test('drawer content avoids the innermost edge of overlapping window obstruction
   const navigation = { ...clear, rightRect: rect(700, 0, 20, 400), bottomRect: rect(50, 372, 220, 18) };
   assert.deepEqual(homeDrawerInsets([system, cutout, navigation], 720, 400, 2), { left: 31, top: 30, right: 10, bottom: 14 });
   assert.deepEqual(homeDrawerInsets([system, clear, clear], 720, 400, 2), { left: 0, top: 24, right: 0, bottom: 0 });
+});
+
+test('notification navigation removes stacked account and task pages while ordinary navigation retains account pages', async () => {
+  const source = new URL('../entry/src/main/ets/pages/navigationPanels.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { isAccountPanel, panelAfterNotification } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  for (const panel of ['manage-devices', 'manage-desktop', 'manage-plugins', 'shared-guest']) {
+    assert.equal(isAccountPanel(panel), true);
+    assert.equal(panelAfterNotification(panel), '', panel);
+  }
+  for (const panel of ['task-files', 'task-desktop', 'settings', 'device-name', 'display']) {
+    assert.equal(isAccountPanel(panel), false);
+    assert.equal(panelAfterNotification(panel), '', panel);
+  }
+  assert.equal(panelAfterNotification('rename'), 'rename');
 });
 
 test('report companion playback when AudioKit renders PCM, and retire its progress on flush', async t => {
@@ -42,8 +61,9 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
     } }],
   });
   const { callAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
-  const events = [];
+  const events = [], captured = [];
   const call = await callAudio({
+    onChunk: chunk => captured.push(chunk),
     sampleRate: 16000, playbackSampleRate: 24000, canStart: () => true,
     onPlaybackLevel: event => events.push({ type: 'playing', ...event }),
     onPlaybackFinished: event => events.push({ type: 'finished', ...event }),
@@ -55,6 +75,20 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   const render = () => callbacks.get('writeData')(output.buffer);
 
   render();
+  await call.playCue('connected');
+  render();
+  assert.ok(output.some(v => v !== 0));
+  const speak = () => callbacks.get('readData')(samples.buffer);
+  speak();
+  await call.setCaptureMuted(true);
+  speak();
+  await call.setCaptureMuted(false);
+  for (let i = 0; i < 6; i++) render();
+  speak();
+  assert.deepEqual(captured.map(({ trace }) => [trace.chunkIndex, trace.durationMs]), [[0, 15], [1, 15]]);
+  assert.deepEqual(new Int16Array(captured[0].pcm16), samples);
+  assert.ok(output.every(v => v === 0));
+  assert.deepEqual(events, []);
   await call.enqueuePlayback('reply', encoded, 24000, true);
   assert.deepEqual(events, []);
   render();
@@ -84,7 +118,35 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   assert.deepEqual(events.map(e => e.type), ['playing']);
 });
 
-test('register, rotate and unbind one device and import only granted share URIs', async () => {
+test('the bundled AbortController cancels shared connection code the same way as the standard one', () => {
+  const observe = Controller => {
+    const controller = new Controller();
+    const { signal } = controller;
+    const calls = [];
+    const removed = () => calls.push('removed');
+    const repeated = () => calls.push('repeated');
+    signal.addEventListener('abort', event => calls.push([event.type, signal.aborted, signal.reason]), { once: true });
+    signal.addEventListener('abort', repeated);
+    signal.addEventListener('abort', repeated);
+    signal.addEventListener('abort', removed);
+    signal.removeEventListener('abort', removed);
+    signal.throwIfAborted();
+    const before = [signal.aborted, signal.reason, calls.length];
+    controller.abort('timeout');
+    controller.abort('later');
+    signal.addEventListener('abort', () => calls.push('late'));
+    let thrown;
+    try { signal.throwIfAborted(); } catch (error) { thrown = error; }
+    const unspecified = new Controller();
+    unspecified.abort();
+    return { before, calls, thrown, reason: signal.reason, defaultName: unspecified.signal.reason.name };
+  };
+  const bundled = observe(BundledAbortController);
+  assert.deepEqual(bundled, observe(AbortController));
+  assert.deepEqual(bundled.calls, [['abort', true, 'timeout'], 'repeated']);
+});
+
+async function nativeInputs(name) {
   const modules = {
     '@ohos.bundle.bundleManager': 'export default globalThis.nativeInputTest.bundleManager;',
     '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
@@ -95,15 +157,21 @@ test('register, rotate and unbind one device and import only granted share URIs'
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
-    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
+    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };
   const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
     bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {
       b.onResolve({filter:/.*/},a=>a.path in modules?{namespace:'port',path:a.path}:null);
       b.onLoad({filter:/.*/,namespace:'port'},a=>({contents:modules[a.path]}));
     }}]});
+  return import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64') + '#' + name);
+}
+
+test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const store=new Map(), calls=[], rotations=[], events=[];
-  let rotate, permission=false, deleted=0;
+  let rotate, permission=false, deleted=0, tokenError=false, failDelete=false, interrupted;
+  const tasks = 'https://test.invalid/api/device-link/push-token', chat = 'https://chat.test.invalid/v1/push-token';
+  const failures = new Set();
   const preferences = new Map();
   globalThis.nativeInputTest={
     bundleManager: {
@@ -112,30 +180,86 @@ test('register, rotate and unbind one device and import only granted share URIs'
     },
     notificationPreferences: () => ({ getSync: (k,v) => preferences.get(k) ?? v, putSync: (k,v) => preferences.set(k,v), flush: async () => {} }),
     notification:{isNotificationEnabled:async()=>permission,requestEnableNotification:async()=>{}},
-    push:{getToken:async()=>'one',deleteToken:async()=>{deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
+    push:{getToken:async()=>{ if (tokenError) throw Object.assign(new Error(), {code:1000900010}); return 'one'; },
+      deleteToken:async()=>{if(failDelete)throw new Error();deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
     readSession:async key=>store.get(key),saveSession:async(value,key)=>store.set(key,value),
     request:async(url,body,token,method)=>{
       assert.ok(url.endsWith('/push-token'));assert.equal(token,'access');
-      calls.push({body,method});return method==='PUT'?{registered:true,deliveryConfigured:true}:{deleted:true};
+      calls.push({url,body,method});
+      if (method === 'DELETE') {
+        if (failDelete && url === chat) throw new Error();
+        return url === tasks ? {deleted:true} : {registered:false};
+      }
+      if (url === chat && !interrupted) interrupted = structuredClone(store.get('cn.push.owner'));
+      if (failures.has(url) && url === tasks) throw Object.assign(new Error(), {httpStatus:400});
+      return {registered:true,deliveryConfigured:!failures.has(url)};
     }
   };
   try {
-    const {installInputs,launch}=await import('data:text/javascript;base64,'+Buffer.from(files.outputFiles[0].text).toString('base64'));
+    const {installInputs,launch}=await nativeInputs('register');
     const ws={session:{id:'owner'},token:async()=>'access',refreshPush:t=>rotations.push(t)};
     const ability={context:{abilityInfo:{bundleName:'org.test.cindy'}}};
     launch({},ability);installInputs(ws);ws.native.listen(e=>events.push(e));
     assert.equal(ws.native.readAppVersion(), '1.2.3');
     await assert.rejects(ws.native.enablePush(ws,'owner',true),/未开启/);assert.deepEqual(calls,[]);
-    permission=true;await ws.native.enablePush(ws,'owner',true);
-    assert.equal(calls[0].body.preview, true);
+    permission = true;
+    tokenError = true;
+    await assert.rejects(ws.native.enablePush(ws,'owner',true), { code: 1000900010 });
+    assert.equal(await ws.native.restorePush('owner'), 'disabled');
+    tokenError = false;
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_enabled');
+    assert.equal(await ws.native.restorePush('owner'),'enabled');
     await ws.native.savePushPreview(ws.context, false);
     rotate('two');assert.deepEqual(rotations,['two']);await ws.native.enablePush(ws,'owner',false,rotations[0]);
-    assert.equal(calls[1].body.preview, false);
-    assert.deepEqual(calls.map(c=>[c.method,c.body.platform,c.body.provider,c.body.token]),
-      [['PUT','harmonyos','huawei','one'],['PUT','harmonyos','huawei','two']]);
     await ws.native.disablePush('owner','access');
-    assert.deepEqual(calls[2],{method:'DELETE',body:{token:'two'}});assert.equal(deleted,1);
-    assert.equal(await ws.native.restorePush('owner'),false);
+    assert.deepEqual(calls, ['one','two'].flatMap(token => [tasks,chat].map(url => ({
+      url, method:'PUT', body:{token,platform:'harmonyos',provider:'huawei',appVariant:'cn',preview:token==='one'}
+    }))).concat([tasks,chat].map(url=>({url,method:'DELETE',body:{token:'two'}}))));
+    assert.equal(deleted,1);
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
+    store.set('cn.push.owner', interrupted);
+    const restarted = { session: { id: 'owner' } };
+    installInputs(restarted);
+    assert.equal(await restarted.native.restorePush('other'), 'disabled');
+    assert.equal(await restarted.native.restorePush('owner'), 'pending');
+    failDelete = true;
+    await assert.rejects(restarted.native.disablePush('owner','access'), { feedbackKey:'push_retry' });
+    assert.equal(await restarted.native.restorePush('owner'), 'pending');
+    failDelete = false;
+    await restarted.native.disablePush('owner','access');
+    assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
+    assert.equal(await restarted.native.restorePush('owner'), 'disabled');
+    ws.settings = { relays: { route: { name: 'Studio' } } };
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    assert.deepEqual(calls.slice(-2).map(c => [c.url, c.method]), [[tasks, 'DELETE'], [chat, 'PUT']]);
+    ws.settings.relays.route = undefined;
+    launch({ uri: 'cindycn://relay/join?test' }, ability);
+    assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
+    failures.add(chat);
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
+    failures.clear();
+    failures.add(tasks);
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    failDelete = true;
+    await assert.rejects(ws.native.disablePush('owner','access'), {feedbackKey:'push_retry'});
+    assert.equal(await ws.native.restorePush('owner'),'enabled');
+    failDelete = false;
+    await ws.native.disablePush('owner','access');
+    failures.add(chat);
+    await assert.rejects(ws.native.enablePush(ws,'owner',true), {feedbackKey:'push_unconfigured'});
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
+    failures.clear();
+    await ws.native.savePushPreview(ws.context,true);
+    await ws.native.enablePush(ws,'owner',true);
+    await ws.native.savePushPreview(ws.context,false);
+    failures.add(tasks);
+    await assert.rejects(ws.native.enablePush(ws,'owner',false), {feedbackKey:'push_unavailable'});
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
+    assert.deepEqual(calls.slice(-2).map(c=>[c.method,c.url]), [['DELETE',tasks],['DELETE',chat]]);
+    const before = calls.length;
+    ws.token = async () => { ws.session = {id:'switched'}; return 'access'; };
+    await ws.native.enablePush(ws,'owner',true);
+    assert.equal(calls.length,before);
     launch({action:'ohos.want.action.sendData',records:[
       {uri:'file://org.test.cindy/data/storage/el2/base/files/private'},
       {uri:'file://docs/Download/%2E%2E/private'},{uri:'file:///data/private'},
@@ -145,7 +269,148 @@ test('register, rotate and unbind one device and import only granted share URIs'
     assert.deepEqual(events[0].share,{text:'shared text',uris:['file://org.test.sender/data/storage/el2/base/files/sample.png']});
     launch({parameters:{accountId:'owner',deepLink:'/sessions/task?deviceId=mac'}},ability);
     assert.deepEqual(events[1].target,{owner:'owner',task:'task',host:'mac'});
+    launch({action:'ohos.want.action.viewData',uri:'file://docs/storage/Users/currentUser/Download/report.pdf'},ability);
+    assert.deepEqual(events[2].share,{text:'',uris:['file://docs/storage/Users/currentUser/Download/report.pdf']});
+    launch({
+      action:'ohos.want.action.viewData',
+      uri:'file://org.test.sender/data/storage/el2/base/files/spec.md',
+      parameters:{'ability.params.stream':[
+        'file://org.test.sender/data/storage/el2/base/files/spec.md',
+        'file://org.test.cindy/data/storage/el2/base/files/private',
+        'file://docs/Download/%2E%2E/secret.txt',
+      ]},
+    },ability);
+    assert.deepEqual(events[3].share,{text:'',uris:['file://org.test.sender/data/storage/el2/base/files/spec.md']});
+    launch({action:'ohos.want.action.viewData',uri:'file://org.test.cindy/data/storage/el2/base/files/private'},ability);
+    assert.ok(typeof events[4].error === 'string' && events[4].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://docs/Download/%E0%A4%A/broken.pdf'},ability);
+    assert.ok(typeof events[5].error === 'string' && events[5].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://../data/secret.pdf'},ability);
+    assert.ok(typeof events[6].error === 'string' && events[6].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://./data/secret.pdf'},ability);
+    assert.ok(typeof events[7].error === 'string' && events[7].error.length > 0);
+    launch({action:'ohos.want.action.viewData',uri:'file://docs/Download/report.pdf'},{context:{abilityInfo:{}}});
+    assert.ok(typeof events[8].error === 'string' && events[8].error.length > 0);
+    const countBeforeAuth = events.length;
+    launch({action:'ohos.want.action.viewData',uri:'cindycn://auth?code=1&state=2'},ability);
+    assert.equal(events.length, countBeforeAuth);
+    const [chatActorId, conversation, message, thread] = [1,2,3,4].map(i=>'00000000-0000-4000-a000-00000000000'+i);
+    const deepLink = '/companions/groups/'+conversation+'?messageId='+message;
+    launch({parameters:{chatActorId, deepLink:deepLink+'&threadRootId='+thread}},ability);
+    assert.deepEqual(events[9].target,{chatActorId,conversation,message,thread});
+    const buddyLink = '/sessions/t?deviceId=mac&resourceCollectionId=teammates&resourceId=bot%2F1&resourceKind=bot';
+    launch({parameters:{accountId:'owner',deepLink:buddyLink}},ability);
+    assert.deepEqual(events[10].target,{owner:'owner',task:'t',host:'mac',botId:'bot/1'});
+    launch({parameters:{accountId:'owner',deepLink:'/companions/groups/g?deviceId=mac'}},ability);
+    assert.deepEqual(events[11].target,{owner:'owner',localGroup:'g',host:'mac'});
+    for (const id of ['%', '%00', '%20', 'bot&resourceId=other']) {
+      launch({parameters:{accountId:'owner',deepLink:buddyLink.replace('bot%2F1',id)}},ability);
+    }
+    for (const parameters of [{chatActorId,deepLink:deepLink+'&extra=x'}, {chatActorId,deepLink,accountId:'owner'},
+      {chatActorId,deepLink:'https://example.invalid'+deepLink}, {chatActorId,deepLink:'/sessions/t?deviceId=mac'},
+      {chatActorId:'invalid',deepLink}, {accountId:'owner',deepLink}]) launch({parameters},ability);
+    assert.equal(events.length,12);
   } finally {delete globalThis.nativeInputTest;}
+});
+
+async function legacyPushFixture(t, name, preview = true) {
+  const calls = [];
+  const records = new Map([['cn.push.owner', { enabled: true, token: 'legacy' }]]);
+  let online = false;
+  globalThis.nativeInputTest = {
+    notificationPreferences: () => ({ getSync: () => preview }),
+    notification: { isNotificationEnabled: async () => true },
+    push: { getToken: async () => 'legacy', deleteToken: async () => calls.push('invalidate'), on() {} },
+    readSession: async key => records.get(key),
+    saveSession: async (value, key) => records.set(key, value),
+    request: async (url, body, access, method) => {
+      calls.push(method);
+      if (method === 'DELETE') return url.includes('device-link') ? { deleted: true } : { registered: false };
+      if (!online) throw new Error('offline');
+      return { registered: true, deliveryConfigured: true };
+    },
+  };
+  t.after(() => { delete globalThis.nativeInputTest; });
+  const { installInputs } = await nativeInputs(name);
+  const launch = () => {
+    const app = { session: { id: 'owner' }, token: async () => 'access' };
+    installInputs(app);
+    return app;
+  };
+  return { launch, calls, records, recover: () => { online = true; } };
+}
+
+test('legacy push opt-in survives a failed refresh and is confirmed only after recovery', async t => {
+  const { launch, calls, records, recover } = await legacyPushFixture(t, 'upgrade');
+  const app = launch();
+  assert.equal(await app.native.restorePush('owner'), 'enabled');
+  await assert.rejects(app.native.enablePush(app, 'owner', false), { feedbackKey: 'push_unavailable' });
+  assert.deepEqual(calls, ['PUT', 'PUT']);
+  assert.deepEqual(records.get('cn.push.owner'), { enabled: true, token: 'legacy' });
+  const restarted = launch();
+  assert.equal(await restarted.native.restorePush('owner'), 'enabled');
+  recover();
+  assert.equal(await restarted.native.enablePush(restarted, 'owner', false, 'rotated'), 'push_enabled');
+  assert.deepEqual(records.get('cn.push.owner'), { enabled: true, confirmed: true, token: 'rotated', preview: true });
+  assert.deepEqual(calls, ['PUT', 'PUT', 'PUT', 'PUT']);
+});
+
+test('legacy push migration preserves preview protection and excludes incomplete registrations', async t => {
+  const { launch, calls, records } = await legacyPushFixture(t, 'upgrade-preview', false);
+  const app = launch();
+  await assert.rejects(app.native.enablePush(app, 'owner', false), { feedbackKey: 'push_unavailable' });
+  assert.deepEqual(calls, ['PUT', 'PUT', 'DELETE', 'DELETE', 'invalidate']);
+  assert.equal(await app.native.restorePush('owner'), 'disabled');
+  records.set('cn.push.owner', { enabled: true });
+  assert.equal(await app.native.restorePush('owner'), 'disabled');
+  records.set('cn.push.owner', { enabled: false, confirmed: false, token: 'interrupted' });
+  assert.equal(await app.native.restorePush('owner'), 'pending');
+});
+
+test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whitelisted UTDs', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
+  const entry = manifest.module.abilities.find(ability => ability.name === 'EntryAbility');
+  assert.ok(entry);
+  const browsable = entry.skills.find(skill =>
+    skill.actions?.includes('ohos.want.action.viewData') && skill.entities?.includes('entity.system.browsable'),
+  );
+  assert.ok(browsable);
+  assert.ok(browsable.uris.every(uri => uri.scheme === 'cindycn'));
+
+  const fileOpen = entry.skills.find(skill =>
+    skill.actions?.includes('ohos.want.action.viewData') && !skill.entities?.includes('entity.system.browsable'),
+  );
+  assert.ok(fileOpen);
+  assert.ok(fileOpen.uris.length > 0);
+  for (const uri of fileOpen.uris) {
+    assert.equal(uri.scheme, 'file');
+    assert.equal(uri.linkFeature, 'FileOpen');
+    assert.equal(uri.maxFileSupported, 1);
+  }
+  const utds = fileOpen.uris.map(uri => uri.utd);
+  for (const expected of [
+    'general.text',
+    'com.adobe.pdf',
+    'org.openxmlformats.wordprocessingml.document',
+    'org.openxmlformats.spreadsheetml.sheet',
+    'org.openxmlformats.presentationml.presentation',
+    'org.oasis.opendocument.text',
+    'general.image',
+    'general.zip-archive',
+  ]) {
+    assert.ok(utds.includes(expected), `Missing UTD ${expected}`);
+  }
+  for (const disallowed of [
+    'general.file',
+    'general.object',
+    'general.archive',
+    'com.android.apk',
+    'general.audio',
+    'general.video',
+    'general.media',
+  ]) {
+    assert.ok(!utds.includes(disallowed), `Disallowed UTD ${disallowed}`);
+  }
 });
 
 test('retry an ambiguous PUT against one private object and release staging files', async () => {
@@ -528,4 +793,118 @@ test('uploadFile forwards sharedTaskId to presign-put and isolates presign ticke
   } finally {
     delete globalThis.uploadTest;
   }
+});
+
+test('settings cache cleanup preserves unsent work, preferences, offline directory and unrelated accounts', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => { sqlite.close(); delete globalThis.harmonyCacheStore; });
+  globalThis.harmonyCacheStore = {
+    executeSql: (sql, args = []) => sqlite.prepare(sql).run(...args),
+    beginTransaction: () => sqlite.exec('BEGIN'),
+    commit: () => sqlite.exec('COMMIT'),
+    rollBack: () => sqlite.exec('ROLLBACK'),
+    querySql(sql, args) {
+      const rows = sqlite.prepare(sql).all(...args);
+      let index = -1;
+      return { goToNextRow: () => ++index < rows.length, getString: () => rows[index].body, close() {} };
+    },
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/cache.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'local-cache', setup(builder) {
+      builder.onResolve({ filter: /^@ohos\.data\.relationalStore$/ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, () => ({
+        contents: 'export default {SecurityLevel:{S3:3},getRdbStore:async()=>globalThis.harmonyCacheStore}',
+      }));
+    } }],
+  });
+  const { openCache } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const cache = await openCache({});
+  const rows = ['history', 'companion-avatar', 'draft', 'attachments', 'outbox', 'creation', 'devices', 'tasks-v2',
+    'model-favorites', 'voice-dictionary', 'future-setting'];
+  const data = 'draft'.repeat(4000);
+  for (const owner of ['one', 'two']) for (const host of ['mac', 'pc']) {
+    for (const name of rows) await cache.write([owner, host, 'task', name], data);
+  }
+  await cache.clearRebuildable('one');
+  const reopened = await openCache({});
+  for (const owner of ['one', 'two']) for (const host of ['mac', 'pc']) {
+    for (const name of rows) {
+      const cleared = owner === 'one' && ['history', 'companion-avatar'].includes(name);
+      assert.equal(await reopened.read([owner, host, 'task', name]), cleared ? null : data);
+    }
+  }
+  await reopened.forget('one', 'pc');
+  assert.equal(await reopened.read(['one', 'pc', 'task', 'draft']), null);
+  assert.equal(await reopened.read(['one', 'mac', 'task', 'draft']), data);
+  await reopened.forget('one');
+  assert.equal(await reopened.read(['one', 'mac', 'task', 'draft']), null);
+});
+
+test('settings appearance, classical script, voice and diagnostics restore saved values and roll back failed writes', async t => {
+  const source = new URL('../entry/src/main/ets/services/interfacePreferences.ets', import.meta.url);
+  const values = new Map(), storage = new Map(), applied = [];
+  let fail = false;
+  const ctx = { config: {}, getApplicationContext: () => ({ setColorMode() {}, setLanguage: lang => applied.push(lang) }) };
+  globalThis.AppStorage = { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) };
+  globalThis.settingsTestStore = {
+    getSync: (key, fallback) => values.get(key) ?? fallback,
+    putSync: (key, value) => values.set(key, value),
+    flush: async () => { if (fail) { fail = false; throw new Error('flush failed'); } },
+  };
+  t.after(() => { delete globalThis.AppStorage; delete globalThis.settingsTestStore; });
+  const modules = {
+    '@kit.AbilityKit': 'export const ConfigurationConstant = {ColorMode:{COLOR_MODE_DARK:0,COLOR_MODE_LIGHT:1,COLOR_MODE_NOT_SET:-1}};',
+    '@kit.ArkData': 'export const preferences = { getPreferencesSync: () => globalThis.settingsTestStore };',
+    '@kit.LocalizationKit': 'export const i18n = {System:{getSystemLanguage:()=>"en-US"}};',
+    './userBubble': 'export const parseUserBubblePreference=()=>"default", bubblePalette=()=>null;',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(source)], loader: { '.ets': 'ts' },
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'settings-test', setup(builder) {
+      builder.onResolve({ filter: /.*/ }, arg => modules[arg.path] ? { path: arg.path, namespace: 'settings' } : undefined);
+      builder.onLoad({ filter: /.*/, namespace: 'settings' }, arg => ({ contents: modules[arg.path] }));
+    } }],
+  });
+  const prefs = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  prefs.restoreInterface(ctx);
+  assert.equal(storage.get('voiceAutoSend'), false);
+  assert.equal(storage.get('diagnosticsEnabled'), false);
+  await prefs.changeInterfaceLanguage(ctx, 'lzh');
+  assert.equal(applied.at(-1), 'lzh');
+  await prefs.changeClassicalScript(ctx, 'simplified');
+  assert.equal(applied.at(-1), 'lzh-CN');
+  const original = new Map(traditionalStrings.string.map(row => [row.name, row.value]));
+  const simplified = simplifiedStrings.string;
+  const overrides = new Map(simplified.map(row => [row.name, row.value]));
+  assert.equal(overrides.get('settings'), '规制');
+  assert.equal(overrides.get('feedback_resume_neutral'), '复连');
+  assert.equal(overrides.get('feedback_resume_succeeded'), '已复连');
+  assert.equal(overrides.get('feedback_resume_failed'), '复连未成');
+  for (const row of simplified) {
+    assert.ok(original.has(row.name), row.name);
+    assert.deepEqual(row.value.match(/%[0-9$]*[dsf]/g), original.get(row.name).match(/%[0-9$]*[dsf]/g), row.name);
+  }
+  await prefs.changeStringPreference(ctx, 'appWallpaper', 'none', 'aurora');
+  await prefs.changeStringPreference(ctx, 'wallpaperMotion', 'subtle', 'still');
+  const toggles = ['colorBlindFriendly', 'voiceAutoSend', 'diagnosticsEnabled'];
+  for (const key of toggles) await prefs.changeBooleanPreference(ctx, key, true);
+  storage.clear();
+  prefs.restoreInterface(ctx);
+  assert.equal(storage.get('interfaceLocale'), 'zh-Hans-x-lzh');
+  assert.equal(storage.get('wallpaperMotion'), 'still');
+  assert.equal(storage.get('appWallpaper'), 'aurora');
+  for (const key of toggles) {
+    assert.equal(storage.get(key), true);
+    fail = true;
+    await assert.rejects(prefs.changeBooleanPreference(ctx, key, false), /flush failed/);
+    assert.equal(storage.get(key), true);
+    assert.equal(values.get(key), 'true');
+  }
+  await prefs.changeClassicalScript(ctx, 'traditional');
+  assert.equal(storage.get('interfaceLocale'), 'zh-Hant-x-lzh');
+  assert.equal(applied.at(-1), 'lzh');
 });

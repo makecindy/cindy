@@ -11,7 +11,12 @@ import type { BotProfile } from './botStore';
 type XApi = NonNullable<BotSettingsTarget['channels']['x']>;
 type XState = Awaited<ReturnType<XApi['get']>>;
 
-export function RemoteOfficialXCard({ bot, api, deviceName }: { bot: Pick<BotProfile, 'id' | 'name'>; api: XApi; deviceName: string }) {
+export function RemoteOfficialXCard({ bot, api, deviceName, onReadFailed }: {
+  bot: Pick<BotProfile, 'id' | 'name'>;
+  api: XApi;
+  deviceName: string;
+  onReadFailed?: (failed: boolean) => void;
+}) {
   const { t } = useTranslation();
   const [state, setState] = useState<XState | null>(null);
   const [failed, setFailed] = useState(false);
@@ -22,6 +27,7 @@ export function RemoteOfficialXCard({ bot, api, deviceName }: { bot: Pick<BotPro
     void api.get().then(setState, () => setFailed(true));
   }, [api]);
   useEffect(load, [load]);
+  useEffect(() => onReadFailed?.(failed && !state), [onReadFailed, failed, state]);
 
   if (!state && !failed) {
     return (

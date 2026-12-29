@@ -39,6 +39,7 @@ export interface ProviderGroupRuntimePorts {
   readSubscriptionPoolModelAvailability: SubscriptionRuntime['readSubscriptionPoolModelAvailability'];
   getReceivedShares: ReceivedShares['getReceivedShares'];
   providerShareAccessEpoch: ReceivedShares['providerShareAccessEpoch'];
+  receivedShareRemoved(shareId: string): boolean;
   captureCatalogAccess: NonNullable<ProviderGroupDirectoryDeps['captureCatalogAccess']> | null;
   listLocalProviders(): Promise<ProviderView[]>;
   pluginGroups: PluginGroupLocalPorts | null;
@@ -328,6 +329,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         }
         return parseOfferedPluginEngines(reply.result);
       },
+      receivedShareRemoved: (shareId) => ports.receivedShareRemoved(shareId),
       listReceivedShares: (options) => ports.getReceivedShares(options?.retainUnavailable ? { retainUnavailable: true } : undefined),
       isMobilePlatform: (platform) => isMobilePlatform(platform),
       captureCandidateScope: () => {
@@ -480,7 +482,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
     },
     running: (providerId, memberKey) => runtimeForActiveOwner().router.running(providerId, memberKey),
     markCooling: (providerId, memberKey, until, model) => runtimeForActiveOwner().router.markCooling(providerId, memberKey, until, model),
-    coolingUntil: (providerId, memberKey, model) => runtimeForActiveOwner().router.coolingUntil(providerId, memberKey, model),
+    coolingUntil: (...args) => runtimeForActiveOwner().router.coolingUntil(...args),
     markTried: (sessionId, memberKey) => runtimeForActiveOwner().router.markTried(sessionId, memberKey),
     triedThisTurn: (sessionId) => runtimeForActiveOwner().router.triedThisTurn(sessionId),
     resetTurn: (sessionId) => runtimeForActiveOwner().router.resetTurn(sessionId),
