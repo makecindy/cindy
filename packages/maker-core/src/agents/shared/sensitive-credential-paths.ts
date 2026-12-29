@@ -207,7 +207,7 @@ function parseAbsoluteReviewPath(
     prefix = `${target.slice(0, 2).toLowerCase()}/`;
     rest = target.slice(3);
     ignoreCase = true;
-  } else if (target.startsWith("\\\\")) {
+  } else if (/^[\\/]{2}[^\\/]/.test(target)) {
     const parts = target.slice(2).split(/[\\/]+/).filter(Boolean);
     if (
       parts.length < 2 ||

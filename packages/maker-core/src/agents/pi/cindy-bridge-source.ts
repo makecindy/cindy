@@ -2234,7 +2234,7 @@ function parseAbsoluteReviewBridgePath(target: string): {
       ignoreCase: true,
     };
   }
-  if (target.startsWith('\\\\')) {
+  if (/^[\\/]{2}[^\\/]/.test(target)) {
     const parts = target.slice(2).split(/[\\/]+/).filter(Boolean);
     if (
       parts.length < 2

@@ -266,7 +266,9 @@ describe("credential path policy", () => {
 
   it("includes UNC volume and share names in non-exempt credential checks", () => {
     const allowedUncRoot = "\\\\server\\share\\.claude\\worktrees\\topic";
+    const allowedForwardUncRoot = "//server/share/.claude/worktrees/topic";
     expect(isReviewSensitiveCredentialRoot(allowedUncRoot)).toBe(false);
+    expect(isReviewSensitiveCredentialRoot(allowedForwardUncRoot)).toBe(false);
     expect(
       isReviewSensitiveCredentialPathWithinRoot(
         `${allowedUncRoot}\\src\\index.ts`,
@@ -275,18 +277,41 @@ describe("credential path policy", () => {
     ).toBe(false);
     expect(
       isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedForwardUncRoot}/src/index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedForwardUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
         `${allowedUncRoot}\\.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+    expect(
+      isReviewSensitiveCredentialPathWithinRoot(
+        `${allowedForwardUncRoot}/.env`,
         allowedUncRoot,
       ),
     ).toBe(true);
 
     for (const deniedUncRoot of [
       "\\\\server\\.ssh\\.claude\\worktrees\\topic",
+      "//server/.ssh/.claude/worktrees/topic",
       "\\\\server\\.aws\\.claude\\worktrees\\topic",
+      "//server/.aws/.claude/worktrees/topic",
       "\\\\server\\.env\\repo\\.claude\\worktrees\\topic",
       "\\\\server\\.config\\gh\\.claude\\worktrees\\topic",
+      "//server/.config/gh/.claude/worktrees/topic",
       "\\\\server\\.claude\\worktrees\\topic",
+      "//server/.claude/worktrees/topic",
       "\\\\.ssh\\share\\.claude\\worktrees\\topic",
+      "//.ssh/share/.claude/worktrees/topic",
     ]) {
       expect(isReviewSensitiveCredentialRoot(deniedUncRoot), deniedUncRoot).toBe(true);
       expect(

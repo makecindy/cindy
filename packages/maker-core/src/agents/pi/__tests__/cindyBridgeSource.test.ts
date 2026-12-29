@@ -3979,7 +3979,9 @@ describe('cindy-bridge extension source', () => {
     runInNewContext(compiled, context);
 
     const allowedUncRoot = "\\\\server\\share\\.claude\\worktrees\\topic";
+    const allowedForwardUncRoot = "//server/share/.claude/worktrees/topic";
     expect(context.reviewBridgePathIsSensitiveRoot(allowedUncRoot)).toBe(false);
+    expect(context.reviewBridgePathIsSensitiveRoot(allowedForwardUncRoot)).toBe(false);
     expect(
       context.reviewBridgePathIsSensitiveWithinRoot(
         `${allowedUncRoot}\\src\\index.ts`,
@@ -3988,18 +3990,41 @@ describe('cindy-bridge extension source', () => {
     ).toBe(false);
     expect(
       context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedForwardUncRoot}/src/index.ts`,
+        allowedUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedUncRoot}\\src\\index.ts`,
+        allowedForwardUncRoot,
+      ),
+    ).toBe(false);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
         `${allowedUncRoot}\\.env`,
+        allowedUncRoot,
+      ),
+    ).toBe(true);
+    expect(
+      context.reviewBridgePathIsSensitiveWithinRoot(
+        `${allowedForwardUncRoot}/.env`,
         allowedUncRoot,
       ),
     ).toBe(true);
 
     for (const deniedUncRoot of [
       "\\\\server\\.ssh\\.claude\\worktrees\\topic",
+      "//server/.ssh/.claude/worktrees/topic",
       "\\\\server\\.aws\\.claude\\worktrees\\topic",
+      "//server/.aws/.claude/worktrees/topic",
       "\\\\server\\.env\\repo\\.claude\\worktrees\\topic",
       "\\\\server\\.config\\gh\\.claude\\worktrees\\topic",
+      "//server/.config/gh/.claude/worktrees/topic",
       "\\\\server\\.claude\\worktrees\\topic",
+      "//server/.claude/worktrees/topic",
       "\\\\.ssh\\share\\.claude\\worktrees\\topic",
+      "//.ssh/share/.claude/worktrees/topic",
     ]) {
       expect(context.reviewBridgePathIsSensitiveRoot(deniedUncRoot), deniedUncRoot).toBe(true);
       expect(
