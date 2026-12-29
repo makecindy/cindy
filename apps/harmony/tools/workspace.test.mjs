@@ -3352,11 +3352,16 @@ async function roomFixture(tag, request, ports) {
   return app;
 }
 test('new drafts survive returning, follow the selected host and ignore stale hydration', async () => {
-  const app = await roomFixture('draft-host');
+  const path = 'cindy-oss-attach://m/' + Buffer.from(JSON.stringify({ossKey:'files/one.txt'})).toString('base64url');
+  const app = await roomFixture('draft-host',async (url,body)=>{
+    assert.ok(url.endsWith('/api/device-link/media/presign-get'));
+    assert.equal(body.key,'files/one.txt');
+    return {getUrl:'https://example.invalid/one.txt'};
+  });
   app.show({ device: 'one', linked: true });
   app.beginNew();
   app.editDraft('first');
-  await app.setAttachments([{ id: 'file-one', name: 'one.txt' }]);
+  await app.setAttachments([{ id: 'file-one', name: 'one.txt', path }]);
   const first = app.snapshotNew();
   assert.equal(await app.leaveNew(() => assert.fail()), true);
   app.show({ device: 'two' });
@@ -3371,6 +3376,11 @@ test('new drafts survive returning, follow the selected host and ignore stale hy
   await app.restoreNewDraft();
   assert.equal(app.state.draft, 'first');
   assert.equal(app.state.attachments[0].id, 'file-one');
+  assert.equal((await app.previewMedia(path)).uri,'https://example.invalid/one.txt');
+  await assert.rejects(app.previewMedia(path+'other'));
+  const pendingPreview=app.previewMedia(path);
+  app.cancelNew();
+  await assert.rejects(pendingPreview);
   app.beginNew();
   const restoring = app.restoreNewDraft();
   app.editDraft('newer');

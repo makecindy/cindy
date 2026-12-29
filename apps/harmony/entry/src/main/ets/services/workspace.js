@@ -3813,6 +3813,16 @@ export class Workspace {
     return this.thumbnailQueue = this.thumbnailQueue.then(read, read);
   }
   async previewMedia(path, preferInline = true) {
+    const draft = this.newDraft;
+    if (draft && !this.state.task) {
+      const owner = this.session?.id, device = this.state.device;
+      const check = () => {
+        if (!owner || !device || this.newDraft !== draft || this.session?.id !== owner || this.state.device !== device ||
+            !this.state.attachments.some(file => file.path === path)) throw feedbackError('action_unavailable');
+      };
+      check();
+      return this.signedAttachment(path, check);
+    }
     if (!this.state.task) throw new Error('请先连接任务');
     return this.resolveTaskMedia(path, false, this.version, preferInline);
   }
