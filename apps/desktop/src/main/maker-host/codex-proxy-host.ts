@@ -38,7 +38,7 @@ import {
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, lunaChatToolPayload, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { compactOversizedCodexExec, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
-import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
+import { createCodexResponsesCompatibilityAdapter, hasResponsesToolAudio, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
   isCodexModelUnavailableError,
@@ -596,9 +596,11 @@ function observeInboundWebSocketUsage(
   captureUsagePricing(sessionId, undefined, threadId)(parsed);
 }
 
-function observeInboundWebSocketFailure(threadId: string, message: Buffer, recoverChild: boolean): void {
+function observeInboundWebSocketFailure(
+  threadId: string, message: Buffer, recoverChild: boolean, toolAudioModel?: string, upstreamBase?: string,
+): void {
   if (!threadId || message.length === 0) return;
-  if (message.length > (recoverChild ? CODEX_FAILURE_WS_INSPECT_MAX_BYTES : CODEX_CAPACITY_WS_INSPECT_MAX_BYTES)) return;
+  if (message.length > (recoverChild || toolAudioModel ? CODEX_FAILURE_WS_INSPECT_MAX_BYTES : CODEX_CAPACITY_WS_INSPECT_MAX_BYTES)) return;
   if (
     !message.includes('"error"')
     && !message.includes('"response.failed"')
@@ -608,11 +610,17 @@ function observeInboundWebSocketFailure(threadId: string, message: Buffer, recov
   ) {
     return;
   }
-  const parsed = parseJsonObject(message.toString('utf8'));
+  const text = message.toString('utf8');
+  const parsed = parseJsonObject(text);
   if (!parsed) return;
   const signal = extractCodexUpstreamCapacitySignal(parsed);
   if (signal) recordObservedUpstreamCapacity(threadId, signal);
-  if (!recoverChild || (parsed.type !== 'error' && parsed.type !== 'response.failed')) return;
+  if (parsed.type !== 'error' && parsed.type !== 'response.failed') return;
+  rejectedWebSocketToolAudio.clear(threadId);
+  if (toolAudioModel && upstreamBase && responsesToolAudioRecoveryRule.matches(text)) {
+    rejectedWebSocketToolAudio.markActive(threadId, toolAudioModel, upstreamBase);
+  }
+  if (!recoverChild) return;
   const sessionId = threadToSession.get(threadId);
   if (!sessionId) return;
   const error = codexResponseError(parsed) ?? parsed;
@@ -874,6 +882,7 @@ function bridgeUpstreamErrorRelay(observe: ReturnType<typeof bridgeUpstreamError
 const reviewerModelBySession = new Map<string, string>();
 const httpRecoveryReasonByThread = new Map<string, string>();
 const pendingHttpRecoveryStripByThread = new Map<string, string>();
+let rejectedWebSocketToolAudio = createThreadStripController();
 let responsesToolAudioStripController = createThreadStripController();
 let responsesCallIdLengthStripController = createThreadStripController();
 let emptyResponsesAssistantStripController = createThreadStripController();
@@ -1007,6 +1016,7 @@ function armCodexHttpRecovery(args: {
         : isRepairableToolItemIdError(errorText) ? 'tool_item_id' : null
     ));
   if (!reason) return null;
+  if (reason === responsesToolAudioRecoveryRule.id && !rejectedWebSocketToolAudio.shouldStrip(threadId)) return null;
 
   const sessionId = args.sessionId.trim();
   const existingSessionId = threadToSession.get(threadId);
@@ -1061,6 +1071,12 @@ function createArmedHttpRecoveryStripTransform(useUpstreamModel = false, onlyRea
     if (Boolean(rule?.useUpstreamModel) !== useUpstreamModel) return null;
     pendingHttpRecoveryStripByThread.delete(threadId);
     if (!rule?.enabled() || !rule.onRetry) return null;
+    if (rule === responsesToolAudioRecoveryRule) {
+      rejectedWebSocketToolAudio.reconcile(threadId, body.model, ctx.upstreamBase);
+      const matched = rejectedWebSocketToolAudio.shouldStrip(threadId);
+      rejectedWebSocketToolAudio.clear(threadId);
+      if (!matched || !hasResponsesToolAudio(body)) return null;
+    }
     rule.onRetry(threadId, body.model, ctx.upstreamBase);
     log.info('codex HTTP recovery strip activated from websocket error', { threadId, reason, model: body.model });
     return null;
@@ -2630,22 +2646,29 @@ function isXdGatewayUpstream(upstreamBase: string | undefined): boolean {
   }
 }
 
-function createXdResponsesToolImageTransform(frozenAuthInjection?: CodexProxyAuthInjection): RequestTransform {
+function createXdResponsesToolHistoryTransform(frozenAuthInjection?: CodexProxyAuthInjection): RequestTransform {
   return (body, ctx) => {
-    if (ctx.method !== 'POST' || ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') !== '/responses'
+    if (ctx.method !== 'POST') return null;
+    const path = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '');
+    if ((path !== '/responses' && path !== '/responses/compact')
       || !isPlainObject(body) || !Array.isArray(body.input) || !isXdGatewayUpstream(ctx.upstreamBase)) return null;
     const { providerId, routing, catalogModel } = responsesCompatibilityRoute(body, ctx, frozenAuthInjection);
     if (providerId !== 'xd' || !routing || (routing.wireProtocol ?? 'openai-responses') !== 'openai-responses') return null;
     const modelId = catalogModel.replace(/\[1m\]$/, '');
+    const bareId = stripCodexGatewayWirePrefix(modelId);
+    let normalized: Record<string, unknown> | null = null;
+    if (bareId === 'moonshotai/kimi-k3.2-flash') {
+      const input = body.input.filter(item => !isPlainObject(item) || item.type !== 'function_call_output'
+        || (typeof item.call_id === 'string' && item.call_id.trim().length > 0));
+      if (input.length !== body.input.length) normalized = { ...body, input };
+    }
+    if (path === '/responses/compact') return normalized;
     const models = getActiveCatalog().providers.find(provider => provider.id === 'xd')?.models.codex;
     let model = models?.find(candidate => candidate.id === modelId);
-    if (!model) {
-      const bareId = stripCodexGatewayWirePrefix(modelId);
-      if (bareId !== modelId) model = models?.find(candidate => candidate.id === bareId);
-    }
+    if (!model && bareId !== modelId) model = models?.find(candidate => candidate.id === bareId);
     const inputs = model?.modalities?.input;
-    if (inputs?.length !== 1 || inputs[0] !== 'text') return null;
-    return replaceResponsesToolResultImagesWithNotice(body);
+    if (inputs?.length !== 1 || inputs[0] !== 'text') return normalized;
+    return replaceResponsesToolResultImagesWithNotice(normalized ?? body) ?? normalized;
   };
 }
 
@@ -4212,7 +4235,7 @@ function createTransformRequestChain(
       enabled: () => true,
       strip: shortenOversizedResponsesItemIdsFromBody,
     }),
-    createXdResponsesToolImageTransform(frozenAuthInjection),
+    createXdResponsesToolHistoryTransform(frozenAuthInjection),
     createDeepSeekV41ReplayTransform(frozenAuthInjection),
     execFunctionAdapterTransform,
     createStrictGatewayHistoryCompatTransform(),
@@ -4677,11 +4700,12 @@ async function createCodexProxyHandle(
         account: ReturnType<typeof getSessionSubscriptionAccount>;
       };
   const buildWebSocketTransforms = (
-    ctx: { url: string; headers: Readonly<Record<string, string>> },
+    ctx: Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>,
     bound?: BoundWebSocketAccess,
   ) => {
     const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
     const links = new WebSocketModelUsage();
+    let toolAudioModel: string | undefined;
     const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
     return codexTextOnlyWebSocketTransforms(
       () => isCodexTextOnly(wsThreadId),
@@ -4835,12 +4859,18 @@ async function createCodexProxyHandle(
             pendingGuestUsageRecorders.push({ record: recorder });
           }
         }
-        if (isPlainObject(body) && body.type === 'response.create') links.begin(recordUsage);
+        if (isPlainObject(body) && body.type === 'response.create') {
+          links.begin(recordUsage);
+          rejectedWebSocketToolAudio.clear(wsThreadId);
+          const sent = fitted === request ? next ?? body : parseJsonObject(fitted.toString('utf8'));
+          toolAudioModel = isPlainObject(sent) && typeof sent.model === 'string' && hasResponsesToolAudio(sent)
+            ? sent.model : undefined;
+        }
         return fitted;
       },
       (message) => {
         if (bound?.kind === 'collab' && !bound.attached()) return;
-        observeInboundWebSocketFailure(wsThreadId, message, bound?.kind === 'collab');
+        observeInboundWebSocketFailure(wsThreadId, message, bound?.kind === 'collab', toolAudioModel, ctx.upstreamBase);
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message, links);
         if (guestSessionId && pendingGuestUsageRecorders.length > 0
           && message.length > 0 && message.length <= CODEX_USAGE_WS_INSPECT_MAX_BYTES
@@ -5536,6 +5566,7 @@ function clearCodexThreadState(threadId: string): void {
   responsesReasoningContentStripController.clear(threadId);
   responsesToolCallHistoryStripController.clear(threadId);
   responsesToolAudioStripController.clear(threadId);
+  rejectedWebSocketToolAudio.clear(threadId);
   emptyResponsesAssistantStripController.clear(threadId);
   responsesCallIdLengthStripController.clear(threadId);
 }
@@ -5610,6 +5641,7 @@ function clearSessionThreads(sessionId: string): string[] {
   httpRecoveryReasonByThread.clear();
   pendingHttpRecoveryStripByThread.clear();
   responsesToolAudioStripController = createThreadStripController();
+  rejectedWebSocketToolAudio = createThreadStripController();
   responsesCallIdLengthStripController = createThreadStripController();
   emptyResponsesAssistantStripController = createThreadStripController();
 

@@ -58,10 +58,10 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.321",
     "@anthropic-ai/sdk": "^0.93.0",
+    "@cindy/frontmatter": "workspace:*",
     "@cindy/maker-shared": "workspace:*",
     "@cindy/model-providers": "workspace:*",
     "diff": "^8.0.4",
-    "gray-matter": "^4.0.3",
     "js-yaml": "^4.3.3",
     "zod": "4.6.7"
   },

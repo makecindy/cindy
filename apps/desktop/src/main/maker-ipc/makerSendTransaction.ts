@@ -1,5 +1,6 @@
 import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import type { SharedCommandHandoff } from '../remote-agent/controller/sharedBackgroundHandoff.js';
 import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
@@ -119,7 +120,10 @@ import {
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
 import { prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
-import { setSendToSessionLockStage } from './sendToSessionLock.js';
+import { isSendToSessionLockHeldByCurrentCall, setSendToSessionLockStage } from './sendToSessionLock.js';
+
+export const SESSION_ACTIVE_VERIFIED = Symbol('sessionActiveVerified');
+const STARTED_WITH_SEND_LOCK = Symbol('startedWithSendLock');
 import type { RepeatableWireNotes, WireNoteMemory } from './wireNoteMemory.js';
 import {
   excludeDirectoryGrantConflicts,
@@ -133,7 +137,10 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
+import {
+  resolveExecutionActorFromTurnContext,
+  resolveSharedTaskGuestTurnPermissionPolicy,
+} from '../policy/executionPolicyBridgeCore.js';
 import {
   canAttachSharedGuestMemoryPolicy,
   withBlockedSharedGuestMemory,
@@ -230,7 +237,10 @@ type MakerSendOptions = {
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
+  [STARTED_WITH_SEND_LOCK]?: boolean;
   onRuntimePreparation?: () => void;
+  skipArchivedRestore?: boolean;
+  [SESSION_ACTIVE_VERIFIED]?: true;
   reconnectRecovery?: {
     liveQuota?: CapturedLiveQuotaRecovery;
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
@@ -375,6 +385,7 @@ export interface MakerSendTransactionLog {
 }
 
 export interface CapturedSharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   signal: AbortSignal;
   ownerSignal?: AbortSignal;
   isCurrent(): boolean;
@@ -545,6 +556,7 @@ export interface MakerSendTransactionDeps {
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
+  assertSessionActiveForSend?(sessionId: string): Promise<void>;
   promoteProjectQuery?(sessionId: string, signal?: AbortSignal, requestedDir?: string): Promise<string | undefined>;
   peekPendingHandoff?(sessionId: string, retryClientId?: string): Promise<string | null>;
   consumePendingHandoff?(sessionId: string): void;
@@ -622,6 +634,7 @@ type ResolveSessionResult =
   | { kind: 'failure'; result: DesktopMakerSendResult };
 
 export interface SharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   error: unknown;
   clientId: string;
   shareDeviceId: string;
@@ -1449,9 +1462,18 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (deps.prepareExternalInput) await deps.prepareExternalInput(sessionId);
       const dispatchProductTurn = deps.prepareProductTurn?.(sessionId);
       const requestedSendOpts = { ...((sendOpts ?? {}) as MakerSendOptions) };
+      if (isSendToSessionLockHeldByCurrentCall(sessionId)) {
+        requestedSendOpts[STARTED_WITH_SEND_LOCK] = true;
+      }
       if (!requestedSendOpts.signal?.aborted) {
-        setSendToSessionLockStage(sessionId, 'restore-archived-session');
-        await deps.restoreArchivedSessionForSend?.(sessionId);
+        if (requestedSendOpts[SESSION_ACTIVE_VERIFIED] !== true) {
+          setSendToSessionLockStage(sessionId, 'restore-archived-session');
+          if (requestedSendOpts.skipArchivedRestore === true) {
+            await deps.assertSessionActiveForSend?.(sessionId);
+          } else {
+            await deps.restoreArchivedSessionForSend?.(sessionId);
+          }
+        }
         if (deps.promoteProjectQuery && !requestedSendOpts.signal?.aborted) {
           setSendToSessionLockStage(sessionId, 'promote-project-query');
           const directory = await deps.promoteProjectQuery(sessionId, requestedSendOpts.signal, (createOpts as CreateOpts | undefined)?.workingDir);
@@ -1988,12 +2010,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const withRecoveryNote = workdirRecoveryNote
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
+      const retryHandoffClientId = requestedSendOpts.persistUserMessage?.handoffRetryClientId
+        ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId;
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
-        ? (await deps.peekPendingHandoff?.(
-            sessionId,
-            requestedSendOpts.persistUserMessage?.handoffRetryClientId
-              ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
-          )) ?? null
+        ? (await deps.peekPendingHandoff?.(sessionId, retryHandoffClientId)) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
@@ -2523,17 +2543,26 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
           assertCodexReadRetryDispatchable?.();
         };
-        const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined
+        const assertActiveAfterLockBailout = requestedSendOpts[STARTED_WITH_SEND_LOCK] === true && deps.assertSessionActiveForSend
+          ? async () => {
+              if (!isSendToSessionLockHeldByCurrentCall(sessionId)) {
+                await deps.assertSessionActiveForSend?.(sessionId);
+              }
+            }
+          : undefined;
+        const beforeProviderStart = recovery || deps.beforeProviderStart || assertActiveAfterLockBailout || retryGeneration !== undefined
           ? async () => {
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
               recovery?.assertCurrent();
               assertRetryCurrent();
+              await assertActiveAfterLockBailout?.();
               await deps.beforeProviderStart?.(sessionId, finalFenceSendOpts);
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
               recovery?.assertCurrent();
               assertRetryCurrent();
+              await assertActiveAfterLockBailout?.();
             }
           : assertAppCurrent;
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
@@ -2574,8 +2603,24 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const vendorInput = rosterNote
           ? prependNoteToWireUserMessage(outgoing as HandoffWireMessage, rosterNote.note)
           : outgoing;
-        const send = () => withInputPolicy(questionOptions => sess.send(vendorInput as never, {
+        const send = () => withInputPolicy(questionOptions => {
+          const resolvedOriginKind = (so.origin ?? so[TELEGRAM_QUESTION_ORIGIN] ?? persistUserMessage?.origin)?.kind;
+          const executionActor = resolveExecutionActorFromTurnContext({
+            sessionId,
+            sharedTaskGuest: Boolean(sharedTaskAuthor),
+            peerInboxGuest: Boolean(so.peerInbox),
+            feishuGuest: Boolean(so.feishuGuestScope),
+            channelGuest: so.channelGuestInput === true,
+            turnPolicyRequesterAuthority: questionOptions?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority,
+            originKind: typeof resolvedOriginKind === 'string' ? resolvedOriginKind : undefined,
+            autoResume: persistUserMessage?.autoResume === true,
+            sourcePlugin: Boolean(persistUserMessage?.sourcePlugin),
+            forwardedRequest: Boolean(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]),
+            fromMobileClient: so.fromMobileClient === true,
+          });
+          return sess.send(vendorInput as never, {
           ...questionOptions,
+          executionActor,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
           ...(assertAppCurrent || deps.assertQuotaContinuation
@@ -2838,7 +2883,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             providerDispatchRejected = true;
             deps.onProviderDispatchRejected?.(sessionId, message);
           },
-        }));
+        });
+        });
         setSendToSessionLockStage(sessionId, 'send-to-provider');
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
@@ -3094,6 +3140,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,
                       signal,
                       runtimeContext, offer, assertCurrent,
+                      commands: reconnect.commands,
                       ...(liveQuota ? { liveQuotaNativeId } : {}),
                       ...(reopenOffer ? { reopenQuotaNativeId, assertQuotaReopenOffer: reopenOffer.assertBeforeOpen } : {}),
                       ...(guardReplacement ? { undispatchedClientIds: persistedBatchRows } : {}),

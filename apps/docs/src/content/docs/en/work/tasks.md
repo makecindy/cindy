@@ -10,6 +10,9 @@ sources:
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
+  - "apps/desktop/src/renderer/features/bots/BotGroupChatView.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
@@ -54,6 +57,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/AssistantMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/ProgressDisclosure.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/AgentMessage.tsx"
@@ -85,6 +90,7 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -100,6 +106,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
 2. Open the branch menu in a Git project. Turn off **New separate copy** to use the current directory and its uncommitted edits. Turn it on to select a local branch or a remote branch fetched on this computer, such as `origin/feature/example`. On a phone, check **worktree**, then tap the branch name on the left.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
+
+For long-running work across projects, see [Coordinate tasks across projects](/docs/en/work/parallel-tasks/) to learn how to report results, review them and take over unfinished work.
+
+On desktop, the input box is centered by default in a new chat. To keep it at the bottom before and after sending your first message, choose **Bottom** under **Settings → Appearance → New chat input position**. Task suggestions or setup instructions appear above the input box. Scroll to see them in a smaller window.
 
 When starting a local task on desktop, Cindy remembers the model you choose. If the saved model is unavailable, choose another available model below the input box to update the default for future tasks. When selecting a model from Recent, its historical reasoning effort applies only to the current task.
 
@@ -154,6 +164,8 @@ On desktop or mobile, open **Settings → Appearance → Worker reports** and se
 
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
+When you archive a remote Worker, it keeps its team slot until Cindy can confirm that the run has stopped on the computer providing the model under the same account. If the computer running the Worker has turned off control, open **Settings → Remote Connection → My devices** there. Find the provider computer named in the message and check **I can → Control it**. If access was denied, check remote control permissions on the provider computer. If the account changed on the computer running the Worker, check that both computers use the same account. Retry archiving once access is restored. If the Worker is starting or still running, try again later.
+
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
 ## Request changes from Review
@@ -203,6 +215,14 @@ Click **Continue session** or send a message in the same task describing what re
 
 For an idle plugin-engine (ACP) task that uses a shared model or an engine running on another computer, click the context ring or type `/compact` on desktop. The engine compacts the original session when it supports the command. Leave out any extra instructions.
 
+## Find changes that are not merged yet
+
+On desktop, the task list shows **Unmerged** next to the time when a local task with its own worktree has no linked pull request and still has uncommitted changes, or commits that are not in the target main branch. The label stays after you archive the task. Hover over the task to see which of the two applies.
+
+Cindy only compares Git records already on this computer and never goes online for this check. After your changes are merged on a site such as GitHub, fetch the latest code in the project and the label goes away shortly after. Squash merges are recognized. When Cindy cannot tell, it shows no label.
+
+The label is on by default. To hide it, open **Sidebar settings** and clear **Unmerged** under **Session info**. Cindy then stops checking these changes for the task list.
+
 ## Merge task commits locally
 
 In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.
@@ -226,6 +246,12 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 ## Merge queued messages
 
 In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
+
+## Collapse a long update
+
+On desktop, once the assistant finishes a long update and continues with a tool or another reply, click **Collapse** above the update. Click **Show full message** to read it in place. Updates start expanded, and the final reply stays visible. If the task stops with the update as the only reply, Cindy shows it in full.
+
+Cindy remembers collapsed updates when you switch tasks. Jumping to a message expands it. Restarting the app resets updates to their expanded state.
 
 ## Return to an earlier question
 
@@ -276,9 +302,15 @@ Focus the message field in a new or existing task. Press **Option+Space** on mac
 
 On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
 
+## What if a group message stays gray?
+
+If a gray message in a desktop group chat says delivery hasn’t been confirmed yet, keep the message and avoid resending it. You can check the same group or topic on your phone to see whether the message has appeared. Its absence alone doesn’t mean delivery failed. If the message says an earlier message couldn’t be sent, check the earlier message for details.
+
 ## Start a thread from a message
 
 In a desktop chat with a buddy, hover over your message or your buddy’s reply and click **Start a thread**. If it already has replies, click **View thread** to continue the discussion. Start a thread on another message for a separate discussion.
+
+To give a thread a clearer name, right-click it in the thread list and choose **Rename**. On your phone, touch and hold it and choose **Rename topic**. Both devices show the same name, and its messages and position stay the same.
 
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 

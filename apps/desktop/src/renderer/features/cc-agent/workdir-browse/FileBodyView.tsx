@@ -183,7 +183,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const saveTargetRef = useRef({});
-  const saveInFlightRef = useRef<{ target: object; promise: Promise<boolean> } | null>(null);
+  const saveInFlightRef = useRef<{
+    target: object;
+    promise: Promise<boolean>;
+    queuedManualSave?: Promise<boolean>;
+  } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const getSelectedSourceText = useCallback(
@@ -197,22 +201,34 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const initialContentRef = useRef('');
   const initialResolvedPathRef = useRef<string | undefined>(undefined);
   const initialContentNormalizedRef = useRef('');
-  const latestDiskContentRef = useRef('');
-  const latestResolvedPathRef = useRef<string | undefined>(undefined);
+  const latestDiskRef = useRef<Extract<FileContent, { kind: 'text' }> | null>(null);
+  const confirmedExternalContentRef = useRef<string | null>(null);
+  const externalWarningActiveRef = useRef(false);
+  const inFlightWriteContentRef = useRef<string | null>(null);
 
-  const setBaseline = useCallback((raw: string, resolvedPath?: string) => {
+  const setBaseline = useCallback((raw: string, resolvedPath?: string, keepExternalWarning = false) => {
     initialResolvedPathRef.current = resolvedPath;
     initialContentRef.current = raw;
     initialContentNormalizedRef.current = normalizeBaseline(raw);
+    confirmedExternalContentRef.current = null;
+    if (!keepExternalWarning && externalWarningActiveRef.current) {
+      externalWarningActiveRef.current = false;
+      setSaveError(null);
+    }
   }, []);
 
   useLayoutEffect(() => {
     saveTargetRef.current = {};
     savingRef.current = false;
+    confirmedExternalContentRef.current = null;
+    externalWarningActiveRef.current = false;
+    inFlightWriteContentRef.current = null;
     setSaving(false);
+    return () => { saveTargetRef.current = {}; };
   }, [workdir, remoteHostId, deviceId, relPath]);
 
   const hasUnsavedEdits = useCallback(() => {
+    if (editorRef.current?.hasPendingChanges?.()) return true;
     const value = editorRef.current?.getValue();
     return value != null && normalizeBaseline(value) !== initialContentNormalizedRef.current;
   }, []);
@@ -281,6 +297,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setActiveHeadingLine(null);
     setDirty(false);
     setSaveError(null);
+    confirmedExternalContentRef.current = null;
+    externalWarningActiveRef.current = false;
+    inFlightWriteContentRef.current = null;
     autosave.cancel();
     setBarVisible(false);
     setSearchQuery('');
@@ -406,15 +425,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     };
   }, [autosave]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (content.kind === 'text') {
-      latestDiskContentRef.current = content.content;
-      latestResolvedPathRef.current = content.resolvedPath;
+      latestDiskRef.current = content;
     }
   }, [content]);
 
   useEffect(() => {
-    if (dirty) return;
+    if (dirty || editorRef.current?.hasPendingChanges?.()) return;
     if (editMode && !alwaysEdit && !isNotUtf8) return;
     if (content.kind !== 'text') return;
     const editor = editorRef.current;
@@ -439,6 +457,46 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setEditMode(true);
   }, [alwaysEdit, content, relPath, setBaseline]);
 
+  useEffect(() => {
+    if (content.kind !== 'text' || !relPath || content.relPath !== relPath) return;
+    if (lastInitRelPathRef.current !== relPath) return;
+    const diskNormalized = normalizeBaseline(content.content);
+    const targetChanged =
+      initialResolvedPathRef.current !== undefined &&
+      content.resolvedPath !== undefined &&
+      initialResolvedPathRef.current !== content.resolvedPath;
+    if (
+      !targetChanged &&
+      inFlightWriteContentRef.current !== null &&
+      diskNormalized === inFlightWriteContentRef.current
+    ) {
+      return;
+    }
+    if (
+      confirmedExternalContentRef.current !== null &&
+      confirmedExternalContentRef.current !== diskNormalized
+    ) {
+      confirmedExternalContentRef.current = null;
+    }
+    const externalChanged = diskNormalized !== initialContentNormalizedRef.current;
+    if (!targetChanged && !externalChanged) {
+      confirmedExternalContentRef.current = null;
+      if (externalWarningActiveRef.current) {
+        externalWarningActiveRef.current = false;
+        setSaveError(null);
+      }
+      return;
+    }
+    if (!visible || !autosaveReady || !dirty || !allowEdit || !editMode || isNotUtf8) return;
+    const msg = targetChanged
+      ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
+      : isMarkdown
+        ? t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked')
+        : t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked');
+    externalWarningActiveRef.current = true;
+    setSaveError(msg);
+  }, [allowEdit, autosaveReady, content, dirty, editMode, isMarkdown, isNotUtf8, relPath, t, visible]);
+
   const handleEditorScroll = useCallback(
     (top: number, line: number | null, offset: number | null) => {
       if (!relPath) return;
@@ -458,46 +516,74 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (!allowEdit) return true;
     if (!relPath) return true;
     const target = saveTargetRef.current;
-    while (saveInFlightRef.current?.target === target) {
-      const pending = saveInFlightRef.current.promise;
-      await pending.catch(() => false);
-      if (saveTargetRef.current !== target) return false;
+    const pending = saveInFlightRef.current;
+    if (pending?.target === target) {
+      const afterWrite = async () => {
+        await pending.promise.catch(() => false);
+        if (saveTargetRef.current !== target) return false;
+        return writeToDiskRef.current?.(opts) ?? false;
+      };
+      if (opts?.silent) return afterWrite();
+      pending.queuedManualSave ??= afterWrite();
+      return pending.queuedManualSave;
     }
+    if (!opts?.silent) editorRef.current?.flushPendingChanges?.();
     const editorValue = editorRef.current?.getValue();
     if (editorValue == null) return true;
-    const normalize = (s: string) => s.replace(/\r\n/g, '\n');
     const original = initialContentRef.current;
-    if (!savingRef.current && normalize(editorValue) === normalize(original)) {
-      setDirty(false);
-      return true;
+    const originalNormalized = normalizeBaseline(original);
+    if (!savingRef.current && normalizeBaseline(editorValue) === originalNormalized) {
+      const stillDirty = hasUnsavedEdits();
+      setDirty(stillDirty);
+      return !stillDirty;
     }
-    if (
-      opts?.guardExternalChange &&
-      normalize(latestDiskContentRef.current) !== normalize(original)
-    ) {
-      const targetChanged = initialResolvedPathRef.current !== undefined &&
-        latestResolvedPathRef.current !== undefined &&
-        initialResolvedPathRef.current !== latestResolvedPathRef.current;
+    const diskAtStart = latestDiskRef.current;
+    const targetChanged =
+      initialResolvedPathRef.current !== undefined &&
+      diskAtStart?.resolvedPath !== undefined &&
+      initialResolvedPathRef.current !== diskAtStart.resolvedPath;
+    const externalDiskNormalized = normalizeBaseline(diskAtStart?.content ?? '');
+    const externalChanged = externalDiskNormalized !== originalNormalized;
+    if (opts?.guardExternalChange && (targetChanged || externalChanged)) {
       const msg = targetChanged
         ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
         : t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked');
+      externalWarningActiveRef.current = true;
       setSaveError(msg);
       toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
       return false;
     }
     if (isNotUtf8) {
       const message = t('ccAgent.workdirBrowse.fileBody.notUtf8');
+      externalWarningActiveRef.current = false;
       setSaveError(message);
       toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
+      return false;
+    }
+    if (
+      !opts?.guardExternalChange &&
+      !targetChanged &&
+      externalChanged &&
+      confirmedExternalContentRef.current !== externalDiskNormalized
+    ) {
+      confirmedExternalContentRef.current = externalDiskNormalized;
+      const msg = t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked');
+      externalWarningActiveRef.current = true;
+      setSaveError(msg);
+      toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
       return false;
     }
     const originalUsesCRLF = original.includes('\r\n');
     const next = originalUsesCRLF
       ? editorValue.replace(/\r?\n/g, '\r\n')
       : editorValue;
+    const nextNormalized = normalizeBaseline(next);
     const isCurrent = () => saveTargetRef.current === target;
+    const expectedResolvedPath = initialResolvedPathRef.current;
     setSaving(true);
     savingRef.current = true;
+    inFlightWriteContentRef.current = nextNormalized;
+    externalWarningActiveRef.current = false;
     setSaveError(null);
     const run = (async () => {
       try {
@@ -506,39 +592,58 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           remoteHostId,
           relPath,
           content: next,
-          expectedResolvedPath: initialResolvedPathRef.current,
+          expectedResolvedPath,
         });
         if (!res.ok) {
-          const message = res.message.includes('FILE_TARGET_CHANGED')
+          const isTargetChangedError = res.message.includes('FILE_TARGET_CHANGED');
+          const message = isTargetChangedError
             ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
             : res.message.includes('FILE_NOT_UTF8')
-              ? t('ccAgent.workdirBrowse.fileBody.notUtf8') : res.message;
-          if (isCurrent()) setSaveError(message);
+              ? t('ccAgent.workdirBrowse.fileBody.notUtf8')
+              : res.message.includes('FILE_ACCESS_ACL')
+                ? t('ccAgent.workdirBrowse.fileBody.accessAcl') : res.message;
+          if (isCurrent()) {
+            externalWarningActiveRef.current = isTargetChangedError;
+            setSaveError(message);
+          }
           toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
           return false;
         }
+        const resolvedPath = res.resolvedPath ?? expectedResolvedPath;
+        const saved = {
+          content: next,
+          size: res.size,
+          mtimeMs: res.mtimeMs,
+          truncated: false,
+          resolvedPath,
+        };
         if (isCurrent()) {
-          setBaseline(next, res.resolvedPath ?? initialResolvedPathRef.current);
-          latestDiskContentRef.current = next;
-          onSaved?.({
-            content: next,
-            size: res.size,
-            mtimeMs: res.mtimeMs,
-            truncated: false,
-            resolvedPath: initialResolvedPathRef.current,
-          });
+          const latest = latestDiskRef.current;
+          const superseded = latest !== null && latest !== diskAtStart && latest.relPath === relPath &&
+            latest.mtimeMs > res.mtimeMs && normalizeBaseline(latest.content) !== nextNormalized;
+          setBaseline(next, resolvedPath, superseded);
+          if (superseded) return false;
+          latestDiskRef.current = { kind: 'text', relPath, ...saved };
         }
-        if (!opts?.silent) {
+        onSaved?.(saved);
+        const fullySaved = isCurrent() && !hasUnsavedEdits();
+        if (!opts?.silent && fullySaved) {
           toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
         }
-        return isCurrent() && !hasUnsavedEdits();
+        return fullySaved;
       } catch (err) {
         const msg = String(err);
-        if (isCurrent()) setSaveError(msg);
+        if (isCurrent()) {
+          externalWarningActiveRef.current = false;
+          setSaveError(msg);
+        }
         toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
         return false;
       } finally {
         if (isCurrent()) {
+          if (inFlightWriteContentRef.current === nextNormalized) {
+            inFlightWriteContentRef.current = null;
+          }
           setDirty(hasUnsavedEdits());
           setSaving(false);
           savingRef.current = false;
@@ -553,14 +658,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     }
   }, [allowEdit, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     writeToDiskRef.current = writeToDisk;
   }, [writeToDisk]);
 
   useImperativeHandle(
     ref,
     () => ({
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || Boolean(editorRef.current?.hasPendingChanges?.())),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     }),
     [allowEdit, editMode, dirty, writeToDisk],
@@ -569,7 +674,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useEffect(() => {
     if (!visible) return;
     const handle: FileBodyHandle = {
-      isDirty: () => allowEdit && editMode && dirty,
+      isDirty: () => allowEdit && editMode && (dirty || Boolean(editorRef.current?.hasPendingChanges?.())),
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
     };
     setActiveFileBodyHandle(handle);
@@ -577,19 +682,6 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       if (getActiveFileBodyHandle() === handle) setActiveFileBodyHandle(null);
     };
   }, [allowEdit, editMode, dirty, visible, writeToDisk]);
-
-  const checkDiskOnReturnRef = useRef(false);
-  useEffect(() => {
-    if (!visible) {
-      checkDiskOnReturnRef.current = true;
-      return;
-    }
-    if (!checkDiskOnReturnRef.current || !autosaveReady || content.kind !== 'text') return;
-    checkDiskOnReturnRef.current = false;
-    if (dirty && normalizeBaseline(content.content) !== initialContentNormalizedRef.current) {
-      setSaveError(t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked'));
-    }
-  }, [autosaveReady, content, dirty, t, visible]);
 
   const ownsDocumentFind = visible && isText;
   useEffect(() => {
@@ -632,7 +724,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       if (!canEdit || !editMode) return false;
       const focusedFileEditor = document.activeElement?.closest('[data-file-save-owner]');
       if (focusedFileEditor && focusedFileEditor !== bodyRootRef.current) return false;
-      if (!saving) void writeToDisk();
+      void writeToDisk();
       return true;
     },
     { enabled: visible, stopImmediate: true },
@@ -1205,10 +1297,21 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 imageBaseDir={imageBaseDir}
                 imageRemoteOrigin={imageRemoteOrigin}
                 onScroll={handleEditorScroll}
+                onPendingEditChange={
+                  editMode
+                    ? (pending) => {
+                        const hasChange = savingRef.current || pending || hasUnsavedEdits();
+                        setDirty(hasChange);
+                      }
+                    : undefined
+                }
                 onChange={
                   editMode
                     ? (val) => {
-                        const hasChange = savingRef.current || val !== initialContentNormalizedRef.current;
+                        const hasChange =
+                          savingRef.current ||
+                          val !== initialContentNormalizedRef.current ||
+                          Boolean(editorRef.current?.hasPendingChanges?.());
                         setDirty(hasChange);
                         if (isSvg) setSvgDraft(val);
                         if (isCsv) setCsvDraft(val);

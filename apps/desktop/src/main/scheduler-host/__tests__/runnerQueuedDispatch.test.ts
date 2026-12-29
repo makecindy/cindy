@@ -15,7 +15,8 @@ import { DrizzleScheduleStorage } from '../storage';
 import * as scheduleGrants from '../feishuDeliveryStore';
 import { createScheduleReplyOriginFiles } from '../replyOriginFilesCore';
 import { Scheduler, ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
-import { scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
+import { isScheduleFailureSupersededBySession, scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -51,6 +52,7 @@ import {
 } from '../../maker-ipc/scheduledModelSelection';
 import { createScheduledSessionBootstrap, ScheduledOwnerChangedError } from '../../maker-ipc/scheduledSessionBootstrap';
 import {
+  registerCodexScopedCustomProviderRoutes,
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
@@ -3999,6 +4001,29 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
   });
 
+  it.each([false, true])('preserves Codex model access denial through queued dispatch (auto-resume=%s)', async pending => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+    const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    harness.emit({ type: 'error', source: 'codex', data: {
+      message: CODEX_MODEL_ACCESS_DENIED_MESSAGE, reason: 'model_unavailable', isTerminal: true, errorStatus: 403,
+    } });
+    await Promise.resolve();
+    if (pending) queue.failAutoResume();
+    await expect(fire).rejects.toThrow();
+    const failed = latestNotifiedRun(notifier);
+    expect(failed.errorMsg).toBe((pending ? 'scheduled task auto-resume failed: ' : '') +
+      CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)');
+    expect(scheduleFailureMessageKey({ ...failed, runId: failed.id })).toBe('modelAccessDenied');
+    const finishedAt = failed.finishedAt!;
+    const nextTurn = { activeTurnStartedAt: finishedAt + 20, lastTurnEndedAt: finishedAt + 30 };
+    expect(isScheduleFailureSupersededBySession(failed, { ...nextTurn, hasErrorTail: true })).toBe(false);
+    expect(isScheduleFailureSupersededBySession(failed, { ...nextTurn, hasErrorTail: false })).toBe(true);
+  });
+
   it.each([false, true])('retains provider failure details with auto-resume pending=%s', async (pending) => {
     const detail = 'API Error: Request rejected (429) · [1308][已达到 5 小时的使用上限。您的限额将在 2026-11-06 18:54:03 重置。]';
     const harness = createSessionHarness(async () => ({ accepted: true }));
@@ -5219,6 +5244,81 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.session.abort).not.toHaveBeenCalled();
     expect(harness.setModel).not.toHaveBeenCalled();
     expect(harness.send).not.toHaveBeenCalled();
+  });
+
+  it('仅登记在按范围代理的自定义图片供应商在排队心跳与空闲心跳下均不误报身份不一致', async () => {
+    const routeA = queuedImageGenerationRoutes[0]!;
+    const release = registerCodexScopedCustomProviderRoutes('scoped-proxy:hb', queuedImageGenerationRoutes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        userSendAt: null,
+        providerId: routeA.providerId,
+      });
+      mocks.getSessionProvider.mockReturnValue(routeA.providerId);
+
+      const busyHarness = createSessionHarness(async () => ({ accepted: true }));
+      Object.defineProperties(busyHarness.session, {
+        agentKind: { value: 'codex' },
+        model: { value: 'shared-model', writable: true },
+        codexProxyActive: { value: true },
+        codexThreadModelProviderId: { value: routeA.modelProviderId },
+      });
+      const busyQueue = createQueueHarness({ busy: true });
+      const { runner: busyRunner, maker: busyMaker } = createRunnerHarness(busyHarness.session, busyQueue.deps, {
+        metaModel: 'shared-model',
+      });
+
+      const busyFire = busyRunner.fire(
+        heartbeatSchedule({
+          agentKind: 'codex',
+          model: 'shared-model',
+          providerId: routeA.providerId,
+        }),
+        createFireContext(),
+      );
+      await vi.waitFor(() => expect(busyQueue.enqueueCalls).toHaveLength(1));
+      await busyQueue.accept();
+      await vi.waitFor(() => expect(busyHarness.listenerCount()).toBe(1));
+      busyHarness.emit({ type: 'done', data: {}, source: 'codex' });
+
+      await expect(busyFire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(busyMaker.closeSession).not.toHaveBeenCalled();
+
+      const idleHarness = createSessionHarness(async () => ({ accepted: true }));
+      Object.defineProperties(idleHarness.session, {
+        agentKind: { value: 'codex' },
+        model: { value: 'shared-model', writable: true },
+        codexProxyActive: { value: true },
+        codexThreadModelProviderId: { value: routeA.modelProviderId },
+      });
+      const idleQueue = createQueueHarness({ busy: false });
+      const { runner: idleRunner, maker: idleMaker } = createRunnerHarness(idleHarness.session, idleQueue.deps, {
+        metaModel: 'shared-model',
+      });
+      (idleMaker as unknown as { listActiveSessions: () => unknown[] }).listActiveSessions = vi.fn(() => [
+        idleHarness.session,
+      ]);
+
+      const idleFire = idleRunner.fire(
+        heartbeatSchedule({
+          agentKind: 'codex',
+          model: 'shared-model',
+          providerId: routeA.providerId,
+        }),
+        createFireContext(),
+      );
+      await vi.waitFor(() => expect(idleQueue.enqueueCalls).toHaveLength(1));
+      await idleQueue.accept();
+      await vi.waitFor(() => expect(idleHarness.listenerCount()).toBe(1));
+      idleHarness.emit({ type: 'done', data: {}, source: 'codex' });
+
+      await expect(idleFire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(idleMaker.closeSession).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
   });
 
   it.each(['valid', 'revoked', 'changed-group', 'independent-source'] as const)(

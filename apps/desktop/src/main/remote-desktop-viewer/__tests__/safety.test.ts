@@ -489,3 +489,46 @@ it('preserves clipboardSyncPermission notice across idle polls and remote sync u
   local.json = '{"text":"local-after-grant"}';
   expect((await safety.tick(options)).notice).toBeNull();
 });
+
+it.each([
+  ['a current', true],
+  ['an older', false],
+])('clears the synced copy only on %s computer and sends concealed content only on paste', async (_name, supported) => {
+  const { safety, sync } = syncFixture();
+  let version = 1;
+  let error = '';
+  let remote = 1;
+  const actions: string[] = [];
+  const read = vi.fn(async (_current: () => boolean, includeConcealed?: boolean) => {
+    if (error && !(includeConcealed && error === 'CLIPBOARD_CONCEALED')) throw new Error(error);
+    return '{"text":"copied"}';
+  });
+  const options: Parameters<ViewerSafety['tick']>[0] = {
+    ...sync,
+    caps: { ...sync.caps, clipboardInline: true, ...(supported ? { clipboardClear: true } : {}) },
+    clipboard: {
+      version: async () => String(version),
+      read,
+      write: vi.fn(),
+      clear: vi.fn(),
+      emptyIsCleared: () => true,
+    },
+    request: (async (message: RemoteDesktopRequest) => {
+      if (message.op === 'clipboardVersion') return { version: String(remote) };
+      if (message.op !== 'clipboardContent') return { enabled: true };
+      actions.push(message.action);
+      return { version: String(++remote) };
+    }) as Parameters<ViewerSafety['tick']>[0]['request'],
+  };
+  await safety.tick(options);
+  version++;
+  error = 'CLIPBOARD_CONCEALED';
+  expect((await safety.tick(options)).notice).toBeNull();
+  expect(actions).toEqual([]);
+  await safety.tick({ ...options, intent: 'paste' });
+  expect(actions).toEqual(['paste']);
+  version++;
+  error = 'CLIPBOARD_EMPTY';
+  await safety.tick(options);
+  expect(actions).toEqual(supported ? ['paste', 'clear'] : ['paste']);
+});

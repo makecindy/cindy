@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "O rascunho já contém esta imagem"
     },
+    {"name": "feedback_resume_neutral", "value": "Reconectar"},
+    {"name": "feedback_resume_succeeded", "value": "Reconectado"},
+    {"name": "feedback_resume_failed", "value": "Falha ao reconectar"},
     {
       "name": "feedback_action_unavailable",
       "value": "Ação indisponível para este computador ou tarefa"
