@@ -46,7 +46,7 @@ export function createPendingSessionRuntimeControlSettlement({
           expectedGeneration: pending.generation,
           applyingPendingGeneration: pending.generation,
           effortExplicit: pending.profile.effort !== null,
-          fastExplicit: true,
+          fastExplicit: pending.profile.agentKind !== 'acp',
           routeExplicit: isPendingSessionRuntimeRouteExplicit(sessionId, pending.generation),
           ...(pending.routeChangeAttribution ? { routeChangeAttribution: pending.routeChangeAttribution } : {}),
         };
@@ -110,7 +110,7 @@ export function createPendingSessionRuntimeControlSettlement({
           const failureReason = 'runtime-selection-cancelled';
           onTurnErrorEvent(sessionId, { message: failureMessage, reason: failureReason }, null);
           const dbAgentKind = getSessionDbAgentKind(sessionId);
-          const agentSource = dbAgentKind ? dbToMakerAgentKind(dbAgentKind) : undefined;
+          const agentSource = dbAgentKind && dbAgentKind !== 'acp' ? dbToMakerAgentKind(dbAgentKind) : undefined;
           broadcastToAllWindows(MAKER_PUSH.EVENT, {
             sessionId,
             event: {

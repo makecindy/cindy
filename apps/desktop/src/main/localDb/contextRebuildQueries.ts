@@ -1,11 +1,14 @@
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import { extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
 
 export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
+  createdAt: number;
+  rowid: number;
   reason?: string;
   sourceUserClientId?: string | null;
   sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
@@ -14,7 +17,7 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
 } | null> {
   const db = getDbClient().drizzle;
   const [row] = await db
-    .select({ content: messages.content })
+    .select({ content: messages.content, createdAt: messages.createdAt, rowid: messageRowid })
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
@@ -29,6 +32,8 @@ export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
       sourceProviderId?: unknown;
     };
     return {
+      createdAt: row.createdAt,
+      rowid: row.rowid,
       reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
       sourceUserClientId:
         typeof parsed.sourceUserClientId === 'string' ? parsed.sourceUserClientId : null,
@@ -107,15 +112,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
       } catch {
       }
     }
-    const text =
-      typeof content === 'string'
-        ? content
-        : content && typeof content === 'object' && !Array.isArray(content)
-          ? typeof (content as { text?: unknown }).text === 'string'
-            ? (content as { text: string }).text
-            : ''
-          : '';
-    if (isSyntheticTriggerText(text)) continue;
+    if (isSyntheticTriggerText(extractPlainText(content))) continue;
     return {
       rowid: r.rowid,
       clientId: r.clientId,

@@ -860,6 +860,18 @@
       "light": "semantic.defaults.bot-unread-fg.light",
       "dark": "semantic.defaults.bot-unread-fg.dark"
     },
+    "bot-group-mention-self-bg": {
+      "light": "semantic.defaults.bot-group-mention-self-bg.light",
+      "dark": "semantic.defaults.bot-group-mention-self-bg.dark"
+    },
+    "bot-group-mention-self-fg": {
+      "light": "semantic.defaults.bot-group-mention-self-fg.light",
+      "dark": "semantic.defaults.bot-group-mention-self-fg.dark"
+    },
+    "bot-group-mention-all-fg": {
+      "light": "semantic.defaults.bot-group-mention-all-fg.light",
+      "dark": "semantic.defaults.bot-group-mention-all-fg.dark"
+    },
     "chat-input-chip-bg": {
       "light": "component.defaults.chat-input-chip-bg.light",
       "dark": "component.defaults.chat-input-chip-bg.dark"

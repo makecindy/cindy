@@ -62,12 +62,95 @@ const payload: PreRunHookStdinPayload = {
 };
 
 describe('executePreRunHook', () => {
+  describe('UTF-8 output', () => {
+    async function capture(stdout: Buffer, stderr: Buffer, split: number, exitCode: number) {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      spawnOverride.fn = () => {
+        queueMicrotask(() => {
+          child.stdout.emit('data', stdout.subarray(0, split));
+          child.stderr.emit('data', stderr.subarray(0, split));
+          child.stdout.emit('data', stdout.subarray(split));
+          child.stderr.emit('data', stderr.subarray(split));
+          child.emit('close', exitCode);
+        });
+        return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      };
+      try {
+        return await executePreRunHook({ command: 'cindy-node-script "fixture.cjs"', stdinPayload: payload });
+      } finally {
+        spawnOverride.fn = null;
+      }
+    }
+
+    it.each([1, 2, 3, 4, 5, 6])('keeps interleaved streams separate at byte %i', async split => {
+      const result = await capture(Buffer.from('中😀文'), Buffer.from('错🛠误'), split, 1);
+      expect(result).toMatchObject({
+        stdout: '中😀文', stderr: '错🛠误', stdoutTruncated: false, stderrTruncated: false, decision: 'block',
+      });
+      expect(formatPreRunHookFailure(result)).toContain('错🛠误');
+    });
+
+    it.each([0, 1])('counts original bytes for a recheck marker ending at the cap plus %i', async extra => {
+      const marker = '\nCINDY_RECHECK_PENDING=r1\n';
+      const prefix = '界' + 'x'.repeat(8192 + extra - Buffer.byteLength('界' + marker));
+      const result = await capture(Buffer.from(prefix + marker), Buffer.alloc(0), 1, 0);
+      expect(result.stdout).toBe(prefix + '\n');
+      expect(result.stdoutTruncated).toBe(false);
+      expect(result.recheckPending).toBe(extra ? undefined : true);
+    });
+
+    it('flushes incomplete sequences at close and applies the output cap to the final text', async () => {
+      const tail = Buffer.from([0xe4, 0xb8]);
+      const result = await capture(Buffer.concat([Buffer.alloc(8192, 120), tail]), tail, 1, 0);
+      expect(result).toMatchObject({
+        stdout: 'x'.repeat(8192), stdoutTruncated: true, stderr: '\uFFFD', stderrTruncated: false,
+      });
+    });
+  });
+
   it.each([0, 1, 2])('only successful exits can attest healthy checks (exit %s)', async (exitCode) => {
     const result = await executePreRunHook({
       command: `node -e "console.log('CINDY_PRECHECK_OK'); process.exit(${exitCode})"`,
       stdinPayload: payload,
     });
     expect(result.checkSucceeded).toBe(exitCode === 1 ? undefined : true);
+  });
+
+  it.each([
+    ['exact line', 'report\nCINDY_RECHECK_PENDING=r1\ndetail\n', 0, true, false],
+    ['different run', 'CINDY_RECHECK_PENDING=old\n', 0, false, false],
+    ['extra characters', 'CINDY_RECHECK_PENDING=r1 \n', 0, false, false],
+    ['duplicate', 'CINDY_RECHECK_PENDING=r1\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
+    ['marker before the cap', 'CINDY_RECHECK_PENDING=r1\r\n' + 'x'.repeat(8200), 0, true, true],
+    ['marker past the byte cap', '界'.repeat(2800) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
+    ['marker cut in half', 'x'.repeat(8190) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['line ending past the cap', 'x'.repeat(8167) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['duplicate past the cap', 'CINDY_RECHECK_PENDING=r1\n' + 'x'.repeat(8200) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['skip', 'CINDY_RECHECK_PENDING=r1\n', 2, false, false],
+    ['failure', 'CINDY_RECHECK_PENDING=r1\n', 1, false, false],
+  ] as const)('reads recheck declarations from stdout: %s', async (scenario, stdout, exitCode, pending, truncated) => {
+    const outputExpression = stdout.split(/(x{100,}|界{100,})/u).map((part, index) => index % 2
+      ? `String.fromCodePoint(${part.codePointAt(0)}).repeat(${part.length})`
+      : `Buffer.from('${Buffer.from(part).toString('base64')}','base64').toString()`).join('+');
+    const result = await executePreRunHook({
+      command: `node -e "const input=JSON.parse(require('fs').readFileSync(0,'utf8')); if(input.recheckPendingSupported!==true) process.exit(8); process.stdout.write(${outputExpression},()=>process.exit(${exitCode}));"`,
+      stdinPayload: payload,
+    });
+    expect(result.exitCode).toBe(exitCode);
+    expect(result.recheckPending).toBe(pending ? true : undefined);
+    expect(result.stdoutTruncated).toBe(truncated);
+    if (scenario === 'exact line') expect(result.stdout).toBe('report\ndetail\n');
+    if (pending) expect(result.stdout).not.toContain('CINDY_RECHECK_PENDING');
+  });
+
+  it('keeps skip control lines when 2800 Chinese characters only exceed the byte limit', async () => {
+    const nextCheckAt = Date.now() + 60_000;
+    const result = await executePreRunHook({
+      command: `node -e "console.log('CINDY_PRECHECK_OK'); console.log('CINDY_NEXT_CHECK_AT=${nextCheckAt}'); console.log(String.fromCodePoint(30028).repeat(2800)); process.exitCode=2;"`,
+      stdinPayload: payload,
+    });
+    expect(result).toMatchObject({ exitCode: 2, decision: 'skip', checkSucceeded: true, nextCheckAt, stdoutTruncated: false });
+    expect(result.stdout).toContain('界'.repeat(2800));
   });
 
   it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {
@@ -122,9 +205,28 @@ describe('executePreRunHook', () => {
     });
     expect(result.decision).toBe('run');
     expect(result.status).toBe('passed');
+    expect(result.checkSucceeded).toBe(true);
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
     expect(result.spawnError).toBeUndefined();
+  });
+
+  it('exit 0 attests checkSucceeded even when stdout is truncated while exit 2 still requires untruncated CINDY_PRECHECK_OK', async () => {
+    const passed = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'x\'.repeat(10000)); process.exit(0)"',
+      stdinPayload: payload,
+    });
+    expect(passed.status).toBe('passed');
+    expect(passed.stdoutTruncated).toBe(true);
+    expect(passed.checkSucceeded).toBe(true);
+
+    const truncatedSkip = await executePreRunHook({
+      command: 'node -e "process.stdout.write(\'CINDY_PRECHECK_OK\\n\' + \'x\'.repeat(10000)); process.exit(2)"',
+      stdinPayload: payload,
+    });
+    expect(truncatedSkip.status).toBe('skipped');
+    expect(truncatedSkip.stdoutTruncated).toBe(true);
+    expect(truncatedSkip.checkSucceeded).toBeUndefined();
   });
 
   it('exit 2 → decision skip', async () => {
@@ -174,9 +276,9 @@ describe('executePreRunHook', () => {
     { mode: 'enforce', suspend: true, finish: true, scenario: 'lets a running hook finish after wake' },
     { mode: 'enforce', suspend: true, finish: false, scenario: 'expires after the remaining awake budget' },
     { mode: 'enforce', suspend: false, finish: false, scenario: 'keeps the ordinary awake timeout' },
-    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and keeps the wall-clock timeout' },
+    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and expires after the remaining awake budget' },
   ] as const)('$mode $scenario', async ({ mode, suspend, finish }) => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const events = new EventEmitter();
     const log = vi.fn();
     const stopSleepAware = installSleepAware({
@@ -199,14 +301,15 @@ describe('executePreRunHook', () => {
       });
       expect(spawnHook).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(11_000);
-      if (suspend) events.emit('suspend');
-      if (mode === 'enforce' && suspend) {
+      if (suspend) {
+        events.emit('suspend');
         await vi.advanceTimersByTimeAsync(220_000);
+        expect(child.kill).not.toHaveBeenCalled();
         events.emit('resume');
         await vi.advanceTimersByTimeAsync(2_000);
         expect(child.kill).not.toHaveBeenCalled();
         events.emit('unlock-screen');
-        await vi.advanceTimersByTimeAsync(168_999);
+        await vi.advanceTimersByTimeAsync(166_999);
       } else {
         await vi.advanceTimersByTimeAsync(168_999);
       }
@@ -568,15 +671,28 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
 
   it('预检耗尽超时预算 → 直接 timed_out,不再启动真实命令', async () => {
     spawnCalls.count = 0;
-    const result = await executePreRunHook({
-      command: `node -e "process.exit(0)" budget-${Date.now()}-${Math.random()}`,
-      timeoutMs: 1,
-      stdinPayload: payload,
-    });
-    expect(result.status).toBe('timed_out');
-    expect(result.decision).toBe('block');
-    expect(result.timedOut).toBe(true);
-    expect(spawnCalls.count).toBe(0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    type ExecFile = typeof import('node:child_process').execFile;
+    execFileOverride.fn = ((...args: Parameters<ExecFile>) => {
+      now.mockReturnValue(1_700_000_000_001);
+      const callback = args[args.length - 1] as (error: null, stdout: string, stderr: string) => void;
+      callback(null, '', '');
+      return undefined as unknown as ReturnType<ExecFile>;
+    }) as ExecFile;
+    try {
+      const result = await executePreRunHook({
+        command: 'node -e "process.exit(0)" exhausted-precheck-budget',
+        timeoutMs: 1,
+        stdinPayload: payload,
+      });
+      expect(result.status).toBe('timed_out');
+      expect(result.decision).toBe('block');
+      expect(result.timedOut).toBe(true);
+      expect(spawnCalls.count).toBe(0);
+    } finally {
+      execFileOverride.fn = null;
+      now.mockRestore();
+    }
   });
 
   it('预检响应取消信号:已取消时不再预检,执行返回 aborted', async () => {

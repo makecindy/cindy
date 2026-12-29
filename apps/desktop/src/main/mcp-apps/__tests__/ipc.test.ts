@@ -44,7 +44,7 @@ const state = vi.hoisted(() => ({
   allowCindyLinks: vi.fn(),
   dispatch: vi.fn(),
   action: vi.fn(),
-  plugin: undefined as { host: GhostHostUi; config: AppServerConfig } | undefined,
+  plugin: undefined as { host: GhostHostUi; config: AppServerConfig; ghost?: unknown } | undefined,
   revisionKey: vi.fn(() => 'a'.repeat(64)),
   remote: undefined as { controllerDeviceId: string; sharedTask?: object } | undefined,
   handle: undefined as
@@ -131,6 +131,9 @@ import { readAppServer } from '../runtime.js';
 import { pagePermissionGrants, pagePermissionSessionChanged } from '../pagePermissions.js';
 import { registerMcpAppsIpc } from '../ipc.js';
 import { nativePluginUi } from '../nativeRuntime.js';
+import { setRemoteStatusAccess } from '../remoteStatus.js';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import type { InstalledGhost } from '../../../shared/ghost';
 import { mountRemoteAppDocument, supplyMcpAppDocument } from '../sandboxProtocol.js';
 const { McpAppsHost: NativeHost } = await vi.importActual<typeof import('../host.js')>('../host.js');
 const record = {
@@ -231,6 +234,45 @@ describe('MCP App persistence and IPC wiring', () => {
       expect(first).toHaveBeenCalledTimes(1);
     } finally { closeFirst(); closeLast(); }
     expect(window.eventNames()).toEqual([]);
+  });
+
+  it('only passes a projected reply to an approved local message action', async () => {
+    const item = { id: 'notes', title: 'Notes', position: 'message.actions', tool: 'apply' };
+    state.plugin = { host: { contributions: [item] },
+      config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] } };
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const message = { clientId: 'reply-3', role: 'assistant', version: 'f'.repeat(64),
+      blocks: [{ id: '0.0', kind: 'paragraph', text: 'Read this' }] };
+    const request = { op: 'plugin-action', instanceId: 'local__demo', id: 'notes', input: message };
+    await expect(state.handle!(event, 'task', request)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    state.plugin.host.contributions = [{ ...item, messageAccess: 'read' }];
+    await expect(state.handle!(event, null, request)).rejects.toThrow();
+    for (const input of [undefined, { ...message, role: 'user' }, { ...message, clientId: '' }, { ...message, blocks: [{}] },
+      { ...message, blocks: [message.blocks[0], message.blocks[0]] }])
+      await expect(state.handle!(event, 'task', { ...request, input })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(state.action).not.toHaveBeenCalled();
+    await state.handle!(event, 'task', { ...request, input: { ...message, internal: true,
+      blocks: [{ ...message.blocks[0], href: 'hidden', toolInput: 'private' }] } });
+    expect(state.action.mock.calls[0][4]).toEqual({ cindy_ui: { sessionId: 'task', message } });
+  });
+
+  it('preserves the restricted reply binding through the open-resource schema and IPC path', async () => {
+    const { webContents, BrowserWindow } = await import('electron');
+    vi.mocked(webContents.fromId).mockReturnValue({ isDestroyed: () => false, id: 1 } as never);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false, webContents: { id: 1 } } as never);
+    state.plugin = { host: {
+      views: [{ id: 'notes', title: 'Notes', resourceUri: 'ui://notes', scope: 'task' }],
+      contributions: [{ id: 'note', title: 'Note', position: 'message.actions', tool: 'apply', messageAccess: 'append' }],
+      capabilities: ['context', 'draft'],
+    }, config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] } };
+    state.openResource.mockResolvedValue({ viewId: 'v-note', resourceUri: 'ui://notes', prefersBorder: false });
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const input = { op: 'open-resource', openId: 'open-note', source: { instanceId: 'local__demo', viewId: 'notes', messageActionId: 'note' } };
+    await state.handle!(event, 'task', input);
+    expect(state.openResource.mock.calls[0][2]).toMatchObject({ messageDisplay: true, hostTools: [] });
+    await expect(state.handle!(event, 'task', { ...input, source: { ...input.source, messageActionId: 'missing' } }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    expect(state.openResource).toHaveBeenCalledOnce();
   });
 
   it('dispatches only visible enabled items from a declared dynamic action', async () => {
@@ -417,6 +459,7 @@ describe('MCP App persistence and IPC wiring', () => {
         sessionId: 'task', viewId: 'view',
         attachment: expect.objectContaining({ name: 'sample.txt', size: 3, mimeType: 'text/plain' }),
       }));
+      expect(webContents.fromId).toHaveBeenCalledWith(1);
       const stagedPath = send.mock.calls[0]![1].attachment.path as string;
       expect(await fs.readFile(stagedPath)).toEqual(Buffer.from('abc'));
     } finally {
@@ -553,12 +596,44 @@ describe('MCP App persistence and IPC wiring', () => {
     const rejected = expect(pending).rejects.toThrow('MCP_APP_REQUEST_FAILED');
     await vi.waitFor(() => expect(state.action).toHaveBeenCalledOnce());
     expect(state.action.mock.calls[0].slice(0, 5)).toEqual(['renderer:1', null,
-      expect.objectContaining({ id: 'lookup', config: state.plugin.config }), 'lookup', { scope: 'declared', trigger: '@', query: 'issue' }]);
+      expect.objectContaining({ id: 'lookup', config: state.plugin.config, usageSource: 'automatic' }), 'lookup', { scope: 'declared', trigger: '@', query: 'issue' }]);
     await state.handle!({ sender: { id: 2 } }, null, { op: 'plugin-action-cancel', requestId: 'one' });
     expect(signal!.aborted).toBe(false);
     await state.handle!(event, null, { op: 'plugin-action-cancel', requestId: 'one' });
     await rejected;
     expect(signal!.aborted).toBe(true);
+  });
+  it('accepts selection input only for message.selection actions while preserving session and value checks', async () => {
+    state.plugin = {
+      host: {
+        contributions: [
+          { id: 'apply', title: 'Apply', position: 'message.selection', tool: 'apply',
+            arguments: { scope: 'fixed', selection: 'forged' }, match: { roles: ['assistant'] } },
+          { id: 'menu', title: 'Menu', position: 'message.menu', tool: 'apply' },
+        ],
+      },
+      config: { id: 'plugin-source', url: '', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] },
+    };
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const input = { op: 'plugin-action', instanceId: 'local__demo', id: 'apply', selection: 'Exact selected snippet' };
+    state.action.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
+    expect(await state.handle!(event, 'task', input)).toEqual({ content: [{ type: 'text', text: 'ok' }] });
+    expect(state.action.mock.calls[0]?.slice(0, 5)).toEqual(['renderer:1', 'task',
+      expect.objectContaining({ id: 'apply', config: state.plugin.config }), 'apply',
+      { scope: 'fixed', selection: 'Exact selected snippet' }]);
+    state.action.mockClear();
+    for (const selection of [undefined, null, 3, {}, '', '   ', 'x'.repeat(128001)]) {
+      await expect(state.handle!(event, 'task', { ...input, selection })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    }
+    await expect(state.handle!(event, 'task', { ...input, value: 'forged' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, input: { selection: 'Exact selected snippet' } }))
+      .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, requestId: 'request' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    await expect(state.handle!(event, 'task', { ...input, id: 'menu' })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(state.action).not.toHaveBeenCalled();
+    state.session.remoteHostId = 'ssh-host';
+    await expect(state.handle!(event, 'task', input)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+    expect(state.action).not.toHaveBeenCalled();
   });
   it('routes registered settings through the original service and refuses a revoked source', async () => {
     const settings = [{ id: 'enabled', title: 'Enabled', type: 'boolean' as const, default: true }];
@@ -699,7 +774,7 @@ describe('MCP App persistence and IPC wiring', () => {
       'task',
       expect.objectContaining({
         kind: 'permission',
-        toolName: 'MCP App: form',
+        toolName: 'Interactive view: form',
         input: { title: 'edited' },
       }),
       expect.any(AbortSignal),
@@ -772,7 +847,9 @@ describe('MCP App persistence and IPC wiring', () => {
     })).toEqual({ viewId: 'local-view', transport: 'sandbox', prefersBorder: true });
     const message = { jsonrpc: '2.0', id: 2, method: 'tools/call' };
     const frame = vi.mocked(mountRemoteAppDocument).mock.calls.at(-1)![2]!;
-    await frame({ op: 'message', viewId: 'forged', message });
+    const assertDisplayCurrent = vi.fn();
+    await frame({ op: 'message', viewId: 'forged', message }, assertDisplayCurrent);
+    expect(assertDisplayCurrent).toHaveBeenCalled();
     expect(state.invoke).toHaveBeenLastCalledWith('other-computer', 'maker:mcp-apps:v1',
       ['task', { op: 'message', viewId: 'remote-view', message }], { preSend: expect.any(Function) });
 
@@ -781,18 +858,20 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(await state.handle!({ sender: { id: 1 } }, 'task', { op: 'open', clientId: 'card', sdkCacheHashes }))
       .toEqual({ viewId: 'remote-view', transport: 'sandbox', prefersBorder: true });
 
-    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined, false);
+    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined, false, false);
 
     state.remote = { controllerDeviceId: 'phone' };
     state.open.mockResolvedValue(document);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card' })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, false);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes,
       context: { 'cindy/open-link': true } })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function), false);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function), false, false);
     expect(state.allowCindyLinks).toHaveBeenLastCalledWith('device:phone', 'task', 'remote-view', expect.any(Function));
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', viewPackage: 1 })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, true);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, true, false);
+    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', files: 1 })).toEqual(document);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, true);
     await state.handle!({}, 'task', { op: 'message', viewId: 'remote-view', message });
     expect(state.dispatch).toHaveBeenCalledWith('device:phone', 'task', 'remote-view', message);
   });
@@ -1001,5 +1080,190 @@ describe('plugin page ghost_call approval policy', () => {
     expect(review).toHaveBeenCalledWith('task', 'cindy', 'ghost_call',
       { ghost_id: 'notes', ...(namespace !== undefined ? { namespace } : {}), tool: 'save', args: { value: 3 } }, expect.stringContaining('由插件交互页面发起'), tool);
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe('remote plugin UI targets', () => {
+  const baseGhost = (host: GhostHostUi): InstalledGhost => ({
+    enabled: true,
+    dir: '/fixture',
+    approval: { state: 'approved', revision: 'rev' },
+    manifest: { schemaVersion: 3, id: 'planner', name: 'Planner', kind: 'chip', entry: 'main.js', version: '1',
+      tools: [{ name: 'run', description: 'Run' }], agent: { hostTools: ['history'] }, mcpApps: { ui: { resources: [], tools: {} }, host } },
+  });
+  const pluginFixture = (host: GhostHostUi, ghost: InstalledGhost = baseGhost(host)):
+    { host: GhostHostUi; config: AppServerConfig; ghost: InstalledGhost } => ({
+    host, ghost,
+    config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: {
+      instance: 'local__demo', revision: 'rev', assertCurrent: vi.fn(),
+    } as unknown as NonNullable<AppServerConfig['plugin']> },
+  });
+  const buttonHost = (overrides: Record<string, unknown> = {}): GhostHostUi => ({
+    contributions: [{ id: 'action', title: 'Run', position: 'statusbar', kind: 'button', tool: 'run', remoteSessions: true, ...overrides }],
+  });
+  const viewHost = (overrides: Record<string, unknown> = {}): GhostHostUi => ({
+    views: [{ id: 'page', title: 'Page', resourceUri: 'ui://page', scope: 'task' }],
+    capabilities: ['context', 'draft'],
+    contributions: [{ id: 'open', title: 'Open', position: 'statusbar', kind: 'button', view: 'page', presentation: 'popover', remoteSessions: true, ...overrides }],
+  });
+
+  const target = { id: 'remote-task', status: 'active', remoteHostId: null };
+  beforeEach(() => {
+    state.invoke.mockResolvedValue({ ok: true, result: target });
+  });
+
+  it.each([
+    ['wrong device', null],
+    ['different session', { ...target, id: 'other' }],
+    ['SSH', { ...target, remoteHostId: 'ssh' }],
+    ['unknown host', { id: target.id, status: 'active' }],
+    ['deleted', { ...target, status: 'deleted' }],
+    ['revoked during lookup', target],
+  ] as const)('rejects both remote entry points for %s', async (reason, row) => {
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const deviceId = 'device-b';
+    const instanceId = 'local__demo';
+    state.invoke.mockImplementation(async () => {
+      if (reason === 'revoked during lookup') setRemoteStatusAccess(() => false);
+      return { ok: true, result: row };
+    });
+    try {
+      for (const input of [
+        { op: 'plugin-action', instanceId, id: 'action', deviceId },
+        { op: 'open-resource', openId: 'attempt', source: { instanceId, viewId: 'page' }, deviceId },
+      ]) {
+        setRemoteStatusAccess(id => id === deviceId);
+        state.plugin = pluginFixture(input.op === 'plugin-action' ? buttonHost() : viewHost());
+        await expect(state.handle!(event, target.id, input)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      }
+      expect(state.action).not.toHaveBeenCalled();
+      expect(state.openResource).not.toHaveBeenCalled();
+    } finally { setRemoteStatusAccess(() => false); }
+  });
+
+  it('runs a declared remote statusbar tool button on the viewer plugin and rechecks target access', async () => {
+    state.plugin = pluginFixture(buttonHost());
+    let allowed = true;
+    setRemoteStatusAccess(deviceId => allowed && deviceId === 'device-b');
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    state.action.mockResolvedValue({ content: [] });
+    try {
+      await state.handle!(event, 'remote-task', { op: 'plugin-action', instanceId: 'local__demo', id: 'action', deviceId: 'device-b' });
+      expect(state.action).toHaveBeenCalledTimes(1);
+      expect(state.action.mock.calls[0][0]).toBe('renderer:1');
+      expect(state.action.mock.calls[0][1]).toBe('remote-task');
+      expect(state.action.mock.calls[0][2]).toMatchObject({ deviceId: 'device-b' });
+      expect(state.action.mock.calls[0][3]).toBe('run');
+      expect(state.invoke.mock.calls).toEqual([['device-b', 'local-db:sessions:get', ['remote-task'],
+        expect.objectContaining({ noResultCache: true, preSend: expect.any(Function) })]]);
+      expect(state.predicates).toHaveLength(0);
+      const assertCurrent = state.action.mock.calls[0][2].assertCurrent as () => Promise<void>;
+      await expect(assertCurrent()).resolves.toBeUndefined();
+      state.invoke.mockResolvedValueOnce({ ok: true, result: { ...target, remoteHostId: 'ssh' } });
+      await expect(assertCurrent()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      allowed = false;
+      await expect(assertCurrent()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      await expect(state.handle!(event, 'remote-task', { op: 'plugin-action', instanceId: 'local__demo', id: 'action', deviceId: 'device-b' }))
+        .rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      expect(state.action).toHaveBeenCalledTimes(1);
+    } finally { setRemoteStatusAccess(() => false); }
+  });
+
+  it.each([
+    ['undeclared plugin', buttonHost(), 'local__other', 'device-b', {}, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['missing kind', buttonHost({ kind: undefined }), 'local__demo', 'device-b', {}, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['status kind', buttonHost({ kind: 'status', tool: undefined }), 'local__demo', 'device-b', {}, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['status kind with tool', buttonHost({ kind: 'status' }), 'local__demo', 'device-b', {}, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['not opted in', buttonHost({ remoteSessions: false }), 'local__demo', 'device-b', {}, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['popover only button', buttonHost({ tool: undefined, view: 'page', presentation: 'popover' }), 'local__demo', 'device-b', {}, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['missing history group', buttonHost(), 'local__demo', 'device-b', { manifestPatch: { agent: {} } }, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['disabled plugin', buttonHost(), 'local__demo', 'device-b', { enabled: false }, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['pending approval', buttonHost(), 'local__demo', 'device-b', { approval: { state: 'pending', revision: 'rev' } }, 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['offline or revoked device', buttonHost(), 'local__demo', 'device-offline', {}, 'MCP_APP_SESSION_UNAVAILABLE'],
+    ['shared task guest', buttonHost(), 'local__demo', sharedTaskHostPeer('shared', 'host'), {}, 'MCP_APP_OWNER_ONLY'],
+  ] as const)('rejects remote plugin-action for %s', async (_name, host, instanceId, deviceId, ghostChange, code) => {
+    const manifestPatch = 'manifestPatch' in ghostChange ? ghostChange.manifestPatch : undefined;
+    const ghost = { ...baseGhost(host), ...ghostChange, ...(manifestPatch ? { manifest: { ...baseGhost(host).manifest, ...manifestPatch } } : {}) } as unknown as InstalledGhost;
+    state.plugin = _name === 'undeclared plugin' ? undefined : pluginFixture(host, ghost);
+    setRemoteStatusAccess(id => id === 'device-b');
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    try {
+      await expect(state.handle!(event, 'remote-task', { op: 'plugin-action', instanceId, id: 'action', deviceId }))
+        .rejects.toThrow(code);
+      expect(state.action).not.toHaveBeenCalled();
+    } finally { setRemoteStatusAccess(() => false); }
+  });
+
+  it('binds a declared remote popover view to an explicit device target and never queries local sessions', async () => {
+    const host = viewHost();
+    state.plugin = pluginFixture(host);
+    let allowed = true;
+    setRemoteStatusAccess(deviceId => allowed && deviceId === 'device-b');
+    state.openResource.mockResolvedValue({ viewId: 'view-1', resourceUri: 'ui://page', prefersBorder: true });
+    const { webContents, BrowserWindow } = await import('electron');
+    vi.mocked(webContents.fromId).mockReturnValue({ isDestroyed: () => false, id: 1 } as never);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false, webContents: { id: 1 } } as never);
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const input = { op: 'open-resource', openId: 'open-1', source: { instanceId: 'local__demo', viewId: 'page' }, deviceId: 'device-b' };
+    try {
+      await state.handle!(event, 'remote-task', input);
+      expect(state.predicates).toHaveLength(0);
+      expect(state.invoke.mock.calls).toEqual([['device-b', 'local-db:sessions:get', ['remote-task'],
+        expect.objectContaining({ noResultCache: true, preSend: expect.any(Function) })]]);
+      expect(state.openResource).toHaveBeenCalledTimes(1);
+      expect(state.openResource.mock.calls[0][0]).toBe('renderer:1');
+      expect(state.openResource.mock.calls[0][1]).toBe('remote-task');
+      const binding = state.openResource.mock.calls[0][2] as {
+        remoteDeviceId?: string;
+        hostTools?: Array<{ name: string }>;
+        projectContext?: (context: object) => Record<string, any>;
+        assertOperation?: () => Promise<void>;
+      };
+      expect(binding.remoteDeviceId).toBe('device-b');
+      expect(binding.hostTools?.map(tool => tool.name)).not.toContain('cindy.ui.draft');
+      const projected = binding.projectContext!({ cindy: { input: { filter: 'open' }, context: { forged: true }, selection: 'local' } });
+      expect(projected.source).toEqual({ instanceId: 'local__demo', viewId: 'page', sessionId: 'remote-task', deviceId: 'device-b' });
+      expect(projected.context).toMatchObject({ sessionId: 'remote-task', deviceId: 'device-b', forged: true });
+      expect(projected.context).not.toHaveProperty('task');
+      expect(projected.selection).toBe('');
+      await expect(binding.assertOperation?.()).resolves.toBeUndefined();
+      state.invoke.mockResolvedValueOnce({ ok: true, result: null });
+      await expect(binding.assertOperation?.()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      allowed = false;
+      await expect(binding.assertOperation?.()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      await expect(state.handle!(event, 'remote-task', input)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      expect(state.openResource).toHaveBeenCalledTimes(1);
+    } finally { setRemoteStatusAccess(() => false); }
+  });
+
+  it.each([
+    ['undeclared view', viewHost({ view: 'other' }), { instanceId: 'local__demo', viewId: 'page' }, 'device-b', 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['non-popover view', viewHost({ presentation: undefined }), { instanceId: 'local__demo', viewId: 'page' }, 'device-b', 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['missing kind', viewHost({ kind: undefined }), { instanceId: 'local__demo', viewId: 'page' }, 'device-b', 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['not opted in', viewHost({ remoteSessions: false }), { instanceId: 'local__demo', viewId: 'page' }, 'device-b', 'MCP_APP_SOURCE_UNAVAILABLE'],
+    ['shared task guest', viewHost(), { instanceId: 'local__demo', viewId: 'page' }, sharedTaskHostPeer('shared', 'host'), 'MCP_APP_OWNER_ONLY'],
+    ['offline device', viewHost(), { instanceId: 'local__demo', viewId: 'page' }, 'device-offline', 'MCP_APP_SESSION_UNAVAILABLE'],
+    ['composer action source', viewHost(), { instanceId: 'local__demo', viewId: 'page', composerAction: { id: '00000000-0000-4000-8000-000000000001', contributionId: 'open' } }, 'device-b', 'MCP_APP_OWNER_ONLY'],
+  ] as const)('rejects remote open-resource for %s', async (_name, host, source, deviceId, code) => {
+    state.plugin = pluginFixture(host);
+    setRemoteStatusAccess(id => id === 'device-b');
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    try {
+      await expect(state.handle!(event, 'remote-task', { op: 'open-resource', openId: 'open-1', source, deviceId }))
+        .rejects.toThrow(code);
+      expect(state.openResource).not.toHaveBeenCalled();
+    } finally { setRemoteStatusAccess(() => false); }
+  });
+
+  it('rejects a Device Link peer trying to redirect an open-resource to another device', async () => {
+    state.plugin = pluginFixture(viewHost());
+    setRemoteStatusAccess(() => true);
+    state.remote = { controllerDeviceId: 'controller-phone' };
+    try {
+      await expect(state.handle!({ sender: { id: 1, isDestroyed: () => false } }, 'remote-task', {
+        op: 'open-resource', openId: 'open-1', source: { instanceId: 'local__demo', viewId: 'page' }, deviceId: 'device-b',
+      })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+      expect(state.openResource).not.toHaveBeenCalled();
+    } finally { state.remote = undefined; setRemoteStatusAccess(() => false); }
   });
 });

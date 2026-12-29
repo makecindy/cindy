@@ -42,6 +42,7 @@ export class LibrarySqlService {
     if (this.core) throw new Error('in-process mode has no worker');
     if (!this.worker) {
       const worker = new Worker(this.deps.workerScriptPath(), {
+        name: 'cindy-libraryDb',
         workerData: {
           betterSqliteModulePath: this.deps.betterSqliteModulePath(),
           betterSqliteNativeBinding: this.deps.betterSqliteNativeBinding?.(),
@@ -116,7 +117,12 @@ export class LibrarySqlService {
         core.closeAll();
         return { ok: true, closedAll: true };
       case 'exec':
-        return core.execStatement(String(payload.dbPath ?? ''), String(payload.sql ?? ''), payload.params);
+        return core.execStatement(
+          String(payload.dbPath ?? ''),
+          String(payload.sql ?? ''),
+          payload.params,
+          payload.readonlyOnly === true ? { readonlyOnly: true } : undefined,
+        );
       case 'batch':
         return core.batch(String(payload.dbPath ?? ''), (payload.statements as Array<{ sql: string; params?: unknown }>) ?? []);
       case 'migrate':
@@ -140,10 +146,25 @@ export class LibrarySqlService {
     return this.call({ op: 'open', dbPath }) as Promise<LibraryDbResult<{ opened: true }>>;
   }
 
-  async exec(dbPath: string, sql: string, params?: unknown): Promise<LibraryDbResult<Record<string, unknown>>> {
+  async exec(
+    dbPath: string,
+    sql: string,
+    params?: unknown,
+    options?: { readonlyOnly?: boolean },
+  ): Promise<LibraryDbResult<Record<string, unknown>>> {
     const gate = this.preGate(sql);
-    if (!gate.ok) return gate;
-    return this.call({ op: 'exec', dbPath, sql, params });
+    if (!gate.ok) {
+      return options?.readonlyOnly === true
+        ? { ok: false, code: 'DB_WRITE_BLOCKED', message: gate.message }
+        : gate;
+    }
+    return this.call({
+      op: 'exec',
+      dbPath,
+      sql,
+      params,
+      ...(options?.readonlyOnly === true ? { readonlyOnly: true } : {}),
+    });
   }
 
   async batch(dbPath: string, statements: Array<{ sql: string; params?: unknown }>): Promise<LibraryDbResult<Record<string, unknown>>> {

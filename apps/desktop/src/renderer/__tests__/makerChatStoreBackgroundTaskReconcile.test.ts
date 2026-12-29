@@ -81,6 +81,8 @@ vi.mock('@/lib/makerTransport', () => ({
 }));
 
 import { makerChatStore } from '@/lib/makerChatStore';
+import { listRunningClaudeBashTasks } from '@/hooks/useBackgroundBashTasks';
+import { listSessionTasks } from '@/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 
 const applyTask = (sessionId: string, data: Record<string, unknown>): void => {
   makerChatStore.__applyStreamEventForTest(sessionId, {
@@ -651,5 +653,148 @@ describe('活动熄灭触发的 stale running 对账', () => {
       makerChatStore.purgeSession(remoteSid);
       makerChatStore.purgeSession(idleSid);
     }
+  });
+});
+
+describe('background task reads across a clear from another window', () => {
+  const sid = 'assigned-window';
+  const task = { taskId: 'new', toolUseId: 'tool-new', taskType: 'local_bash' };
+  const list = vi.fn(async (_sessionId: string) => ({ tasks: [task] }));
+  let patch: FanOutCb;
+  let status: FanOutCb;
+  let leave: () => void;
+  const clear = () => patch({ sessionId: sid, patch: { clearedAt: '2026-09-28T00:00:01.000Z' } });
+  const running = () => listRunningClaudeBashTasks(makerChatStore.getSnapshot(sid).taskUpdates);
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('window-owner', 1);
+    const { stub } = makeElectronApiStub(list);
+    const api = {
+      ...stub,
+      maker: { ...stub.maker, onStatusChanged: (cb: FanOutCb) => { status = cb; return () => {}; } },
+      localDb: {
+        sessionsPush: { onPatched: (cb: FanOutCb) => { patch = cb; return () => {}; } },
+        messages: {
+          ...stub.localDb.messages,
+          historyView: async () => ({ version: 1, items: [], hasMore: false, nextCursor: null }),
+        },
+      },
+    };
+    (globalThis as { window?: unknown }).window = { electronAPI: api };
+    makerChatStore.initGlobalListeners();
+    leave = makerChatStore.enterView(sid);
+    makerChatStore.ensureInitialMessages(sid);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => {
+    leave();
+    makerChatStore.purgeSession(sid);
+    makerChatStore.__teardownGlobalListeners();
+    delete (globalThis as { window?: unknown }).window;
+    setDataOwnerGeneration(null, 0);
+    list.mockReset();
+    vi.useRealTimers();
+  });
+
+  it('recovers only the still-live task once when two reads cross the patch without a running candidate', async () => {
+    const first = makerChatStore.captureRunningClaudeTaskIds(sid);
+    const second = makerChatStore.captureRunningClaudeTaskIds(sid);
+    expect(first.size).toBe(0);
+    const delayed = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();
+    list.mockReturnValueOnce(delayed.promise);
+    const earlier = list(sid).then(({ tasks }) =>
+      makerChatStore.seedBackgroundTaskSnapshots(sid, tasks, { staleRunningCandidates: first }));
+    const sample = Promise.withResolvers<void>();
+    list.mockImplementationOnce(async () => {
+      await sample.promise;
+      return { tasks: [task, { ...task, taskId: 'short', toolUseId: 'tool-short' }] };
+    });
+    const pending = list(sid).then(({ tasks }) =>
+      makerChatStore.seedBackgroundTaskSnapshots(sid, tasks, { staleRunningCandidates: second }));
+    clear();
+    sample.resolve();
+    await pending;
+    expect(makerChatStore.getSnapshot(sid).historyLoaded).toBe(true);
+    expect(running()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(running()).toEqual([{ taskId: 'new', toolUseId: 'tool-new' }]);
+    const { taskUpdates } = makerChatStore.getSnapshot(sid);
+    expect(listSessionTasks({ messages: [], taskUpdates, isSessionStreaming: false }).running.map(row => row.taskId))
+      .toEqual(['new']);
+    delayed.resolve({ tasks: [{ ...task, taskId: 'late', toolUseId: 'tool-late' }] });
+    await earlier;
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list.mock.calls).toEqual([[sid], [sid], [sid]]);
+    expect(running()).toHaveLength(1);
+  });
+
+  it('uses a fresh view snapshot that arrives before the scheduled read', async () => {
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], {
+      staleRunningCandidates: makerChatStore.captureRunningClaudeTaskIds(sid),
+    });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list).not.toHaveBeenCalled();
+    expect(running().map(row => row.taskId)).toEqual(['new']);
+  });
+
+  it.each(['local_bash', 'local_agent'])('rechecks known %s tasks when a clear overtakes an empty sidebar read', async taskType => {
+    const old = { taskId: 'old', toolUseId: 'tool-old', taskType };
+    for (const entry of [old, { ...task, taskType }]) {
+      makerChatStore.__applyStreamEventForTest(sid, {
+        sessionId: sid, type: 'agent_task_update', source: 'claude-code',
+        data: { ...entry, parentToolUseId: entry.toolUseId, provider: 'claude-code',
+          status: 'running', createdAt: '2026-09-28T00:00:00.500Z' },
+      });
+    }
+    expect(makerChatStore.captureRunningClaudeTaskIds(sid)).toEqual(new Set(['old', 'new']));
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [], { staleRunningCandidates });
+    expect(makerChatStore.captureRunningClaudeTaskIds(sid)).toEqual(new Set(['old', 'new']));
+    list.mockResolvedValueOnce({ tasks: [{ ...task, taskType }] });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(list.mock.calls).toEqual([[sid]]);
+    const { taskUpdates } = makerChatStore.getSnapshot(sid);
+    const rows = listSessionTasks({ messages: [], taskUpdates, isSessionStreaming: false });
+    expect(rows.running.map(row => row.taskId)).toEqual(['new']);
+    expect(rows.completed).toEqual([]);
+    expect(taskUpdates?.has('old')).toBe(false);
+    expect(taskUpdates?.has('tool-old')).toBe(false);
+  });
+
+  it.each(['closed', 'owner'])('ignores an in-flight refresh and late replies after %s', async change => {
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    const response = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();
+    list.mockReturnValueOnce(response.promise);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(list).toHaveBeenCalledTimes(1);
+    if (change === 'closed') status({ sessionId: sid, status: 'closed' });
+    else setDataOwnerGeneration('other-owner', 2);
+    response.resolve({ tasks: [task] });
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(running()).toEqual([]);
+  });
+
+  it.each(['closed', 'owner', 'leave', 'purge'])('cancels a pending refresh on %s', async change => {
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    if (change === 'closed') status({ sessionId: sid, status: 'closed' });
+    if (change === 'owner') setDataOwnerGeneration('other-owner', 2);
+    if (change === 'leave') leave();
+    if (change === 'purge') makerChatStore.purgeSession(sid);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list).not.toHaveBeenCalled();
+    if (change === 'purge') expect(makerChatStore.__hasSessionForTest(sid)).toBe(false);
+    else expect(running()).toEqual([]);
   });
 });

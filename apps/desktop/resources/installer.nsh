@@ -9,16 +9,47 @@
 ; 行为零变化。
 !include "${BUILD_RESOURCES_DIR}\winget-shortcuts.nsh"
 !include "${BUILD_RESOURCES_DIR}\installer-directory.nsh"
+!include "${BUILD_RESOURCES_DIR}\installer-host-stop.nsh"
 
 !ifndef BUILD_UNINSTALLER
 !macro customInit
   !insertmacro cindyDirectoryInit
 !macroend
 
+!macro customUnInstallCheck
+  Call CindyHandleUninstallResultAndRecheck
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  Call CindyHandleUninstallResultAndRecheck
+!macroend
+
 ; Run only after the directory preflight, immediately before replacing the app.
 ; The upstream install section skips this hook in elevated inner instances;
 ; cindyDirectoryBeforeInstall invokes it for those instances instead.
 !macro customCheckAppRunning
+  StrCpy $cindyHostIntent "upgrade"
+  StrCpy $cindyHostDir "$INSTDIR"
+  Call CindyStopHostAtDir
+  StrCpy $R5 $cindyHostHandled
+  ReadRegStr $R4 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $R4 != ""
+  ${AndIf} $R4 != $INSTDIR
+    StrCpy $cindyHostDir $R4
+    Call CindyStopHostAtDir
+    ${IfThen} $cindyHostHandled == 1 ${|} StrCpy $R5 1 ${|}
+  ${EndIf}
+  ${If} $installMode == "all"
+    ReadRegStr $R3 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${If} $R3 != ""
+    ${AndIf} $R3 != $INSTDIR
+    ${AndIf} $R3 != $R4
+      StrCpy $cindyHostDir $R3
+      Call CindyStopHostAtDir
+      ${IfThen} $cindyHostHandled == 1 ${|} StrCpy $R5 1 ${|}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R5 == 0
   ; Check if the app is already running
   check_running:
     nsProcess::_FindProcess "${APP_EXECUTABLE_FILENAME}"
@@ -34,6 +65,7 @@
         Sleep 1000
         Goto check_running
     ${EndIf}
+  ${EndIf}
 
   ${If} ${isUpdated}
     ; winget passes --updated. Preserve existing links across old uninstallers,
@@ -53,6 +85,52 @@
   Delete "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${SHORTCUT_NAME}.lnk"
   ${EndIf}
 !macroend
+!else
+  !include "getProcessInfo.nsh"
+  Var pid
+  !macro customCheckAppRunning
+    StrCpy $cindyHostIntent "uninstall"
+    ${IfThen} ${isUpdated} ${|} StrCpy $cindyHostIntent "upgrade" ${|}
+    StrCpy $cindyHostDir "$INSTDIR"
+    Call un.CindyStopHostAtDir
+    ${If} $cindyHostHandled == 0
+    ${AndIf} $cindyHostCheckedDir == $INSTDIR
+      !insertmacro _CHECK_APP_RUNNING
+    ${EndIf}
+  !macroend
+  !macro customRemoveFiles
+    ${If} $cindyHostCheckedDir != $INSTDIR
+      StrCpy $cindyHostIntent "uninstall"
+      ${IfThen} ${isUpdated} ${|} StrCpy $cindyHostIntent "upgrade" ${|}
+      StrCpy $cindyHostDir "$INSTDIR"
+      Call un.CindyStopHostAtDir
+      ${If} $cindyHostHandled == 0
+        !insertmacro _CHECK_APP_RUNNING
+      ${EndIf}
+    ${EndIf}
+    StrCpy $cindyHostDir "$INSTDIR"
+    Call un.CindyProbeHostExe
+    ${If} $cindyHostProbeErr != 0
+      StrCpy $cindyHostExit "reopened"
+      !insertmacro cindyHostMessage cindyHostRestartRequired
+      MessageBox MB_OK|MB_ICONSTOP "$cindyHostMessage$\n($cindyHostExit / $cindyHostProbeErr)" /SD IDOK
+      SetErrorLevel 1602
+      Quit
+    ${EndIf}
+    ${If} ${isUpdated}
+      CreateDirectory "$PLUGINSDIR\old-install"
+      Push ""
+      Call un.atomicRMDir
+      Pop $R0
+      ${If} $R0 != 0
+        Push ""
+        Call un.restoreFiles
+        Pop $R0
+        Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
+      ${EndIf}
+    ${EndIf}
+    RMDir /r $INSTDIR
+  !macroend
 !endif
 
 !macro customInstall
@@ -103,28 +181,39 @@
   ${EndIf}
 !macroend
 
+!macro cindyRemoveDesktopStandby PROFILE TASK
+  ${If} $installMode == "all"
+    SetShellVarContext current
+  ${EndIf}
+  ${If} ${FileExists} "$APPDATA\${PROFILE}\remote-desktop-service\state\grant.json"
+    Delete "$APPDATA\${PROFILE}\remote-desktop-service\state\grant.json"
+    Push $0
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "\
+      $$task = Get-ScheduledTask -TaskPath '\' -TaskName '${TASK}' -ErrorAction SilentlyContinue; \
+      $$expected = [IO.Path]::Combine([Environment]::GetFolderPath('ApplicationData'), '${PROFILE}\remote-desktop-service\state\node.exe'); \
+      $$launcher = [IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher.exe'); \
+      $$launcherV2 = [IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher-v2.exe'); \
+      if ($$task -and @($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -in @($$expected, $$launcher, $$launcherV2)) { \
+        Stop-ScheduledTask -InputObject $$task -ErrorAction SilentlyContinue; \
+        Unregister-ScheduledTask -InputObject $$task -Confirm:$$false \
+      }"`
+    Pop $0
+    Pop $0
+  ${EndIf}
+  ${If} $installMode == "all"
+    SetShellVarContext all
+  ${EndIf}
+!macroend
+
 !macro customUnInstall
   ${IfNot} ${isUpdated}
     !if "${APP_ID}" == "com.xd.cindycn"
-      !define CINDY_DESKTOP_PROFILE "Cindy"
-      !define CINDY_DESKTOP_TASK "cindycn-remote-daemon"
-    !else
-      !define CINDY_DESKTOP_PROFILE "CindyGlobal"
-      !define CINDY_DESKTOP_TASK "cindy-remote-daemon"
+      !insertmacro cindyRemoveDesktopStandby "Cindy" "cindycn-remote-daemon"
+    !else if "${APP_ID}" == "com.xd.cindydev"
+      !insertmacro cindyRemoveDesktopStandby "CindyDev" "cindy-remote-daemon"
+    !else if "${APP_ID}" == "com.xd.cindy"
+      !insertmacro cindyRemoveDesktopStandby "CindyGlobal" "cindy-remote-daemon"
     !endif
-    Push $0
-    Push $1
-    IfFileExists "$APPDATA\${CINDY_DESKTOP_PROFILE}\remote-desktop-service\state\grant.json" 0 cindy_desktop_service_done
-      Delete "$APPDATA\${CINDY_DESKTOP_PROFILE}\remote-desktop-service\state\grant.json"
-      nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /End /TN "${CINDY_DESKTOP_TASK}"'
-      Pop $0
-      Pop $1
-      nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${CINDY_DESKTOP_TASK}" /F'
-      Pop $0
-      Pop $1
-    cindy_desktop_service_done:
-    Pop $1
-    Pop $0
   ${EndIf}
   !insertmacro cindyRemoveLoginItemOnUninstall
   ; Only --keep-shortcuts opts out: manual reinstall still uses its old cleanup
@@ -145,10 +234,16 @@
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend
 
-; Runs before removing files, including the old-version uninstall during upgrade.
-; Never leave a SYSTEM service referring to a removed or partially updated image.
 !macro customUnInit
   IfFileExists "$INSTDIR\resources\tools\remote-desktop\cindy-windows-desktop-host.exe" 0 cindy_remote_service_done
+  ${If} ${isUpdated}
+    nsExec::ExecToStack '"$INSTDIR\resources\tools\remote-desktop\cindy-windows-desktop-host.exe" --can-preserve-on-update'
+    Pop $R0
+    Pop $R1
+    ${If} $R0 == 0
+      Goto cindy_remote_service_done
+    ${EndIf}
+  ${EndIf}
   nsExec::ExecToStack '"$INSTDIR\resources\tools\remote-desktop\cindy-windows-desktop-host.exe" --uninstall'
   Pop $R0
   Pop $R1

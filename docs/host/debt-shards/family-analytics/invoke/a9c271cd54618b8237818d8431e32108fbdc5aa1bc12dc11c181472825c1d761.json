@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "analytics:legal-terms-accept",
+  "row": "| `analytics:legal-terms-accept` | invoke | contract | — | 0 | `analyticsSettingsService.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

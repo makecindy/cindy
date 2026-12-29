@@ -1,7 +1,10 @@
+import { isTaskListSession, type TaskListSessionIdentity } from './sessionIdentity';
 import {
+  isTeammateChannelTask,
   isTeammateOwnInboxTask,
   taskInboxSection,
   taskSnoozeUntil,
+  type AutoRunTiming,
   type TaskInboxSection,
   type TaskInboxState,
 } from './liveTaskPriority';
@@ -9,12 +12,12 @@ import {
 export type PartnerTaskStatus = 'awaiting' | 'error' | 'running' | 'pending' | 'snoozed' | 'done' | null;
 export type PartnerTaskBucket = TaskInboxSection;
 
-export interface PartnerTaskSessionLike extends TaskInboxState {
+export interface PartnerTaskSessionLike extends TaskInboxState, TaskListSessionIdentity {
   id: string;
   deviceLinkDeviceId?: string | null;
   orcaRole?: string | null;
   source?: unknown;
-  companion?: { id?: string; role?: unknown; taskProjectDir?: string } | null;
+  companion?: { id?: string; role?: unknown; taskProjectDir?: string; channel?: string } | null;
   projectDir?: string | null;
   workingDir?: string | null;
   interruptedTurnStartedAt?: string | number | null;
@@ -37,6 +40,7 @@ export interface PartnerTaskSignals {
   projectMuted?: boolean;
   groupAssistant?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRuns?: readonly AutoRunTiming[];
 }
 
 export interface PartnerTaskInput<T extends PartnerTaskSessionLike> {
@@ -63,6 +67,7 @@ export interface PartnerTasksSummary<T extends PartnerTaskSessionLike> {
   working: ClassifiedPartnerTask<T>[];
   snoozed: ClassifiedPartnerTask<T>[];
   archived: ClassifiedPartnerTask<T>[];
+  channelTasks: ClassifiedPartnerTask<T>[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -70,6 +75,7 @@ export interface PartnerTasksSummary<T extends PartnerTaskSessionLike> {
   awaitingCount: number;
   errorCount: number;
   unreadDoneCount: number;
+  unreadDoneKeys: string[];
 }
 
 export function partnerSessionIdentityKey(
@@ -129,10 +135,23 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
       quietRun: signals.quietRun,
       projectMuted: signals.projectMuted,
       turnInboxPolicy: signals.turnInboxPolicy,
+      autoRuns: signals.autoRuns,
     },
     nowMs,
   );
   if (inboxSection === null) {
+    if (session.status === 'active' && isTeammateChannelTask(session) && Boolean(session.pinnedAt)) {
+      return {
+        session,
+        status: 'pending',
+        bucket: 'inbox',
+        inboxSection: 'inbox',
+        unreadDone: unreadRaw,
+        isRunning: false,
+        isSidebarTask: true,
+        activityAtMs: safeActivityAtMs,
+      };
+    }
     return {
       session,
       status: null,
@@ -216,7 +235,7 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
   const unsectioned: ClassifiedPartnerTask<T>[] = [];
 
   for (const entry of entries) {
-    if (entry.session.status === 'deleted' || entry.session.orcaRole === 'worker') continue;
+    if (entry.session.status === 'deleted' || !isTaskListSession(entry.session)) continue;
     const item = classifyPartnerTaskItem(entry, nowMs);
     if (item.bucket === 'inbox') inbox.push(item);
     else if (item.bucket === 'working') working.push(item);
@@ -235,6 +254,9 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     ? archived.slice(0, historyLimit)
     : archived;
   const allTasks = [...inbox, ...working, ...snoozed, ...recentArchived, ...unsectioned];
+  const channelTasks = allTasks
+    .filter((item) => item.session.status === 'active' && isTeammateChannelTask(item.session))
+    .sort((a, b) => b.activityAtMs - a.activityAtMs);
   const sidebarTasks = [...inbox, ...working]
     .filter((item) => item.isSidebarTask)
     .sort(comparePartnerActiveTasks);
@@ -242,10 +264,19 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
   let awaitingCount = 0;
   let errorCount = 0;
   let unreadDoneCount = 0;
+  const unreadDoneKeys: string[] = [];
   for (const item of inbox) {
     if (item.status === 'awaiting') awaitingCount += 1;
     else if (item.status === 'error') errorCount += 1;
-    else if (item.unreadDone) unreadDoneCount += 1;
+    else if (item.unreadDone) {
+      unreadDoneCount += 1;
+      const endedAt = item.session.lastTurnEndedAt;
+      const endedAtMs = typeof endedAt === 'number' ? endedAt : typeof endedAt === 'string' ? Date.parse(endedAt) : NaN;
+      unreadDoneKeys.push(JSON.stringify([
+        item.session.deviceLinkDeviceId ?? '', item.session.id,
+        Number.isFinite(endedAtMs) ? endedAtMs : item.activityAtMs,
+      ]));
+    }
   }
 
   return {
@@ -255,6 +286,7 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     working,
     snoozed,
     archived: recentArchived,
+    channelTasks,
     inboxCount: inbox.length,
     workingCount: working.length,
     snoozedCount: snoozed.length,
@@ -262,5 +294,6 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     awaitingCount,
     errorCount,
     unreadDoneCount,
+    unreadDoneKeys,
   };
 }

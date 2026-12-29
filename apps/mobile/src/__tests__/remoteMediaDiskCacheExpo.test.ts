@@ -10,6 +10,8 @@ import { createRemoteMediaDiskCache } from '@/session/remoteMediaDiskCache';
 import { clearPeerMedia, recordPeerMedia, canStagePeerMedia } from '@/device-link/peerFileRegistry';
 
 const io = vi.hoisted(() => ({
+  os: 'android',
+  freeBytes: 4 * 1024 ** 3,
   size: 5,
   sizes: new Map<string, number>(),
   copying: new Set<string>(),
@@ -24,6 +26,8 @@ const io = vi.hoisted(() => ({
   progress: (_value: { totalBytesWritten: number; totalBytesExpectedToWrite?: number }) => {},
 }));
 
+vi.mock('react-native', () => ({ Platform: { get OS() { return io.os; } } }));
+
 vi.mock('expo-file-system/legacy', () => ({
   createDownloadResumable: (url: string, uri: string, _options?: unknown, progress?: typeof io.progress) => {
     io.progress = progress ?? (() => {});
@@ -35,7 +39,7 @@ vi.mock('expo-file-system/legacy', () => ({
 }));
 
 vi.mock('expo-file-system', () => ({
-  Paths: { cache: 'file:///app/cache' },
+  Paths: { cache: 'file:///app/cache', get availableDiskSpace() { return io.freeBytes; } },
   Directory: class {
     uri: string;
     constructor(parent: { uri: string } | string, name: string) {
@@ -48,6 +52,10 @@ vi.mock('expo-file-system', () => ({
     uri: string;
     constructor(parent: { uri: string } | string, name?: string) {
       this.uri = typeof parent === 'string' ? parent : `${parent.uri}/${name}`;
+    }
+    create(options?: { overwrite?: boolean }) {
+      if (io.sizes.has(this.uri) && !options?.overwrite) throw new Error('file already exists');
+      io.sizes.set(this.uri, 0);
     }
     async copy(target: { uri: string }) {
       io.copying.add(target.uri);
@@ -73,6 +81,8 @@ vi.mock('expo-file-system', () => ({
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  io.os = 'android';
+  io.freeBytes = 4 * 1024 ** 3;
   io.size = 5;
   io.sizes.clear();
   clearPeerMedia();
@@ -122,6 +132,73 @@ describe('versioned cache with the Expo adapter', () => {
 });
 
 describe('bounded temporary media downloads', () => {
+  it('holds a large local preview until its own lifetime ends and removes it exactly once', async () => {
+    io.size = 80 * 1024 ** 2;
+    const lifetime = new AbortController();
+    const uri = await withDownloadedRemoteMediaFile(
+      'file:///remote.pdf', 'application/pdf', undefined, async file => file.uri,
+      undefined, undefined, { retainUntil: () => lifetime.signal },
+    );
+    expect(uri).toContain('remote-media-share');
+    expect(io.remove).not.toHaveBeenCalled();
+    expect(io.copied.size).toBe(1);
+    lifetime.abort();
+    lifetime.abort();
+    expect(io.remove).toHaveBeenCalledExactlyOnceWith(uri);
+  });
+
+  it('keeps the disk reserve without a fixed preview size limit', async () => {
+    io.freeBytes = 256 * 1024 ** 2 + 4;
+    const read = vi.fn();
+    const full = vi.fn();
+    const value = await withDownloadedRemoteMediaFile('file:///test.txt', 'text/plain', undefined, read, undefined, full);
+    expect(value).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(full).toHaveBeenCalledOnce();
+    expect(io.copied.size).toBe(0);
+  });
+
+  it('discards an unclaimed result when the request ends during the first page read', async () => {
+    const abort = new AbortController();
+    const retainUntil = vi.fn();
+    const result = await withDownloadedRemoteMediaFile(
+      'file:///test.txt', 'text/plain', undefined, async () => { abort.abort(); return 'late'; },
+      abort.signal, undefined, { retainUntil },
+    );
+    expect(result).toBeNull();
+    expect(retainUntil).not.toHaveBeenCalled();
+    expect(io.remove).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a short document download before rendering and does not retain the partial file', async () => {
+    const consume = vi.fn();
+    const retainUntil = vi.fn();
+    const result = await withDownloadedRemoteMediaFile('https://example.com/report.txt', 'text/plain',
+      undefined, consume, undefined, undefined, { expectedBytes: io.size + 1, retainUntil });
+    expect(result).toBeNull();
+    expect(consume).not.toHaveBeenCalled();
+    expect(retainUntil).not.toHaveBeenCalled();
+    expect(io.remove).toHaveBeenCalledOnce();
+  });
+
+  it('can stage a model beyond 50 MiB and protects free space on smaller devices', async () => {
+    io.size = 52 * 1024 ** 2;
+    const stage = () => downloadRemoteMediaShareTemp('file:///test.glb', 'model/gltf-binary', 'test.glb',
+      new AbortController().signal, undefined, { preview: true });
+    expect(await stage()).toMatch(/test\.glb$/);
+    io.freeBytes = 256 * 1024 ** 2 + io.size - 1;
+    expect(await stage()).toBeNull();
+    expect(io.copied.size).toBe(1);
+  });
+
+  it('rejects a partial response to a request for a complete preview', async () => {
+    io.resumable.mockResolvedValue({ status: 206 });
+    const consume = vi.fn();
+    expect(await withDownloadedRemoteMediaFile('https://example.com/file', 'text/plain', undefined, consume)).toBeNull();
+    expect(consume).not.toHaveBeenCalled();
+    expect(io.deleteAsync).toHaveBeenCalledOnce();
+  });
+
   it('saves a data-video larger than 1 MiB with native decoding', async () => {
     const encoded = 'AAAA'.repeat(400_000);
     const uri = await downloadRemoteMediaShareTemp(`data:video/mp4;base64,${encoded}`, 'video/mp4', 'clip.mp4');
@@ -316,6 +393,141 @@ describe('share temp downloads', () => {
     }
     vi.restoreAllMocks();
   });
+  it.each(['with a name', 'without a name'])('removes only the new file from a partial native download %s', async naming => {
+    const name = naming === 'with a name' ? 'records.pdf' : undefined;
+    const original = 'file:///original/records.pdf';
+    io.sizes.set(original, 79);
+    let partial = '';
+    io.download.mockImplementationOnce(async (_url, target) => {
+      partial = target.uri;
+      io.sizes.set(partial, 17);
+      throw new Error('response interrupted');
+    });
+    expect(await downloadRemoteMediaShareTemp('https://example.com/file', 'application/pdf', name)).toBeNull();
+    expect(io.remove).toHaveBeenCalledExactlyOnceWith(partial);
+    expect(io.sizes.has(partial)).toBe(false);
+    expect(io.sizes.get(original)).toBe(79);
+    expect(io.resumable).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite or delete a pending or completed share copy if the generated path collides', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    vi.spyOn(Math, 'random').mockReturnValue(0.125);
+    let finish!: () => void;
+    let staged = '';
+    io.download.mockImplementationOnce((_url, target) => new Promise(resolve => {
+      staged = target.uri;
+      io.sizes.set(staged, 11);
+      finish = () => { io.sizes.set(staged, 37); resolve(target); };
+    }));
+    const download = () => downloadRemoteMediaShareTemp('https://example.com/video', 'video/mp4', 'clip.mp4');
+    const first = download();
+    await vi.waitFor(() => expect(staged).not.toBe(''));
+    expect(await download()).toBeNull();
+    expect(io.sizes.get(staged)).toBe(11);
+    finish();
+    expect(await first).toBe(staged);
+    expect(await download()).toBeNull();
+    expect(io.sizes.get(staged)).toBe(37);
+    expect(io.remove).not.toHaveBeenCalled();
+    expect(io.download).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a simultaneous cancellable copy even if both operation IDs collide', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    vi.spyOn(Math, 'random').mockReturnValue(0.125);
+    let fail!: () => void;
+    let partial = '';
+    io.download.mockImplementationOnce((_url, target) => new Promise((_resolve, reject) => {
+      partial = target.uri;
+      io.sizes.set(partial, 11);
+      fail = () => reject(new Error('interrupted'));
+    }));
+    const source = 'https://example.com/video';
+    const first = downloadRemoteMediaShareTemp(source, 'video/mp4', 'clip.mp4');
+    await vi.waitFor(() => expect(partial).not.toBe(''));
+    const retained = await downloadRemoteMediaShareTemp(source, 'video/mp4', 'clip.mp4', new AbortController().signal);
+    expect(retained).toBeTruthy();
+    expect(retained).not.toBe(partial);
+    io.sizes.set(retained!, 59);
+    fail();
+    expect(await first).toBeNull();
+    expect(io.remove).toHaveBeenCalledExactlyOnceWith(partial);
+    expect(io.sizes.get(retained!)).toBe(59);
+  });
+
+  it('keeps the existing failure result if the OS refuses to remove the partial copy', async () => {
+    const { File } = await import('expo-file-system');
+    let staged = '';
+    io.download.mockImplementationOnce(async (_url, target) => {
+      staged = target.uri;
+      io.sizes.set(staged, 3);
+      throw new Error('disk full');
+    });
+    const remove = vi.spyOn(File.prototype, 'delete').mockImplementationOnce(function (this: { uri: string }) {
+      expect(this.uri).toBe(staged);
+      throw new Error('permission denied');
+    });
+    expect(await downloadRemoteMediaShareTemp('https://example.com/video', 'video/mp4', 'clip.mp4')).toBeNull();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(io.sizes.get(staged)).toBe(3);
+    expect(io.download).toHaveBeenCalledOnce();
+  });
+
+  it('does not delete a replacement if the OS evicts a pending Android target', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    vi.spyOn(Math, 'random').mockReturnValue(0.125);
+    let fail!: () => void;
+    let pending = '';
+    io.download.mockImplementationOnce((_url, target) => new Promise((_resolve, reject) => {
+      pending = target.uri;
+      fail = () => reject(new Error('lost download'));
+    }));
+    const download = () => downloadRemoteMediaShareTemp('https://example.com/f', 'application/pdf', 'f.pdf');
+    const first = download();
+    await vi.waitFor(() => expect(pending).not.toBe(''));
+    io.sizes.delete(pending);
+    expect(await download()).toBeNull();
+    expect(io.download).toHaveBeenCalledOnce();
+    fail();
+    expect(await first).toBeNull();
+    expect(await download()).toBe(pending);
+    expect(io.sizes.get(pending)).toBe(5);
+  });
+
+  it.each(['ios', 'web'])('preserves an overlapping successful native share on %s without claiming ownership', async os => {
+    io.os = os;
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    vi.spyOn(Math, 'random').mockReturnValue(0.125);
+    const { File } = await import('expo-file-system');
+    const create = vi.spyOn(File.prototype, 'create').mockImplementationOnce(() => {});
+    let fail!: () => void;
+    let pending = '';
+    io.download.mockImplementationOnce((_url, target) => new Promise((_resolve, reject) => {
+      pending = target.uri;
+      fail = () => reject(new Error('lost download'));
+    }));
+    const download = () => downloadRemoteMediaShareTemp('https://example.com/f', 'application/pdf', 'f.pdf');
+    const first = download();
+    await vi.waitFor(() => expect(pending).not.toBe(''));
+    expect(await download()).toBe(pending);
+    fail();
+    expect(await first).toBeNull();
+    expect(io.sizes.get(pending)).toBe(5);
+    expect(create).not.toHaveBeenCalled();
+    expect(io.remove).not.toHaveBeenCalled();
+    expect(pending).not.toContain('/direct-downloads/');
+  });
+
+  it('does not start or clean up an Android download when the exclusive create is denied', async () => {
+    const { File } = await import('expo-file-system');
+    const create = vi.spyOn(File.prototype, 'create').mockImplementationOnce(() => { throw new Error('permission denied'); });
+    expect(await downloadRemoteMediaShareTemp('https://example.com/f', 'application/pdf', 'f.pdf')).toBeNull();
+    expect(create).toHaveBeenCalledExactlyOnceWith({ overwrite: false });
+    expect(io.download).not.toHaveBeenCalled();
+    expect(io.remove).not.toHaveBeenCalled();
+  });
+
   it('keeps the existing download path when no cancellation signal is given', async () => {
     expect(await downloadRemoteMediaShareTemp('https://example.com/a.pdf', 'application/pdf', 'a.pdf'))
       .toMatch(/\/a\.pdf$/);

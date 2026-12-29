@@ -20,6 +20,7 @@ interface Data {
   picture?: boolean;
   memberInvites?: boolean;
   topicMode?: boolean;
+  slowmode?: boolean;
   botReplyPosition?: boolean;
 }
 
@@ -54,6 +55,7 @@ const group = {
   replyMode: data.assistant || data.topicMode ? 'all' : 'mentioned', speakingMode: 'auto', singleSpeaker: !!data.assistant, members,
   ...(data.botReplyPosition ? { supportsBotReplyInThread: true, botReplyInThread: false } : {}),
   ...(data.topicMode ? { supportsTopicMode: true, supportsMessageDelete: true, chatMode: 'standard' as const, topicPostPermission: 'all' as const } : {}),
+  ...(data.slowmode ? { supportsSlowmode: true, slowmodeSeconds: 0, topicPostSlowmodeSeconds: 0 } : {}),
   ...(data.assistant ? { supportsGroupAssistant: true, assistantEnabled: data.assistant === 'on', supportsGroupProject: true,
     project: { kind: 'github', repo: 'makecindy/cindy' } } : {}),
   ...(data.computers ? { assistantDeviceId: null, assistantComputers: [{ id: 'mac', name: 'QA-Mac.local' }, { id: 'windows', name: 'Windows' }, { id: 'a'.repeat(64), name: 'a'.repeat(64) }] } : {}),
@@ -86,13 +88,15 @@ void mountPage({
       updateBotGroup: data.unregisteredFolder ? async () => ({ ok: false, errorCode: 'PROJECT_NOT_REGISTERED' }) : forbid('maker.updateBotGroup'),
       chatServer: {
         ownedBots: async () => ({ ok: true, bots: [{ actorId: 'aster', botId: 'aster', name: 'Aster' }, { actorId: 'pico', botId: 'pico', name: 'Pico' }, ...spare] }),
-        manage: data.topicMode || data.botReplyPosition
-          ? async ({ action }: { action?: { type?: string; botReplyInThread?: boolean; chatMode?: string; topicPostPermission?: string; responseMode?: string } }) => {
+        manage: data.topicMode || data.slowmode || data.botReplyPosition
+          ? async ({ action }: { action?: { type?: string; botReplyInThread?: boolean; chatMode?: string; topicPostPermission?: string; responseMode?: string; slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number } }) => {
               if (action?.type === 'update') {
                 if (typeof action.botReplyInThread === 'boolean') currentGroup.botReplyInThread = action.botReplyInThread;
                 if (action.chatMode) currentGroup.chatMode = action.chatMode;
                 if (action.topicPostPermission) currentGroup.topicPostPermission = action.topicPostPermission;
                 if (action.responseMode) currentGroup.replyMode = action.responseMode;
+                if (typeof action.slowmodeSeconds === 'number') currentGroup.slowmodeSeconds = action.slowmodeSeconds;
+                if (typeof action.topicPostSlowmodeSeconds === 'number') currentGroup.topicPostSlowmodeSeconds = action.topicPostSlowmodeSeconds;
                 currentGroup.revision = Number(currentGroup.revision ?? 1) + 1;
                 refreshBotGroups();
                 emitChanged();

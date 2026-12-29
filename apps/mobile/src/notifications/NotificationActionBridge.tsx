@@ -9,7 +9,7 @@ export function NotificationActionBridge() {
     const transport: NotificationActionTransport = {
       makerFor: (deviceId, preSend) => createMobileMakerTransport({
         deviceId,
-        invoke: (target, channel, args) => invoke(target, channel, args, { preSend }),
+        invoke: (target, channel, args) => invoke(target, channel, args, { preSend, noResultCache: channel === 'maker:get-pending-interactions' }),
       }),
       holdConnection: () => holdBackgroundConnection?.() ?? (() => {}),
     };

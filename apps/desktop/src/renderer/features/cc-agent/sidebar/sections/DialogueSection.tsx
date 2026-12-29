@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { sessionActivityMs } from '../../lib/dateSessionGrouping';
+import { sessionRecencyMs, type MainListPriorityContext } from '../../lib/mainListModel';
 import { SectionCollapse } from '../SectionCollapse';
 import { getDialogueCollapseLimit } from '../../lib/sidebarCollapseConfig';
 import { SessionEntryList } from '../SessionEntryList';
@@ -76,7 +77,12 @@ function statusRank(session: Session): number {
   return 2;
 }
 
-export function compareDialogueSessions(a: Session, b: Session, sortBy: DialogueSortBy): number {
+export function compareDialogueSessions(
+  a: Session,
+  b: Session,
+  sortBy: DialogueSortBy,
+  priorityContext?: MainListPriorityContext,
+): number {
   const status = statusRank(a) - statusRank(b);
   if (status !== 0) return status;
   if (sortBy === 'time') return sessionActivityMs(a) - sessionActivityMs(b);
@@ -87,7 +93,7 @@ export function compareDialogueSessions(a: Session, b: Session, sortBy: Dialogue
     });
     if (title !== 0) return title;
   } else {
-    const recency = sessionActivityMs(b) - sessionActivityMs(a);
+    const recency = sessionRecencyMs(b, priorityContext) - sessionRecencyMs(a, priorityContext);
     if (recency !== 0) return recency;
   }
   return a.id.localeCompare(b.id);

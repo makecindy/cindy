@@ -17,7 +17,7 @@ export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 
 
 export const PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS = ['attachDirectPath', 'getPeerPath', 'hasOfflineDirectPath',
   'peekOfflineDirectPath', 'onPeerPathChanged', 'getRelayRttMs', 'onReliableFrameBeforeLink', 'onPeerTransportReset',
-  'onTransportAttestationRejected', 'confirmRelayForPeerTimeout', 'scrubUnauthorizedPending'] as const;
+  'onTransportAttestationRejected', 'confirmRelayForPeerTimeout', 'retireInboundPendingFrames', 'scrubUnauthorizedPending'] as const;
 
 export type PeerLinkRoutedMethod = typeof PEER_LINK_ROUTED_METHODS[number];
 export type PeerLinkMergedMethod = typeof PEER_LINK_MERGED_METHODS[number];
@@ -30,6 +30,9 @@ export type PeerLinks = Pick<DeviceLinkClient,
   hasPendingInvokeResult?(dst: string, requestId: string): boolean;
   hasPeerViewPackageSupport?(dst: string): boolean;
   hasActiveOutboundLink?(dst: string): boolean;
+  canCancelInvokeBeforeWrite?(dst: string): boolean;
+  getInboundSessionToken?(dst: string): symbol | undefined;
+  hasDetachedInboundSession?(dst: string, token: symbol): boolean;
   connectionFor(peer: string): PeerLinks;
   crossAccountConnection(): PeerLinks;
   getPeerLinkCounters?(peer: string): {

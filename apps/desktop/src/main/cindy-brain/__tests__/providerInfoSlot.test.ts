@@ -96,4 +96,16 @@ describe('provider-info cache projection', () => {
     }), at);
     expect(out.quota?.windows.map(w => [w.usedPercent, w.label])).toEqual([[25, null]]);
   });
+
+  it('filters shared ACP plugin windows by group label when all window model lists are empty', () => {
+    const out = projectProviderInfo({ providerId: 'acp-plugin:antigravity:agy', modelId: 'gemini-4-neon' }, reading({
+      topology: 'shared',
+      source: source({ family: 'shared', windows: [
+        { ...window('session', 300, 12, 'Gemini models · 5h'), models: [] },
+        { ...window('week', 10080, 95, 'Claude and GPT models · weekly'), models: [] },
+        { ...window('session', 300, 100, 'Unused'), models: [] },
+      ] }),
+    }), at);
+    expect(out.quota?.windows.map(w => [w.windowMinutes, w.usedPercent, w.label])).toEqual([[300, 12, null]]);
+  });
 });

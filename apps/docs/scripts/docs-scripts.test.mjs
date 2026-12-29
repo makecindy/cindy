@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { findAffectedPages, isUserFacingPath, sourceToRegExp } from './lib/pages.mjs';
 import { checkPages } from './check-docs.mjs';
@@ -77,4 +80,24 @@ test('affected-pages argument parsing', () => {
   assert.deepEqual(parseArgs(['--since', 'abc', '--json']), { since: 'abc', until: 'HEAD', json: true });
   assert.deepEqual(parseArgs(['--files', 'a', 'b']).files, ['a', 'b']);
   assert.throws(() => parseArgs([]));
+});
+
+test('docs CLI entry points report errors from a checkout with spaces', (t) => {
+  const root = fs.mkdtempSync(path.join(import.meta.dirname, 'docs cli '));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, 'apps', 'docs', 'scripts');
+  fs.mkdirSync(path.join(scripts, 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(import.meta.dirname, 'lib', 'pages.mjs'), path.join(scripts, 'lib', 'pages.mjs'));
+
+  for (const [name, message] of [
+    ['check-docs.mjs', 'No docs pages found.'],
+    ['affected-pages.mjs', 'Pass --since <commit> or --files <path...>.'],
+    ['sync-context.mjs', 'Pass --out <dir>.'],
+  ]) {
+    const entry = path.join(scripts, name);
+    fs.copyFileSync(path.join(import.meta.dirname, name), entry);
+    const result = spawnSync(process.execPath, [entry], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 1, name);
+    assert.equal(result.stderr.trim(), message, name);
+  }
 });

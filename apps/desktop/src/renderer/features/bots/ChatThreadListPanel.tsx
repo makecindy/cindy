@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react';
+import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useGroupPluginSummary } from './GroupPluginShare';
 import { prStatusKey, prStatusQuery, type PrIdentity } from '@cindy/maker-shared';
 import {
   botGroupCodeRefLabel,
@@ -154,23 +155,24 @@ function ThreadIndexRow({
   prStatuses: ReadonlyMap<string, PrStatusResult>;
   isDark: boolean;
   togglingFollow: boolean;
-  onOpen: (rootId: string, focusMessageId?: string) => void;
+  onOpen: (rootId: string, focusMessageId?: string, thread?: BotGroupThreadSummary) => void;
   onToggleFollow?: () => void;
   onLocateRoot?: () => void;
 }) {
   const { t } = useTranslation();
   const rootMember = memberFor(members, thread.rootAuthorBotId);
   const actionable = isBotGroupThreadActionable(thread);
-  const openThread = () => onOpen(thread.rootId, preview?.focusMessageId);
+  const openThread = () => onOpen(thread.rootId, preview?.focusMessageId, thread);
   const runningLabel = t('bots.groupChat.task.live.running');
+  const replyText = useGroupPluginSummary(preview?.text ?? '');
   const snippet = preview
-    ? [preview.authorName, preview.text || t(key('emptyReply'))].filter(Boolean).join(' · ')
+    ? [preview.authorName, replyText || t(key('emptyReply'))].filter(Boolean).join(' · ')
     : running ? runningLabel : t('bots.groupChat.server.replyCount', { count: thread.replyCount });
   const activityMs = botGroupThreadActivityAt(thread);
   const activityIso = activityMs > 0 ? new Date(activityMs).toISOString() : undefined;
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
   const prStatus = pr ? prStatuses.get(prStatusKey(toPrIdentity(pr))) : undefined;
-  const rootTitle = formatBotGroupThreadRootTitle(thread, {
+  const rootTitle = useGroupPluginSummary(formatBotGroupThreadRootTitle(thread, {
     kinds: {
       task: t(key('rootKind.task')),
       image: t(key('rootKind.image')),
@@ -181,7 +183,7 @@ function ThreadIndexRow({
       card: t(key('rootKind.card')),
     },
     empty: t(key('emptyReply')),
-  });
+  }));
 
   return (
     <div
@@ -221,6 +223,7 @@ function ThreadIndexRow({
             {rootTitle}
           </span>
           {thread.following ? <BellRing size={11} aria-label={t(key('following'))} className="shrink-0 text-[var(--text-tertiary)]" /> : null}
+          {thread.locked ? <Lock size={11} aria-label={t('bots.groupChat.topicCard.lockedBadge')} className="shrink-0 text-[var(--text-tertiary)]" /> : null}
           {actionable ? (
             <span
               data-thread-index-unread={thread.unread.count}
@@ -345,7 +348,7 @@ export function ChatThreadListPanel({
   threadReadSignature?: string;
   threadMutationSignature?: string;
   pageCache?: Map<string, ServerThreadListPageCache>;
-  onOpenThread: (rootId: string, focusMessageId?: string) => void;
+  onOpenThread: (rootId: string, focusMessageId?: string, thread?: BotGroupThreadSummary) => void;
   onLocateRoot?: (rootId: string) => void;
   onRefresh?: () => void;
   onClose: () => void;

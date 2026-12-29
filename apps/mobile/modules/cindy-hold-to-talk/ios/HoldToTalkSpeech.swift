@@ -496,9 +496,20 @@ enum HoldToTalkPhase: Equatable, Sendable {
   case failed(HoldToTalkFailure)
 }
 
+@available(iOS 18.0, *)
+@MainActor
+protocol HoldToTalkVoiceBackend: AnyObject {
+  var phase: HoldToTalkPhase { get }
+  var transcript: HoldToTalkTranscript { get }
+  var level: Float { get }
+  func begin()
+  func finish() async -> String
+  func cancel()
+}
+
 @available(iOS 26.0, *)
 @MainActor @Observable
-final class HoldToTalkDictation {
+final class HoldToTalkDictation: HoldToTalkVoiceBackend {
   static let finishWait: Duration = .milliseconds(1_500)
   static let pendingChunks = 100
 
@@ -639,5 +650,282 @@ private final class HoldToTalkFirstResult: @unchecked Sendable {
     guard let pending else { return false }
     pending.resume(returning: value)
     return true
+  }
+}
+
+@available(iOS 26.0, *)
+final class HoldToTalkPcmAudioSource: HoldToTalkAudioSource, @unchecked Sendable {
+  private let inputSampleRate: Double
+  private let lock = NSLock()
+  private var converter: HoldToTalkAudioConverter?
+  private var inputFormat: AVAudioFormat?
+  private var outputFormat: AVAudioFormat?
+  private var continuation: AsyncStream<HoldToTalkAudioChunk>.Continuation?
+  private var pendingChunks: [Data] = []
+  private var stopped = false
+
+  init(inputSampleRate: Double) {
+    self.inputSampleRate = inputSampleRate > 0 ? inputSampleRate : 16_000
+  }
+
+  func start(format: HoldToTalkAudioFormat) async throws -> AsyncStream<HoldToTalkAudioChunk> {
+    guard let pcmFormat = AVAudioFormat(
+      commonFormat: .pcmFormatInt16,
+      sampleRate: inputSampleRate,
+      channels: 1,
+      interleaved: true
+    ) else {
+      throw HoldToTalkFailure.microphoneUnavailable
+    }
+    let audioConverter = pcmFormat.isEqual(format.format)
+      ? nil
+      : HoldToTalkAudioConverter(from: pcmFormat, to: format.format)
+    if !pcmFormat.isEqual(format.format), audioConverter == nil {
+      throw HoldToTalkFailure.microphoneUnavailable
+    }
+    let (stream, continuation) = AsyncStream.makeStream(of: HoldToTalkAudioChunk.self)
+    let shouldFinish: Bool = lock.withLock {
+      if self.stopped {
+        return true
+      }
+      self.inputFormat = pcmFormat
+      self.outputFormat = format.format
+      self.converter = audioConverter
+      self.continuation = continuation
+      let buffered = self.pendingChunks
+      self.pendingChunks.removeAll()
+      for data in buffered {
+        emitLocked(
+          data: data,
+          inputFormat: pcmFormat,
+          outputFormat: format.format,
+          converter: audioConverter,
+          continuation: continuation
+        )
+      }
+      return false
+    }
+    if shouldFinish {
+      continuation.finish()
+    }
+    return stream
+  }
+
+  func append(pcm16: Data) {
+    guard !pcm16.isEmpty else { return }
+    lock.withLock {
+      if self.stopped { return }
+      guard let inputFormat = self.inputFormat,
+            let outputFormat = self.outputFormat,
+            let continuation = self.continuation else {
+        if self.pendingChunks.count < 160 {
+          self.pendingChunks.append(pcm16)
+        }
+        return
+      }
+      emitLocked(
+        data: pcm16,
+        inputFormat: inputFormat,
+        outputFormat: outputFormat,
+        converter: self.converter,
+        continuation: continuation
+      )
+    }
+  }
+
+  func stop() {
+    let continuation: AsyncStream<HoldToTalkAudioChunk>.Continuation? = lock.withLock {
+      self.stopped = true
+      self.pendingChunks.removeAll()
+      self.converter = nil
+      self.inputFormat = nil
+      self.outputFormat = nil
+      defer { self.continuation = nil }
+      return self.continuation
+    }
+    continuation?.finish()
+  }
+
+  private func emitLocked(
+    data: Data,
+    inputFormat: AVAudioFormat,
+    outputFormat: AVAudioFormat,
+    converter: HoldToTalkAudioConverter?,
+    continuation: AsyncStream<HoldToTalkAudioChunk>.Continuation
+  ) {
+    let frameCount = data.count / MemoryLayout<Int16>.size
+    guard frameCount > 0,
+          let buffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(frameCount)),
+          let destination = buffer.int16ChannelData?[0] else { return }
+    buffer.frameLength = AVAudioFrameCount(frameCount)
+    data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return }
+      memcpy(destination, base, frameCount * MemoryLayout<Int16>.size)
+    }
+    if let converter {
+      if let chunk = converter.convert(buffer) {
+        continuation.yield(chunk)
+      }
+    } else if buffer.format.isEqual(outputFormat) {
+      continuation.yield(HoldToTalkAudioChunk(buffer: buffer, level: HoldToTalkAudioConverter.level(of: buffer)))
+    }
+  }
+}
+
+@available(iOS 26.0, *)
+@MainActor
+final class HoldToTalkPcmSessionManager {
+  static let shared = HoldToTalkPcmSessionManager()
+
+  private final class ActiveSession {
+    let id: String
+    let source: HoldToTalkPcmAudioSource
+    var transcript = HoldToTalkTranscript()
+    var work: Task<Void, Never>?
+    var stopped = false
+
+    init(id: String, source: HoldToTalkPcmAudioSource) {
+      self.id = id
+      self.source = source
+    }
+  }
+
+  private var sessions: [String: ActiveSession] = [:]
+  private var startingSessionIds: Set<String> = []
+  private var cancelledSessionIds: Set<String> = []
+
+  func prepareAssets(locale: Locale) async -> Bool {
+    do {
+      try await HoldToTalkRecognizer.installAssets(locale: locale)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  func start(
+    sessionId: String,
+    locale: Locale,
+    sampleRate: Double,
+    allowDownload: Bool,
+    onUpdate: @escaping @MainActor (String, HoldToTalkTranscript, Bool) -> Void,
+    onError: @escaping @MainActor (String, HoldToTalkFailure) -> Void
+  ) async -> Bool {
+    if let existing = sessions.removeValue(forKey: sessionId) {
+      existing.stopped = true
+      existing.source.stop()
+      existing.work?.cancel()
+    }
+    cancelledSessionIds.remove(sessionId)
+    startingSessionIds.insert(sessionId)
+    defer {
+      startingSessionIds.remove(sessionId)
+      cancelledSessionIds.remove(sessionId)
+    }
+
+    let status = await HoldToTalkRecognizer.availability(locale: locale)
+    if cancelledSessionIds.remove(sessionId) != nil { return false }
+    switch status {
+    case .unsupported:
+      return false
+    case .needsDownload:
+      if !allowDownload { return false }
+    case .ready:
+      break
+    }
+
+    var format = await HoldToTalkRecognizer.audioFormat(locale: locale)
+    if cancelledSessionIds.remove(sessionId) != nil { return false }
+    if format == nil {
+      guard allowDownload else { return false }
+      do {
+        try await HoldToTalkRecognizer.installAssets(locale: locale)
+        if cancelledSessionIds.remove(sessionId) != nil { return false }
+        format = await HoldToTalkRecognizer.audioFormat(locale: locale)
+        if cancelledSessionIds.remove(sessionId) != nil { return false }
+      } catch {
+        return false
+      }
+    }
+    guard let audioFormat = format else { return false }
+
+    let source = HoldToTalkPcmAudioSource(inputSampleRate: sampleRate)
+    let stream: AsyncStream<HoldToTalkAudioChunk>
+    do {
+      stream = try await source.start(format: audioFormat)
+    } catch {
+      return false
+    }
+    if cancelledSessionIds.remove(sessionId) != nil {
+      source.stop()
+      return false
+    }
+
+    let session = ActiveSession(id: sessionId, source: source)
+    sessions[sessionId] = session
+
+    session.work = Task { @MainActor [weak self, weak session] in
+      do {
+        for try await update in HoldToTalkRecognizer.transcribe(stream, locale: locale) {
+          guard let self, let session, self.sessions[sessionId] === session else { return }
+          if case let .text(next) = update {
+            session.transcript = next
+            onUpdate(sessionId, next, false)
+          }
+        }
+      } catch is CancellationError {
+        return
+      } catch {
+        guard let self, let session, self.sessions[sessionId] === session, !session.stopped else { return }
+        onError(sessionId, (error as? HoldToTalkFailure) ?? .recognition)
+      }
+    }
+    return true
+  }
+
+  func append(sessionId: String, base64Pcm16: String) {
+    guard let session = sessions[sessionId],
+          !session.stopped,
+          let data = Data(base64Encoded: base64Pcm16) else { return }
+    session.source.append(pcm16: data)
+  }
+
+  func finish(sessionId: String, timeoutMs: Double) async -> String {
+    guard let session = sessions[sessionId] else { return "" }
+    session.stopped = true
+    session.source.stop()
+    if let work = session.work {
+      let clamped = max(150, min(timeoutMs.isFinite ? timeoutMs : 1_200, 5_000))
+      _ = await Self.wait(for: work, upTo: .milliseconds(Int64(clamped)))
+    }
+    let finalText = session.transcript.text
+    if sessions[sessionId] === session {
+      sessions.removeValue(forKey: sessionId)
+    }
+    return finalText
+  }
+
+  func cancel(sessionId: String) {
+    if let session = sessions.removeValue(forKey: sessionId) {
+      session.stopped = true
+      session.source.stop()
+      session.work?.cancel()
+    } else if startingSessionIds.contains(sessionId) {
+      cancelledSessionIds.insert(sessionId)
+    }
+  }
+
+  private static func wait(for task: Task<Void, Never>, upTo limit: Duration) async -> Bool {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+      let first = HoldToTalkFirstResult(continuation)
+      let timer = Task {
+        guard (try? await Task.sleep(for: limit)) != nil, first.resolve(false) else { return }
+        task.cancel()
+      }
+      Task {
+        await task.value
+        if first.resolve(true) { timer.cancel() }
+      }
+    }
   }
 }

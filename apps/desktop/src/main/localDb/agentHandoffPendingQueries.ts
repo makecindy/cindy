@@ -1,11 +1,24 @@
 import { and, desc, eq, gt, gte, isNull, or, sql } from 'drizzle-orm';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import type { AgentSwitchBoundaryContent } from '../maker-ipc/sessionAgentSwitchHandler.js';
 import { estimateHandoffTokens, handoffPreviewText, type UserReplayHandoff } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { safeStringify } from './mapper.js';
 import { messages, sessions } from './schema.js';
 
 const messageRowid = sql<number>`rowid`;
+
+function authorityRolePredicate() {
+  return sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`;
+}
+
+function boundaryRolePredicate() {
+  return sql`${messages.role} IN ('context_rebuild', 'agent_switch')`;
+}
+
+function visibleRolePredicate() {
+  return sql`${messages.role} IN ('user', 'assistant')`;
+}
 
 export interface AgentHandoffConsumedPorts {
   captureOwnerBroadcastScope(): DataOwnerBroadcastScope | null;
@@ -34,6 +47,7 @@ async function findLatestAgentHandoffBoundary(
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        boundaryRolePredicate(),
         or(
           and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
           eq(messages.role, 'context_rebuild'),
@@ -44,6 +58,30 @@ async function findLatestAgentHandoffBoundary(
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   return boundary;
+}
+
+export async function hasFreshPendingHandoff(
+  sessionId: string,
+  agentKind: string,
+  after: number,
+): Promise<boolean> {
+  const boundary = await findLatestAgentHandoffBoundary(sessionId, after);
+  if (!boundary) return false;
+  try {
+    const content = JSON.parse(boundary.content) as (Partial<AgentSwitchBoundaryContent> & {
+      reason?: unknown;
+      handoff?: unknown;
+    }) | null;
+    if (boundary.role === 'context_rebuild') {
+      return content?.reason === 'model-window-switch' && content.consumed === false &&
+        typeof content.handoff === 'string' && content.handoff.length > 0;
+    }
+    if (boundary.role !== 'agent_switch') return false;
+    return content?.resumed === false && content.consumed === false &&
+      content.toAgentKind === agentKind && !!content.fromAgentKind && content.fromAgentKind !== content.toAgentKind;
+  } catch {
+    return false;
+  }
 }
 
 export async function hasPendingMessageRewind(sessionId: string, clearedAt: number | null): Promise<boolean> {
@@ -94,12 +132,10 @@ export async function findPendingAgentHandoffEntry(sessionId: string): Promise<{
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        authorityRolePredicate(),
         eq(messages.role, 'user'),
         isNull(messages.rewindAt),
-        or(
-          gt(messages.createdAt, boundary.createdAt),
-          and(eq(messages.createdAt, boundary.createdAt), gt(messageRowid, boundary.rowid)),
-        ),
+        sql`(${messages.createdAt}, ${messageRowid}) > (${boundary.createdAt}, ${boundary.rowid})`,
       ),
     )
     .limit(1);
@@ -127,6 +163,7 @@ export async function findPendingForkOrigin(sessionId: string): Promise<string |
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        visibleRolePredicate(),
         eq(messages.role, 'assistant'),
         isNull(messages.rewindAt),
         gte(messages.createdAt, sessRow.createdAt),
@@ -141,6 +178,7 @@ export async function findPendingForkOrigin(sessionId: string): Promise<string |
       .where(
         and(
           eq(messages.sessionId, sessionId),
+          authorityRolePredicate(),
           eq(messages.role, 'user'),
           isNull(messages.rewindAt),
           gte(messages.createdAt, sessRow.createdAt),
@@ -188,6 +226,7 @@ export async function markLatestAgentHandoffConsumedWithPorts(
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        boundaryRolePredicate(),
         or(
           and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
           eq(messages.role, 'context_rebuild'),

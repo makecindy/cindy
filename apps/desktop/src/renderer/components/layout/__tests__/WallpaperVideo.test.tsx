@@ -86,9 +86,13 @@ describe('dynamic wallpaper lifecycle', () => {
     expect(video.play).not.toHaveBeenCalled();
     fireEvent.loadedData(video);
     expect(video.parentElement!.style.opacity).toBe('1');
+    expect(document.documentElement.dataset.wallpaperMotion).toBe('dynamic');
+    expect(document.documentElement.dataset.wallpaperPlaying).toBeUndefined();
     rerender(<WallpaperVideo wallpaperId="custom" motion="dynamic" customWallpaperUrl={src} />);
     expect(document.querySelectorAll('video')).toHaveLength(1);
     expect(video.play).toHaveBeenCalledOnce();
+    expect(document.documentElement.dataset.wallpaperMotion).toBe('dynamic');
+    expect(document.documentElement.dataset.wallpaperPlaying).toBe('true');
     expect(video.muted && video.loop).toBe(true);
     state.reduced = true;
     rerender(<WallpaperVideo wallpaperId="custom" motion="dynamic" customWallpaperUrl={src} />);
@@ -427,6 +431,7 @@ describe('dynamic wallpaper lifecycle', () => {
     act(() => vi.advanceTimersByTime(10_000));
     expect(video.parentElement!.style.opacity).toBe('1');
     expect(document.documentElement.dataset.wallpaperMotion).toBe('dynamic');
+    expect(document.documentElement.dataset.wallpaperPlaying).toBeUndefined();
     expect(video.load).not.toHaveBeenCalled();
   });
   it.each([
@@ -551,6 +556,60 @@ describe('dynamic wallpaper lifecycle', () => {
     expect(video.parentElement!.style.opacity).toBe('1');
     expect(video.load).not.toHaveBeenCalled();
     expect(video.play).not.toHaveBeenCalled();
+  });
+  it('pauses only the macOS wallpaper under native occlusion and preserves a static custom frame', async () => {
+    let notify!: (occluded: boolean) => void;
+    const unsubscribe = vi.fn();
+    vi.stubGlobal('electronAPI', {
+      ...window.electronAPI,
+      platform: 'darwin',
+      onWallpaperOcclusionChange: (callback: typeof notify) => {
+        notify = callback;
+        callback(true);
+        return unsubscribe;
+      },
+    });
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    const src = `cindy-media://client-wallpaper/${'a'.repeat(64)}.mp4`;
+    const wallpaper = (motion: 'dynamic' | 'static') => (
+      <WallpaperVideo wallpaperId="custom" motion={motion} customWallpaperUrl={src} />
+    );
+    const { rerender, unmount } = render(wallpaper('dynamic'));
+    const video = document.querySelector('video')!;
+    const request = vi.fn(() => 1);
+    const cancel = vi.fn();
+    Object.defineProperties(video, {
+      readyState: { value: HTMLMediaElement.HAVE_CURRENT_DATA },
+      videoWidth: { value: 1920 },
+      videoHeight: { value: 1080 },
+      requestVideoFrameCallback: { value: request },
+      cancelVideoFrameCallback: { value: cancel },
+    });
+    fireEvent.loadedData(video);
+    expect(video.play).not.toHaveBeenCalled();
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(document.documentElement.hasAttribute(HIDDEN_ANIMATION_ATTR)).toBe(false);
+    rerender(wallpaper('static'));
+    expect(drawImage).toHaveBeenCalledOnce();
+    rerender(wallpaper('dynamic'));
+    expect(request).not.toHaveBeenCalled();
+    act(() => notify(false));
+    expect(video.play).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    act(() => notify(true));
+    expect(cancel).toHaveBeenCalledWith(1);
+    await act(async () => document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'));
+    act(() => notify(false));
+    expect(video.play).toHaveBeenCalledOnce();
+    await act(async () => document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR));
+    expect(video.play).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(2);
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledTimes(2);
   });
   it('disarms requestVideoFrameCallback when static or hidden and skips duplicate presentedFrames', async () => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, platform: 'darwin' });

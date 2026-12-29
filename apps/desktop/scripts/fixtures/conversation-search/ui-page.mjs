@@ -12,6 +12,7 @@ export default {
     },
   },
   cases: {
+    'emoji-titles': { about: 'Search for 🚀 without matching or marking unrelated emoji', viewport: { width: 360, height: 220 } },
     'pinned-filter': { about: 'Switch between pinned, all projects and a multi-project selection', viewport: { width: 640, height: 480 } },
     'path-highlights': { about: 'Repeated path matches render bounded highlights and keep all path text' },
     default: { about: 'Labels beside short/long search titles; untagged and old-host results' },
@@ -20,6 +21,12 @@ export default {
     'context-menu': { about: 'Right-clicking a searched task opens SessionTaskMenu; companion chats stay excluded', viewport: { width: 420, height: 520 } },
   },
   async check(page, ui) {
+    if (ui.case === 'emoji-titles') {
+      const rows = page.locator('[data-session-id]');
+      assert.equal(await rows.count(), 2);
+      assert.deepEqual(await rows.locator('mark').allTextContents(), ['🚀', '🚀']);
+      return;
+    }
     if (ui.case === 'path-highlights') {
       for (const [id, path, expected] of [
         ['adjacent', '/😀/AaAa/İ/AbCd', ['AaAa', 'İ', 'AbC']],

@@ -1,5 +1,5 @@
 import { confirmSessionRoute } from './confirmSessionRoute';
-import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
+import type { ModelGroupBindSessionRequest, ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { isScopedPeer } from '@cindy/device-link';
 
@@ -450,6 +450,30 @@ export async function resolveDeviceModelGroup(
 export function commitDeviceModelGroupDecision(deviceId: string, result: ModelGroupResolveResult | null): void {
   if (result?.decisionId) void invoke(deviceId, MODEL_GROUPS_IPC.COMMIT, [result.decisionId])
     .catch((err: unknown) => log.warn('device model group commit failed', err));
+}
+
+export async function prebindDeviceModelGroupSession(
+  deviceId: string,
+  sessionId: string,
+  selection: ModelGroupSelection,
+  route: Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>,
+  options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
+): Promise<void> {
+  try {
+    await invoke(deviceId, MODEL_GROUPS_IPC.BIND_SESSION, [{
+      sessionId,
+      selection: modelGroupSelectionForOwner(selection),
+      route: {
+        agentKind: route.agentKind, providerId: route.providerId, model: route.model,
+        ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+        ...(route.accountId ? { accountId: route.accountId } : {}),
+      },
+      ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
+      ...(options.taskEffort && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
+    } satisfies ModelGroupBindSessionRequest]);
+  } catch (err) {
+    log.warn('model group session pre-binding failed', err);
+  }
 }
 
 export async function bindDeviceModelGroupSession(

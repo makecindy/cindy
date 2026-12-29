@@ -31,6 +31,11 @@ export function isTelegramRateLimited(err: unknown): boolean {
   return errorCodeOf(err) === 429;
 }
 
+export function telegramRateLimitWaitMs(err: unknown): number {
+  const retryAfterSec = (err as { retryAfterSec?: unknown } | null)?.retryAfterSec;
+  return telegramRetryAfterWaitMs(typeof retryAfterSec === 'number' ? retryAfterSec : undefined);
+}
+
 export function isTelegramBadRequest(err: unknown): boolean {
   return errorCodeOf(err) === 400;
 }
@@ -50,10 +55,7 @@ export async function callWithTelegramRateLimitRetry<T>(
     return await call();
   } catch (err) {
     if (!isTelegramRateLimited(err)) throw err;
-    const retryAfterSec = (err as { retryAfterSec?: unknown }).retryAfterSec;
-    await opts.sleep(
-      telegramRetryAfterWaitMs(typeof retryAfterSec === 'number' ? retryAfterSec : undefined),
-    );
+    await opts.sleep(telegramRateLimitWaitMs(err));
     if (!opts.isLive()) throw err;
     return call();
   }

@@ -114,11 +114,13 @@ export async function auditPe(file: string, entry: Entry, policy: Policy, sdk: s
   return { ...entry, signatures };
 }
 class TrustUnavailable extends Error {}
+export function isInstalledSignTool(sdk: string, kits: string | null = process.env['ProgramFiles(x86)'] ?? null): boolean {
+  if (!kits || !path.win32.isAbsolute(sdk)) return false;
+  const relative = path.win32.relative(path.win32.join(kits, 'Windows Kits', '10', 'bin'), sdk);
+  return /^10\.0\.\d+\.\d+\\(?:x64|arm64)\\signtool\.exe$/i.test(relative);
+}
 function inspectEmbedded(file: string, sdk: string): Signature[] {
-  const kits = process.env['ProgramFiles(x86)'];
-  check(kits && path.isAbsolute(sdk), 'installed-sdk-required');
-  const relative = path.relative(path.join(kits, 'Windows Kits', '10', 'bin'), sdk);
-  check(/^10\.0\.\d+\.\d+[\\]x64[\\]signtool\.exe$/i.test(relative), 'installed-sdk-required');
+  check(isInstalledSignTool(sdk), 'installed-sdk-required');
   const result = spawnSync(powershell(), fileArgs('authenticode.ps1', '-File', file, '-SignTool', sdk), { encoding: 'utf8', windowsHide: true, timeout: 60000 });
   return decodeTrust(result);
 }

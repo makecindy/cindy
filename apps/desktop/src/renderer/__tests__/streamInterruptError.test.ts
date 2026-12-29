@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
+  hasProviderErrorDetails,
   isStreamInterruptedErrorMessage,
   providerErrorExplanation,
   unwrapProviderErrorDisplay,
@@ -23,6 +24,24 @@ describe('isStreamInterruptedErrorMessage', () => {
     expect(isStreamInterruptedErrorMessage('anything', UPSTREAM_STREAM_INTERRUPTED_REASON)).toBe(
       true,
     );
+  });
+
+  it.each([
+    'API Error: Server error mid-response. The response above may be incomplete.',
+    'API Error: Connection closed mid-response. The response above may be incomplete.',
+    'API Error: Connection closed mid-response.',
+  ])('recognizes the full Claude Code interruption notice: %s', message => {
+    expect(isStreamInterruptedErrorMessage(message)).toBe(true);
+    expect(isStreamInterruptedErrorMessage(`Reconnecting... 2/5 (${message})`)).toBe(false);
+    expect(isStreamInterruptedErrorMessage(`${message} Retrying...`)).toBe(false);
+  });
+
+  it.each([
+    'API Error: Server error.',
+    'The response above may be incomplete.',
+    'InputValidationError: input could not be parsed as JSON.',
+  ])('keeps unrelated failures separate from a Claude stream cut: %s', message => {
+    expect(isStreamInterruptedErrorMessage(message)).toBe(false);
   });
 
   it('matches the observed LiteLLM envelope without a reason', () => {
@@ -67,6 +86,7 @@ describe('providerErrorExplanation', () => {
     for (const diagnostic of [
       'Error: upstream failure\n    at request (/srv/provider/client.js:12:4)',
       '[{"type":"diagnostic"}]',
+      '[{"message":"internal diagnostic"}]',
       '{"type":"diagnostic"}',
     ]) {
       expect(providerErrorExplanation(JSON.stringify({ [field]: diagnostic }))).toBeNull();
@@ -74,8 +94,63 @@ describe('providerErrorExplanation', () => {
   });
 
   it.each(['message', 'detail', 'user_message'])('preserves JSON examples in %s', (field) => {
-    const explanation = 'Use {"type":"string"} and retry.';
-    expect(providerErrorExplanation(JSON.stringify({ [field]: explanation }))).toBe(explanation);
+    for (const explanation of [
+      'Use {"type":"string"} and retry.',
+      'Use {"message":"string"} and retry.',
+      'Expected {"message":"string"}',
+    ]) {
+      expect(providerErrorExplanation(JSON.stringify({ [field]: explanation }))).toBe(explanation);
+    }
+  });
+
+  it('does not extract JSON examples from bare top-level prose', () => {
+    for (const explanation of [
+      'Use {"type":"string"} and retry.',
+      'Use {"message":"string"} and retry.',
+      'Expected {"message":"string"}',
+      'Use [{"message":"string"}] and retry.',
+      'Invalid request: Use {"message":"string"} and retry.',
+    ]) {
+      expect(providerErrorExplanation(explanation)).toBeNull();
+      expect(hasProviderErrorDetails(explanation)).toBe(false);
+    }
+  });
+
+  it('does not extract a single diagnostic from a top-level array', () => {
+    expect(providerErrorExplanation('  [{"message":"internal diagnostic"}]')).toBeNull();
+  });
+
+  it('retains raw provider detail detection for diagnostic arrays without promoting them to explanations', () => {
+    for (const payload of [
+      '[{"message":"internal diagnostic"}]',
+      '  [{"message":"internal diagnostic"}]',
+      '[{"message":"internal diagnostic"}] (HTTP 500)',
+      'GoogleGenerativeAI Error: [400] [{"error":{"message":"internal diagnostic"}}]',
+      '[{"message":"first diagnostic"},{"message":"second diagnostic"}]',
+    ]) {
+      expect(hasProviderErrorDetails(payload)).toBe(true);
+      expect(providerErrorExplanation(payload)).toBeNull();
+    }
+    for (const nonDetail of ['[{"type":"diagnostic"}]', '["plain string"]', '[]', 'failed']) {
+      expect(hasProviderErrorDetails(nonDetail)).toBe(false);
+    }
+  });
+
+  it.each([
+    '',
+    '  ',
+    'VendorException - ',
+    'API Error: ',
+    '400 ',
+    '400: ',
+    'API Error: Request rejected (429) · ',
+    'GoogleGenerativeAI Error: [400] ',
+    'OpenAI API error (400) ',
+  ])('unwraps top-level and nested errors with trailing metadata after prefix "%s"', (prefix) => {
+    const message = prefix + '{"error":{"message":"Try again later."}}, request ID: abc';
+    expect(providerErrorExplanation(message)).toBe('Try again later.');
+    expect(hasProviderErrorDetails(message)).toBe(true);
+    expect(providerErrorExplanation(JSON.stringify({ message }))).toBe('Try again later.');
   });
 
   it('still unwraps a transport message containing a nested error', () => {

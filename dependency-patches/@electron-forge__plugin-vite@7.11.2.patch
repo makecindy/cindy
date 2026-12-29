@@ -1,0 +1,21 @@
+diff --git a/dist/VitePlugin.js b/dist/VitePlugin.js
+index 19bcd7afdb49fb3dbdcf99c08de1872523a437f0..c805f9632876b4166a18b7624e128f0c0145b06e 100644
+--- a/dist/VitePlugin.js
++++ b/dist/VitePlugin.js
+@@ -192,13 +192,13 @@ the generated files). Instead, it is ${JSON.stringify(pj.main)}.`);
+                         // only after all bundles are done generated. This is done in the `closeBundle` Rollup hook
+                         // rather than when the `vite.build` promise resolves.
+                         await new Promise((resolve, reject) => {
+-                            vite_1.default
+-                                .build({
++                            const { forgeViteBuild = vite_1.default.build, ...viteConfig } = userConfig;
++                            forgeViteBuild({
+                                 // Avoid recursive builds caused by users configuring @electron-forge/plugin-vite in Vite config file.
+                                 configFile: false,
+                                 // We suppress Vite output and instead log lines using RollupWatcher events
+                                 logLevel: 'silent',
+-                                ...userConfig,
++                                ...viteConfig,
+                                 plugins: [
+                                     // This plugin controls the output of the first-time Vite build that happens.
+                                     // `buildEnd` and `closeBundle` are Rollup output generation hooks.

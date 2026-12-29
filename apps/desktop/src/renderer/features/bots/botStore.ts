@@ -138,6 +138,10 @@ export interface BotSessionProjection {
   role?: 'canonical' | 'delegation' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
   groupId?: string;
   threadRoot?: { rootSessionId: string; rootClientId: string };
+  threadLinkArchived?: boolean;
+  unreadCount?: number;
+  lastMessagePreview?: string | null;
+  lastMessageAt?: number | null;
   profileVersion?: number;
   runtimeSnapshot?: {
     profileVersion: number;

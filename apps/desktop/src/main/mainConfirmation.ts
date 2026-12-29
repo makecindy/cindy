@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { BrowserWindow, ipcMain, type IpcMainEvent, type WebContents } from 'electron';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
@@ -19,6 +20,9 @@ import {
   guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
+import { installProviderImportDialog } from './host-window-adapters/providerImport.desktop.js';
+import { installCardMailAttachmentPickerDialog } from './host-window-adapters/cardMailAttachmentPicker.desktop.js';
+import { installMarketSourcePickDialog } from './host-window-adapters/marketSourcePickWindow.desktop.js';
 import { WindowDecisionBridge } from './windowConfirmationBridge.js';
 
 type MainConfirmationPayload = Omit<MainConfirmationRequest, 'requestId'>;
@@ -58,6 +62,7 @@ const bridge = new WindowDecisionBridge<MainConfirmationPayload, MainConfirmatio
 const tracked = new WeakSet<WebContents>();
 const tertiaryRequestIds = new Set<string>();
 const readyHostContents = new Set<number>();
+const readyWatchers = new Set<() => void>();
 let unsubscribeSessionInvalidated: (() => void) | null = null;
 let readyListener: ((event: IpcMainEvent, ready: unknown) => void) | null = null;
 
@@ -104,12 +109,20 @@ export function isMainConfirmationHostReady(
   return isMainConfirmationHostWindow(win) && readyHostContents.has(win.webContents.id);
 }
 
+export function onMainConfirmationHostReady(watcher: () => void): () => void {
+  readyWatchers.add(watcher);
+  return () => { readyWatchers.delete(watcher); };
+}
+
 export function cancelAllMainConfirmations(): void {
   bridge.cancelAll();
   tertiaryRequestIds.clear();
 }
 
 export function registerMainConfirmationIpc(): void {
+  installProviderImportDialog(confirmInWindow);
+  installCardMailAttachmentPickerDialog();
+  installMarketSourcePickDialog();
   unsubscribeSessionInvalidated?.();
   unsubscribeSessionInvalidated = onAppSessionInvalidated(() => {
     cancelAllMainConfirmations();
@@ -129,6 +142,7 @@ export function registerMainConfirmationIpc(): void {
       if (ownerWindow && !ownerWindow.isDestroyed()) {
         attachWindowLifecycle(ownerWindow, event.sender);
       }
+      for (const watcher of [...readyWatchers]) watcher();
     } else {
       readyHostContents.delete(event.sender.id);
     }
@@ -166,9 +180,9 @@ function attachWindowLifecycle(parent: BrowserWindow, contents: WebContents): vo
     bridge.cancelRequester(contents.id);
   };
   parent.on('close', cancel);
-  contents.once('destroyed', cancel);
-  contents.on('render-process-gone', cancel);
-  contents.on('did-start-navigation', (detailsOrEvent, _url, isInPlace, isMainFrame) => {
+  onceWebContentsEvent(contents, 'destroyed', cancel);
+  onWebContentsEvent(contents, 'render-process-gone', cancel);
+  onWebContentsEvent(contents, 'did-start-navigation', (detailsOrEvent, _url, isInPlace, isMainFrame) => {
     const details = detailsOrEvent as unknown as {
       isMainFrame?: boolean;
       isSameDocument?: boolean;

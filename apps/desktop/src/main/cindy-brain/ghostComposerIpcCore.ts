@@ -6,6 +6,7 @@ import {
   MAX_COMPOSER_KNOWN_ICONS,
   projectGhostComposerEntries,
   type GhostComposerEntry,
+  type GhostComposerOrderHints,
 } from '../../shared/ghostComposer.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -104,12 +105,14 @@ export function finishRemoteGhostComposerList(
   ghosts: InstalledGhost[],
   request: { workingDir?: string; iconOptions: RemoteIconOptions | null },
   disabledIds: (workingDir: string) => string[],
+  order?: GhostComposerOrderHints,
 ): GhostComposerEntry[] {
   const entries = projectGhostComposerEntries(
     ghosts,
     typeof request.workingDir === 'string' && request.workingDir.trim()
       ? disabledIds(request.workingDir)
       : [],
+    order,
   );
   return boundRemoteCatalog(entries, request.iconOptions);
 }
@@ -117,6 +120,7 @@ export function finishRemoteGhostComposerList(
 export function createGhostComposerListHandlerCore(deps: {
   list: () => InstalledGhost[];
   disabledIds: (workingDir: string) => string[];
+  order?: (ghosts: readonly InstalledGhost[]) => GhostComposerOrderHints;
   assertTrustedLocalEvent: (event: unknown) => void;
 }) {
   return (event: unknown, workingDir?: unknown, options?: unknown): GhostComposerEntry[] => {
@@ -130,11 +134,13 @@ export function createGhostComposerListHandlerCore(deps: {
     }
     const validWorkingDir = assertWorkingDirParam(workingDir);
     const iconOptions = context ? parseRemoteIconOptions(options) : null;
+    const ghosts = deps.list();
     const entries = projectGhostComposerEntries(
-      deps.list(),
+      ghosts,
       typeof validWorkingDir === 'string' && validWorkingDir.trim()
         ? deps.disabledIds(validWorkingDir)
         : [],
+      deps.order?.(ghosts),
     );
     return context ? boundRemoteCatalog(entries, iconOptions) : entries;
   };

@@ -543,6 +543,11 @@ for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'befor
         readSessionExtraDirsFromDb: async () => [],
         directoryGrantsForRuntime: () => ({}),
         readSessionWritableDirsFromDb: async () => [],
+        prepareWorkingDirForStart: async () => {
+          events.push('workdir');
+          if (stage === 'afterSwitchHold') throw new Error('worktree restore failed');
+          return true;
+        },
         ensureRemoteReadyForSessionStart: async () => {
           if (stage === 'beforeBootstrap') revoke();
         },
@@ -583,7 +588,7 @@ for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'befor
     if (stage === 'afterSwitchHold') {
       assert.equal(await receipt(), 'switched');
       assert.equal(await receipt(), 'switched');
-      assert.deepEqual(events, ['patch', 'provider', 'boundary', 'bootstrap', 'created']);
+      assert.deepEqual(events, ['patch', 'provider', 'boundary', 'workdir', 'bootstrap', 'created']);
       f.state.leased = false;
       await assert.rejects(receipt(), /lease expired/);
     } else {
@@ -597,7 +602,7 @@ for (const stage of ['beforeSqlSend', 'whileWaitingDb', 'beforeBoundary', 'befor
       } else if (stage === 'beforeBoundary') {
         assert.deepEqual(events, ['patch', 'provider']);
       } else if (stage === 'beforeBootstrap') {
-        assert.deepEqual(events, ['patch', 'provider', 'boundary']);
+        assert.deepEqual(events, ['patch', 'provider', 'boundary', 'workdir']);
       }
     }
   });

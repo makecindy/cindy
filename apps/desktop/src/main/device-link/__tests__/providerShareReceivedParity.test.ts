@@ -55,7 +55,8 @@ vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => tr
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => null }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: false, remoteControlEnabled: true }) }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({ isPluginEngineOfferedToGuests: () => true }));
 vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => false, currentAgentNetClient: () => null,
   isAgentNetActive: () => false, agentNetRelayConnected: () => false, currentAgentNetScopedTarget: vi.fn(),
@@ -74,8 +75,9 @@ vi.mock('../providerShareCrossRegion.js', () => ({
   restoreCrossRegionReceivedForRemoteGroup: async () => {}, waitForCrossRegionReceived: async () => false,
   startProviderShareCrossRegion: () => {}, stopProviderShareCrossRegion: () => {},
 }));
-vi.mock('../providerShareGuestPrefs.js', () => ({ captureProviderShareGuestPrefsRemoval: () => async () => {},
-  isProviderShareCredentialConsentSkipped: () => false, pruneProviderShareGuestPrefs: () => {} }));
+vi.mock('../providerShareGuestPrefs.js', () => ({ forgetProviderShareGuestPrefs: async () => {},
+  withProviderShareGuestLeave: (_shareId: string, leave: () => Promise<void>) => leave(),
+  isProviderShareCredentialConsentSkipped: () => false, retryProviderShareGuestPrefsRemovals: () => {} }));
 vi.mock('../providerMetadataContinuity.js', () => ({ invalidateProviderMetadataContinuity: (target: string, options?: { keepDenialNotifications?: true }) => {
   state.events.push('invalidate ' + target + (options?.keepDenialNotifications ? ' keep' : ''));
 } }));

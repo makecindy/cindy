@@ -118,18 +118,35 @@ test('directory edits reload the original SSH pool without connecting and reject
     noSessionReferences() {},
     loadModel: async () => async () => ({ ok: true, text: 'update-handbook' }),
   } }).ssh!;
-  const bind = assembleSshDirectoryOperations({ ...ssh, accessTarget: () => null, accessController: () => null }, lease);
+  const checks: Array<() => void> = [];
+  const bind = assembleSshDirectoryOperations({ ...ssh, accessTarget: () => null, accessController: () => null,
+    registerSettingsReply: check => checks.push(check) }, lease);
   const ops = bind({ source: 'local', current: () => true }, lifetime.signal);
   const host = { id: 'sample', hostname: 'one.invalid', user: 'fixture' };
-  await ops.add(host);
+  const added = await ops.add({ ...host, displayName: 'First' });
+  assert.ok(added.host);
+  assert.equal(added.host.config.displayName, 'First');
+  assert.equal(checks.length, 1);
+  checks[0]!();
   assert.equal(pool.get(host.id)?.config.hostname, host.hostname);
-  await ops.update({ ...host, hostname: 'two.invalid' });
+  const updated = await ops.update({ ...host, hostname: 'two.invalid', displayName: 'Second' });
+  assert.ok(updated.host);
+  assert.equal(updated.host.config.displayName, 'Second');
+  assert.throws(checks[0]!);
+  checks[1]!();
   assert.equal(pool.get(host.id)?.config.hostname, 'two.invalid');
+  const renamed = await ops.update({ ...host, hostname: 'two.invalid', displayName: 'Only prefs' });
+  assert.equal(renamed.host?.config.displayName, 'Only prefs');
+  assert.throws(checks[1]!);
+  checks[2]!();
   assert.ok((await ops.generateName({ taskText: 'update handbook' })).name);
   await ops.remove({ id: host.id });
   assert.equal(pool.get(host.id), undefined);
   const before = await fs.readFile(configFiles.managed);
+  assert.throws(checks[2]!);
+  checks[3]!();
   live = false;
+  assert.throws(checks[3]!);
   await assert.rejects(ops.add(host));
   assert.deepEqual(await fs.readFile(configFiles.managed), before);
 });

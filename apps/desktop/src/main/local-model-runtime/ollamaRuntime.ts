@@ -33,6 +33,7 @@ export interface OllamaRuntimeDeps {
   sleep?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
   startTimeoutMs?: number;
+  check?: () => void;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -245,6 +246,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
   if (macOllamaAppInstalled(deps.platform, deps.appExists ?? existsSync)) {
     const openApp = deps.openApp ?? defaultOpenOfficialOllamaApp;
     try {
+      deps.check?.();
       await openApp();
     } catch (error) {
       return {
@@ -275,6 +277,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
     }
     try {
       sidecarBinary = binary;
+      deps.check?.();
       sidecar = spawnSidecar(binary);
     } catch (error) {
       return {
@@ -303,6 +306,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
     ) {
       retriedExitedSidecar = true;
       try {
+        deps.check?.();
         sidecar = spawnSidecar(sidecarBinary);
       } catch (error) {
         return {

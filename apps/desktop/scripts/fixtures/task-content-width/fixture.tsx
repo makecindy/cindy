@@ -42,7 +42,8 @@ export function Task({ sessionIdProp, compactToolbar }: { sessionIdProp?: string
   return <main className={`flex-1 h-full ${ctx.data.splitWidth ? 'min-w-0' : 'min-w-[400px]'}`} data-task-pane>
     <div ref={width.containerRef} className={`relative h-full w-full${width.isCompact ? ' chat-rail-compact' : ''}`} data-task-width>
       <MessageStream workingDir="" historyLoaded simplifiedBotConversation={Boolean(ctx.data.companion)} messages={messages.map(message => message.clientId === 'answer'
-        ? { ...message, content: ctx.data.textOnly ? textContent : ctx.data.shortTable ? `${content}\n\n${shortTable}` : content,
+        ? { ...message, content: typeof ctx.data.longWord === 'string' ? ctx.data.longWord
+            : ctx.data.textOnly ? textContent : ctx.data.shortTable ? `${content}\n\n${shortTable}` : content,
           ...(ctx.data.streaming ? { isStreaming: true, turnCompleted: false } : {}) }
         : message)} contentWidth={width.messageWidth}
         getContentWidth={width.getMessageWidth} bottomPadding={220} />

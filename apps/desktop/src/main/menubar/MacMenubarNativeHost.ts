@@ -14,6 +14,7 @@ import {
   type MenubarView,
 } from '../../shared/menubarQuota.js';
 import { createLogger } from '../logger.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import { CURRENT_APP_ID } from '../../shared/brandRegion.js';
 
 const log = createLogger('menubar:native');
@@ -122,7 +123,7 @@ export class MacMenubarNativeHost {
     this.starting = null;
     if (!child || child.killed) return;
     try {
-      child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
+      child.stdin.write(encodeNativeJsonLine({ type: 'shutdown' }));
     } catch {
     }
     child.kill();
@@ -131,7 +132,7 @@ export class MacMenubarNativeHost {
   private write(payload: Record<string, unknown>): void {
     if (!this.child) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(payload));
     } catch (error) {
       log.warn('failed to write to menu bar helper', { type: payload.type, error: errorMessage(error) });
     }

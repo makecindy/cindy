@@ -85,9 +85,9 @@ it('keeps approved footer output and a visible gap between non-adjacent selected
 describe("buildConversationShareHtml 富内容导出", () => {
   it.each([
     { width: 390, height: 844, expectedWidth: 390 },
-    { width: 660, height: 390, expectedWidth: 564 },
+    { width: 660, height: 390, expectedWidth: 660 },
     { width: 1024, height: 1366, expectedWidth: 760 },
-    { width: 704, height: 768, expectedWidth: 608 },
+    { width: 704, height: 768, expectedWidth: 702 },
   ])("两条出图路径使用聊天可读宽度（$width × $height）", ({ width, height, expectedWidth }) => {
     const contentWidth = buildConversationShareContentWidth({ width, height });
     expect(contentWidth).toBe(expectedWidth);
@@ -444,5 +444,69 @@ describe("buildConversationShareHtml 与聊天气泡同款渲染", () => {
 
   it("段内换行像聊天里一样保留", () => {
     expect(html).toMatch(/#xdt-content p,[^{]*\{\s*white-space: pre-wrap;/);
+  });
+
+  it("导出包含 cindy-draft 文稿框的回复时保留正文并脱敏敏感凭证", () => {
+    const cleanHtml = buildConversationShareHtml({
+      allShareableIds: ["draft-clean"],
+      colors,
+      contentWidth: 390,
+      selectedMessages: [
+        {
+          clientId: "draft-clean",
+          kind: "assistant",
+          body: '前言说明。\n\n```cindy-draft title="周报" width=narrow align=justify\n第一段正文内容。\n\n第二段正文内容。\n```\n\n后记说明。',
+        },
+      ],
+    });
+    expect(cleanHtml).toContain("前言说明。");
+    expect(cleanHtml).toContain("第一段正文内容。");
+    expect(cleanHtml).toContain("第二段正文内容。");
+    expect(cleanHtml).toContain("后记说明。");
+
+    const redactedHtml = buildConversationShareHtml({
+      allShareableIds: ["draft-secret"],
+      colors,
+      contentWidth: 390,
+      selectedMessages: [
+        {
+          clientId: "draft-secret",
+          kind: "assistant",
+          body: '```cindy-draft title="周报"\n正文内容。\n\npassword: private-draft-secret\n```',
+        },
+      ],
+    });
+    expect(redactedHtml).toContain("正文内容。");
+    expect(redactedHtml).toContain("[REDACTED]");
+    expect(redactedHtml).not.toContain("private-draft-secret");
+  });
+
+  it("窄屏分享图片里固定高度的表头行随列数换成多行后增高，宽屏保留原高度", () => {
+    const body = [
+      "```cindy-ui",
+      JSON.stringify({ version: 1, seq: 1, op: "create", id: "header", kind: "row", props: { weights: [4, 1], style: { height: 28, gap: 4 } } }),
+      JSON.stringify({ seq: 2, op: "create", id: "title", parent: "header", kind: "text", props: { text: "Request" } }),
+      JSON.stringify({ seq: 3, op: "create", id: "status", parent: "header", kind: "badge", props: { text: "Approved" } }),
+      JSON.stringify({ seq: 4, op: "create", id: "amount", kind: "heading", props: { text: "¥128,000" } }),
+      "```",
+    ].join("\n");
+    const headerStyle = (contentWidth: number) => {
+      const shared = buildConversationShareHtml({
+        allShareableIds: ["rich-header"],
+        colors,
+        contentWidth,
+        selectedMessages: [{ clientId: "rich-header", kind: "assistant", body }],
+      });
+      return shared.match(/<div style="([^"]*display:grid[^"]*)">/)?.[1] ?? "";
+    };
+    const narrow = headerStyle(360);
+    expect(narrow).toContain("grid-template-columns:minmax(0,1fr)");
+    expect(narrow).toContain("height:auto");
+    expect(narrow).toContain("min-height:28px");
+    expect(narrow).not.toMatch(/(?:^|;)height:28px(?:;|$)/);
+    const wide = headerStyle(720);
+    expect(wide).toContain("grid-template-columns:minmax(0,4fr) minmax(0,1fr)");
+    expect(wide).toMatch(/(?:^|;)height:28px(?:;|$)/);
+    expect(wide).not.toContain("min-height:28px");
   });
 });

@@ -286,4 +286,58 @@ describe('get_chat_history role defaults', () => {
       rolesDefaulted: false,
     }));
   });
+
+  it('forwards caller scope context and surfaces cloud_incomplete and cloud_failed metadata', async () => {
+    const getMessages = vi.fn(async () => ({
+      ok: true as const,
+      page: {
+        items: [{
+          id: 'cloud:m1',
+          sessionId: 'bot-main',
+          sessionWorkingDir: '/bot',
+          sessionAgentKind: 'pi',
+          sessionTitle: 'Cindy',
+          role: 'assistant',
+          content: 'from cloud',
+          toolUseId: null,
+          agentMeta: { cloudHistory: true, cloudMessageId: 'm1' },
+          createdAt: 2_000,
+          rewindAt: null,
+        }],
+        nextCursor: null,
+        hasMore: false,
+      },
+      cloudIncomplete: true,
+      cloudFailed: [{ teammateId: 'bot_a', teammateName: 'Cindy', code: 'TIMEOUT' }],
+    }));
+    const history = {
+      resolveSessionScope: vi.fn(async () => ({ ok: true as const, sessionIds: ['bot-main'] })),
+      listWorkdirs: vi.fn(),
+      listSessions: vi.fn(),
+      getMessages,
+      searchChatHistory: vi.fn(),
+    } satisfies XdtHelperHistoryDeps;
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, {
+      history,
+      getSessionContext: () => ({ agentKind: 'pi', workingDir: '/bot', sessionId: 'bot-main', memoryScopeKey: 'bot:bot_a' }),
+    });
+
+    const result = parseText(await registry.call('get_chat_history', {
+      session_ids: ['bot-main'],
+      from: '1970-01-01T00:00:01.000Z',
+    }));
+    expect(getMessages).toHaveBeenCalledWith(expect.objectContaining({
+      sessionIds: ['bot-main'],
+      callerSessionId: 'bot-main',
+      callerMemoryScopeKey: 'bot:bot_a',
+      requestedSessionIds: ['bot-main'],
+      scopeUnrestricted: false,
+    }));
+    expect(result.cloud_incomplete).toBe(true);
+    expect(result.cloud_failed).toEqual([{ teammateId: 'bot_a', teammateName: 'Cindy', code: 'TIMEOUT' }]);
+    expect(result.messages).toEqual([
+      expect.objectContaining({ id: 'cloud:m1', sessionId: 'bot-main', role: 'assistant', content: 'from cloud' }),
+    ]);
+  });
 });

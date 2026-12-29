@@ -179,7 +179,7 @@ describe('makerChatStore.mirrorAgentSwitchIntent', () => {
 
     makerChatStore.mirrorSessionFields(s, { agentKind: 'acp' } as { fastMode?: unknown });
     expect(makerChatStore.getSnapshot(s).agentSwitchIntent).toBeNull();
-    expect(makerChatStore.getSnapshot(s).agentKind).toBe('claude-code');
+    expect(makerChatStore.getSnapshot(s).agentKind).toBe('acp');
   });
 });
 
@@ -962,6 +962,17 @@ describe('resolveManualCompactChannel(#1927 压缩通道判定,行为测试)', (
     expect(resolveManualCompactChannel(agent, { manualCompact: { supported: true } })).toBe(
       'compact-session',
     );
+  });
+
+  it.each([undefined, 'share:original', 'device-2'])(
+    'routes ACP ring and slash compaction through the native IPC for source %s', agentDeviceId => {
+      expect(resolveManualCompactChannel('acp', null, { agentDeviceId })).toBe('compact-session');
+      expect(resolveManualCompactChannel('acp', null, { agentDeviceId, remoteHostId: 'ssh-1' })).toBeNull();
+    },
+  );
+
+  it('rejects a malformed share source for ACP compaction', () => {
+    expect(resolveManualCompactChannel('acp', null, { agentDeviceId: 'share:' })).toBeNull();
   });
 
   it('无能力(Codex / 能力快照缺失)→ 无入口,不按 agentKind 扩排除列表', () => {

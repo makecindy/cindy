@@ -7,7 +7,7 @@ import { pruneGhostSettingsHeights } from './ghostSettingsHeight';
 import { readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { getDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 
-export { pickGhostPanelMediaUri } from './ghostPanelBody';
+export { pickGhostPanelMediaUri } from '../../shared/ghostPanelMedia';
 
 export function syncGhostPanelRegistrations(ghosts: InstalledGhost[]): void {
   pruneGhostSettingsHeights(

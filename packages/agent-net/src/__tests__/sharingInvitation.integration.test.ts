@@ -45,17 +45,27 @@ it('creates, joins and revokes a private task using only the selected relay', as
   await expect(visiting.directory()).rejects.toThrow();
 });
 
-it('approves a private provider share only as its host using only the selected relay', async () => {
+it('joins a private provider share directly and lets only its host revoke links using the selected relay', async () => {
   const { host, guest } = fixture!;
   const providers = '/api/device-link/provider-shares';
+  const revokedLink = await host.request<{ invitation: string; shareId: string; linkId: string }>(providers + '/links', { method: 'POST',
+    body: { providerId: 'local-provider', providerLabel: 'Provider', deviceName: 'Host', identityCard: 'private-device' } });
+  await expect(guest.request(providers + '/links/' + revokedLink.linkId + '/revoke', { method: 'POST', body: {} })).rejects.toThrow();
+  const revoked = await host.request<{ linkId: string; status: string }>(providers + '/links/' + revokedLink.linkId + '/revoke', { method: 'POST', body: {} });
+  expect(revoked).toEqual({ linkId: revokedLink.linkId, status: 'withdrawn' });
+  await expect(guest.request(providers + '/requests', { method: 'POST',
+    body: { invitation: revokedLink.invitation, identityCard: 'private-device' } })).rejects.toThrow();
+
   const link = await host.request<{ invitation: string; shareId: string }>(providers + '/links', { method: 'POST',
     body: { providerId: 'local-provider', providerLabel: 'Provider', deviceName: 'Host', identityCard: 'private-device' } });
-  const proposed = await guest.request<{ requestId: string; status: string }>(providers + '/requests', { method: 'POST',
+  const joined = await guest.request<{ requestId: string; status: string; shareId: string; memberId: string }>(providers + '/requests', { method: 'POST',
     body: { invitation: link.invitation, identityCard: 'private-device' } });
-  expect(proposed.status).toBe('pending');
-  await expect(guest.request(providers + '/requests/' + proposed.requestId + '/approve', { method: 'POST', body: {} })).rejects.toThrow();
-  const approved = await host.request<{ shareId: string }>(providers + '/requests/' + proposed.requestId + '/approve', { method: 'POST', body: {} });
-  expect(approved.shareId).toBe(link.shareId);
+  expect(joined.status).toBe('approved');
+  expect(joined.shareId).toBe(link.shareId);
+  expect(joined.memberId).toBeTruthy();
+  await expect(guest.request(providers + '/requests/' + joined.requestId + '/approve', { method: 'POST', body: {} })).rejects.toThrow();
+  const approved = await host.request<{ shareId: string; memberId: string }>(providers + '/requests/' + joined.requestId + '/approve', { method: 'POST', body: {} });
+  expect(approved).toEqual({ shareId: link.shareId, memberId: joined.memberId });
 });
 
 async function privateShares() {

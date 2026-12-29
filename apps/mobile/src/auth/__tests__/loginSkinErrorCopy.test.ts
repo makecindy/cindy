@@ -1,8 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 
 const mockLanguageTag = { current: "en-US" };
+const localeChangeListeners: Array<() => void> = [];
 vi.mock("expo-localization", () => ({
   getLocales: () => [{ languageTag: mockLanguageTag.current }],
+}));
+vi.mock("expo-localization/build/ExpoLocalization", () => ({
+  addLocaleListener: (listener: () => void) => {
+    localeChangeListeners.push(listener);
+    return {
+      remove: () => {
+        const index = localeChangeListeners.indexOf(listener);
+        if (index >= 0) localeChangeListeners.splice(index, 1);
+      },
+    };
+  },
 }));
 
 import {
@@ -34,6 +46,7 @@ const MANUAL_ONLY_LOCALES: readonly LoginLocale[] = ["zh-Hant-x-lzh", "zh-Hans-x
 
 function selectLocale(locale: LoginLocale) {
   mockLanguageTag.current = LOCALE_TAGS[locale];
+  for (const listener of [...localeChangeListeners]) listener();
   setManualLocaleOverride(MANUAL_ONLY_LOCALES.includes(locale) ? locale : null);
 }
 

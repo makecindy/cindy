@@ -1,8 +1,9 @@
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
+import { hasResolvedPluginWindowModels, labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily, type ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
 import { unifiedModelKeyId, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { routableHarnessUsage } from '@cindy/plugin-protocol';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import type { ClaudeQuotaClear } from '../../shared/claudeQuotaState.js';
 import { isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
@@ -51,10 +52,10 @@ export function findLocalCatalogSubscription(source: Source, routing?: readonly 
   return routing?.find(matches) ?? display?.find(matches);
 }
 
-function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' | 'codexBuckets' | 'updatedAtMs'>,
+function catalogCachedWindows(source: Pick<MenubarSubscriptionInput, 'windows' | 'windowsTruncated' | 'codexBuckets' | 'updatedAtMs'>,
   model: string, now: number): Pick<AccountReading, 'windows' | 'updated' | 'modelBucket'> {
   const bucket = matchCodexBucketEntryForModel(source.codexBuckets, model, now);
-  const windows = source.codexBuckets && !bucket ? [] : bucket?.[1].windows ?? source.windows;
+  const windows = source.codexBuckets && !bucket ? [] : bucket?.[1].windows ?? (source.windowsTruncated ? [] : source.windows);
   return { windows, updated: bucket?.[1].updatedAtMs ?? source.updatedAtMs, modelBucket: bucket?.[0] };
 }
 
@@ -85,7 +86,7 @@ export function pluginAccounts(s: Source, now: number, pool?: QuotaRoutingPoolSu
     const cached = pool?.accounts.find(item => item.id === a.id && !item.paused);
     return { id: a.id, state: !usable ? 'unavailable' : a.usable ? 'ready' : 'limited',
       coolingScopes: usable ? a.coolingScopes ?? cached?.coolingScopes : undefined,
-      updated: usage?.updatedAt, windows: usage ? pluginEngineUsageWindows(usage, now) : usable ? cached?.windows : [],
+      updated: usage?.updatedAt, windows: usage ? pluginEngineUsageWindows(routableHarnessUsage(usage), now, { includeExpired: true }) : usable ? cached?.windows : [],
       balances: usage?.balances?.map(b => ({ amount: Number(b.amount), currency: b.currency })) };
   }) ?? null;
 }
@@ -192,9 +193,15 @@ export function catalogQuota(providers: ProviderView[], cache: QuotaCache): Cata
       }
       const modelBucket = bucket?.[0] ?? account.modelBucket;
       const legacyAntigravity = shared && s.agent === 'acp' && isAntigravityProviderId(s.provider, sourceName);
+      const acpHasResolvedModelScopes = s.agent === 'acp' && hasResolvedPluginWindowModels(rows);
       for (const w of rows) {
-        if (!Number.isFinite(w.usedPercent) || (w.models && !w.models.includes(s.model))) continue;
-        const scoped = s.agent === 'acp' ? legacyAntigravity && labelHasModelScope(w.label)
+        const unresolvedEmptyAcpScope = s.agent === 'acp'
+          && !acpHasResolvedModelScopes
+          && Array.isArray(w.models)
+          && w.models.length === 0;
+        if (!Number.isFinite(w.usedPercent) || (w.models && !unresolvedEmptyAcpScope && !w.models.includes(s.model))) continue;
+        const scoped = s.agent === 'acp'
+          ? (legacyAntigravity || unresolvedEmptyAcpScope) && labelHasModelScope(w.label)
           : w.kind === 'scoped' && Boolean(w.label || w.claudeScopeId);
         if (s.agent === 'acp') {
           if (!filterAcpQuotaWindowsForModel([{ usedPercent: w.usedPercent, resetAtMs: null,

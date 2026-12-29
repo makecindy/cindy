@@ -1,6 +1,6 @@
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import type { DeviceLinkInvokeOptions } from '@/device-link/DeviceLinkContext';
-import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
+import type { localNetworkStore } from '@/device-link/localNetworkStatus';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { cindyMakeOutboxPolicy } from './cindyMakeOutboxPolicy';
 import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isInterruptedCreationDraft, type DurableOutboxRecord } from './durableOutbox';
@@ -25,16 +25,21 @@ export function outboxSessionKey(record: DurableOutboxRecord): string {
 
 export function canConnectOutboxPeer(link: {
   status: string;
-  getConnectionState?(deviceId: string): { status: string };
+  getConnectionState?(deviceId: string): { status: string; usingRetainedDirect?: boolean };
   getPresenceAvailability(deviceId: string): boolean | null;
 }, deviceId: string, options?: {
-  localNetworkStatus?: LocalNetworkStatus;
-  isDeviceUnresponsive?: (deviceId: string) => boolean;
+  localNetwork: ReturnType<typeof localNetworkStore.getSnapshot>;
+  isDeviceUnresponsive(deviceId: string): boolean;
+  isDeviceRevoked(deviceId: string): boolean;
 }): boolean {
-  if (options?.localNetworkStatus === 'unavailable') return false;
-  if (options?.isDeviceUnresponsive?.(deviceId)) return false;
-  return (link.getConnectionState?.(deviceId).status ?? link.status) === 'online'
-    && link.getPresenceAvailability(deviceId) !== false;
+  const network = options?.localNetwork;
+  if (network?.status === 'unavailable' && network.connectedType === undefined) return false;
+  if (options?.isDeviceUnresponsive(deviceId) || options?.isDeviceRevoked(deviceId)) return false;
+  const route = link.getConnectionState?.(deviceId);
+  if ((route?.status ?? link.status) !== 'online') return false;
+  const presence = link.getPresenceAvailability(deviceId);
+  if (presence === false) return false;
+  return network?.status !== 'unavailable' || presence === true || route?.usingRetainedDirect === true;
 }
 
 export function outboxNeedsReconciliation(record: DurableOutboxRecord, isHistoryActive: boolean): boolean {

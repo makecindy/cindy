@@ -8,6 +8,7 @@ import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  debug: vi.fn(),
   advise: vi.fn(),
   promptExpired: vi.fn(),
   translate: (key: string) => key,
@@ -16,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.translate }) }));
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
+  createLogger: () => ({ debug: mocks.debug, info: vi.fn(), warn: vi.fn() }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
@@ -127,6 +128,7 @@ function mountDictation(rawTranscriptText?: string) {
 
   return {
     visibleTexts,
+    text: () => state.doc.textContent,
     acceptRefinement() {
       state = state.apply(
         state.tr.setMeta('voiceInputDraftDecoration', {
@@ -191,6 +193,20 @@ afterEach(() => {
 });
 
 describe('in-app dictionary learning after undo', () => {
+  it('keeps manual edits during late refinement and leaves both texts out of debug logs', () => {
+    mocks.debug.mockClear();
+    const dictation = mountDictation();
+    dictation.correct('PersonalEdit');
+    const edited = dictation.text();
+    expect(edited).toContain('PersonalEdit');
+    dictation.acceptRefinement();
+    expect(dictation.text()).toBe(edited);
+    const logs = JSON.stringify(mocks.debug.mock.calls);
+    expect(logs).not.toContain(baseline);
+    expect(logs).not.toContain('PersonalEdit');
+    dictation.unmount();
+  });
+
   it('keeps text-target dictionary learning clean after restoring raw ASR, then learns a real edit', () => {
     let onEvent!: (event: VoiceInputRendererEvent) => void;
     vi.stubGlobal('electronAPI', { voiceInput: {

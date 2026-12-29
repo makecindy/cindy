@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "provider-share:set-received-note",
+  "row": "| `provider-share:set-received-note` | invoke | contract | — | 0 | `device-link/providerShareRuntime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

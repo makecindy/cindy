@@ -43,12 +43,13 @@ function errorKeyFor(code: BotConfigSyncErrorCode): string {
       return 'bots.configSync.errors.remoteOffline';
     case 'REMOTE_CONTROL_OFF':
       return 'bots.configSync.errors.remoteControlOff';
+    case 'REMOTE_MAIN_TASK_UNAVAILABLE':
+      return 'bots.configSync.errors.remoteMainTaskUnavailable';
+    case 'MODEL_REQUIRED':
     case 'REMOTE_MODEL_UNAVAILABLE':
       return 'bots.configSync.errors.remoteModelUnavailable';
     case 'DUPLICATE_NAME':
       return 'bots.guided.duplicateName';
-    case 'MODEL_REQUIRED':
-      return 'bots.guided.modelRequired';
     case 'CINDY_IDENTITY_BLOCKED':
       return 'bots.configSync.errors.cindyBlocked';
     default:
@@ -295,7 +296,11 @@ function BotConfigSyncDialogContent({
           }));
           return;
         }
-        setError(t(errorKeyFor(cause.code), { name: source.bot.name, device: selectedDevice.deviceName }));
+        setError(t(errorKeyFor(cause.code), {
+          name: source.bot.name,
+          device: selectedDevice.deviceName,
+          target: selectedTargetBot?.name,
+        }));
       } else {
         setError(t('bots.configSync.errors.failed', { name: source.bot.name, device: selectedDevice.deviceName }));
       }

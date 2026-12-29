@@ -2,6 +2,9 @@ import { ChoiceRow, IconAction, OptionRow, PillAction } from './Controls';
 import { CompanionAvatar } from './CompanionAvatar';
 import {
   CompanionFieldOption,
+  CompanionActionConfirmation,
+  CompanionActionSnapshot,
+  CompanionMemoryEditSnapshot,
   CompanionFormField,
   CompanionImportEntry,
   CompanionImportPreview,
@@ -13,6 +16,9 @@ import {
   CompanionPanelAction,
   CompanionProfilePanel,
   CompanionProfileSnapshot,
+  companionActionDecision,
+  companionActionSnapshotMatches,
+  isCompanionActionReady,
   VoiceCallOverrideInput,
   VoiceCallSelectionInput,
   VoiceCallSettingsSnapshot,
@@ -49,9 +55,21 @@ export struct CompanionProfileSheet {
   @State private boolValues: Record<string, boolean> = {};
   @State private homeTargets: OptionItem[] = [];
   @State private homeTargetsLoading: boolean = false;
+  @State private confirmationOpen: boolean = false;
+  private pendingForm?: CompanionActionSnapshot = undefined;
+  private pendingMemoryEdit?: CompanionMemoryEditSnapshot = undefined;
+  private alive: boolean = false;
 
   aboutToAppear(): void {
+    this.alive = true;
     this.loadProfile();
+  }
+
+  aboutToDisappear(): void {
+    this.alive = false;
+    this.confirmationOpen = false;
+    this.pendingForm = undefined;
+    this.pendingMemoryEdit = undefined;
   }
 
   private async loadProfile(): Promise<void> {
@@ -109,6 +127,9 @@ export struct CompanionProfileSheet {
         subtitle: '',
         timestamp: entry.timestamp,
         editActionId: '',
+        editConfirmationTitle: '',
+        editConfirmationBody: '',
+        editConfirmationLabel: '',
         deleteActionId: '',
         deleteLabel: '',
         deleteConfirmTitle: '',
@@ -134,14 +155,45 @@ export struct CompanionProfileSheet {
     }
   }
 
-  private async saveMemoryEdit(): Promise<void> {
-    if (!this.workspace || !this.memoryDetail || !this.memoryDetail.editActionId || this.busy) return;
+  private async saveMemoryEdit(confirmed: boolean = false): Promise<void> {
+    if (!this.alive || !this.workspace || !this.memoryDetail || !this.memoryDetail.editActionId || this.busy) return;
+    const detail = this.memoryDetail;
+    const title = this.draftMemTitle.trim();
+    const body = this.draftMemBody.trim();
+    const confirmation: CompanionActionConfirmation | null = detail.editConfirmationTitle || detail.editConfirmationBody || detail.editConfirmationLabel
+      ? { title: detail.editConfirmationTitle, body: detail.editConfirmationBody, confirmLabel: detail.editConfirmationLabel } : null;
+    const decision = companionActionDecision(confirmation, this.confirmationOpen, confirmed);
+    if (decision === 'ignore') return;
+    if (decision === 'confirm') {
+      this.pendingMemoryEdit = { resourceId: detail.resourceId, revision: detail.revision, title, body };
+      this.confirmationOpen = true;
+      this.getUIContext().showAlertDialog({
+        title: detail.editConfirmationTitle || $r('app.string.companion_memory_title'),
+        message: detail.editConfirmationBody || detail.title,
+        primaryButton: { value: $r('app.string.cancel'), action: () => { this.confirmationOpen = false; this.pendingMemoryEdit = undefined; } },
+        secondaryButton: {
+          value: detail.editConfirmationLabel || $r('app.string.save'),
+          fontColor: $r('app.color.action'),
+          action: () => {
+            const pending = this.pendingMemoryEdit;
+            this.confirmationOpen = false;
+            this.pendingMemoryEdit = undefined;
+            if (pending && this.alive && this.page === 'memory-detail' && this.memoryDetail?.resourceId === pending.resourceId
+              && this.memoryDetail.revision === pending.revision && this.draftMemTitle.trim() === pending.title && this.draftMemBody.trim() === pending.body) {
+              this.saveMemoryEdit(true);
+            }
+          },
+        },
+        cancel: () => { this.confirmationOpen = false; this.pendingMemoryEdit = undefined; },
+      });
+      return;
+    }
     this.busy = true;
     this.failure = '';
     try {
       const payload: Record<string, string | boolean> = {};
-      payload['title'] = this.draftMemTitle.trim();
-      payload['body'] = this.draftMemBody.trim();
+      payload['title'] = title;
+      payload['body'] = body;
       await this.workspace.companionDetails.runProfileAction(
         this.buddy.host,
         this.memoryDetail.resourceId,
@@ -160,22 +212,26 @@ export struct CompanionProfileSheet {
   }
 
   private confirmDeleteMemory(): void {
-    if (!this.memoryDetail || !this.memoryDetail.deleteActionId || this.busy) return;
+    if (!this.alive || !this.memoryDetail || !this.memoryDetail.deleteActionId || this.busy || this.confirmationOpen) return;
     const detail = this.memoryDetail;
+    this.confirmationOpen = true;
     this.getUIContext().showAlertDialog({
       title: detail.deleteConfirmTitle || detail.deleteLabel || $r('app.string.companion_memory_delete'),
       message: detail.deleteConfirmBody || detail.title,
-      primaryButton: { value: $r('app.string.cancel'), action: () => {} },
+      primaryButton: { value: $r('app.string.cancel'), action: () => { this.confirmationOpen = false; } },
       secondaryButton: {
         value: detail.deleteConfirmLabel || detail.deleteLabel || $r('app.string.companion_memory_delete'),
         fontColor: $r('app.color.danger'),
-        action: () => { this.deleteMemoryEntry(); },
+        action: () => { this.confirmationOpen = false; if (this.alive) this.deleteMemoryEntry(detail); },
       },
+      cancel: () => { this.confirmationOpen = false; },
     });
   }
 
-  private async deleteMemoryEntry(): Promise<void> {
-    if (!this.workspace || !this.memoryDetail || !this.memoryDetail.deleteActionId || this.busy) return;
+  private async deleteMemoryEntry(expected?: CompanionMemoryDetail): Promise<void> {
+    if (!this.alive || !this.workspace || !this.memoryDetail || !this.memoryDetail.deleteActionId || this.busy) return;
+    if (expected && (this.page !== 'memory-detail' || this.memoryDetail.resourceId !== expected.resourceId
+      || this.memoryDetail.revision !== expected.revision || this.memoryDetail.deleteActionId !== expected.deleteActionId)) return;
     this.busy = true;
     this.failure = '';
     try {
@@ -212,23 +268,53 @@ export struct CompanionProfileSheet {
     this.page = 'form';
   }
 
-  private async submitActiveForm(): Promise<void> {
-    if (!this.workspace || !this.activePanel?.action || this.busy) return;
+  private async submitActiveForm(confirmed: boolean = false): Promise<void> {
+    if (!this.alive || !this.workspace || !this.activePanel?.action || this.busy) return;
     const act: CompanionPanelAction = this.activePanel.action;
+    const payload: Record<string, string | boolean> = {};
+    for (const f of act.fields) {
+      if (f.kind === 'toggle') payload[f.id] = !!this.boolValues[f.id];
+      else payload[f.id] = this.textValues[f.id] || '';
+    }
+    if (!isCompanionActionReady(act.fields, payload)) return;
+    const confirmation = act.confirmation;
+    const decision = companionActionDecision(confirmation, this.confirmationOpen, confirmed);
+    if (decision === 'ignore') return;
+    if (decision === 'confirm') {
+      if (!confirmation) return;
+      const snapshotPayload: Record<string, string | boolean> = {};
+      for (const key of Object.keys(payload)) snapshotPayload[key] = payload[key];
+      this.pendingForm = { panelId: this.activePanel.id, actionId: act.id, host: this.buddy.host, botId: this.buddy.id, revision: this.profile?.revision || '', payload: snapshotPayload };
+      this.confirmationOpen = true;
+      this.getUIContext().showAlertDialog({
+        title: confirmation.title || act.label,
+        message: confirmation.body || act.label,
+        primaryButton: { value: $r('app.string.cancel'), action: () => { this.confirmationOpen = false; this.pendingForm = undefined; } },
+        secondaryButton: {
+          value: confirmation.confirmLabel || act.label,
+          fontColor: act.destructive ? $r('app.color.danger') : $r('app.color.action'),
+          action: () => {
+            const pending = this.pendingForm;
+            this.confirmationOpen = false;
+            this.pendingForm = undefined;
+            if (pending) this.submitConfirmedForm(pending);
+          },
+        },
+        cancel: () => { this.confirmationOpen = false; this.pendingForm = undefined; },
+      });
+      return;
+    }
+    const panelId = this.activePanel.id;
     this.busy = true;
     this.failure = '';
     try {
-      const payload: Record<string, string | boolean> = {};
-      for (const f of act.fields) {
-        if (f.kind === 'toggle') payload[f.id] = !!this.boolValues[f.id];
-        else payload[f.id] = this.textValues[f.id] || '';
-      }
       const res = await this.workspace.companionDetails.runProfileAction(
         this.buddy.host,
         this.buddy.id,
         act.id,
         payload,
         this.profile?.revision || '',
+        panelId,
       );
       if (res.deleted) {
         this.onDeleted();
@@ -236,12 +322,29 @@ export struct CompanionProfileSheet {
       }
       if (res.message) this.receipt = res.message;
       this.page = 'home';
+      this.activePanel = undefined;
       await this.loadProfile();
     } catch (e) {
       this.failure = (e as Error).message || '';
     } finally {
       this.busy = false;
     }
+  }
+
+  private async submitConfirmedForm(pending: CompanionActionSnapshot): Promise<void> {
+    if (!this.alive || !this.workspace || this.page !== 'form' || !this.activePanel?.action) return;
+    const current: Record<string, string | boolean> = {};
+    for (const f of this.activePanel.action.fields) current[f.id] = f.kind === 'toggle' ? !!this.boolValues[f.id] : this.textValues[f.id] || '';
+    const currentSnapshot: CompanionActionSnapshot = {
+      panelId: this.activePanel.id,
+      actionId: this.activePanel.action.id,
+      host: this.buddy.host,
+      botId: this.buddy.id,
+      revision: this.profile?.revision || '',
+      payload: current,
+    };
+    if (!companionActionSnapshotMatches(pending, currentSnapshot)) return;
+    await this.submitActiveForm(true);
   }
 
   private async openHomeSwitch(): Promise<void> {
@@ -645,13 +748,19 @@ export struct CompanionProfileSheet {
             PillAction({
               label: this.activePanel.action.label,
               prominent: !this.activePanel.action.destructive,
-              available: !this.busy && !this.activePanel.action.disabled,
+              available: !this.busy && !this.confirmationOpen && !this.activePanel.action.disabled && isCompanionActionReady(this.activePanel.action.fields, this.formValues()),
               onTap: () => { this.submitActiveForm(); },
             })
           }.width('100%').padding({ bottom: 16 })
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
     }.width('100%').layoutWeight(1)
+  }
+
+  private formValues(): Record<string, string | boolean> {
+    const values: Record<string, string | boolean> = {};
+    for (const f of this.activePanel?.action?.fields || []) values[f.id] = f.kind === 'toggle' ? !!this.boolValues[f.id] : this.textValues[f.id] || '';
+    return values;
   }
 }
 

@@ -58,6 +58,20 @@ describe('composerDocState', () => {
     expect(composerDocIsEmpty(editor.state.doc)).toBe(false);
   });
 
+  it('ignores leading whitespace blocks but still detects content after a hard break', () => {
+    const editor = makeEditor();
+    editor.commands.setContent({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: '\u3000' }] },
+        { type: 'paragraph', content: [{ type: 'hardBreak' }, { type: 'text', text: '\t ' }] },
+      ],
+    });
+    expect(composerDocIsEmpty(editor.state.doc)).toBe(true);
+    editor.view.dispatch(editor.state.tr.insertText('字', editor.state.doc.content.size - 1));
+    expect(composerDocIsEmpty(editor.state.doc)).toBe(false);
+  });
+
   it('treats an empty structured list item as non-empty content', () => {
     const editor = makeEditor();
     editor.commands.setContent({

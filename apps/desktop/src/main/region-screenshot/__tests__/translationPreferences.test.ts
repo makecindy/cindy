@@ -3,7 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { app } from 'electron';
-import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPreference, writeScreenshotTranslationPreference } from '../translationPreferences';
+import {
+  applyAttachedClientElectronPaths,
+  prepareAttachedClientDataDir,
+  resetAttachedClientDataForTest,
+} from '../../attachedClientDataCore.js';
+import {
+  onScreenshotTranslationPreferenceChanged,
+  readScreenshotTranslationPreference,
+  screenshotTranslationPortableSettings,
+  writeScreenshotTranslationPreference,
+} from '../translationPreferences';
 import { resolveScreenshotTranslationLanguage } from '../../../shared/screenshotTranslation';
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn() } }));
@@ -16,7 +26,10 @@ beforeEach(() => {
   file = path.join(directory, 'screenshot-translation-settings.json');
   vi.mocked(app.getPath).mockReturnValue(directory);
 });
-afterEach(() => fs.rmSync(directory, { recursive: true, force: true }));
+afterEach(() => {
+  resetAttachedClientDataForTest();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
 
 it('follows each current UI language without persisting a default', () => {
   for (const locale of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const) {
@@ -73,4 +86,37 @@ it('notifies after persistence and isolates released or broken subscribers', asy
     expect(readScreenshotTranslationPreference()).toBe('de');
     expect(values).toEqual(['fr']);
   } finally { release(); releaseBroken(); }
+});
+
+it('keeps reading and persisting preferences in the business profile when attached client paths are isolated', async () => {
+  const appDataDir = fs.realpathSync.native(directory);
+  const profileDir = path.join(appDataDir, 'Cindy');
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const businessFile = path.join(profileDir, 'screenshot-translation-settings.json');
+  fs.writeFileSync(businessFile, JSON.stringify({ targetLanguage: 'fr' }));
+
+  const layout = prepareAttachedClientDataDir({
+    appDataDir,
+    profileDir,
+    region: 'global',
+    platform: process.platform === 'linux' ? 'darwin' : process.platform,
+    sameDirectoryCutover: true,
+  });
+  expect(layout).not.toBeNull();
+  applyAttachedClientElectronPaths({ setPath: () => {} }, layout!);
+  vi.mocked(app.getPath).mockReturnValue(layout!.root);
+  const isolatedFile = path.join(layout!.root, 'screenshot-translation-settings.json');
+
+  expect(readScreenshotTranslationPreference()).toBe('fr');
+  expect(screenshotTranslationPortableSettings.readCustomized()).toEqual({ targetLanguage: 'fr' });
+
+  await expect(writeScreenshotTranslationPreference('de')).resolves.toBe('de');
+  expect(JSON.parse(fs.readFileSync(businessFile, 'utf8'))).toMatchObject({ targetLanguage: 'de' });
+  expect(fs.existsSync(isolatedFile)).toBe(false);
+
+  await expect(
+    screenshotTranslationPortableSettings.applyPatch(() => ({ targetLanguage: 'ja' })),
+  ).resolves.toBe(true);
+  expect(JSON.parse(fs.readFileSync(businessFile, 'utf8'))).toMatchObject({ targetLanguage: 'ja' });
+  expect(fs.existsSync(isolatedFile)).toBe(false);
 });

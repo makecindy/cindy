@@ -1,5 +1,6 @@
 import type { PiNativeModelSpec } from '@cindy/maker-core';
 
+import type { ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import { isCuratedQwen38Tag } from '../../shared/localModelRuntime.js';
 
 export const QWEN38_THINKING_SAMPLING = {
@@ -14,13 +15,28 @@ export function shouldApplyQwen38Overlay(modelId: string): boolean {
   return isCuratedQwen38Tag(modelId);
 }
 
-export function applyQwen38NativeOverlay(model: PiNativeModelSpec): PiNativeModelSpec {
+export function applyQwen38NativeOverlay(
+  model: PiNativeModelSpec,
+  reasoningOverride?: ReasoningOverride,
+): PiNativeModelSpec {
   const contextWindow =
     model.contextWindow && model.contextWindow > 0 ? model.contextWindow : 32_768;
   const maxTokens = Math.max(1, Math.min(16_000, contextWindow - 1));
-  return {
+  const profile: PiNativeModelSpec = {
     ...model,
     input: ['text', 'image'],
+    contextWindow,
+    maxTokens,
+    compat: {
+      ...model.compat,
+      supportsDeveloperRole: false,
+      supportsReasoningEffort: false,
+    },
+    samplingParams: { ...QWEN38_THINKING_SAMPLING },
+  };
+  if (reasoningOverride === 'omit') return profile;
+  return {
+    ...profile,
     reasoning: true,
     thinkingLevelMap: {
       off: 'off',
@@ -31,14 +47,6 @@ export function applyQwen38NativeOverlay(model: PiNativeModelSpec): PiNativeMode
       xhigh: 'xhigh',
       max: null,
     },
-    contextWindow,
-    maxTokens,
-    compat: {
-      ...(model.compat ?? {}),
-      thinkingFormat: 'qwen-chat-template',
-      supportsDeveloperRole: false,
-      supportsReasoningEffort: false,
-    },
-    samplingParams: { ...QWEN38_THINKING_SAMPLING },
+    compat: { ...profile.compat, thinkingFormat: 'qwen-chat-template' },
   };
 }

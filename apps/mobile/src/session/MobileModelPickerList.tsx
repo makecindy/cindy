@@ -11,7 +11,6 @@ import type { AgentKind } from '@cindy/model-providers/types';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import { useDraftModelMemoryVersion } from '@/session/draftModelMemory';
-import { useSessionModelMirrorVersion } from '@/session/sessionModelMirror';
 import {
   budgetDisabledHint,
   budgetRowDisabled,
@@ -147,8 +146,7 @@ export function MobileModelPickerList({
   const { t } = useTranslation();
   const resolvedEmptyHint = emptyHint ?? t('models.picker.emptyDefault');
   const resolvedLoadingHint = loadingHint ?? t('models.picker.loadingDefault');
-  const storeVersion = useDraftModelMemoryVersion() + useSessionModelMirrorVersion();
-  void storeVersion;
+  useDraftModelMemoryVersion();
 
   const groupOffsets = useRef(new Map<string, number>());
   const selectedRowRef = useRef<{ groupId: string; y: number } | null>(null);

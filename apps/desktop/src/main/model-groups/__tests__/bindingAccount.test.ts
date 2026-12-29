@@ -18,6 +18,7 @@ vi.mock('electron', () => ({ ipcMain: {} }));
 vi.mock('../../localDb/ipc/messages.js', () => ({}));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../ownerContext.js', () => ({
+  configureOwnerContext: () => {},
   activeDataOwnerId: () => 'owner',
   ownerScopedPath: (name: string) => join(task.dir, name),
 }));

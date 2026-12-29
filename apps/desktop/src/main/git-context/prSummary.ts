@@ -88,7 +88,7 @@ const SUMMARY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
         contexts(first: 100) {
           totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
           nodes { __typename ... on CheckRun { databaseId name status conclusion
-            checkSuite { databaseId app { slug } workflowRun { workflow { databaseId } } } } }
+            checkSuite { databaseId conclusion app { slug } workflowRun { event runNumber workflow { databaseId } } } } }
           pageInfo { hasNextPage }
         }
       } } } }
@@ -179,7 +179,7 @@ const PR_REMOTE_FIELDS_FRAGMENT = `fragment PrRemoteFields on PullRequest {
     contexts(first: 100) {
       totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
       nodes { __typename ... on CheckRun { databaseId name status conclusion
-        checkSuite { databaseId app { slug } workflowRun { workflow { databaseId } } } } }
+        checkSuite { databaseId conclusion app { slug } workflowRun { event runNumber workflow { databaseId } } } } }
       pageInfo { hasNextPage }
     }
   } } } }

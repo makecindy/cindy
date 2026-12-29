@@ -17,7 +17,7 @@ export function nativeComposerNodes(document: ComposerDocument) {
           : node.type === "pasted-text"
             ? node.display
             : node.label,
-    wire: serializeComposerDocument({ version: 1, nodes: [node] }).text,
+    wire: node.type === "text" ? "" : serializeComposerDocument({ version: 1, nodes: [node] }).text,
   }));
 }
 

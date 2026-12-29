@@ -150,8 +150,8 @@ export function extractMobileSessionReferences(
   previous?: readonly MobileSessionReference[],
   previousDevices?: Readonly<Record<string, string>>,
 ): MobileSessionReference[] {
-  const refs: MobileSessionReference[] = [];
-  const seen = new Set<string>();
+  const refs = new Map<string, MobileSessionReference>();
+  const explicitOnly = new Set<string>();
   const previousDeviceIds = new Map<string, string>();
   const previousDeviceIdsBySession = new Map<string, string>();
   for (const ref of previous ?? []) {
@@ -171,8 +171,11 @@ export function extractMobileSessionReferences(
     if (!target) continue;
     if (!target.messageClientId && isSharedTaskPeer(target.deviceId)) continue;
     const key = mobileSessionReferenceMetadataKey(target.sessionId, target.messageClientId);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (refs.has(key)) {
+      if (target.messageClientId || target.deviceId || !explicitOnly.delete(key)) continue;
+    } else if (!target.messageClientId && target.deviceId) {
+      explicitOnly.add(key);
+    }
     const deviceId = resolveSessionLinkDeviceId({
       listedDeviceId: deviceIdForSession(target.sessionId),
       linkedDeviceId: target.deviceId,
@@ -180,13 +183,13 @@ export function extractMobileSessionReferences(
       ?? previousDeviceIds.get(key)
       ?? (previousDevices && Object.hasOwn(previousDevices, target.sessionId) ? previousDevices[target.sessionId] : undefined)
       ?? previousDeviceIdsBySession.get(target.sessionId);
-    refs.push({
+    refs.set(key, {
       sessionId: target.sessionId,
       ...(target.messageClientId ? { messageClientId: target.messageClientId } : {}),
       ...(deviceId ? { deviceId } : {}),
     });
   }
-  return refs;
+  return Array.from(refs.values());
 }
 
 export function selectMobileSessionRefsForHydration(
@@ -492,12 +495,12 @@ async function resolveRemoteAnchor(
 
   const sourceTruncated = remoteRowsWereTrimmed(anchorRows);
   const fitted = fitAnchorToTokenBudget(anchorMessage, tokenBudget);
+  const title = typeof session.title === 'string' ? session.title.trim() : '';
+  const splitsTitleCharacter = (title.codePointAt(MAX_REFERENCE_TITLE_LENGTH - 1) ?? 0) > 0xffff;
   return {
     context: {
       sessionId: ref.sessionId,
-      ...(typeof session.title === 'string' && session.title.trim()
-        ? { title: session.title.trim().slice(0, MAX_REFERENCE_TITLE_LENGTH) }
-        : {}),
+      ...(title ? { title: title.slice(0, splitsTitleCharacter ? MAX_REFERENCE_TITLE_LENGTH - 1 : MAX_REFERENCE_TITLE_LENGTH) } : {}),
       source: 'device-link',
       deviceId: ref.deviceId,
       messageClientId: ref.messageClientId,

@@ -36,6 +36,7 @@ vi.mock('react-native', () => ({
     </button>
   ),
   Modal: ({ children }: any) => <div data-testid="modal">{children}</div>,
+  Platform: { OS: 'ios' },
   Alert: { alert: vi.fn() },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
@@ -129,6 +130,37 @@ describe('SvgFenceBlock', () => {
     expect(byId('message.svgUnsupported')?.textContent).toBe('message.svg.unsupported');
     expect(byId('message.svgToggle')).toBeNull();
     expect(byId('message.svgViewOriginal')).not.toBeNull();
+  });
+
+  it('closes the original after a second renderer loss and allows reopening', async () => {
+    await render(drawable);
+    await press('message.svgDrawing');
+    const first = webViews.at(-1)!;
+    act(() => first.onRenderProcessGone({ nativeEvent: { didCrash: false } }));
+    const second = webViews.at(-1)!;
+    expect(second).not.toBe(first);
+    act(() => first.onRenderProcessGone());
+    expect(byId('message.svgOriginalWebView')).not.toBeNull();
+    act(() => second.onRenderProcessGone({ nativeEvent: { didCrash: true } }));
+    expect(byId('message.svgOriginalWebView')).toBeNull();
+    await press('message.svgDrawing');
+    expect(byId('message.svgOriginalWebView')).not.toBeNull();
+  });
+
+  it('recovers the original after iOS content process termination and closes after a second loss', async () => {
+    await render(drawable);
+    await press('message.svgDrawing');
+    const first = webViews.at(-1)!;
+    expect(typeof first.onContentProcessDidTerminate).toBe('function');
+    act(() => first.onContentProcessDidTerminate({ nativeEvent: {} }));
+    const second = webViews.at(-1)!;
+    expect(second).not.toBe(first);
+    act(() => { first.onContentProcessDidTerminate(); first.onRenderProcessGone(); });
+    expect(byId('message.svgOriginalWebView')).not.toBeNull();
+    act(() => second.onContentProcessDidTerminate({ nativeEvent: {} }));
+    expect(byId('message.svgOriginalWebView')).toBeNull();
+    await press('message.svgDrawing');
+    expect(byId('message.svgOriginalWebView')).not.toBeNull();
   });
 
   it('creates the locked-down viewer only while open', async () => {

@@ -3,15 +3,27 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentResourceSettings } from '../../maker-host/agent-resource-settings-store';
 import { createAgentResourceSettingsIpc } from '../agent-resource-settings-ipc';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:agent-resource-settings'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 const DEFAULTS: AgentResourceSettings = {
   maxConcurrentCommands: 0,
   processPriority: 'normal',
   capToolchainThreads: false,
+  maxDelegationDepth: 4,
 };
 
 function makeIpc(overrides?: {
   assertTrustedSender?: (event: unknown) => void;
-  writeThrows?: boolean;
+  writeError?: Error;
   resetThrows?: boolean;
 }) {
   let value: AgentResourceSettings = { ...DEFAULTS };
@@ -19,7 +31,7 @@ function makeIpc(overrides?: {
   const assertTrustedSender = vi.fn(overrides?.assertTrustedSender ?? (() => {}));
   const write = vi.fn(
     (key: keyof AgentResourceSettings, v: AgentResourceSettings[keyof AgentResourceSettings]) => {
-      if (overrides?.writeThrows) throw new Error('EACCES: /internal/abs/path readonly');
+      if (overrides?.writeError) throw overrides.writeError;
       value = { ...value, [key]: v };
       customized.add(key);
     },
@@ -86,6 +98,10 @@ describe('agent resource settings IPC business body', () => {
     [{ key: 'processPriority', value: 19 }, 'must be one of'],
     [{ key: 'capToolchainThreads', value: 1 }, 'must be a boolean'],
     [{ key: 'capToolchainThreads', value: 'yes' }, 'must be a boolean'],
+    [{ key: 'maxDelegationDepth', value: '5' }, 'must be an integer'],
+    [{ key: 'maxDelegationDepth', value: 3.5 }, 'must be an integer'],
+    [{ key: 'maxDelegationDepth', value: -1 }, 'must be >= 0'],
+    [{ key: 'maxDelegationDepth', value: 17 }, 'must be <= 16'],
   ])('hard-rejects invalid payload %j with INVALID_PARAMS', (body, messagePart) => {
     const { ipc, write } = makeIpc();
     expect(() => ipc.set(EVENT, body)).toThrow(`[INVALID_PARAMS]`);
@@ -98,22 +114,30 @@ describe('agent resource settings IPC business body', () => {
     ['maxConcurrentCommands', 64],
     ['processPriority', 'lowest'],
     ['capToolchainThreads', true],
+    ['maxDelegationDepth', 0],
+    ['maxDelegationDepth', 16],
   ] as const)('accepts boundary/valid value %s=%j', (key, value) => {
     const { ipc } = makeIpc();
     const next = ipc.set(EVENT, { key, value });
     expect(next[key]).toBe(value);
   });
 
-  it('converts store write failures to [INTERNAL] without leaking fs details', () => {
-    const { ipc } = makeIpc({ writeThrows: true });
-    let caught: Error | null = null;
-    try {
-      ipc.set(EVENT, { key: 'maxConcurrentCommands', value: 2 });
-    } catch (err) {
-      caught = err as Error;
-    }
-    expect(caught?.message).toContain('[INTERNAL]');
-    expect(caught?.message).not.toContain('/internal/abs/path');
+  it('keeps the write reply generic and logs only the masked filesystem diagnostic', () => {
+    warn.mockClear();
+    const file = '/private/profile/settings/agent-resource-settings.json';
+    const writeError = Object.assign(new Error(`EACCES: permission denied, open '${file}'`), {
+      code: 'EACCES',
+      syscall: 'open',
+      path: file,
+    });
+    const { ipc } = makeIpc({ writeError });
+
+    expect(() => ipc.set(EVENT, { key: 'maxConcurrentCommands', value: 2 }))
+      .toThrow('[INTERNAL] agent resource settings write failed');
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'agent resource settings write failed',
+      'EACCES .../settings/agent-resource-settings.json',
+    );
   });
 
   it('converts store reset failures to [INTERNAL] without leaking fs details', () => {

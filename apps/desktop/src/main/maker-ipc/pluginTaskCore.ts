@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { messageUsageCostRows, type UsageCostMoney, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { ModelRegistry } from '@cindy/model-providers';
 import {
@@ -11,10 +11,20 @@ import {
 import type { ModelPricingCatalog } from '../../shared/regionalMoney.js';
 import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import type { CurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { dailySessionUsage, messages, orcaWorkerCreationReservations, sessions } from '../localDb/schema.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import {
+  dailySessionUsage,
+  messages,
+  orcaTeams,
+  orcaWorkerCreationReservations,
+  orcaWorkers,
+  sessions,
+} from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import type { workerCapacitySnapshot } from './orcaWorkerCreationService.js';
 import { PluginTaskError } from './pluginTaskError.js';
+import { isPluginTaskPermissionAllowed } from './pluginTaskService.js';
+import { pluginWorkerCompletedAt, pluginWorkerFailedAt } from './pluginWorkerCompletion.js';
 
 interface PluginTaskAccess {
   getCurrentDbClientSnapshot(): CurrentDbClientSnapshot | null;
@@ -58,13 +68,14 @@ type SessionContextWindowRow = Partial<Pick<typeof sessions.$inferSelect,
 type WorkerSessionRow = Pick<typeof sessions.$inferSelect,
   'createdAt' | 'activeTurnStartedAt' | 'lastTurnEndedAt' | 'totalTokenUsage' | 'totalCostCurrency' |
   'totalCostAmount' | 'totalCostIsApproximate' | 'permissionMode' | 'providerId' | 'fastMode'> &
+  Partial<Pick<typeof sessions.$inferSelect, 'status'>> &
   SessionContextWindowRow;
 
 type SessionCostRow = Pick<typeof sessions.$inferSelect,
   'totalCostCurrency' | 'totalCostAmount' | 'totalCostIsApproximate'>;
 
-type WorkspaceWorker = { session_id: string; status: string };
-type WorkspaceView = { ok: true; workers: readonly WorkspaceWorker[]; workflow?: { workflow_id: string } | null };
+type WorkspaceWorker = { session_id: string; status: string; archived?: boolean };
+type WorkspaceView = { ok: true; workers: readonly WorkspaceWorker[]; workflow?: { workflow_id: string; status?: string } | null };
 
 interface PluginTaskTeamDeps<Workspace extends WorkspaceView> extends PluginTaskAccess {
   inputQueue: {
@@ -334,6 +345,7 @@ function referenceMoneyForTurnTokenEntries(
   registry: ModelRegistry | null | undefined,
   at: Date,
   maxRequestInputTokens?: number,
+  requireStandardOnly = false,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const inputByModel = new Map<string, number>();
   for (const entry of entries) {
@@ -352,7 +364,18 @@ function referenceMoneyForTurnTokenEntries(
     const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry, {
       at,
       aggregateInputTokens,
+      ...(requireStandardOnly ? { requireStandardOnly: true } : {}),
     }) : undefined;
+    if (
+      requireStandardOnly &&
+      price &&
+      entry.cacheCreate > 0 &&
+      price.cacheWrite1hPerMtok !== undefined &&
+      price.cacheWrite1hPerMtok !== price.cacheWritePerMtok
+    ) {
+      unpriced = true;
+      continue;
+    }
     const money = price
       ? computeReferencePriceTokensMoney(price, [entry.input, entry.output, entry.cacheRead, entry.cacheCreate])
       : undefined;
@@ -375,6 +398,7 @@ function fallbackReferenceMoneyForTurnDetails(
   registry: ModelRegistry | null | undefined,
   at: Date,
   sessionMaxRequestInputTokens?: number,
+  requireStandardOnly = false,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const { entries, complete } = extractTurnTokenEntries(details);
   const resolved = referenceMoneyForTurnTokenEntries(
@@ -383,6 +407,7 @@ function fallbackReferenceMoneyForTurnDetails(
     at,
     maxRequestInputTokensFromDetails(details)
       ?? (entries.length === 1 ? sessionMaxRequestInputTokens : undefined),
+    requireStandardOnly,
   );
   return { rows: resolved.rows, unpriced: !complete || resolved.unpriced };
 }
@@ -461,20 +486,84 @@ function restoreGatewayRowDiscounts(
   });
 }
 
-function hasUncoveredModelUsage(
+function entryUsesGatewayBilling(
+  rawEntry: Record<string, unknown> | undefined,
+  details: Record<string, unknown>,
+): boolean {
+  const hasOwnSource = rawEntry != null && (
+    (typeof rawEntry.billingSource === 'string' && rawEntry.billingSource.trim().length > 0) ||
+    (typeof rawEntry.providerId === 'string' && rawEntry.providerId.trim().length > 0)
+  );
+  return hasOwnSource ? isGatewayBilling(rawEntry) : isGatewayBilling(details);
+}
+
+function supplementalUncoveredModelMoney(
   costRows: readonly UsageCostRow[],
   details: Record<string, unknown> | null,
   registry: ModelRegistry | null | undefined,
-): boolean {
-  if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return false;
-  if (!costRows.every(entry => entry.model.trim().length > 0)) return false;
-  const { entries } = extractTurnTokenEntries(details);
-  const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
-  return entries.some(entry =>
-    entry.model.trim().length > 0 &&
-    entry.input + entry.output + entry.cacheRead + entry.cacheCreate > 0 &&
-    !coveredKeys.has(catalogReferenceModelKey(entry.model, registry)),
+  at: Date,
+): { rows: UsageCostMoney[]; unpriced: boolean } {
+  if (!details || !Array.isArray(details.perModelTokens) || details.perModelTokens.length === 0 || costRows.length === 0) {
+    return { rows: [], unpriced: false };
+  }
+  if (!costRows.every(entry => entry.model.trim().length > 0)) {
+    return { rows: [], unpriced: false };
+  }
+  const rawPerModel = details.perModelTokens.filter(
+    (item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item),
   );
+  const { entries, complete } = extractTurnTokenEntries(details);
+  const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
+  const uncovered: Array<{ entry: TurnTokenEntry; raw: Record<string, unknown> | undefined }> = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (entry.input + entry.output + entry.cacheRead + entry.cacheCreate <= 0) continue;
+    const model = entry.model.trim();
+    if (!model || !coveredKeys.has(catalogReferenceModelKey(model, registry))) {
+      uncovered.push({ entry, raw: rawPerModel[index] });
+    }
+  }
+  if (uncovered.length === 0) return { rows: [], unpriced: false };
+  if (!complete) return { rows: [], unpriced: true };
+  const inputByModel = new Map<string, number>();
+  for (const { entry } of uncovered) {
+    const model = entry.model.trim();
+    if (!model) return { rows: [], unpriced: true };
+    const key = catalogReferenceModelKey(model, registry);
+    inputByModel.set(key, (inputByModel.get(key) ?? 0) + entry.input + entry.cacheRead + entry.cacheCreate);
+  }
+  const rows: UsageCostMoney[] = [];
+  for (const { entry, raw } of uncovered) {
+    if (entryUsesGatewayBilling(raw, details)) return { rows: [], unpriced: true };
+    const key = catalogReferenceModelKey(entry.model, registry);
+    const price = resolveCatalogModelReferencePrice(entry.model, registry, {
+      at,
+      aggregateInputTokens: inputByModel.get(key) ?? 0,
+      requireNoInteractiveVariants: true,
+    });
+    if (!price) return { rows: [], unpriced: true };
+    if (
+      entry.cacheCreate > 0 &&
+      price.cacheWrite1hPerMtok !== undefined &&
+      price.cacheWrite1hPerMtok !== price.cacheWritePerMtok
+    ) {
+      return { rows: [], unpriced: true };
+    }
+    const money = computeReferencePriceTokensMoney(price, [
+      entry.input,
+      entry.output,
+      entry.cacheRead,
+      entry.cacheCreate,
+    ]);
+    if (!money) return { rows: [], unpriced: true };
+    rows.push({
+      amount: money.amount,
+      currency: money.currency,
+      approximate: true,
+      kind: 'value-estimate',
+    });
+  }
+  return { rows, unpriced: false };
 }
 
 export function summarizePluginSessionMessages(
@@ -515,21 +604,29 @@ export function summarizePluginSessionMessages(
     const costRows = messageUsageCostRows(meta, row.role);
     const at = new Date(row.createdAt);
     let monies: UsageCostMoney[] = costRows.map(entry => entry.money);
-    if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+    const hasExplicitUnpricedUsage = row.role === 'assistant' && details?.hasUnpricedUsage === true;
+    const recordedAgentKind = normalizeRecordedAgentKind(row.agentKind);
+    const isClaudeCodeRow = recordedAgentKind === 'cc';
+    const isAcpRow = recordedAgentKind === 'acp';
+    if (hasExplicitUnpricedUsage && (monies.length > 0 || turnTokens <= 0 || isClaudeCodeRow)) {
+      hasUnpricedTurn = true;
+    } else if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+      const requireStandardOnly = hasExplicitUnpricedUsage && !isAcpRow;
       const fallback = fallbackReferenceMoneyForTurnDetails(
         details,
         registry,
         at,
-        sessionMaxRequestInputTokens,
+        requireStandardOnly ? undefined : sessionMaxRequestInputTokens,
+        requireStandardOnly,
       );
       monies = fallback.rows;
       if (fallback.unpriced) hasUnpricedTurn = true;
-    } else if (row.role === 'assistant' && details?.hasUnpricedUsage === true) {
-      hasUnpricedTurn = true;
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
       if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);
-      if (hasUncoveredModelUsage(costRows, details, registry) || hasUnattributableGatewayRemainder(costRows, details)) hasUnpricedTurn = true;
+      const supplemental = supplementalUncoveredModelMoney(costRows, details, registry, at);
+      if (supplemental.rows.length > 0) monies = [...monies, ...supplemental.rows];
+      if (supplemental.unpriced || hasUnattributableGatewayRemainder(costRows, details)) hasUnpricedTurn = true;
     }
 
     for (const money of monies) {
@@ -733,8 +830,10 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     readPluginSessionMessageRows(db, sessionIds),
     Promise.resolve(deps.readGatewayPricing?.()).catch(() => null),
   ]);
-  const workers = await Promise.all(team.workers.map(async (worker) => {
+  const workers = (await Promise.all(team.workers.map(async (worker) => {
     const { row, completedAt, failedAt, status } = await deps.readWorkerCompletion(snapshot, worker.session_id, worker.status);
+    if (row?.status === 'deleted') return null;
+    const isArchived = worker.archived === true || row?.status === 'archived';
     const [firstInput] = await db.select({ at: messages.createdAt }).from(messages)
       .where(and(eq(messages.sessionId, worker.session_id), eq(messages.role, 'user'), isNull(messages.rewindAt)))
       .orderBy(asc(messages.createdAt)).limit(1);
@@ -760,13 +859,14 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     const cost = resolvePluginSessionCostUsage(row, msgSummary);
     return {
       ...worker,
+      ...(isArchived ? { archived: true } : {}),
       acceptedAt: firstInput?.at,
       startedAt: firstActivity?.at,
       timingBasis: 'host-message-window',
       createdAt: row?.createdAt,
       lastTurnStartedAt: row?.activeTurnStartedAt,
       lastTurnEndedAt: row?.lastTurnEndedAt,
-      waitingForUser: !!deps.getSession(worker.session_id)?.getTurnControlSnapshot().pendingInteractionCount,
+      waitingForUser: isArchived ? false : !!deps.getSession(worker.session_id)?.getTurnControlSnapshot().pendingInteractionCount,
       usage: {
         scope: 'session-total',
         tokens: resolvePluginSessionTokenUsage(
@@ -786,7 +886,7 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
       completedAt,
       ...(failedAt !== undefined ? { failedAt } : {}),
     };
-  }));
+  }))).filter((worker): worker is NonNullable<typeof worker> => worker !== null);
   assertAccountCurrent();
   await deps.getTask(pluginId, taskId);
   const [leadRow] = await db.select({
@@ -821,14 +921,21 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     },
   );
   const leadCost = resolvePluginSessionCostUsage(leadRow, leadSummary);
-  const reservations = team.workflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)
+  const activeWorkerCount = workers.filter((worker) => worker.archived !== true).length;
+  const isActiveWorkflow =
+    team.workflow != null &&
+    team.workflow.status !== 'completed' &&
+    team.workflow.status !== 'cancelled' &&
+    team.workflow.status !== 'failed';
+  const reservations = team.workflow && isActiveWorkflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)
     .where(and(eq(orcaWorkerCreationReservations.teamId, team.workflow.workflow_id), gte(orcaWorkerCreationReservations.expiresAt, Date.now()))) : [];
   assertAccountCurrent();
   await deps.getTask(pluginId, taskId);
   const live = deps.getSession(taskId);
   return {
     ...team,
-    capacity: { ...deps.readCapacity(workers.length + reservations.length), advisory: true },
+    ...('worker_count' in team ? { worker_count: activeWorkerCount } : {}),
+    capacity: { ...deps.readCapacity(activeWorkerCount + reservations.length), advisory: true },
     coordinatorUsage: {
       scope: 'session-total',
       tokens: resolvePluginSessionTokenUsage(
@@ -844,5 +951,166 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     waitingForUser: !!live && live.getTurnControlSnapshot().pendingInteractionCount > 0,
     leadWorking: (!!live && (live.isTurnRunning() || live.getTurnControlSnapshot().pendingInteractionCount > 0)) ||
       deps.inputQueue.getQueueControlSnapshot(taskId).pendingQueue.length > 0,
+  };
+}
+
+export async function assertPluginTeamPlanUnstarted(
+  taskId: string,
+  deps: {
+    client: DbClient;
+    assertCurrent(): void;
+    drainPersistQueue(taskId: string): Promise<void>;
+    now?: () => number;
+  },
+): Promise<void> {
+  deps.assertCurrent();
+  await deps.drainPersistQueue(taskId);
+  deps.assertCurrent();
+  const [input] = await deps.client.drizzle
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.sessionId, taskId), eq(messages.role, 'user')))
+    .limit(1);
+  const [task] = await deps.client.drizzle
+    .select({ startedAt: sessions.activeTurnStartedAt, endedAt: sessions.lastTurnEndedAt })
+    .from(sessions)
+    .where(eq(sessions.id, taskId))
+    .limit(1);
+  deps.assertCurrent();
+  if (input || task?.startedAt != null || task?.endedAt != null) {
+    throw new PluginTaskError('TASK_BUSY', 'Register the team plan before sending input');
+  }
+  const workers = await deps.client.drizzle
+    .select({ id: orcaWorkers.id })
+    .from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaWorkers.teamId, orcaTeams.id))
+    .where(eq(orcaTeams.leadSessionId, taskId))
+    .limit(1);
+  const now = (deps.now ?? Date.now)();
+  const reservations = await deps.client.drizzle
+    .select({ id: orcaWorkerCreationReservations.id })
+    .from(orcaWorkerCreationReservations)
+    .innerJoin(orcaTeams, eq(orcaWorkerCreationReservations.teamId, orcaTeams.id))
+    .where(and(eq(orcaTeams.leadSessionId, taskId), gte(orcaWorkerCreationReservations.expiresAt, now)))
+    .limit(1);
+  deps.assertCurrent();
+  if (workers.length || reservations.length) {
+    throw new PluginTaskError('TASK_BUSY', 'Register the team plan before creating Workers');
+  }
+}
+
+export function assertPluginTaskWorkerAuthorized(params: {
+  authorized: boolean;
+  configuredPermissionMode?: string | null;
+  task: { status: string; permissionMode?: string; planModeEnabled?: boolean };
+}): void {
+  const { authorized, configuredPermissionMode, task } = params;
+  if (task.status !== 'active') {
+    throw new PluginTaskError('TASK_BUSY', 'Archived tasks cannot create Workers');
+  }
+  const mode = task.permissionMode;
+  if (
+    !authorized
+    || task.planModeEnabled
+    || (mode !== 'auto' && mode !== 'bypassPermissions')
+    || (configuredPermissionMode !== undefined && configuredPermissionMode !== null
+      && !isPluginTaskPermissionAllowed(mode, configuredPermissionMode))
+  ) {
+    throw new PluginTaskError('PERMISSION_DENIED', 'Authorize Auto or Full access for the plugin coordinator before creating Workers');
+  }
+}
+
+export async function readPluginWorkerCompletionFromDb(
+  deps: {
+    getCurrentDbClientSnapshot(): CurrentDbClientSnapshot | null;
+    getWorkerFlowStatus(sessionId: string): Promise<{
+      isWorking: boolean;
+      willQueue: boolean;
+      queuedCount: number;
+      queuePaused: boolean;
+    }>;
+  },
+  epoch: CurrentDbClientSnapshot,
+  sessionId: string,
+  status: string,
+) {
+  const [row] = await epoch.client.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  const safeMeta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
+  const [anchor] = await epoch.client.drizzle
+    .select({
+      role: messages.role,
+      createdAt: messages.createdAt,
+      agentMeta: messages.agentMeta,
+      content: messages.content,
+      rowid: sql<number>`rowid`,
+    })
+    .from(messages)
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      isNull(messages.rewindAt),
+      inArray(messages.role, ['user', 'assistant']),
+      sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+    ))
+    .orderBy(desc(messages.createdAt), desc(sql`rowid`))
+    .limit(1);
+  const [taskInput] = anchor
+    ? await epoch.client.drizzle
+        .select({ createdAt: messages.createdAt, content: messages.content })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          isNull(messages.rewindAt),
+          eq(messages.role, 'user'),
+          sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+          sql`COALESCE(json_extract(${safeMeta}, '$.autoResume'), 0) != 1`,
+          sql`${messages.createdAt} > ${row?.clearedAt ?? 0}`,
+          sql`(${messages.createdAt} < ${anchor.createdAt} OR (${messages.createdAt} = ${anchor.createdAt} AND rowid < ${anchor.rowid}))`,
+        ))
+        .orderBy(desc(messages.createdAt), desc(sql`rowid`))
+        .limit(1)
+    : [];
+  const [errorAnchor] = ['error', 'done', 'idle'].includes(status) || row?.status === 'archived'
+    ? await epoch.client.drizzle
+        .select({
+          createdAt: messages.createdAt,
+          agentMeta: messages.agentMeta,
+          content: messages.content,
+          rowid: sql<number>`rowid`,
+        })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          isNull(messages.rewindAt),
+          eq(messages.role, 'error'),
+          sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+        ))
+        .orderBy(desc(messages.createdAt), desc(sql`rowid`))
+        .limit(1)
+    : [];
+  const flow = row?.status === 'archived'
+    ? { isWorking: false, willQueue: false, queuedCount: 0, queuePaused: false }
+    : await deps.getWorkerFlowStatus(sessionId);
+  if (epoch !== deps.getCurrentDbClientSnapshot()) {
+    throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+  }
+  const evidence = {
+    status,
+    working: flow.isWorking,
+    queued: flow.queuedCount,
+    paused: flow.queuePaused,
+    startedAt: row?.activeTurnStartedAt ?? null,
+    endedAt: row?.lastTurnEndedAt ?? null,
+    clearedAt: row?.clearedAt,
+    anchor,
+    errorAnchor,
+    taskInput,
+  };
+  const completedAt = pluginWorkerCompletedAt(evidence);
+  const failedAt = completedAt === null ? pluginWorkerFailedAt(evidence) : null;
+  return {
+    row,
+    completedAt,
+    failedAt,
+    status: completedAt !== null ? 'done' : failedAt !== null ? 'error' : status === 'done' ? 'idle' : status,
   };
 }

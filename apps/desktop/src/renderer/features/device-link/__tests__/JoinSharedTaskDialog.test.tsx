@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import common from '@/i18n/locales/zh-CN/common.json';
+import type { Session } from '@/lib/ccAgent.types';
 import { MemoryRouter } from 'react-router-dom';
+import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { mockSharingVaultState } from './sharedTaskRelay';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '../JoinSharedTaskDialog';
@@ -13,7 +17,7 @@ import { toast } from '@/lib/toast';
 const state = vi.hoisted(() => ({ account: vi.fn(), host: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(), setSessions: vi.fn(), mergeSessions: vi.fn(), pin: vi.fn(), captureRead: vi.fn(), removeDevice: vi.fn(), getSessions: vi.fn(), rawSessions: vi.fn(), findById: vi.fn(), bind: vi.fn(), reset: vi.fn(), logToMain: vi.fn() }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: state.findById } }));
 vi.mock('@/lib/sessionService', () => ({ get: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args?: { title?: string }) => key + (args?.title ? ':' + args.title : '') }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args?: { title?: string }) => key === 'sharedTask.inviteNotice' ? common.sharedTask.inviteNotice : key + (args?.title ? ':' + args.title : '') }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'guest', isAuthenticated: true, user: { name: 'Account Guest' } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../remoteProjectsStore', () => ({ remoteProjectsStore: { getDeviceName: () => undefined, setDeviceSessions: state.setSessions, mergeDeviceSessions: state.mergeSessions, pinSessionOrigin: state.pin, captureSessionRead: state.captureRead, removeDevice: state.removeDevice, getVisibleMergedRemoteSessions: state.getSessions, getDeviceSessions: state.rawSessions }, isRemoteDeviceMarkedDisconnected: () => false }));
@@ -52,7 +56,7 @@ beforeEach(() => {
   state.closeLink.mockResolvedValue(undefined); state.openLink.mockResolvedValue(undefined);
   Object.assign(window, { electronAPI: { logToMain: state.logToMain, sharedTask: { account: state.account, host: state.host }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke } } });
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); _resetRemoteConnectionV2ForTests(); vi.useRealTimers(); });
 it.each(['cindy-make', 'cindy-make-merge'])('filters %s from owned and joined account management without the host upgrading', async source => {
   state.rawSessions.mockReturnValue([]);
   state.invoke.mockImplementation(async (_peer, _channel, [sessionId]) => ({ id: sessionId, source }));
@@ -172,6 +176,58 @@ function fill(submit = true) {
   fireEvent.change(screen.getByLabelText('sharedTask.invitation'), { target: { value: 'A'.repeat(43) } });
   if (submit) click('join');
 }
+it('shows the saved switch read-only in standby and refreshes both lists and the setting on takeover', async () => {
+  let standby = true;
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  const off = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return off; };
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'settings') return { guestDelegation: standby };
+    if (standby) throw new Error('[DEVICE_LINK_STANDBY] writer unavailable');
+    return [];
+  });
+  const page = render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  const toggle = () => screen.getByRole('switch', { name: 'sharedTask.guestDelegation' });
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
+  expect(screen.queryByText('sharedTask.ownedEmptyTitle')).toBeNull();
+  await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'));
+  expect(toggle().hasAttribute('disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'sharedTask.join' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(toggle());
+  expect(state.account).not.toHaveBeenCalledWith({ action: 'settings', guestDelegation: false });
+  tab('joined');
+  await screen.findByText('settings.devices.standbyHint');
+  expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
+  tab('owned');
+  await screen.findByText('settings.devices.standbyHint');
+  standby = false;
+  state.account.mockClear();
+  await act(async () => change({ standby }));
+  await screen.findByText('sharedTask.ownedEmptyTitle');
+  expect(state.account).toHaveBeenCalledWith({ action: 'list' });
+  expect(toggle().getAttribute('aria-checked')).toBe('false');
+  expect(toggle().hasAttribute('disabled')).toBe(false);
+  expect(screen.getByRole('button', { name: 'sharedTask.join' }).hasAttribute('disabled')).toBe(false);
+  page.unmount();
+  expect(off).toHaveBeenCalled();
+});
+
+it('discards late owner lists after entering standby in shared task settings', async () => {
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return vi.fn(); };
+  let finish!: (value: typeof owned) => void;
+  const response = new Promise<typeof owned>(resolve => { finish = resolve; });
+  state.account.mockImplementation(async ({ action }) => action === 'settings' ? { guestDelegation: false } : response);
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await waitFor(() => expect(state.account).toHaveBeenCalledWith({ action: 'owned' }));
+  await act(async () => change({ standby: true }));
+  await act(async () => finish(owned));
+  expect(screen.getByText('settings.devices.standbyHint')).toBeTruthy();
+  expect(screen.queryByText(owned[0].title)).toBeNull();
+  expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(true);
+});
+
 it('embeds two management tabs in settings and keeps manual join available on an empty list', async () => {
   ownedItems = []; joinedItems = [];
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
@@ -187,6 +243,110 @@ it('embeds two management tabs in settings and keeps manual join available on an
   expect(screen.getByRole('tab', { name: /sharedTask.tabOwned/ }).getAttribute('aria-selected')).toBe('true');
   expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'join' }));
 });
+async function manageOwned() {
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  const button = await screen.findByRole('button', { name: 'sharedTask.manage' });
+  await act(async () => { fireEvent.click(button); });
+}
+
+it.each([false, true])('dismisses loaded share management on standby (with confirmation: %s)', async confirm => {
+  ownedItems = [owned[0]];
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return vi.fn(); };
+  state.host.mockResolvedValue({
+    available: true, detail: { ...owned[0], status: 'active', guests: [], memberLabels: [] },
+  });
+  await manageOwned();
+  await screen.findByRole('button', { name: 'sharedTask.invite' });
+  if (confirm) click('cancelSharing');
+
+  await act(async () => change({ standby: true }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('settings.devices.standbyHint')).toBeTruthy();
+  fireEvent(window, new Event('focus'));
+  expect(state.host).toHaveBeenCalledTimes(1);
+
+  await act(async () => change({ standby: false }));
+  fireEvent.click(await screen.findByRole('button', { name: 'sharedTask.manage' }));
+  await screen.findByRole('button', { name: 'sharedTask.invite' });
+  expect(state.host).toHaveBeenCalledTimes(2);
+});
+
+it('keeps an unaccepted share cancellable without granting host controls', async () => {
+  ownedItems = [owned[0]];
+  state.host.mockResolvedValue({ available: true, detail: null });
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'get' ? { ...owned[0], status: 'active' } : original(command));
+  await manageOwned();
+  await screen.findByText('sharedTask.statusUnconfirmed');
+  expect(screen.queryByText('sharedTask.ended')).toBeNull();
+  expect(screen.queryByText('sharedTask.invite')).toBeNull();
+  expect(state.account).toHaveBeenCalledWith({ action: 'get', sharedTaskId: 'own-1' });
+  click('cancelSharing');
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'close' }));
+  click('cancelSharing');
+  await screen.findByText('sharedTask.ownedEmptyTitle');
+  expect(state.account.mock.calls.filter(([command]) => command.action === 'close')).toEqual([[{ action: 'close', sharedTaskId: 'own-1' }]]);
+});
+
+it('rechecks a remote share by id, keeps a closed share out of stale lists and accepts a new id on the same session', async () => {
+  ownedItems = [owned[1]];
+  state.invoke.mockResolvedValue({ available: true, detail: null });
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'get' ? { ...owned[1], status: 'closed' } : original(command));
+  await manageOwned();
+  await screen.findByText('sharedTask.ended');
+  expect(state.openLink).toHaveBeenCalledWith('other-pc');
+  expect(screen.getByText('sharedTask.ownedEmptyTitle')).toBeTruthy();
+  click('back');
+  await act(async () => {});
+  expect(screen.queryByText(owned[1].title)).toBeNull();
+  ownedItems = [{ ...owned[1], sharedTaskId: 'reopened' }];
+  fireEvent(window, new Event('focus'));
+  await screen.findByText(owned[1].title);
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'close' }));
+  expect(state.removeDevice).not.toHaveBeenCalled();
+});
+
+it.each([{ ownerAccountId: 'other' }, { hostDeviceId: 'other' }, { revision: 0 }])('rejects a closed snapshot outside the selected share %o', async mismatch => {
+  ownedItems = [owned[0]];
+  state.host.mockResolvedValue({ available: true, detail: { ...owned[0], status: 'closed', ...mismatch } });
+  await manageOwned();
+  await screen.findByText('sharedTask.statusUnconfirmed');
+  expect(screen.queryByText('sharedTask.ended')).toBeNull();
+  expect(screen.getByText(owned[0].title)).toBeTruthy();
+});
+
+it('keeps an unreachable share on the list and retries without changing membership', async () => {
+  ownedItems = [owned[0]];
+  state.host.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'))
+    .mockResolvedValueOnce({ available: false, detail: null })
+    .mockResolvedValueOnce({ available: true, detail: { ...owned[0], status: 'active', guests: [], memberLabels: [] } });
+  await manageOwned();
+  await screen.findByText('sharedTask.connectionFailed');
+  click('retryAction');
+  await screen.findByText('sharedTask.upgrade');
+  expect(screen.queryByText('sharedTask.ended')).toBeNull();
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'get' }));
+  fireEvent(window, new Event('focus'));
+  await screen.findByText('sharedTask.invite');
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'close' }));
+});
+
+it.each(['back', 'account'])('ignores a late closed snapshot after %s', async change => {
+  ownedItems = [owned[0]];
+  state.host.mockResolvedValue({ available: true, detail: null });
+  let finish!: (value: unknown) => void;
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'get' ? new Promise(resolve => { finish = resolve; }) : original(command));
+  await manageOwned();
+  await waitFor(() => expect(finish).toBeDefined());
+  if (change === 'back') click('back');
+  else setDataOwnerGeneration('next');
+  await act(async () => finish({ ...owned[0], status: 'closed' }));
+  expect(screen.getByText(owned[0].title)).toBeTruthy();
+});
+
 it('enters a manually joined task directly from settings', async () => {
   const close = vi.fn();
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={close} /></MemoryRouter>);
@@ -347,6 +507,22 @@ it.each(['response', 'rejection'])('retries only failed confirmed tasks after a 
     ['other-pc', 'maker:shared-task', [{ action: 'close', sharedTaskId: 'own-2' }]],
   ]);
 });
+it('keeps only failed shares after partial cancellation even when the next directory response is stale', async () => {
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'close' ? { closed: [], failed: [owned[0]] } : original(command));
+  state.invoke.mockResolvedValue({ ok: true });
+  open(); await closeAll(); click('closeAllAction');
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  click('closeAllKeep');
+  fireEvent(window, new Event('focus'));
+  await act(async () => {});
+  expect(screen.getByText(owned[0].title)).toBeTruthy();
+  expect(screen.queryByText(owned[1].title)).toBeNull();
+  ownedItems = [owned[0], { ...owned[1], sharedTaskId: 'replacement' }];
+  fireEvent(window, new Event('focus'));
+  await screen.findByText(owned[1].title);
+});
+
 it.each(['account', 'unmount'])('stops the batch after %s invalidation', async invalidation => {
   let finish!: (value: unknown) => void;
   const original = state.account.getMockImplementation()!;
@@ -449,6 +625,38 @@ it('does not carry an incoming invitation into another account', async () => {
   expect((screen.getByLabelText('sharedTask.invitation') as HTMLInputElement).value).toBe('');
 });
 
+it.each(['during request', 'during cooldown'])('preserves a tab refresh %s until vault recovery', async timing => {
+  vi.useFakeTimers();
+  const emitVault = mockSharingVaultState();
+  const background = Promise.withResolvers<unknown>();
+  const original = state.account.getMockImplementation()!;
+  let attempts = 0;
+  state.account.mockImplementation(command =>
+    command.action === 'owned' && ++attempts === 2 ? background.promise : original(command));
+  state.rawSessions.mockReturnValue([]);
+  let probes = 0;
+  state.invoke.mockImplementation(async (peer: string, _channel: string, [id]: [string]) => {
+    if (peer === 'other-pc' && ++probes === 1) throw new Error('[DEVICE_LINK_REMOTE_DISABLED] disabled');
+    return { id, source: 'desktop' };
+  });
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts).toBe(2);
+  expect(probes).toBe(1);
+  expect(screen.queryByText(owned[1].title)).toBeNull();
+  await act(async () => { emitVault(true); });
+  if (timing === 'during request') tab('owned');
+  await act(async () => { background.reject(new Error('AGENT_NET_SHARING_VAULT_UNREADABLE')); });
+  if (timing === 'during cooldown') tab('owned');
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts).toBe(2);
+  await act(async () => { emitVault(false); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts).toBe(3);
+  expect(probes).toBe(2);
+  expect(screen.getByText(owned[1].title)).toBeTruthy();
+});
+
 it('re-runs an explicit bypass refresh queued while a background list poll is in flight', async () => {
   vi.useFakeTimers();
   state.rawSessions.mockReturnValue([]);
@@ -490,4 +698,104 @@ it('re-runs an explicit bypass refresh queued while a background list poll is in
   });
   expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(2);
   expect(screen.getByText(owned[1].title)).toBeTruthy();
+});
+
+it('keeps the takeover lists when the older standby list promises reject after the newer lists load', async () => {
+  const oldOwned = Promise.withResolvers<unknown>();
+  const oldJoined = Promise.withResolvers<unknown>();
+  let change: (value: { standby: boolean }) => void = vi.fn();
+  window.electronAPI.deviceLink.onOwnershipChanged = listener => { change = listener; return vi.fn(); };
+  let phase: 'old' | 'new' = 'old';
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'settings') return { guestDelegation: false };
+    if (phase === 'old') return action === 'owned' ? oldOwned.promise : oldJoined.promise;
+    return action === 'owned' ? ownedItems : joinedItems;
+  });
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await waitFor(() => {
+    expect(state.account).toHaveBeenCalledWith({ action: 'owned' });
+    expect(state.account).toHaveBeenCalledWith({ action: 'list' });
+  });
+  await act(async () => change({ standby: true }));
+  expect(screen.getByText('settings.devices.standbyHint')).toBeTruthy();
+
+  ownedItems = [{ ...owned[0], title: 'Fresh Own Task' }];
+  joinedItems = [{ ...joinedTask, title: 'Fresh Joined Task' }];
+  phase = 'new';
+  await act(async () => change({ standby: false }));
+  await screen.findByRole('button', { name: 'Fresh Own Task' });
+  await act(async () => {
+    oldOwned.reject(new Error('offline'));
+    oldJoined.reject(new Error('offline'));
+  });
+  await screen.findByRole('button', { name: 'Fresh Own Task' });
+  expect(screen.queryByText('sharedTask.ownedLoadFailed')).toBeNull();
+  tab('joined');
+  await screen.findByRole('button', { name: 'Fresh Joined Task' });
+  expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
+});
+
+it('explains local standby when joining instead of suggesting retry', async () => {
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'join') throw new Error('[DEVICE_LINK_STANDBY] another instance owns the link');
+    return [];
+  });
+  open(); fill();
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.devices.standbyHint'));
+  expect(toast.error).not.toHaveBeenCalledWith('sharedTask.retry');
+});
+
+it.each(['owned', 'joined', 'get'] as const)('backs off automatic %s refresh after an unreadable vault', async kind => {
+  vi.useFakeTimers();
+  const emitVault = mockSharingVaultState();
+  const action = kind === 'joined' ? 'list' : kind;
+  const session = kind === 'get' ? {
+    id: joinedTask.sessionId, title: joinedTask.title,
+    deviceLinkDeviceId: sharedTaskHostPeer(joinedTask.sharedTaskId, joinedTask.hostDeviceId),
+  } as import('@/lib/ccAgent.types').Session : undefined;
+  state.account.mockImplementation(async command => {
+    if (command.action === action) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+    return [];
+  });
+  render(<MemoryRouter><SharedTaskDialog open session={session} presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { emitVault(true); });
+  if (kind === 'joined') tab('joined');
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const attempts = () => state.account.mock.calls.filter(([command]) => command.action === action).length;
+  expect(attempts()).toBe(1);
+  fireEvent(window, new Event('focus'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(295_000); });
+  expect(attempts()).toBe(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts()).toBe(2);
+  await act(async () => { click('retryAction'); });
+  expect(attempts()).toBe(3);
+});
+
+it.each([true, false])('recovers both settings lists after vault errors (flagged: %s)', async flagged => {
+  vi.useFakeTimers();
+  const emitVault = mockSharingVaultState();
+  const error = new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  state.account.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { emitVault(flagged); });
+  expect(screen.getByText('sharedTask.ownedLoadFailed')).toBeTruthy();
+  if (flagged) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(state.account.mock.calls.map(([command]) => command.action)).toEqual(['owned', 'list', 'settings']);
+    await act(async () => { emitVault(false); });
+  }
+  await act(async () => { fireEvent(window, new Event('focus')); });
+  expect(screen.getByText(owned[0].title)).toBeTruthy();
+  await act(async () => { tab('joined'); });
+  expect(screen.getByText(joinedTask.title)).toBeTruthy();
+});
+
+it('explains the Worker restriction on guest messages before sharing', async () => {
+  state.host.mockResolvedValue({ available: true, detail: null });
+  const session = { id: 'new-task', title: 'New task', source: 'desktop' } as Session;
+  render(<MemoryRouter><SharedTaskDialog open session={session} onOpenChange={vi.fn()} /></MemoryRouter>);
+  await screen.findByText('sharedTask.open');
+  expect(screen.getByText(/持有邀请链接/).textContent).toContain('访客的消息沿用房主为任务选择的权限设置，包括完全访问');
+  expect(screen.getByText(/持有邀请链接/).textContent).toContain('访客的消息不能触发 Agent 向 Worker 派活');
 });

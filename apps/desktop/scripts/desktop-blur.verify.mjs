@@ -14,6 +14,12 @@ if (!process.versions.electron) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-desktop-blur-'));
   const output = path.resolve(process.argv[2] || path.join(desktop, '../../artifacts/desktop-blur-runtime'));
   try {
+    const awayCheck = path.join(temp, 'away-mask-test');
+    execFileSync('xcrun', [
+      'clang++', '-std=c++17', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'CoreGraphics',
+      path.join(desktop, 'native/desktop-blur/away-mask.test.mm'), '-o', awayCheck,
+    ], { stdio: 'inherit' });
+    execFileSync(awayCheck, [], { stdio: 'inherit', timeout: 15_000 });
     buildDesktopBlur(path.join(temp, 'blur.node'));
     require('esbuild').buildSync({
       entryPoints: [path.join(desktop, 'src/main/macosDesktopBlur.ts')],

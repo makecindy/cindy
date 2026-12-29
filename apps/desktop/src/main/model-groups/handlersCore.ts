@@ -1,6 +1,7 @@
 import type { TaskAccountBindingOptions } from './taskAccountRestore.js';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import {
   MODEL_GROUP_LIMITS,
   SOURCE_ROUTE_METADATA_FIELDS,
@@ -14,12 +15,16 @@ import {
   normalizeModelGroupsConfig,
   sanitizeModelGroupRouteNote,
   sanitizeModelGroupSelection,
+  type ModelGroupsConfig,
   type ModelGroupGetOptions,
   type ModelGroupResolveRequest,
+  type ModelGroupResolveResult,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupSourceRouteEdit,
 } from '../../shared/modelGroups.js';
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare.js';
+import { isClaudeQuotaShare, isOpenAiQuotaShare, type ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../device-link/broadcast-tap.js';
@@ -28,6 +33,7 @@ import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupDecisions } from './decisionLog.js';
 import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
+import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
 import { acceptModelGroupRouteNote, type ModelGroupRouteNotePorts } from './routeNote.js';
 import type { ModelGroupRuntime } from './runtimeCore.js';
 import {
@@ -44,6 +50,7 @@ import {
   MODEL_GROUPS_KEPT_FIELDS,
   commitModelGroupsConfig,
   inspectModelGroupsRevision,
+  readLocalModelGroupsSnapshot,
   readModelGroupsConfig,
   readModelGroupsConfigForSelected,
   writeModelGroupsConfig,
@@ -60,7 +67,7 @@ export interface ModelGroupHandlersPorts {
   isProfileHeld?(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
-  readTaskAccount(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
@@ -84,6 +91,44 @@ function sessionIdOf(value: Record<string, unknown>): string {
   return sessionId;
 }
 
+function normalizeTargetAgentKind(kind: string | null | undefined): 'cc' | 'codex' | 'pi' | 'acp' | null {
+  if (kind === 'cc' || kind === 'claude-code') return 'cc';
+  if (kind === 'codex' || kind === 'pi' || kind === 'acp') return kind;
+  return null;
+}
+
+function resolveLocalAccounts(
+  sessionId: string,
+  route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; agentDeviceId?: string; accountId?: string },
+  current: ModelGroupSessionTarget | null,
+  readTaskAccount: ModelGroupHandlersPorts['readTaskAccount'],
+): { boundAccountId?: string; currentAccountId?: string | null } {
+  const requested = { boundAccountId: route.accountId, currentAccountId: current?.accountId };
+  if (route.agentDeviceId || !route.accountId) return requested;
+  if (!current || current.status === 'deleted' || current.remoteHostId || current.agentDeviceId) {
+    return requested;
+  }
+  if (normalizeTargetAgentKind(current.agentKind) !== route.agentKind || current.providerId !== route.providerId) {
+    return requested;
+  }
+  const nativeSessionId = current.sdkSessionId || null;
+  if (!nativeSessionId) {
+    if (route.agentKind !== 'acp' || current.accountId != null) return requested;
+    return { ...requested, currentAccountId: readTaskAccount(sessionId, route.providerId) };
+  }
+  const liveAccountId = readTaskAccount(sessionId, route.providerId, nativeSessionId);
+  if (liveAccountId && liveAccountId !== route.accountId) {
+    log.warn('reconciled model group session binding to active native account', {
+      sessionId,
+      providerId: route.providerId,
+      requestedAccountId: route.accountId,
+      liveAccountId,
+    });
+    return { boundAccountId: liveAccountId, currentAccountId: liveAccountId };
+  }
+  return { ...requested, currentAccountId: liveAccountId ?? current.accountId };
+}
+
 function parseModelGroupsUpdate(raw: unknown) {
   if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
   const value = raw as Record<string, unknown>;
@@ -100,6 +145,43 @@ function parseModelGroupsUpdate(raw: unknown) {
     keep: MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(value, key)),
     edits: edits as ModelGroupSourceRouteEdit[] | undefined,
   };
+}
+
+type SharedQuotaAccounts = NonNullable<ModelGroupResolveResult['sharedQuotaAccounts']>;
+type ReadSharedQuota = (shareId: string, providerId: string) => ProviderShareInsights | null;
+
+function withSharedQuotaAccounts(result: ModelGroupResolveResult, read: ReadSharedQuota): ModelGroupResolveResult {
+  const sharedQuotaAccounts: SharedQuotaAccounts = {};
+  const seen = new Set<string>();
+  const now = Date.now();
+  let remainingBytes = 256 * 1024 - 32;
+  for (const { agentDeviceId, providerId, why } of result.trace) {
+    if (!agentDeviceId || why === 'off' || seen.has(agentDeviceId)
+      || !(isOpenAiQuotaShare(providerId) || isClaudeQuotaShare(providerId))) continue;
+    seen.add(agentDeviceId);
+    const shareId = providerShareIdOfAgentDeviceId(agentDeviceId);
+    if (!shareId) continue;
+    const view = read(shareId, providerId);
+    if (!view?.capabilities.quota || view.status.quota !== 'ready' || !view.quota) continue;
+    const accounts: SharedQuotaAccounts[string] = [];
+    let bytes = Buffer.byteLength(JSON.stringify(agentDeviceId)) + 4;
+    for (const { state, windows, balance, capacityTier } of view.quota.accounts) {
+      const account = {
+        state,
+        ...(capacityTier ? { capacityTier } : {}),
+        windows: state === 'ready' && !balance
+          ? windows.filter(window => window.resetsAt === null || window.resetsAt > now)
+          : [],
+      };
+      bytes += Buffer.byteLength(JSON.stringify(account)) + 1;
+      if (bytes > remainingBytes) break;
+      accounts.push(account);
+    }
+    if (bytes > remainingBytes) continue;
+    remainingBytes -= bytes;
+    sharedQuotaAccounts[agentDeviceId] = accounts;
+  }
+  return Object.keys(sharedQuotaAccounts).length ? { ...result, sharedQuotaAccounts } : result;
 }
 
 export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (ModelGroupAccountRecovery | { pinLocalSource?: never })) {
@@ -144,7 +226,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
     if (typeof request.routeId !== 'string' || !request.routeId || request.routeId.length > MODEL_GROUP_LIMITS.id) {
       throwIpcError('INVALID_PARAMS', 'routeId is required');
     }
-    return { routeId: request.routeId, planId: request.planId };
+    return { routeId: request.routeId, planId: request.planId, activityWindow: request.activityWindow };
+  }
+
+  function alignmentActivityWindow(value: unknown) {
+    if (value === undefined || value === '1' || value === '3' || value === '7') return value;
+    throwIpcError('INVALID_PARAMS', 'activityWindow must be 1, 3 or 7 days');
   }
 
   function alignmentPlanId(value: unknown): string {
@@ -168,7 +255,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       await runtime.refreshAutoModelGroupRoutes({ waitRemote: !remoteCaller || includeSourceRoutes });
       if (remoteCaller) return modelGroupsConfigForRemote(readModelGroupsConfig(), getOptions);
       const autoModelPriorities = await runtime.autoModelPriorities();
-      const localConfig = readModelGroupsConfig();
+      const localConfig = readLocalModelGroupsSnapshot();
       return autoModelPriorities ? { ...localConfig, autoModelPriorities } : localConfig;
     },
 
@@ -176,14 +263,30 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       assertLocalOnly(assertLocal);
       const update = parseModelGroupsUpdate(raw);
       const scope = captureDataOwnerBroadcastScope();
-      const saved = writeModelGroupsConfig(update.config, update.keep, update.edits);
-      if (scope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(scope)) {
-        try {
-          tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
-        } catch {
-          log.warn('failed to notify remote devices of a local route change');
+      const notify = () => {
+        if (scope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(scope)) {
+          try {
+            tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
+          } catch {
+            log.warn('failed to notify remote devices of a local route change');
+          }
         }
+      };
+      const expectedRevision = (raw as ModelGroupsConfig).localRevision;
+      if (expectedRevision !== undefined) {
+        if (!expectedRevision) throwIpcError('PRECONDITION_FAILED', 'smart routing is unreadable');
+        return commitModelGroupsConfig(update.config, update.keep, update.edits, {
+          expectedRevision,
+          assertCurrent: () => {
+            if (!isDataOwnerBroadcastScopeCurrent(scope) || ports.isProfileHeld?.()) throwIpcError('OWNER_CHANGED', 'smart routing owner changed');
+          },
+        }).then(({ config, revision }) => {
+          notify();
+          return { ...config, localRevision: revision };
+        });
       }
+      const saved = writeModelGroupsConfig(update.config, update.keep, update.edits);
+      notify();
       return saved;
     },
 
@@ -205,7 +308,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       return autoModelPriorities ? { ...saved, config: { ...saved.config, autoModelPriorities } } : saved;
     },
 
-    async resolve(raw: unknown, assertLocal?: () => void) {
+    async resolve(raw: unknown, assertLocal?: () => void, readSharedQuota?: ReadSharedQuota) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
       const selection = remoteSafeSelection(value.selection);
@@ -237,14 +340,19 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
+      const previewScope = remote && request.dryRun && request.passiveQuota && readSharedQuota
+        ? captureDataOwnerBroadcastScope() : null;
       const runtime = ports.runtime();
-      let result = await runtime.resolver.resolve(request);
+      let result = await resolveModelGroupWithRemoteRecheck(runtime, request);
       if (result.outcome === 'missing') {
         await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
         result = await runtime.resolver.resolve(request);
       }
       if (value.existingSession === true && ports.saveDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
-      return remote ? modelGroupResolveResultForRemote(result) : result;
+      if (!remote) return result;
+      const response = modelGroupResolveResultForRemote(result);
+      return previewScope && readSharedQuota && isDataOwnerBroadcastScopeCurrent(previewScope)
+        ? withSharedQuotaAccounts(response, readSharedQuota) : response;
     },
 
     commit(decisionId: unknown, assertLocal?: () => void) {
@@ -304,7 +412,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         || agentDeviceId === null || accountId === null) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
-      const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
       return withSelectionLock(sessionId, async (assertCurrent) => {
         assertCurrent();
         const bindOptions = typeof value.taskEffort === 'boolean'
@@ -316,12 +423,20 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
             }
           : undefined;
         const confirm = value.confirmBinding === true;
-        const current = confirm || (agentKind === 'acp' && ports.cancelDeferredRouteChoice)
+        const unconfirmedLocalAccount = !confirm && !agentDeviceId && !!accountId;
+        const current = confirm || unconfirmedLocalAccount || (agentKind === 'acp' && ports.cancelDeferredRouteChoice)
           ? await ports.readSessionTarget(sessionId) : null;
         assertCurrent();
         if (confirm && (!current || current.status === 'deleted')) return;
+        const { boundAccountId, currentAccountId } = unconfirmedLocalAccount
+          ? resolveLocalAccounts(sessionId, { agentKind, providerId, agentDeviceId, accountId }, current, ports.readTaskAccount)
+          : { boundAccountId: accountId, currentAccountId: current?.accountId };
+        const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId: boundAccountId });
+        const verifyAccount = confirm && !!accountId;
         const cancelDeferred = current?.status === 'active' && current.model === model &&
-          isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId }) && ports.cancelDeferredRouteChoice;
+          isSameAcpModelRoute({ ...current, accountId: currentAccountId }, {
+            agentKind, providerId, agentDeviceId, accountId: verifyAccount ? undefined : accountId,
+          }) && ports.cancelDeferredRouteChoice;
         const record = confirm || cancelDeferred ? await ports.readSessionModelChoice?.(sessionId) : null;
         assertCurrent();
         const pending = confirm ? ports.readPendingSessionTarget?.(sessionId) : undefined;
@@ -340,7 +455,6 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
             })) return;
           } else if (record && !cancelDeferred) return;
         }
-        const verifyAccount = confirm && !!accountId;
         let restoreAccount: (() => Promise<void>) | undefined;
         const publish = () => {
           assertCurrent();
@@ -381,7 +495,11 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         }
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         if (!agentDeviceId && !verifyAccount && ports.pinLocalSource) {
-          await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
+          await ports.pinLocalSource(sessionId, {
+            providerId,
+            ...(boundAccountId ? { accountId: boundAccountId } : {}),
+            ...(unconfirmedLocalAccount && !current ? { replace: true } : {}),
+          });
         }
         if (!confirm) return;
         assertCurrent();
@@ -409,7 +527,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: false });
       const entry = readModelGroupSessionBinding(sessionId);
       const saved = await ports.readSessionModelChoice?.(sessionId);
-      if (saved?.choice.kind === 'manual') return null;
+      if (saved?.choice.kind === 'manual' && saved.choice.intent.runtimeSource !== 'agent') return null;
       if (saved?.choice.kind === 'applied' && !saved.choice.binding) return null;
       const applied = saved?.choice.kind === 'applied' ? saved.choice.binding : null;
       const current = await ports.readSessionTarget(sessionId);
@@ -421,20 +539,20 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
-        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId, current?.sdkSessionId),
         pending,
         includeAlignment: !ports.isDeviceLink(),
       });
     },
 
     alignmentPlan(raw: unknown, assertLocal?: () => void) {
-      const { routeId } = alignmentRequest(raw, assertLocal);
-      return alignment().plan(routeId);
+      const { routeId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().plan(routeId, alignmentActivityWindow(activityWindow));
     },
 
     alignmentApply(raw: unknown, assertLocal?: () => void) {
-      const { routeId, planId } = alignmentRequest(raw, assertLocal);
-      return alignment().apply(routeId, alignmentPlanId(planId));
+      const { routeId, planId, activityWindow } = alignmentRequest(raw, assertLocal);
+      return alignment().apply(routeId, alignmentPlanId(planId), alignmentActivityWindow(activityWindow));
     },
 
     alignmentUndo(raw: unknown, assertLocal?: () => void) {
@@ -467,7 +585,11 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       const sessionId = sessionIdOf(value);
       const note = sanitizeModelGroupRouteNote(value.note);
       if (!note) throwIpcError('INVALID_PARAMS', 'model group route note is invalid');
-      if (!(await acceptModelGroupRouteNote(ports.routeNotePorts, sessionId, note))) {
+      const db = getCurrentDbClientSnapshot();
+      const scope = captureDataOwnerBroadcastScope();
+      const isCurrent = () => !!db && db === getCurrentDbClientSnapshot()
+        && isDataOwnerBroadcastScopeCurrent(scope) && !ports.isProfileHeld?.();
+      if (!(await acceptModelGroupRouteNote(ports.routeNotePorts, sessionId, note, isCurrent))) {
         throwIpcError('NOT_FOUND', 'session not found');
       }
     },

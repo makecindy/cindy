@@ -16,6 +16,26 @@ function fixture(questions: QuestionRequest['questions']) {
 }
 
 describe('async question choices', () => {
+  it('keeps all 24 Pi select buttons and accepts a literal OK as the only answer', async () => {
+    const options = Array.from({ length: 24 }, (_, i) => ({ label: `Color ${i + 1}` }));
+    const f = fixture([{ question: 'Color?', options, answerConstraints: { required: false } }]);
+    await f.card.ready;
+    expect(f.frames[0].card.buttons?.map(button => button.label)).toEqual(
+      options.map(({ label }, i) => `1·${i + 1} ${label}`),
+    );
+    expect(await f.card.replyText('OK')).toBe(true);
+    expect(await f.card.replyText('late')).toBe(false);
+    expect(f.controls.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { 'Color?': 'OK' } });
+  });
+
+  it('keeps the empty submit action for an optional enum', async () => {
+    const f = fixture([{ id: 'color', question: 'Color?', options: [{ label: 'Red' }],
+      answerConstraints: { required: false, choices: ['Red'] } }]);
+    await f.card.ready;
+    expect(await f.click(':submit')).toBe(true);
+    expect(f.controls.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { color: '' } });
+  });
+
   it('allows optional fields to stay empty, including an entirely optional form', async () => {
     const f = fixture([{ id: 'name', question: 'Name?' },
       { id: 'note', question: 'Note?', answerConstraints: { required: false } }]);

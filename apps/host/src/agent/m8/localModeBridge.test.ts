@@ -17,7 +17,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/s
 import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import { createHostClient, hostLocalModeAuthorizer, type HostClient } from '../../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
-import { createLocalModeRequest, type LocalAction } from '../../../../desktop/src/main/host-window-adapters/m8LocalModeRequest.js';
+import { createLocalModeRequest, requestWindowLocalMode, type LocalAction } from '../../../../desktop/src/main/host-window-adapters/m8LocalModeRequest.js';
 import { AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
 import { AUTH_ACCOUNT_VAULT_VERSION } from '../../../../desktop/src/main/authRefreshCommit.js';
 import { createIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
@@ -622,12 +622,10 @@ test('real isOwnerReady allows local business and exit while startup recovery va
       readOwner: () => ({ ...owner(), canEnterApp: !!owner().dataOwnerId }), applyAuthState() {} });
     const life = new AbortController();
     const window = { id: randomUUID(), signal: life.signal, assertCurrent() {} };
-    const current = () => {
-      const { mode, dataOwnerId, generation } = getActiveAppSession();
-      return { mode, dataOwnerId, ownerGeneration: generation };
-    };
-    const authorize = hostLocalModeAuthorizer(client, document => proxy.openLocalModeWindow!(document));
-    return createLocalModeRequest({ client, current, authorize, captureTrustedDocument: () => window });
+    const host = { instance: () => instanceId, authClient: () => client, connectedClient: () => stream ? client : undefined };
+    return (event: never, action: LocalAction) => requestWindowLocalMode(event, action, window, host, () => ({
+      ...state(), mode: getActiveAppSession().mode,
+    }), document => proxy.openLocalModeWindow!(document));
   };
   function seedCloudAccount(ownerId: string, refreshToken: string, includeVault: boolean) {
     records.clear();
