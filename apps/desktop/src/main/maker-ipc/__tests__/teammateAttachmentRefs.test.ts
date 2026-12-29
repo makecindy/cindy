@@ -61,17 +61,27 @@ describe('teammate PDF attachments', () => {
       const physical = await fs.realpath(workspace);
       await fs.mkdir(path.join(physical, 'nested'));
       await fs.writeFile(path.join(physical, 'nested', 'report.pdf'), pdf);
-      const issueReport = (teammateId = target.teammateId) => issueAttachmentRef({
-        ...target, teammateId, source: { kind: 'workspace', workingDir: workspace, path: 'nested/report.pdf' },
+      const issueReport = (teammateId = target.teammateId, file = 'nested/report.pdf') => issueAttachmentRef({
+        ...target, teammateId, source: { kind: 'workspace', workingDir: workspace, path: file },
       });
       const receipt = await issueReport();
       if (!receipt.ok) throw new Error(receipt.errorCode);
       const resolve = () => resolveAttachmentRefs({ ...target, refs: [receipt.ref] });
       expect(await resolve()).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
       expect(await issueReport('other')).toMatchObject({ ok: false });
+      const physicalFile = path.join(physical, 'nested', 'report.pdf');
+      expect(await issueReport(undefined, path.join(workspace, 'nested', 'report.pdf'))).toMatchObject({ ok: true });
+      expect(await issueReport(undefined, physical + '-other/report.pdf')).toEqual({ ok: false, errorCode: 'OUTSIDE_WORKSPACE' });
+      expect(await issueReport('other', physicalFile)).toMatchObject({ ok: false });
+      const absolute = await issueReport(undefined, physicalFile);
+      if (!absolute.ok) throw new Error(absolute.errorCode);
+      const resolveAbsolute = () => resolveAttachmentRefs({ ...target, refs: [absolute.ref] });
+      expect(await resolveAbsolute()).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
       await fs.rename(physical, path.join(drive, 'previous'));
       await fs.mkdir(path.join(physical, 'nested'), { recursive: true });
       await fs.writeFile(path.join(physical, 'nested', 'report.pdf'), pdf);
+      expect(await issueReport(undefined, physicalFile)).toMatchObject({ ok: false });
+      expect(await resolveAbsolute()).toMatchObject({ ok: false });
       expect(await issueReport()).toMatchObject({ ok: false });
       expect(await resolve()).toMatchObject({ ok: false });
     } finally {

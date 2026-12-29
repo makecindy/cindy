@@ -121,14 +121,22 @@ async function captureWorkspaceRoot(root: string, teammateId: string) {
   } finally { homePin.close(); }
 }
 
+function workspaceRelativePath(root: string, file: string) {
+  const relative = path.relative(root, file);
+  if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) return;
+  return relative;
+}
+
 async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>, teammateId: string) {
   const root = path.resolve(source.workingDir);
-  const file = path.resolve(root, source.path);
-  const relative = path.relative(root, file);
   if (!path.isAbsolute(source.workingDir) || isNetworkOrDevicePath(source.workingDir) ||
-      isNetworkOrDevicePath(source.path) || !relative || path.isAbsolute(relative) ||
-      relative === '..' || relative.startsWith('..' + path.sep)) reject('OUTSIDE_WORKSPACE');
+      isNetworkOrDevicePath(source.path)) reject('OUTSIDE_WORKSPACE');
   const workspace = await captureWorkspaceRoot(root, teammateId);
+  const requested = path.resolve(root, source.path);
+  const relative = workspaceRelativePath(root, requested) ??
+    (workspace.assertCurrent && path.isAbsolute(source.path) ? workspaceRelativePath(workspace.directory, requested) : undefined);
+  if (!relative) reject('OUTSIDE_WORKSPACE');
+  const file = path.join(root, relative);
   const canonical = await fs.realpath(root);
   if (workspace.assertCurrent && path.relative(workspace.directory, canonical)) reject('FILE_CHANGED');
   return async () => {
