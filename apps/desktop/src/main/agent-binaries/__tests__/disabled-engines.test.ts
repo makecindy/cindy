@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   version: '2.1.358',
   archive: Buffer.alloc(0) as Buffer,
   failDownload: false,
+  downloadError: null as string | null,
   manifestListeners: new Set<(manifest: unknown) => void>(),
   cachedManifest: { app: { version: '2.0.0' } } as Record<string, unknown> | null,
 }));
@@ -51,6 +52,7 @@ vi.mock('../manifest.js', () => ({
 }));
 vi.mock('../../downloader/index.js', () => {
   const download = async ({ targetPath }: { targetPath: string }) => {
+    if (state.downloadError) throw new Error(state.downloadError);
     if (state.failDownload) throw new Error('network_offline');
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
     fs.writeFileSync(targetPath, state.archive);
@@ -375,6 +377,23 @@ describe('managed CLI uninstall and disable gates', () => {
       probeSpy.mockRestore();
       state.version = '2.1.358';
       state.archive = gzipSync('2.1.358');
+    }
+  });
+
+  it('restores the disabled state when installManagedCli rejects during prepare', async () => {
+    const binaries = await import('../index.js');
+    const core = await import('../disabledEnginesCore.js');
+
+    await binaries.uninstallManagedCli('claude-code');
+    expect(binaries.isManagedCliDisabled('claude-code')).toBe(true);
+
+    state.downloadError = 'NOT_IMPLEMENTED';
+    try {
+      await expect(binaries.installManagedCli('claude-code')).rejects.toThrow('NOT_IMPLEMENTED');
+      expect(binaries.isManagedCliDisabled('claude-code')).toBe(true);
+      expect([...core.readDisabledEnginesFile(state.userData)]).toEqual(['claude-code']);
+    } finally {
+      state.downloadError = null;
     }
   });
 });

@@ -312,14 +312,9 @@ function trackManagedCliOp<T>(
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
-  const onCallerAbort = () => controller.abort(callerSignal?.reason);
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      controller.abort(callerSignal.reason);
-    } else {
-      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
-    }
-  }
+  const signal = callerSignal
+    ? AbortSignal.any([callerSignal, controller.signal])
+    : controller.signal;
   let set = activeManagedCliOps.get(kind);
   if (!set) {
     set = new Set();
@@ -327,9 +322,8 @@ function trackManagedCliOp<T>(
   }
   let entry!: { controller: AbortController; promise: Promise<unknown> };
   const promise = Promise.resolve()
-    .then(() => run(controller.signal))
+    .then(() => run(signal))
     .finally(() => {
-      callerSignal?.removeEventListener('abort', onCallerAbort);
       const current = activeManagedCliOps.get(kind);
       current?.delete(entry);
       if (current && current.size === 0) activeManagedCliOps.delete(kind);
@@ -424,11 +418,19 @@ export async function installManagedCli(
   }
   const wasDisabled = readStoredDisabledEngines().has(kind);
   setManagedCliDisabled(kind, false);
-  const result = await prepare(kind, {
-    signal,
-    broadcastProgress: false,
-    broadcastFailure: false,
-  });
+  let result: PrepareResult;
+  try {
+    result = await prepare(kind, {
+      signal,
+      broadcastProgress: false,
+      broadcastFailure: false,
+    });
+  } catch (error) {
+    if (wasDisabled) {
+      setManagedCliDisabled(kind, true);
+    }
+    throw error;
+  }
   if (!result.ready && wasDisabled) {
     setManagedCliDisabled(kind, true);
   }
@@ -560,6 +562,9 @@ export async function hotUpdate(
     const currentReadyPath = getReadyBinaryPath(kind);
     if (currentReadyPath && currentReadyPath !== previousPath) {
       const currentVersion = await probeBinaryVersion(currentReadyPath, signal).catch(() => null);
+      if (isManagedCliDisabled(kind) || signal.aborted) {
+        return { ready: false, applied: false, changed: false };
+      }
       if (!currentVersion) {
         return {
           ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
@@ -705,13 +710,14 @@ export async function prepare(
       lastReadyPath.delete(kind);
       return Promise.resolve({ ready: false, error: 'engine_disabled', downloaded: false });
     }
-    return prepareInternal(kind, { ...opts, signal });
+    return prepareInternal(kind, { ...opts, signal }, opts.signal);
   });
 }
 
 async function prepareInternal(
   kind: AgentBinaryKind,
   opts: PrepareOpts = {},
+  budgetSignal: AbortSignal | undefined = opts.signal,
 ): Promise<PrepareResult> {
   if (isManagedCliDisabled(kind)) {
     lastReadyPath.delete(kind);
@@ -787,8 +793,8 @@ async function prepareInternal(
 
   if (process.platform === 'linux' && app.isPackaged && kind !== 'pi') {
     if (opts.checkForUpdates === false && !getCachedManifest()) await probeManifestForPeek();
-    if (opts.signal && !linuxRoundStartBySignal.has(opts.signal)) {
-      linuxRoundStartBySignal.set(opts.signal, lastPeekProbeStartMs > 0 ? lastPeekProbeStartMs : Date.now());
+    if (budgetSignal && !linuxRoundStartBySignal.has(budgetSignal)) {
+      linuxRoundStartBySignal.set(budgetSignal, lastPeekProbeStartMs > 0 ? lastPeekProbeStartMs : Date.now());
     }
     lastPeekProbeStartMs = 0;
     resetPeekManifestProbe();
@@ -824,6 +830,7 @@ async function prepareInternal(
           broadcastProgress,
           broadcastFailure: false,
           linuxCdnBudget: true,
+          budgetSignal,
         });
       } catch (err) {
         log.warn(`CDN chain failed, falling back to linux runtime fallback: ${String((err as Error)?.message ?? err)}`);
@@ -903,10 +910,12 @@ async function prepareViaCdn(
     broadcastProgress,
     broadcastFailure,
     linuxCdnBudget,
+    budgetSignal = opts.signal,
   }: {
     broadcastProgress: boolean;
     broadcastFailure: boolean;
     linuxCdnBudget: boolean;
+    budgetSignal?: AbortSignal;
   },
 ): Promise<PrepareResult> {
   const cfg = CONFIG[kind];
@@ -928,14 +937,14 @@ async function prepareViaCdn(
   let lastBarProgress = 0;
   let didDownload = false;
 
-  if (linuxCdnBudget && linuxCdnBudgetForSignal(opts.signal) <= 0) {
+  if (linuxCdnBudget && linuxCdnBudgetForSignal(budgetSignal) <= 0) {
     return { ready: false, error: 'cdn_budget_exhausted', downloaded: false };
   }
   const cdnBudget = linuxCdnBudget ? new AbortController() : null;
   let budgetTimer: ReturnType<typeof setTimeout> | null = null;
   const startCdnBudget = (): void => {
     if (!cdnBudget || budgetTimer) return;
-    const budgetMs = linuxCdnBudgetForSignal(opts.signal);
+    const budgetMs = linuxCdnBudgetForSignal(budgetSignal);
     if (budgetMs <= 0) {
       cdnBudget.abort();
       return;

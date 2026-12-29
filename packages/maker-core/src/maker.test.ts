@@ -559,6 +559,77 @@ describe('application-owned session lifecycle', () => {
       await maker.shutdown();
     }
   });
+
+  it('closes locally hosted sessions for the target engine without touching other engines or remote tasks', async () => {
+    const storage = createStorage();
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => { releaseClose = resolve; });
+    let closedAwaited = false;
+    const hostedClaudeHandle = createHandle({ id: 'hosted-claude', agentKind: 'claude-code' });
+    hostedClaudeHandle.close = vi.fn(async () => {
+      await closeGate;
+      closedAwaited = true;
+    });
+    const hostedCodexHandle = createHandle({ id: 'hosted-codex', agentKind: 'codex' });
+    hostedCodexHandle.close = vi.fn(async () => {});
+    const remoteClaudeHandle = createHandle({ id: 'remote-claude', agentKind: 'claude-code' });
+    remoteClaudeHandle.close = vi.fn(async () => {});
+    const maker = new Maker({
+      agents: {
+        'claude-code': createAgent(async () => hostedClaudeHandle),
+        codex: createAgent(async () => hostedCodexHandle),
+      },
+      storage,
+      logger: createLogger(),
+      startDeviceAgentSession: async () => remoteClaudeHandle,
+    });
+    const deviceHosted = {
+      workingDir: '/repo',
+      extraDirs: [],
+      writableDirs: [],
+      platform: 'darwin' as const,
+      shell: 'zsh',
+      isGitRepo: false,
+      tunnelUrl: 'http://127.0.0.1:1',
+      tunnelToken: 't',
+      mcpServers: [],
+    };
+    try {
+      const hostedClaude = await maker.startHostedAgentSession('claude-code', {
+        workingDir: '/shadow',
+        model: 'm',
+        deviceHosted,
+      });
+      const hostedCodex = await maker.startHostedAgentSession('codex', {
+        workingDir: '/shadow',
+        model: 'm',
+        deviceHosted,
+      });
+      await maker.startLocalAgentSession('claude-code', {
+        sessionId: 'remote-claude-app',
+        workingDir: '/repo',
+        model: 'm',
+        [LOCAL_AGENT_CLIENT]: { agentDeviceId: 'share:peer', url: 'http://127.0.0.1:1', token: 'fixture', hostToolsOnly: true },
+      });
+
+      const teardown = maker.closeLocalAgentSessionsForEngine('claude-code');
+      await Promise.resolve();
+      expect(hostedClaudeHandle.close).toHaveBeenCalledTimes(1);
+      expect(closedAwaited).toBe(false);
+      releaseClose();
+      await teardown;
+      expect(closedAwaited).toBe(true);
+      expect(hostedCodexHandle.close).not.toHaveBeenCalled();
+      expect(remoteClaudeHandle.close).not.toHaveBeenCalled();
+
+      await hostedClaude.close();
+      expect(hostedClaudeHandle.close).toHaveBeenCalledTimes(1);
+      await hostedCodex.close();
+      expect(hostedCodexHandle.close).toHaveBeenCalledTimes(1);
+    } finally {
+      await maker.shutdown();
+    }
+  });
   it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
     const storage = createStorage();
     const create = vi.spyOn(storage, 'create');

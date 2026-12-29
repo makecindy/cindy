@@ -457,6 +457,8 @@ export class Maker {
   private readonly pendingSessionCreations = new Set<Promise<Session>>();
   private readonly localAgentSessions = new Set<Session>();
   private readonly remoteLocalAgentSessions = new WeakSet<Session>();
+  private readonly hostedAgentSessions = new Set<{ kind: EngineKind; close: () => Promise<void> }>();
+  private readonly pendingHostedSessionCreations = new Set<{ kind: EngineKind; promise: Promise<unknown> }>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
   private mcpHotMountGeneration = 0;
@@ -1668,7 +1670,44 @@ export class Maker {
     } catch (error) {
       throw new AgentStartupStoppedError(error);
     }
-    return withFastModePolicy(await agent.startSession(opts), opts.fastModePolicy);
+    const creation = (async () => {
+      const handle = withFastModePolicy(await agent.startSession(opts), opts.fastModePolicy);
+      if (this.shutdownStarted) {
+        await handle.close({ reason: 'account-boundary' });
+        throw new AgentStartupStoppedError(new Error('Maker is shutting down; refusing to start a hosted session'));
+      }
+      const hostedSessions = this.hostedAgentSessions;
+      let closePromise: Promise<void> | null = null;
+      const closeOnce = (closeOpts?: AgentSessionTeardownOptions): Promise<void> => {
+        hostedSessions.delete(entry);
+        closePromise ??= handle.close(closeOpts);
+        return closePromise;
+      };
+      const entry = { kind, close: () => closeOnce() };
+      hostedSessions.add(entry);
+      return new Proxy(handle, {
+        get(target, key) {
+          if (key === 'close') {
+            return (closeOpts?: AgentSessionTeardownOptions) => closeOnce(closeOpts);
+          }
+          if (key === 'detach' && typeof target.detach === 'function') {
+            return (detachOpts?: AgentSessionTeardownOptions) => {
+              hostedSessions.delete(entry);
+              return target.detach!(detachOpts);
+            };
+          }
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    })();
+    const pending = { kind, promise: creation };
+    this.pendingHostedSessionCreations.add(pending);
+    try {
+      return await creation;
+    } finally {
+      this.pendingHostedSessionCreations.delete(pending);
+    }
   }
 
   async startLocalAgentSession(kind: AgentKind, opts: StartSessionOptions): Promise<Session> {
@@ -1728,6 +1767,21 @@ export class Maker {
         this.logger.warn('closeLocalAgentSessionsForEngine: close failed', {
           kind,
           sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const pendingHosted = [...this.pendingHostedSessionCreations].filter((entry) => entry.kind === kind);
+    if (pendingHosted.length > 0) {
+      await Promise.allSettled(pendingHosted.map((entry) => entry.promise));
+    }
+    const hostedTargets = [...this.hostedAgentSessions].filter((entry) => entry.kind === kind);
+    for (const entry of hostedTargets) {
+      try {
+        await entry.close();
+      } catch (error) {
+        this.logger.warn('closeLocalAgentSessionsForEngine: close hosted failed', {
+          kind,
           error: error instanceof Error ? error.message : String(error),
         });
       }
