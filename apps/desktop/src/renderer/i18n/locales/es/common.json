@@ -4566,8 +4566,8 @@
         },
         "marker": {
           "from": "Conversación original de {{source}} · {{date}}",
-          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos se escriben en ella.",
-          "unavailable": "Conectado a la conversación original, pero {{source}} no proporcionó el historial, así que los mensajes anteriores no se ven aquí. Los mensajes nuevos se escriben en ella."
+          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos solo se guardan allí mientras la tarea siga vinculada a esa conversación.",
+          "unavailable": "Al abrir la conversación original, {{source}} no proporcionó el historial. Los mensajes nuevos solo se guardan allí mientras la tarea siga vinculada a esa conversación."
         }
       }
     },
@@ -6851,6 +6851,7 @@
       "autoReviewBillingHint": "La revisión automática de la aplicación usa sus modelos de revisión integrados antes que los modelos auxiliares: primero el modelo de revisión de pago de Cindy AI y, después, los modelos de revisión por suscripción de OpenAI integrados disponibles. Cambiar solo el modelo auxiliar no evita, por tanto, que las revisiones usen tu saldo de Cindy AI. Una cadena auxiliar personalizada solo se intenta después de que esos candidatos integrados no estén disponibles. La revisión nativa propia de un motor es independiente de esta revisión automática de la aplicación.",
       "autoReviewDisableCindyHint": "Para no usar Cindy AI en absoluto, desactiva el proveedor de Cindy AI en Proveedores de modelos y, en Personalizado, elige modelos de otros proveedores. Desactivar un proveedor es global: los modelos de ese proveedor no están disponibles en ningún sitio, no solo para la revisión o las funciones auxiliares, y las recomendaciones automáticas no estarán disponibles. Aun así, los modelos de revisión por suscripción de OpenAI disponibles se siguen intentando antes que tu alternativa personalizada.",
       "compatibilityHint": "Solo se muestran modelos de texto compatibles. Se omiten las fuentes solo de imágenes y los protocolos no compatibles, incluido el nativo de Google. Para texto de Gemini, añade una conexión Google Gemini API con OpenAI Chat.",
+      "remoteModelsHint": "También puedes elegir modelos que otros comparten contigo y modelos de tus otras computadoras. El contenido de las tareas auxiliares se envía a la computadora que ofrece el modelo, que debe estar en línea y tener una versión de Cindy compatible. La revisión automática y el refinamiento de voz no usan estos modelos.",
       "claudeSubscriptionHint": "Las suscripciones de Claude funcionan con el motor integrado Claude Code. Para usar un modelo de Claude aquí, elige un proveedor compatible configurado con una clave de API. El uso de la API se factura por separado de la suscripción.",
       "signInHint": "Inicia sesión en Cindy para usar las recomendaciones automáticas. Si no has iniciado sesión, elige un modelo configurado de otro proveedor en Personalizado.",
       "chooseAgent": "Elige un Agent",
@@ -11178,7 +11179,7 @@
         "cindyEmbedText": "Puede enviar texto para convertirlo en vectores (para búsqueda semántica)",
         "cindyModelsDecisions": "Puede usar modelos de decisión (consume tu cuota de modelos)",
         "cindyModelsRerank": "Puede usar modelos de reordenación (consume tu cuota de modelos)",
-        "cindyModelsMediaRequest": "Puede generar imágenes y vídeos, sintetizar voz y transcribir audio con Cindy AI (consume tu cuota de modelos)",
+        "cindyModelsMediaRequest": "Puede generar y editar imágenes, generar vídeos, sintetizar voz y transcribir audio con Cindy AI (consume tu cuota de modelos)",
         "cindyEmbedTextDetail": "El texto se envía al modelo de embeddings del sistema y se convierte en números, hasta {{max}} elementos por llamada. Pueden aplicarse cargos por uso del modelo. Los vectores van solo al complemento; no se escribe nada en tu propia biblioteca.",
         "cindySearchWeb": "Puede buscar en la web pública con Cindy AI",
         "cindySearchWebDetail": "Las solicitudes de búsqueda acceden a la web pública y pueden consumir la cuota de Cindy AI.",
@@ -19636,6 +19637,7 @@
         "effortEndSmart": "Más inteligente",
         "railSameEngine": "Solo {{agent}}",
         "crossEngineWarning": "El motor cambiará con el próximo mensaje y retomará la conversación. Es posible que se condensen las partes anteriores.",
+        "windowUnverified": "Ventana de contexto sin verificar",
         "favoritesSyncFailed": "No se pudieron sincronizar los favoritos. Vuelve a abrir el selector para intentarlo de nuevo; es posible que la computadora remota necesite una actualización.",
         "favoritesSyncFailedUnreachable": "Los favoritos aún no se han sincronizado: no se puede acceder a esa computadora. Vuelve a abrir el selector cuando se restablezca la conexión.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -21009,6 +21011,7 @@
       "acpSpeedUnavailable": "El motor del complemento no puede ejecutar este modelo a la velocidad seleccionada. Elige otra velocidad e inténtalo de nuevo.",
       "targetModelWindowUnverified": "No se pudo verificar la ventana de contexto del modelo de destino. Elige el modelo anterior o uno con una ventana verificada y vuelve a enviar el mensaje.",
       "remoteModelCatalogStale": "El catálogo de modelos remoto está desactualizado. Elige el modelo anterior o espera a que se actualice el catálogo y vuelve a enviar el mensaje.",
+      "remoteModelVersions": "Las versiones de Cindy son diferentes. El equipo de la tarea usa la versión {{host}} y el que proporciona el modelo usa la {{supplier}}.",
       "remoteModelCatalogUnchecked": "No se pudo consultar el catálogo de modelos remoto. Elige el modelo anterior o uno con una ventana de contexto verificada y vuelve a enviar el mensaje.",
       "piModelUnavailable": "El modelo seleccionado no está ahora en el catálogo de modelos de Pi. Elige otro modelo y vuelve a intentarlo.",
       "modelToolsUnsupported": "Este modelo no puede llamar a herramientas. Cambia a un modelo que admita llamadas a herramientas y vuelve a intentarlo.",
@@ -21867,6 +21870,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Contexto reorganizado, continuando",
+        "labelNewSession": "Contexto reorganizado. La conversación continúa en una nueva sesión del motor",
         "labelTimeout": "El último turno no respondió; contexto reorganizado para continuar",
         "labelStrip": "Imágenes anteriores reorganizadas",
         "toggleHint": "Ver contexto de transferencia",
@@ -23084,6 +23088,7 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
+        "groupChat": "Tareas de chats grupales",
         "im": "Tareas de IM",
         "emptyProjects": "Proyectos vacíos"
       },

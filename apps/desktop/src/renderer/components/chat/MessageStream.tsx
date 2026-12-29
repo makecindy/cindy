@@ -496,6 +496,7 @@ type MessageStreamProps = {
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
   onRetryError?: () => Promise<void>;
+  onViewBalance?: () => void;
   onReselectFailedModel?: () => void;
   showSavedPiInterruptedReplies?: boolean;
   activeVoiceCallId?: string | null;
@@ -3316,6 +3317,7 @@ export function MessageStream({
   activeErrorClientId = null,
   retryErrorClientId = null,
   onRetryError,
+  onViewBalance,
   onReselectFailedModel,
   showSavedPiInterruptedReplies = false,
   activeVoiceCallId = null,
@@ -7960,6 +7962,7 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onViewBalance={msg.role === 'error' ? onViewBalance : undefined}
                         onReselectFailedModel={msg.role === 'error' && msg.clientId === messages.at(-1)?.clientId
                           ? onReselectFailedModel : undefined}
                         onRetryError={
@@ -8175,6 +8178,7 @@ export const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability,
   isActiveError,
   onRetryError,
+  onViewBalance,
   onReselectFailedModel,
   savedInterruptedReply,
   localFileRefs,
@@ -8215,6 +8219,7 @@ export const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   isActiveError?: boolean;
   onRetryError?: () => Promise<void>;
+  onViewBalance?: () => void;
   onReselectFailedModel?: () => void;
   savedInterruptedReply?: boolean;
   localFileRefs: readonly KnownLocalFileRef[];
@@ -8448,6 +8453,7 @@ export const MessageItem = memo(function MessageItem({
           canOpenPluginSettings={canOpenPluginSettings}
           onDiagnose={onDiagnoseError}
           onRetry={onRetryError}
+          onViewBalance={onViewBalance}
           onReselectFailedModel={onReselectFailedModel}
         />
       );
