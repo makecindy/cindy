@@ -9,23 +9,26 @@ import Database from 'better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import WebSocket from 'ws';
-import { DeviceLinkClient, DL_MEDIA_FETCH_CHANNEL as channel, PROTOCOL_VERSION, sharedTaskGuestPeer } from '@cindy/device-link';
-import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { buildAttachmentOssRef, DeviceLinkClient, DL_MEDIA_FETCH_CHANNEL as channel, PROTOCOL_VERSION, sharedTaskGuestPeer } from '@cindy/device-link';
+import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { withAgentNetMediaTarget } from '../../../desktop/src/main/device-link/agentNetMediaRouting.js';
-import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { setSharedTaskDispatchHost } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { adoptStagedInboundFiles, stageInboundFile } from '../../../desktop/src/main/im/shared/inboundFileStaging.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { messageCreateToRow } from '../../../desktop/src/main/localDb/mapper.js';
 import { botProfiles, botSessionLinks, mediaBlobs, mediaRefs, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { botGroupAttachmentsPath, botGroupFolderPath } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { clearHostComposerDraftForLifecycle, configureHostComposerDraftAttachmentDownloader, mutateHostComposerDraft,
+  resetHostComposerDraftsCacheForTest } from '../agent/composer-drafts.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
 import { hostBlobStore } from '../media-store.js';
@@ -56,7 +59,7 @@ function openAccount(t: TestContext, root: string, id: string, rows: Record<stri
   for (const row of rows) insert('sessions', { status: 'idle', source: 'desktop', ...row, working_dir: normalizeWorkingDirForStorage(row.working_dir as string) });
   const db = createDbClientForHandle({ db: sql, drizzle: drizzle(sql) as never });
   t.after(() => sql.close());
-  return { insert, signIn() { configureHostOwner({ userDataDir: root, ownerId: id }); setCurrentDbClient(db, id); } };
+  return { insert, db, signIn() { configureHostOwner({ userDataDir: root, ownerId: id }); setCurrentDbClient(db, id); } };
 }
 
 async function setup(t: TestContext) {
@@ -147,6 +150,95 @@ async function routed(t: TestContext, w: World) {
 }
 
 const inline = (reply: Reply) => Buffer.from(reply.inlineBase64 ?? '', 'base64').toString();
+
+async function stageText(t: TestContext) {
+  const name = 'notes.txt';
+  const text = 'A note from the phone.\n';
+  const mimeType = 'text/plain';
+  t.after(resetHostComposerDraftsCacheForTest);
+  configureHostComposerDraftAttachmentDownloader(async (_key, destination) => fs.promises.writeFile(destination, text));
+  const remoteRef = buildAttachmentOssRef({ ossKey: 'cindy/device-link/att/notes.txt', originalName: name, mimeType });
+  const result = await mutateHostComposerDraft({
+    op: 'addAttachment', sessionKey: 'task',
+    attachment: { id: 'note', name, category: 'text', size: text.length, ext: '.txt', mimeType, remoteRef },
+  }, { caller: 'remote', sourceDeviceId: 'phone' });
+  assert.ok(result.attachment?.stagedPath);
+  const file = { name: result.attachment.name, path: result.attachment.stagedPath };
+  const content = JSON.stringify({ text: '', images: [], files: [file] });
+  const sourceDevice = runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', controllerPlatform: 'android',
+    channel: 'maker:input:enqueue' }, readDeviceLinkInvokeSourceDevice);
+  assert.equal(sourceDevice?.platform, 'mobile');
+  return { file, text, content, sourceDevice };
+}
+
+test('a phone can reopen a sent draft attachment from history, but a draft or a mention grants no access', async t => {
+  const w = await setup(t);
+  const { phone, visitor, state } = await routed(t, w);
+  const { file, text, content, sourceDevice } = await stageText(t);
+  const request = { url: byPath(file.path), prepareOnly: true };
+  await assert.rejects(phone(request), denied);
+  w.say('task', JSON.stringify({ text: content, files: [] }), 'user');
+  w.say('task', content, 'user');
+  w.say('task', content);
+  await assert.rejects(phone(request), denied);
+  const row = messageCreateToRow('sent', 'task', { clientId: 'send', role: 'user', content, agentMeta: { sourceDevice } }, 3);
+  await w.a.db.drizzle.insert(messages).values(row).run();
+  await clearHostComposerDraftForLifecycle('task', 'sent');
+  resetHostComposerDraftsCacheForTest();
+  const [saved] = await w.a.db.query<{ content: string }>("SELECT content FROM messages WHERE id = 'sent'");
+  const [reopened] = JSON.parse(saved.content).files;
+  assert.deepEqual(reopened, file);
+  assert.equal(reopened.name, 'notes.txt');
+  for (const skipCache of [false, true]) {
+    assert.equal(inline(await phone({ url: byPath(reopened.path), prepareOnly: true, skipCache })), text);
+  }
+  await assert.rejects(visitor(request), denied);
+  await assert.rejects(phone(request, guestPeer), denied);
+  const finish = beginAppSessionBoundary();
+  try {
+    await assert.rejects(phone(request), denied);
+  } finally {
+    finish();
+  }
+  w.b.signIn();
+  w.b.insert('sessions', { id: 'task', source: 'desktop', working_dir: w.repo });
+  await w.b.db.drizzle.insert(messages).values(row).run();
+  await assert.rejects(phone(request), denied);
+  w.a.signIn();
+  assert.equal(inline(await phone(request)), text);
+  await w.a.db.drizzle.update(messages).set({ rewindAt: 4 }).run();
+  await assert.rejects(phone(request), denied);
+  assert.equal(state.requests.length, 0);
+});
+
+test('only the exact device attachment in visible local history can be read and its directory cannot redirect it', async t => {
+  const w = await setup(t);
+  const { phone } = await routed(t, w);
+  const { file, content, sourceDevice } = await stageText(t);
+  const read = () => phone({ url: byPath(file.path), prepareOnly: true });
+  const send = (sessionId: string, body = content, agentMeta = JSON.stringify({ sourceDevice })) =>
+    w.a.insert('messages', { session_id: sessionId, role: 'user', content: body, agent_meta: agentMeta, created_at: 3 });
+  send('hidden');
+  send('remote');
+  send('missing');
+  send('task', content, '{');
+  send('task', content, JSON.stringify({ sourceDevice, sourcePlugin: { pluginId: 'mcp-app:example' } }));
+  send('task', content, JSON.stringify({ sourceDevice, sharedTaskAuthor: { memberId: 'visitor' } }));
+  send('task', JSON.stringify({ text: file.path, files: [{ name: file.name, path: file.path + '.bak' }] }));
+  w.a.insert('sessions', { id: 'cleared', source: 'desktop', cleared_at: 3 });
+  send('cleared');
+  await assert.rejects(read(), denied);
+  send('task');
+  const link = path.join(w.repo, 'second-name');
+  fs.linkSync(file.path, link);
+  await assert.rejects(read(), denied);
+  fs.unlinkSync(link);
+  const drafts = path.dirname(file.path);
+  fs.renameSync(drafts, drafts + '-original');
+  fs.symlinkSync(w.plain, drafts, 'junction');
+  fs.writeFileSync(file.path, 'redirected');
+  await assert.rejects(read(), denied);
+});
 
 test('a phone of the account gets original pictures, attachments, videos and large files', async t => {
   const w = await setup(t);
@@ -532,6 +624,13 @@ test('a real phone link and a shared-task guest read media through the Host disp
   const ask = (request: object) => phone.invoke('host', { channel, args: [request] }, 10_000) as Promise<Result>;
   const visit = (request: object): Promise<Result> => host.dispatchDaemonBusinessInvoke(guestPeer, channel, [request]).then(
     result => ({ ok: true, result: result as Reply }), (error: Error) => ({ ok: false, result: undefined as never, error: { message: error.message } }));
+  const { file, text, content, sourceDevice } = await stageText(t);
+  const note = { url: byPath(file.path), prepareOnly: true };
+  assert.match((await ask(note)).error!.message, denied);
+  w.a.insert('messages', { session_id: 'task', role: 'user', content, agent_meta: JSON.stringify({ sourceDevice }), created_at: 3 });
+  await clearHostComposerDraftForLifecycle('task', 'sent');
+  assert.equal(inline((await ask(note)).result), text);
+  assert.match((await visit(note)).error!.message, denied);
   for (const read of [ask, visit]) {
     const original = await read({ url: w.blob, skipCache: true });
     assert.ok(original.ok, JSON.stringify(original.error));

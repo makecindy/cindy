@@ -1,9 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { isScopedPeer } from '@cindy/device-link';
+import { readMessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getBlobInfo } from '../../../desktop/src/main/cindy-media/ledger.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { agentNetMediaDestination } from '../../../desktop/src/main/device-link/agentNetMediaRouting.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMediaFetch, type MediaFetchPorts } from '../../../desktop/src/main/device-link/mediaFetch.js';
@@ -11,10 +14,11 @@ import { assertSharedTaskMedia, messagesShowMedia } from '../../../desktop/src/m
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
 import { createReservedMediaResolver, RESERVED_VIDEO_MIME_BY_EXT, reservedVideoHosts } from '../../../desktop/src/main/reservedMediaUrlCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { isSerializedUserContentEnvelope } from '../../../desktop/src/shared/messageContentShape.js';
 import { hostBlobStore } from '../media-store.js';
 import { sensitivePaths } from './deviceFileBrowserCore.js';
 import { isInsideProfilePath as inside, isProfileWorkspaceDir, OWN_SHARE, placeInProfile, relativePartsBelowProfile, resolveKnownProfileDirs,
@@ -40,6 +44,7 @@ const LOCAL_PATH = /(?:^|[^\w/])(?:\/(?!\/)|[A-Za-z]:[\\/](?!\/)|\\\\)/;
 const TASK_FILE = /^(?:cc-agent\/shared-media|hook-attachments)\/([^/]+)\/./;
 const OWN_TASK_FILE = /^im-attachments\/[^/]+\/sessions\/([^/]+)\/./;
 const OWN_GROUP_FILE = /^bot-groups\/[^/]+\/attachments\/[^/]+\/./;
+const STAGED_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[a-zA-Z0-9._-]{1,120}$/;
 
 const REFUSED = '[PERMISSION_DENIED] Media is not available in this account';
 
@@ -123,8 +128,44 @@ async function hiddenFrom(hidden: string[]) {
   return hidden.filter(dir => !inside(dir, root));
 }
 
+function sentFromDevice(row: { content: string; agentMeta: string | null }, requested: string) {
+  if (!row.agentMeta) return false;
+  try {
+    const meta = JSON.parse(row.agentMeta);
+    if (!readMessageSourceDevice(meta) || meta.sharedTaskAuthor || meta.sourcePlugin || meta.silentInput) return false;
+    const body: unknown = JSON.parse(row.content);
+    return isSerializedUserContentEnvelope(body) && Array.isArray(body.files)
+      && body.files.some(entry => entry?.path === requested && typeof entry.name === 'string' && entry.name.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+async function assertSentDraftFile(file: string, requested: string, owner: string) {
+  const caller = getDeviceLinkInvokeContext();
+  if (caller?.sharedTask || isScopedPeer(caller?.controllerDeviceId) || isScopedPeer(agentNetMediaDestination())) refuse();
+  const name = path.basename(requested);
+  if (!STAGED_FILE.test(name) || isAppSessionBoundaryPending()) refuse();
+  await forOwner(async ({ drizzle }) => {
+    const profile = await realpath(getUserDataDir());
+    if (file !== ownerScopedPath(profile, owner, 'chat-attachments', 'drafts', name)) refuse();
+    const rows = await drizzle.select({ content: messages.content, agentMeta: messages.agentMeta })
+      .from(messages).innerJoin(sessions, eq(messages.sessionId, sessions.id))
+      .where(and(eq(messages.role, 'user'), isNotNull(messages.agentMeta), isNull(messages.rewindAt), isNull(sessions.remoteHostId),
+        sql.raw(remoteVisibleSessionSql('sessions')),
+        sql`(${sessions.clearedAt} IS NULL OR ${messages.createdAt} > ${sessions.clearedAt})`,
+        sql`instr(${messages.content}, ${JSON.stringify(requested)}) > 0`)).all();
+    if (!rows.some(row => sentFromDevice(row, requested))) refuse();
+    const [target, entry] = await Promise.all([realpath(requested), lstat(file)]);
+    if (target !== file || !entry.isFile() || entry.nlink !== 1 || isAppSessionBoundaryPending()) refuse();
+  });
+}
+
 async function assertLocalMediaPath(file: string, requested: string) {
   if (OWN_SHARE?.test(file) || (await sensitivePaths()).some(entry => inside(entry, file))) refuse();
+  const owner = getActiveAppSession().dataOwnerId;
+  if (owner && path.dirname(requested) === ownerScopedPath(getUserDataDir(), owner, 'chat-attachments', 'drafts'))
+    return assertSentDraftFile(file, requested, owner);
   const [blobs, cache, profiles] = await Promise.all([real(hostBlobStore.getBlobsRoot()), real(images.getCacheRoot()), resolveKnownProfileDirs()]);
   if (below(blobs, file)) {
     const { absPath } = await resolveBlob(`cindy-media://blobs/${path.basename(file)}`);
