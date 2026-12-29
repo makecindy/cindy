@@ -23,7 +23,7 @@ export function discordOperationFailure(error: unknown): { ok: false; errorCode:
   const code = e?.status === 403 || e?.code === 50001 || e?.code === 50013 ? 'DISCORD_PERMISSION_DENIED'
     : e?.status === 413 || e?.code === 40005 ? 'FILE_EMPTY_OR_TOO_LARGE'
     : e?.status === 404 ? 'DISCORD_NOT_FOUND' : e?.status === 429 ? 'DISCORD_RATE_LIMITED' : 'DISCORD_OPERATION_UNCONFIRMED';
-  const retryAfter = e?.retry_after ?? e?.retryAfter ?? e?.rawError?.retry_after;
+  const retryAfter = e?.retry_after ?? e?.retryAfter ?? (e?.status === 429 ? e?.rawError?.retry_after : undefined);
   return { ok: false, errorCode: code, ...(typeof retryAfter === 'number' ? { retryAfter } : {}) };
 }
 
