@@ -374,6 +374,8 @@ export function writePersistedRemoteComposerDraft(
       store.setItem(key, value);
       return true;
     }
+    // Removing the old draft cannot make the merged snapshot fit the per-draft limit.
+    if (confirmation && !snapshot.pendingClear && previous?.pendingRemovedAttachmentIds?.length) return false;
   } catch {
   }
   try {

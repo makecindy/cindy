@@ -19,6 +19,7 @@ import {
   type DraftSyncAdapter,
 } from '@/lib/composerDraftSyncBridge';
 import {
+  COMPOSER_DRAFT_MAX_BYTES,
   writePersistedComposerDraft,
   writePersistedRemoteComposerDraft,
   readPersistedComposerDrafts,
@@ -4355,6 +4356,39 @@ describe('composerDraftSyncBridge', () => {
     activeText.clear();
     await createBridge().hydrateOwner(ownerId, ownerPrefix);
     expect(activeText.get(sessionKey)).toEqual(newer);
+  });
+
+  it('keeps the previous draft when merging pending removals exceeds the snapshot size limit', () => {
+    const sessionKey = 'remote-sess-removal-size-limit';
+    const key = `${ownerPrefix}${sessionKey}`;
+    const now = Date.now();
+    const previous = {
+      v: 1 as const,
+      deviceId: 'mac-mini',
+      sessionKey,
+      text: plainTextToComposerDocument('stale text'),
+      updatedAt: now - 100,
+      revision: 0,
+      dirtyText: true,
+      pendingRemovedAttachmentIds: ['att-a', 'att-b', 'att-c', 'att-d'],
+    };
+    expect(writePersistedRemoteComposerDraft(key, previous)).toBe(true);
+    const confirmed = {
+      v: 1 as const,
+      deviceId: 'mac-mini',
+      sessionKey,
+      text: plainTextToComposerDocument('x'),
+      updatedAt: now,
+      revision: 1,
+    };
+    const remaining = COMPOSER_DRAFT_MAX_BYTES / 2 - JSON.stringify(confirmed).length;
+    confirmed.text = plainTextToComposerDocument('x'.repeat(remaining + 1));
+    expect(JSON.stringify(confirmed).length * 2).toBe(COMPOSER_DRAFT_MAX_BYTES);
+
+    expect(writePersistedRemoteComposerDraft(key, confirmed, false, {
+      revision: 1, localUpdatedAt: now,
+    })).toBe(false);
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([{ localKey: sessionKey, snapshot: previous }]);
   });
 
   it.each([false, true])('keeps another window pending attachment removal when confirming remote text (older dirty text: %s)', async (olderDirty) => {
