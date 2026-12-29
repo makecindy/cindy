@@ -12,7 +12,7 @@ import { assertImDeliveryCurrent, createImPersonalBindings, IM_PERSONAL_RUNTIME_
 import { createImTeammateStage5, type ImTeammateStage5Ports } from '../assembly/im-teammate-stage5.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import { captureImOwnerDatabase, createHostPersonalChannelSource } from './im-personal-sources.js';
-import { createTeammateSources, serializeTeammateChange, type TeammateRuntime } from './im-teammate-sources.js';
+import { createTeammateSources, serializeTeammateChange, withConnectionBotLock, type TeammateRuntime } from './im-teammate-sources.js';
 
 interface HostImRuntime extends TeammateRuntime, Pick<ImSessionAuthPorts, 'authDeps' | 'pluginEngineName'> {
   channel: Parameters<typeof createHostPersonalChannelSource>[2];
@@ -95,12 +95,14 @@ export function createHostImSources(ports: Pick<ImTeammateStage5Ports, 'admissio
     const binding = bindings[key];
     bindings[key] = (args, context) => {
       const current = captureWrite();
-      return serializeTeammateChange(async () => {
+      const change = () => serializeTeammateChange(async () => {
         current();
         const result = await binding(args, context);
         assertDelivery();
         return result;
       });
+      return key === 'botImConnection:update-imessage-config'
+        ? withConnectionBotLock((args[0] as { id?: unknown } | undefined)?.id, change) : change();
     };
   }
   return { bindings, deliverOfficialUrl: teammate.deliverOfficialUrl };

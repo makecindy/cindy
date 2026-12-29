@@ -294,6 +294,15 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     return `${typeof code === 'string' ? code : ''}:${typeof ts === 'number' ? ts : ''}`;
   }
 
+  function isStoredJsCrashEvent(event: StructuredDiagnosticEventInput): boolean {
+    if (typeof event.code !== 'string') return false;
+    if (event.code.startsWith('JS_LAUNCH_')) return true;
+    return (
+      (event.code === 'JS_RENDER_ERROR' || event.code === 'JS_UNCAUGHT_ERROR') &&
+      (event.meta as { stage?: unknown } | undefined)?.stage === 'runtime'
+    );
+  }
+
   function resetInSessionCrashTracking(clearKnown = false): void {
     pendingCrashAckByEventKey.clear();
     if (clearKnown) {
@@ -428,7 +437,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
                 }
               }
             }
-          } else if (typeof event.code === 'string' && event.code.startsWith('JS_LAUNCH_')) {
+          } else if (isStoredJsCrashEvent(event)) {
             if (!knownAutoReportedKeys.has(key)) rememberAutoReportedKey(key, 0);
           }
         }

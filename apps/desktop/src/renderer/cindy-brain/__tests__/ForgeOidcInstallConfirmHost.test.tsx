@@ -32,6 +32,7 @@ describe('ForgeOidcInstallConfirmHost', () => {
         purpose?: 'debug';
       }) => void)
     | undefined;
+  let dismiss: ((payload: { requestId: string }) => void) | undefined;
   const resolveConfirm = vi.fn();
 
   beforeEach(() => {
@@ -41,6 +42,10 @@ describe('ForgeOidcInstallConfirmHost', () => {
       ghosts: {
         onForgeOidcInstallConfirmRequest: (callback: typeof push) => {
           push = callback;
+          return () => {};
+        },
+        onForgeOidcInstallConfirmDismissed: (callback: typeof dismiss) => {
+          dismiss = callback;
           return () => {};
         },
         resolveForgeOidcInstallConfirm: resolveConfirm,
@@ -112,6 +117,32 @@ describe('ForgeOidcInstallConfirmHost', () => {
     });
 
     await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-cancel', false));
+  });
+
+  it('closes the pending dialog and answers false when Main dismisses the request', async () => {
+    let seenSignal: AbortSignal | undefined;
+    mocks.confirm.mockImplementation(
+      (_options: unknown, signal: AbortSignal) =>
+        new Promise<boolean>((resolve) => {
+          seenSignal = signal;
+          signal?.addEventListener('abort', () => resolve(false));
+        }),
+    );
+    render(<ForgeOidcInstallConfirmHost />);
+    await act(async () => {
+      push?.({
+        requestId: 'request-dismissed',
+        ghostId: 'acme-tool',
+        ghostName: 'Acme Tool',
+        hosts: ['api.acme.test'],
+      });
+    });
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      dismiss?.({ requestId: 'request-dismissed' });
+    });
+    expect(seenSignal?.aborted).toBe(true);
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-dismissed', false));
   });
 
   it.each([

@@ -20,6 +20,7 @@ import {
   projectAutoReviewUserReferences,
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
+import type { ExecutionActor, ExecutionActorKind } from '@cindy/maker-shared/execution-policy';
 import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentEngineKind, type RemoteAgentKind } from '@cindy/device-link';
 
 import {
@@ -281,6 +282,7 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
     const value = record[key];
     if (typeof value === 'boolean') (wire as unknown as Record<string, unknown>)[key] = value;
   }
+  if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (opts.vendorOptions) {
     const vendor: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(opts.vendorOptions)) {
@@ -338,6 +340,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     const item = optBool(value[key]);
     if (item !== undefined) (wire as unknown as Record<string, unknown>)[key] = item;
   }
+  if (value.fastMode === 'ultrafast') wire.fastMode = 'ultrafast';
   if (isRecord(value.vendorOptions)) {
     const vendor: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value.vendorOptions)) {
@@ -666,6 +669,7 @@ export interface RemoteAgentWireSendOptions {
     delegatedContinuation?: true;
     inheritedCapabilitySelection?: string;
     asyncQuestionAnswer?: true;
+    executionActor?: ExecutionActor;
   };
 }
 
@@ -743,6 +747,10 @@ export async function encodeSendOptions(
   if (opts[AUTO_REVIEW_DELEGATED_CONTINUATION]) cindy.delegatedContinuation = true;
   if (typeof opts[INHERITED_CAPABILITY_SELECTION] === 'string') cindy.inheritedCapabilitySelection = opts[INHERITED_CAPABILITY_SELECTION];
   if (opts[ASYNC_QUESTION_ANSWER]) cindy.asyncQuestionAnswer = true;
+  if (opts.executionActor) {
+    const actor = normalizeWireExecutionActor(opts.executionActor);
+    if (actor) cindy.executionActor = actor;
+  }
   if (Object.keys(cindy).length) wire.cindy = cindy;
   return {
     wire,
@@ -861,6 +869,26 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     const inherited = optString(cindy.inheritedCapabilitySelection);
     if (inherited !== undefined) opts[INHERITED_CAPABILITY_SELECTION] = inherited;
     if (cindy.asyncQuestionAnswer === true) opts[ASYNC_QUESTION_ANSWER] = true;
+    const actor = normalizeWireExecutionActor(cindy.executionActor);
+    if (actor) opts.executionActor = actor;
   }
   return opts as SendOptions;
+}
+
+const EXECUTION_ACTOR_KINDS: ReadonlySet<ExecutionActorKind> = new Set([
+  'owner',
+  'automation',
+  'guest',
+  'unknown',
+]);
+
+function normalizeWireExecutionActor(value: unknown): ExecutionActor | undefined {
+  if (!isRecord(value) || value.version !== 1 || typeof value.kind !== 'string') return undefined;
+  if (!EXECUTION_ACTOR_KINDS.has(value.kind as ExecutionActorKind)) return undefined;
+  const surface = optString(value.surface, 64);
+  return {
+    version: 1,
+    kind: value.kind as ExecutionActorKind,
+    ...(surface ? { surface } : {}),
+  };
 }

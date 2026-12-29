@@ -143,6 +143,7 @@ async function runDesktop(channel: string, payload: unknown, outcome: () => Prom
     fetch,
     getMainWindow: () => mainWindow,
     requirePersonalAccount: () => undefined,
+    readOwner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
     openExternal: async () => undefined,
   });
   const result = await settle(() => handlers[channel]!({ sender: webContents, senderFrame: mainFrame } as never, payload));
@@ -184,6 +185,7 @@ describe('billing core shared by Desktop and Host', () => {
       fetch: recorder(() => Promise.resolve({})).fetch,
       getMainWindow: () => null,
       requirePersonalAccount: () => undefined,
+      readOwner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
     });
     expect(Object.keys(handlers).sort()).toEqual(Object.values(BILLING_INVOKE).sort());
     expect(serverChannels.length + 2).toBe(Object.values(BILLING_INVOKE).length);
@@ -290,6 +292,7 @@ describe('billing core shared by Desktop and Host', () => {
       fetch,
       getMainWindow: () => ({ isDestroyed: () => false, webContents }) as unknown as BrowserWindow,
       requirePersonalAccount: () => undefined,
+      readOwner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
       openExternal: async (target) => {
         opened.push(target);
       },

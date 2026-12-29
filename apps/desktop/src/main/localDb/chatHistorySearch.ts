@@ -59,6 +59,7 @@ const MAX_INTERNAL_POOL = 500;
 const MAX_VISIBLE_FTS_PAGES = 4;
 const CONTEXT_BATCH_SIZE = 16;
 const BUDGET_CONTEXT_BATCH_SIZE = 8;
+const QUERY_EMBED_TIMEOUT_MS = 3_000;
 const CLOUD_HISTORY_PREFIX_START = 'cloud-history:';
 const CLOUD_HISTORY_PREFIX_END = 'cloud-history;';
 const CLOUD_HISTORY_MULTI_BLOCK_GLOB = '[[]*{*}*,*{*';
@@ -527,6 +528,7 @@ async function runFtsArm(
       row.role,
       projectedContent,
       row.agentMeta,
+      { alreadyProjected: true },
     );
     if (isCloudStage && !visibleTextMatchesMessagesFtsQuery(visibleText, args.query)) {
       if (!existing) hiddenIds.add(row.messageId);
@@ -538,6 +540,7 @@ async function runFtsArm(
       args.query,
       180,
       row.agentMeta,
+      { alreadyProjected: true },
     );
     const visibleTier = classifyVisibleFtsMatchTier(
       visibleText,
@@ -916,7 +919,10 @@ async function runVectorArm(
       return { rows: [], skipReason: 'embedding host 未启动, 本次仅用 FTS。' };
     }
     try {
-      const resp = await service.embedSync([args.query], { modelId: CHAT_EMBED_MODEL_ID });
+      const resp = await service.embedSync([args.query], {
+        modelId: CHAT_EMBED_MODEL_ID,
+        timeoutMs: QUERY_EMBED_TIMEOUT_MS,
+      });
       if (!resp.embeddings || resp.embeddings.length === 0 || resp.embeddings[0].length === 0) {
         return { rows: [], skipReason: 'query 嵌入返回空, 本次仅用 FTS。' };
       }
