@@ -29,7 +29,10 @@ function useSteadyRows(rows: readonly BotDmThreadIndexRow[]) {
         ? [after.top - before.top] : [];
     }).sort((a, b) => a - b) : [];
     placed.current = next;
-    list.scrollTop += shifts[Math.floor(shifts.length / 2)] ?? 0;
+    const lower = shifts[Math.ceil(shifts.length / 2) - 1] ?? 0;
+    const upper = shifts[Math.floor(shifts.length / 2)] ?? 0;
+    const shift = Math.abs(lower) < Math.abs(upper) ? lower : upper;
+    if (shift !== 0) list.scrollTop += shift;
   }, [rows]);
   return listRef;
 }

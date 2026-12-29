@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -159,6 +160,13 @@ type RemoteBotDmTopicIndex = { status: 'loading' | 'failed' | 'ready'; rows: rea
 const LOADING_INDEX: RemoteBotDmTopicIndex = { status: 'loading', rows: [] };
 const INDEX_SETTLE_MS = 120;
 
+function changesTopicCounts(payload: unknown, botId: string): boolean {
+  const changed = parseRemoteResourceChangedPayload(payload);
+  const kind = changed?.activity?.kind;
+  return changed?.collectionId === 'teammates' && (kind === 'read-position' || kind === 'topic-message')
+    && !!changed.resourceRefs?.some(ref => ref.kind === 'bot' && ref.id === botId);
+}
+
 export function useRemoteBotDmTopicIndex(
   deviceId: string, botId: string, rootSessionId: string, open: boolean, visible: boolean,
 ) {
@@ -222,6 +230,10 @@ export function useRemoteBotDmTopicIndex(
     });
     const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
       if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      if (push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
+        if (changesTopicCounts(push.payload, botId)) request('topics');
+        return;
+      }
       const payload = push.payload as {
         sessionId?: string; id?: string; source?: string; patch?: Partial<Session>; message?: { clientId?: string };
       } | null;

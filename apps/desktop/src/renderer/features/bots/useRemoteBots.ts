@@ -308,6 +308,7 @@ export function useRemoteBotSync(): void {
       readRetry.clear(deviceId);
       rosterRefreshes.delete(deviceId);
       refreshedAtPeerEpoch.delete(deviceId);
+      topicReadSupport.delete(deviceId);
       generations.set(deviceId, (generations.get(deviceId) ?? 0) + 1);
     };
 
@@ -432,6 +433,10 @@ export function useRemoteBotSync(): void {
         if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
       }
       updateRoster([...snapshot.filter((bot) => bot.deviceId !== deviceId), ...bots], bots.length === 0);
+      topicReadSupport.set(deviceId, {
+        connection: callEpoch,
+        botIds: new Set(bots.filter(bot => bot.topicUnreadCount !== undefined).map(bot => bot.id)),
+      });
       flushUnreportedReads(deviceId, bots);
       const retryKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}\n${bot.sessionId}`;
       const restoredKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}`;
@@ -750,6 +755,7 @@ export function useRemoteBotSync(): void {
     });
     return () => {
       disposed = true;
+      topicReadSupport.clear();
       controllerRef.current = null;
       if (retryRoster === retryHost) retryRoster = undefined;
       offPush();
@@ -799,6 +805,11 @@ export function useRemoteBotSync(): void {
 const unreportedReads = new Map<string, number>();
 const inFlightReads = new Map<string, number>();
 const confirmedTopicReads = new Map<string, number>();
+const topicReadSupport = new Map<string, { connection: number; botIds: ReadonlySet<string> }>();
+function supportsTopicReads(deviceId: string, botId: string): boolean {
+  const support = topicReadSupport.get(deviceId);
+  return support?.connection === getRemoteResourcePeerEpoch(deviceId) && support.botIds.has(botId);
+}
 let readReportOwner = getDataOwnerGeneration();
 function settleReadReportOwner(): void {
   const next = getDataOwnerGeneration();
@@ -911,6 +922,6 @@ export function markRemoteBotRead(deviceId: string, botId: string, at: number, t
     if (bot.hostReadAt !== undefined && bot.hostReadAt >= at) return;
   }
   unreportedReads.set(key, Math.max(unreportedReads.get(key) ?? 0, at));
-  const supported = (threadSessionId ? bot.topicUnreadCount : bot.hostReadAt) !== undefined;
+  const supported = threadSessionId ? supportsTopicReads(deviceId, botId) : bot.hostReadAt !== undefined;
   if (supported && bot.online) sendRemoteBotRead(deviceId, botId, at, threadSessionId);
 }

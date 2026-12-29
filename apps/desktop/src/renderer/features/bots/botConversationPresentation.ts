@@ -223,12 +223,16 @@ export function botProcessItems(
   });
 }
 
-export function latestSettledAssistantMs(items: readonly RenderItem[]): number {
+function isSavedMessage({ id, clientId }: ChatMessage): boolean {
+  return !!id && id !== clientId && !id.startsWith('history-live:');
+}
+
+export function latestSettledAssistantMs(items: readonly RenderItem[], savedOnly = false): number {
   let latest = 0;
   for (const item of items) {
     if (item.type !== 'message') continue;
     const { message } = item;
-    if (message.role !== 'assistant' || message.isStreaming) continue;
+    if (message.role !== 'assistant' || message.isStreaming || (savedOnly && !isSavedMessage(message))) continue;
     const stamp = Date.parse(message.createdAt ?? '');
     if (Number.isFinite(stamp) && stamp > latest) latest = stamp;
   }

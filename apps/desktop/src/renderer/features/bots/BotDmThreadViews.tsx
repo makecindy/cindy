@@ -127,14 +127,14 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     return () => { activeThread.current = null; };
   }, [readableThreadId, token]);
 
-  const onReadThrough = useCallback((at: number) => {
+  const onReadThrough = useCallback((at: number, savedAt: number) => {
     const active = activeThread.current;
     if (!threadSessionId || active?.sessionId !== threadSessionId || !Number.isFinite(at)) return;
     const canRead = () => activeThread.current === active && isDataOwnerGenerationCurrent(readOwner.current)
       && isWindowShown() && document.hasFocus();
     if (!canRead()) return;
     if (deviceId) {
-      if (remoteTopicUnread !== undefined || isSidebarWindow()) markRemoteBotRead(deviceId, bot.id, at, threadSessionId);
+      if (savedAt > 0 && (remoteTopicUnread !== undefined || isSidebarWindow())) markRemoteBotRead(deviceId, bot.id, savedAt, threadSessionId);
       return;
     }
     markBotRead(botDmThreadReadKey(threadSessionId), at);
