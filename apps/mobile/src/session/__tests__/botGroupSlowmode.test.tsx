@@ -132,6 +132,25 @@ describe('botGroupSlowmode per-account isolation', () => {
     expect(remaining).toBe(interval === 0 ? 0 : 6);
   });
 
+  it('keeps a later shorter rejection when settings arrive after the rejection', () => {
+    setMobileAuthOwner('account-a', 'global');
+    let remaining = -1;
+    const probe = (interval: number) => (
+      <SlowmodeProbe groupId="g" scope="message" intervalSeconds={interval}
+        onResult={result => { remaining = result.remainingSeconds; }} />
+    );
+    const page = render(probe(3600));
+    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 3_600_000));
+    act(() => { vi.advanceTimersByTime(12_000); });
+    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 9_000));
+    expect(remaining).toBe(3588);
+    act(() => { vi.advanceTimersByTime(1_000); });
+    page.rerender(probe(10));
+    expect(remaining).toBe(8);
+    act(() => { vi.advanceTimersByTime(8_000); });
+    expect(remaining).toBe(0);
+  });
+
   it('does not apply the previous account’s interval to a new account or revive a disabled limit', () => {
     setMobileAuthOwner('account-a', 'global');
     let remaining = -1;

@@ -6,12 +6,12 @@ import {
   computeBotGroupSlowmodeCooldownMs,
   normalizeBotGroupSlowmodeSeconds,
   reconcileBotGroupSlowmodeInterval,
+  withBotGroupSlowmodeLimit,
   type BotGroupSlowmodeBucket,
   type BotGroupSlowmodeScope,
 } from '../../../shared/botGroupChat';
 
 const buckets = new Map<string, BotGroupSlowmodeBucket>();
-// Tie the previous interval to this exact deadline. A fresh rejection replaces the bucket.
 const detachedIntervals = new WeakMap<BotGroupSlowmodeBucket, number>();
 const enabledComposers = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -59,8 +59,9 @@ export function recordBotGroupSlowmodeLimit(
   if (!groupId || !Number.isFinite(retryAt)) return;
   const key = keyOf(groupId, scope);
   const current = buckets.get(key) ?? {};
-  if (current.serverRetryAt !== undefined && current.serverRetryAt >= retryAt) return;
-  buckets.set(key, { lastSentAt: current.lastSentAt, serverRetryAt: retryAt, limitReceivedAt: Date.now() });
+  const next = withBotGroupSlowmodeLimit(current, retryAt, Date.now());
+  if (next === current) return;
+  buckets.set(key, next);
   notify();
 }
 
@@ -117,7 +118,6 @@ export function useBotGroupSlowmodeCooldown(input: {
     if (!interval) return;
     enabledComposers.set(key, (enabledComposers.get(key) ?? 0) + 1);
     return () => {
-      // Only the last enabled composer can leave a deadline for a future mount.
       const count = enabledComposers.get(key) ?? 0;
       if (count > 1) {
         enabledComposers.set(key, count - 1);

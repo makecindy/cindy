@@ -100,3 +100,18 @@ it('keeps the active countdown when another composer remounts with stale zero se
   renderHook(useCooldown, { initialProps: 0 });
   expect(page.result.current.remainingSeconds).toBe(9);
 });
+
+it('keeps a later shorter rejection when settings arrive after the rejection', () => {
+  const page = renderHook((intervalSeconds: number) => useBotGroupSlowmodeCooldown({
+    groupId: 'g', scope: 'message', intervalSeconds,
+  }), { initialProps: 3600 });
+  act(() => recordBotGroupSlowmodeLimit('g', 'message', Date.now() + 3_600_000));
+  act(() => { vi.advanceTimersByTime(12_000); });
+  act(() => recordBotGroupSlowmodeLimit('g', 'message', Date.now() + 9_000));
+  expect(page.result.current.remainingSeconds).toBe(3588);
+  act(() => { vi.advanceTimersByTime(1_000); });
+  page.rerender(10);
+  expect(page.result.current.remainingSeconds).toBe(8);
+  act(() => { vi.advanceTimersByTime(8_000); });
+  expect(page.result.current.active).toBe(false);
+});
