@@ -19,7 +19,7 @@ import {
 import { createPortal } from 'react-dom';
 import { isScopedPeer, isSharedTaskPeer, readProviderShareGroupSize } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
-import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
+import { resolveRemoteContextWindow } from '../../../shared/sessionContextWindow';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
@@ -3152,6 +3152,11 @@ export function ChatInput({
       ),
     [handleVoiceInputStop],
   );
+  const voiceCancelCountRef = useRef(0);
+  const handleVoiceInputCancel = useCallback(() => {
+    voiceCancelCountRef.current += 1;
+    return voiceInput.cancel();
+  }, [voiceInput.cancel]);
 
   const voiceShortcutRef = useRef(voiceInputSettings.shortcut);
   const voiceInputSettingsRef = useRef(voiceInputSettings);
@@ -3163,7 +3168,7 @@ export function ChatInput({
   const voiceInputStopRef = useRef(handleVoiceInputStopWithRefinement);
   voiceInputBusyRef.current = voiceInput.isBusy;
   voiceDraftTextRef.current = voiceInput.draftText;
-  const voiceInputCancelRef = useRef(voiceInput.cancel);
+  const voiceInputCancelRef = useRef(handleVoiceInputCancel);
   const voiceInputStopAndSendRef = useRef<
     (deliveryMode?: MessageDeliveryMode) => void | Promise<void>
   >(() => {});
@@ -3209,7 +3214,7 @@ export function ChatInput({
     voiceInputPrepareRef.current = voiceInput.prepare;
     voiceInputHandleUndoKeyDownRef.current = voiceInput.handleUndoKeyDown;
     voiceInputStopRef.current = handleVoiceInputStopWithRefinement;
-    voiceInputCancelRef.current = voiceInput.cancel;
+    voiceInputCancelRef.current = handleVoiceInputCancel;
     handleVoiceInputStartRef.current = handleVoiceInputStart;
     disabledRef.current = composerEditorLocked;
     disableAutofocusRef.current = disableAutofocus;
@@ -3218,9 +3223,9 @@ export function ChatInput({
     composerEditorLocked,
     disableAutofocus,
     focusOnStorageKeyChange,
+    handleVoiceInputCancel,
     handleVoiceInputStart,
     handleVoiceInputStopWithRefinement,
-    voiceInput.cancel,
     voiceInput.getState,
     voiceInput.handleUndoKeyDown,
     voiceInput.prepare,
@@ -3647,13 +3652,20 @@ export function ChatInput({
       if (disabledRef.current || !editorRef.current || editorRef.current.isDestroyed) return;
 
       const currentState = voiceInputStateRef.current;
-      if (isVoiceInputIdleLike(currentState) && !editorRef.current.isFocused) return;
+      const liveState = voiceInputGetStateRef.current();
+      if (
+        isVoiceInputIdleLike(currentState) &&
+        isVoiceInputIdleLike(liveState) &&
+        !editorRef.current.isFocused
+      ) {
+        return;
+      }
       if (payload?.id) {
         window.electronAPI.voiceInput.claimGlobalShortcutTrigger(payload.id);
       }
       const phase = payload?.phase;
       if (
-        (phase === 'tap' || phase === 'end') &&
+        (phase === 'tap' || phase === 'end' || phase === 'cancel') &&
         globalVoiceShortcutSuppressReleaseFromLocalRef.current
       ) {
         globalVoiceShortcutSuppressReleaseFromLocalRef.current = false;
@@ -3672,12 +3684,24 @@ export function ChatInput({
         voiceShortcutSuppressNextReleaseRef.current = false;
         globalVoiceShortcutStartHandledAtRef.current = performance.now();
       }
-      if ((phase === 'tap' || phase === 'end') && voiceShortcutSuppressNextReleaseRef.current) {
+      if (
+        (phase === 'tap' || phase === 'end' || phase === 'cancel') &&
+        voiceShortcutSuppressNextReleaseRef.current
+      ) {
         voiceShortcutSuppressNextReleaseRef.current = false;
         voiceShortcutStartedFromPressRef.current = false;
         return;
       }
       if (currentState === 'submitting' || currentState === 'refining') return;
+
+      if (phase === 'cancel') {
+        voiceShortcutStartedFromPressRef.current = false;
+        voiceShortcutStopAfterStartRef.current = false;
+        if (liveState === 'listening') {
+          void voiceInputCancelRef.current();
+        }
+        return;
+      }
 
       if (phase === 'tap') {
         if (voiceShortcutStartedFromPressRef.current) {
@@ -6359,10 +6383,17 @@ export function ChatInput({
             return;
           }
           const captureReviewAction = bindReviewAction();
+          const cancelCount = voiceCancelCountRef.current;
           const stopAndSend = (async () => {
             try {
               await handleVoiceInputStop({ waitForRefinement: true });
             } catch {
+              return;
+            }
+            if (voiceCancelCountRef.current !== cancelCount) {
+              if (frozenVoiceSendRef.current?.kind === 'send') {
+                frozenVoiceSendRef.current = null;
+              }
               return;
             }
             await dispatchSend(deliveryMode, captureReviewAction);
@@ -6741,8 +6772,9 @@ export function ChatInput({
       memoryProviderId = effectiveSourceId,
     ): Promise<boolean> => {
       if (settingsLocked) return false;
-      if (sessionId && builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))) {
-        const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))!;
+      const intent = sessionId ? builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId)) : null;
+      if (intent && (intent.target === 'pi' || intent.target !== runtimeAgentKind ||
+          (intent.agentDeviceId !== undefined && intent.agentDeviceId !== agentDeviceId))) {
         return (
           (await performAgentSwitchRef.current(intent.target, intent.model, intent.providerId, {
             fastMode: enabled,
@@ -6783,6 +6815,8 @@ export function ChatInput({
       persistFastModeChange,
       syncSessionDraftModelPrefs,
       settingsLocked,
+      runtimeAgentKind,
+      agentDeviceId,
     ],
   );
 
@@ -6932,13 +6966,14 @@ export function ChatInput({
                 }
               }
             }
-            return resolveVerifiedContextWindow(
-              { providers: offeredProviders },
-              targetAgentKind,
-              selectedProvider.id,
-              newModelId,
+            return resolveRemoteContextWindow({
+              catalog: { providers: offeredProviders },
+              agent: targetAgentKind,
+              providerId: selectedProvider.id,
+              modelId: newModelId,
               workingBudget,
-            ) ?? undefined;
+              isProviderShare: Boolean(shareDeviceId),
+            }) ?? undefined;
           }
           if (targetAgentKind === 'pi') {
             return resolveProviderModelContextWindow({
@@ -8015,8 +8050,9 @@ export function ChatInput({
   const handleEffortChange = useCallback(
     async (newEffort: Effort, options?: EffortChangeOptions): Promise<boolean> => {
       if (settingsLocked) return false;
-      if (sessionId && builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))) {
-        const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))!;
+      const intent = sessionId ? builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId)) : null;
+      if (intent && (intent.target === 'pi' || intent.target !== runtimeAgentKind ||
+          (intent.agentDeviceId !== undefined && intent.agentDeviceId !== agentDeviceId))) {
         return (
           (await performAgentSwitch(intent.target, intent.model, intent.providerId, {
             effort: newEffort,
@@ -8108,6 +8144,8 @@ export function ChatInput({
       performAgentSwitch,
       settingsLocked,
       modelGroups?.managedMeta,
+      runtimeAgentKind,
+      agentDeviceId,
     ],
   );
 

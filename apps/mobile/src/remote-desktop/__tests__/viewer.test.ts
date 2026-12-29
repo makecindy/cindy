@@ -2523,6 +2523,65 @@ describe("mobile keyboard camera", () => {
     keyboard(240);
     expect(rect().y).toBe(0);
   });
+  it("keeps the manual offset when a panned view is reopened from the toolbar mid-dismissal", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240);
+    tick();
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 400, 130);
+    v.pointer("pointerup", 1, 400, 130);
+    tick();
+    expect(rect().y).toBeCloseTo(-220);
+    keyboard(0, 200);
+    v.frame(60);
+    expect(rect().y).toBeGreaterThan(-220);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(-220);
+    keyboard(200, 0);
+    tick();
+    expect(rect().y).toBeCloseTo(-220);
+    keyboard(0, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(20);
+  });
+  it.each([
+    [260, 60, -120],
+    [220, -30, -170],
+  ])("keeps the manual drag for tap y=%s when reopened mid-dismissal", (tapY, drag, expected) => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(tapY);
+    keyboard(240);
+    tick();
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 400, 110 + drag);
+    v.pointer("pointerup", 1, 400, 110 + drag);
+    tick();
+    expect(rect().y).toBeCloseTo(expected);
+    keyboard(0, 200);
+    v.frame(60);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(expected);
+  });
+  it("keeps the manual drag for a cursor-revealed view reopened mid-dismissal", () => {
+    const { v, rect, cursor, keyboard, tick } = desktop();
+    cursor(0.8);
+    keyboard(240);
+    tick();
+    expect(rect().y).toBeCloseTo(-177);
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 400, 130);
+    v.pointer("pointerup", 1, 400, 130);
+    tick();
+    expect(rect().y).toBeCloseTo(-157);
+    keyboard(0, 200);
+    v.frame(60);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(-157);
+  });
   it("does not shrink fitted displays when keyboard insets replace the toolbar", () => {
     const { v, rect, tap, tick } = desktop();
     const panel = (keyboardActive: boolean) => v.send({

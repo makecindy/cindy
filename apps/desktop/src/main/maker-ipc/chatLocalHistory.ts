@@ -115,6 +115,14 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
         rmSync(`${file(roomId)}.bak`, { force: true }); rmSync(file(roomId), { force: true });
       } catch { }
     },
+    saveRead(roomId: string, previous: BotGroupDetail, updated: BotGroupDetail, canCommit: () => boolean): void {
+      const queued = pending.get(roomId);
+      if (queued ? queued.group !== previous || !queued.canCommit()
+        : lastSaved.get(roomId) !== JSON.stringify({ version: 1, group: previous })) return;
+      this.save(roomId, updated, canCommit);
+      const next = pending.get(roomId);
+      if (next?.group === updated) commit(roomId, next);
+    },
     flush(): void {
       for (const [roomId, queued] of pending) commit(roomId, queued);
     },

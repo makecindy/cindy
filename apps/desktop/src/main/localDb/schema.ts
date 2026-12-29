@@ -676,6 +676,126 @@ export const orcaWorkerCreationReservations = sqliteTable(
   }),
 );
 
+export const orcaTeamLinks = sqliteTable(
+  'orca_team_links',
+  {
+    id: text('id').primaryKey(),
+    teamId: text('team_id')
+      .notNull()
+      .references(() => orcaTeams.id, { onDelete: 'cascade' }),
+    memberASessionId: text('member_a_session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    memberBSessionId: text('member_b_session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    status: text('status', { enum: ['active', 'disconnected'] })
+      .notNull()
+      .default('active'),
+    decisionSource: text('decision_source', { enum: ['user', 'lead'] })
+      .notNull()
+      .default('lead'),
+    linkEpoch: integer('link_epoch').notNull().default(1),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => ({
+    pairOrderCheck: check('orca_team_links_pair_order', sql`${t.memberASessionId} < ${t.memberBSessionId}`),
+    uniqTeamPair: uniqueIndex('uniq_orca_team_links_pair').on(t.teamId, t.memberASessionId, t.memberBSessionId),
+    idxTeamStatus: index('idx_orca_team_links_team_status').on(t.teamId, t.status),
+    idxMemberAStatus: index('idx_orca_team_links_a_status').on(t.memberASessionId, t.status),
+    idxMemberBStatus: index('idx_orca_team_links_b_status').on(t.memberBSessionId, t.status),
+  }),
+);
+
+export const orcaTeamMessages = sqliteTable(
+  'orca_team_messages',
+  {
+    id: text('id').primaryKey(),
+    teamId: text('team_id')
+      .notNull()
+      .references(() => orcaTeams.id, { onDelete: 'cascade' }),
+    senderSessionId: text('sender_session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    recipientSessionId: text('recipient_session_id')
+      .notNull()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    requestId: text('request_id').notNull(),
+    channelKind: text('channel_kind', { enum: ['peer', 'lead_report'] })
+      .notNull()
+      .default('peer'),
+    linkEpoch: integer('link_epoch'),
+    messageKind: text('message_kind', { enum: ['request', 'notice', 'reply', 'correction', 'report'] })
+      .notNull()
+      .default('request'),
+    expectsReply: integer('expects_reply', { mode: 'boolean' }).notNull().default(true),
+    referencesJson: text('references_json'),
+    assignmentId: text('assignment_id'),
+    body: text('body').notNull(),
+    deliveryMode: text('delivery_mode', { enum: ['queue', 'steer'] })
+      .notNull()
+      .default('queue'),
+    deliveryStatus: text('delivery_status', {
+      enum: [
+        'pending',
+        'queued',
+        'accepted',
+        'delivered',
+        'uncertain',
+        'rejected',
+        'cancelled',
+        'voided_disconnected',
+        'merged',
+        'recorded',
+      ],
+    })
+      .notNull()
+      .default('pending'),
+    mergedIntoMessageId: text('merged_into_message_id'),
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    voidNotifiedAt: integer('void_notified_at'),
+    revision: integer('revision').notNull().default(1),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => ({
+    channelEpochCheck: check(
+      'orca_team_messages_channel_epoch',
+      sql`(${t.channelKind} = 'peer' AND ${t.linkEpoch} IS NOT NULL AND ${t.linkEpoch} > 0) OR (${t.channelKind} = 'lead_report' AND ${t.linkEpoch} IS NULL)`,
+    ),
+    uniqSenderRequest: uniqueIndex('uniq_orca_team_messages_sender_request').on(
+      t.teamId,
+      t.senderSessionId,
+      t.requestId,
+    ),
+    idxTeamChannelRequest: index('idx_orca_team_messages_team_channel_request').on(
+      t.teamId,
+      t.channelKind,
+      t.requestId,
+    ),
+    idxRecipientStatus: index('idx_orca_team_messages_recipient_status').on(
+      t.teamId,
+      t.recipientSessionId,
+      t.deliveryStatus,
+      t.createdAt,
+    ),
+    idxSenderCreated: index('idx_orca_team_messages_sender_created').on(
+      t.teamId,
+      t.senderSessionId,
+      t.createdAt,
+    ),
+    idxRecipientEpoch: index('idx_orca_team_messages_recipient_epoch').on(
+      t.teamId,
+      t.recipientSessionId,
+      t.linkEpoch,
+      t.deliveryStatus,
+    ),
+    idxMergedInto: index('idx_orca_team_messages_merged_into').on(t.mergedIntoMessageId),
+  }),
+);
+
 export const messages = sqliteTable(
   'messages',
   {
@@ -1754,6 +1874,7 @@ export const ghostCards = sqliteTable(
   },
   (t) => ({
     byUpdatedAt: index('ghost_cards_updated_at_idx').on(t.updatedAt),
+    bySessionId: index('ghost_cards_session_id_idx').on(t.sessionId),
   }),
 );
 
