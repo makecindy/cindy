@@ -50,11 +50,12 @@ function restore(
     initialAnchorDoneRef: { current: false },
     listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },
+    setSilentTurnsRevealedAtRef: { current: vi.fn() },
     setListRevealed: vi.fn(),
     initialRevealGenerationRef: { current: 0 },
     initialRevealAnimationRef: { current: null },
     Animated: { timing: () => ({ start: vi.fn() }) },
-    MOBILE_INITIAL_REVEAL_MAX_MS: 300,
+    MOBILE_INITIAL_REVEAL_MAX_MS: 300, SILENT_TURN_FOLD_RENDER_MS: 100,
     Easing: { step1: vi.fn() },
     focusedItemKeyRef: { current: focused },
     readingPosition: { isHydrating: () => false, read: () => ({

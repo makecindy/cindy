@@ -121,7 +121,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     Platform: { OS: 'android' }, spacing,
     CANCEL_LEGEND_LIST_SCROLL_SENTINEL: {},
     sampleScrollDebug: createScrollDebugSampler(),
-    initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
+    initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(), setSilentTurnsRevealedAtRef: { current: vi.fn() },
     listRef: ref({
       getState: () => ({ scrollLength: state.scrollMetricsRef.current.viewportHeight, scroll: listScroll.current ?? state.scrollMetricsRef.current.offsetY,
         ...(listContentLength.current !== undefined ? { contentLength: listContentLength.current } : {}),
