@@ -20781,6 +20781,7 @@
       "inputItemLimit": "所传条目过多。可另起一事，惟录所需。",
       "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "piContextWindowEstimate": "本机估之，附工具所得，恐逾模型上下文之限，故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
+      "piContextWindowBudget": "本机估之，虽节工具所得，此请尚需约 {{estimatedInput, number}} tokens，可纳输入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供输出）。故此请未发。可先压缩上下文再试，或另立任务，略述其要。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",

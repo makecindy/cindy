@@ -20929,6 +20929,7 @@
       "inputItemLimit": "This request has too many input items. Start a new session with just the details you need to continue.",
       "contextOverflow": "This request exceeds the model’s context limit. Start a new session with your goal and the details you need to continue. If your input or attachments are large, split them into smaller parts.",
       "piContextWindowEstimate": "A local check estimated that including the tool results might exceed the model’s context limit, so this request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
+      "piContextWindowBudget": "The local check estimated this request at {{estimatedInput, number}} tokens after shortening tool results. Only {{availableInput, number}} input tokens are available ({{contextWindow, number}} total, with {{outputReserve, number}} reserved for output). This request wasn’t sent to the model. Compact the context and try again, or start a new session with less input.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
       "attachmentSourceUnavailableNamed": "“{{name}}” is no longer available",
       "attachmentSourceUnavailable": "An attachment is no longer available",
