@@ -159,6 +159,8 @@ interface DesktopPr4HarnessOptions {
     text: string,
     persistPrepRow: () => Promise<void>,
   ) => Promise<Awaited<ReturnType<ConstructorParameters<typeof AgentInputCoordinator>[0]['sendToAgent']>> | null>;
+  hasSendToSessionLock?: (sessionId: string) => boolean;
+  onCloseWorkerSessionIfIdle?: (sessionId: string) => Promise<boolean>;
 }
 
 function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
@@ -690,12 +692,22 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
     markWorkerIdle: async (workerId) => {
       rawDb.prepare(`UPDATE orca_workers SET status = 'idle', idle_since = ?, updated_at = ? WHERE id = ?`).run(Date.now(), Date.now(), workerId);
     },
-    markWorkerIdleIfStatus: async () => true,
-    restoreWorkerDoneIfIdle: async () => true,
+    markWorkerIdleIfStatus: async (workerId, expectedStatus) => {
+      const info = rawDb
+        .prepare(`UPDATE orca_workers SET status = 'idle', idle_since = ?, updated_at = ? WHERE id = ? AND status = ?`)
+        .run(Date.now(), Date.now(), workerId, expectedStatus);
+      return info.changes > 0;
+    },
+    restoreWorkerDoneIfIdle: async (workerId) => {
+      const info = rawDb
+        .prepare(`UPDATE orca_workers SET status = 'done', idle_since = NULL, updated_at = ? WHERE id = ? AND status = 'idle'`)
+        .run(Date.now(), workerId);
+      return info.changes > 0;
+    },
     closeWorkerSession: async () => {},
-    closeWorkerSessionIfIdle: async () => true,
+    closeWorkerSessionIfIdle: async (sid) => (opts.onCloseWorkerSessionIfIdle ? opts.onCloseWorkerSessionIfIdle(sid) : true),
     hasPendingWorkerInput: async (sid) => coordinator.hasPendingQueuedWork(sid),
-    hasSendToSessionLock: () => false,
+    hasSendToSessionLock: (sid) => opts.hasSendToSessionLock?.(sid) ?? false,
     withSessionSendLock: async (_sid, fn) => fn(),
     archiveWorkerSession: async (sid) => {
       await hub.handleWorkerArchivedOrRemoved({ workerSessionId: sid });
@@ -7165,7 +7177,7 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       { mode: 'rejected', expectedCalls: 2, expectedStatus: 'settled' },
     ];
     for (const scenario of scenarios) {
-      let releaseFirstDelivery: (() => void) | null = null;
+      let releaseFirstDelivery: (() => void) | undefined;
       let firstBlocked = false;
       const h = createDesktopPr4Harness({
         sendAutoBridgeOverride: async () => {
@@ -7225,7 +7237,8 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         await Promise.resolve();
         expect(h.autoBridgeCalls).toHaveLength(1);
 
-        releaseFirstDelivery();
+        const releaseFn = releaseFirstDelivery as () => void;
+        releaseFn();
         await Promise.all([p1, p2]);
 
         expect(h.autoBridgeCalls).toHaveLength(scenario.expectedCalls);
@@ -7268,25 +7281,35 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a1-only')).toBe('last');
     expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-older-untracked')).toBe('other-assignment');
 
-    const leadQueue: Array<{
-      clientId: string;
-      text: string;
-      origin: { kind: 'orca'; senderLabel: string; senderSessionId: string; displayText?: string };
-    }> = [
-      {
-        clientId: 'rep-older-untracked',
-        text: '[From Orca Worker Alpha]\nOld report',
-        origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Old report' },
+    const makeQueuedReport = (clientId: string, body: string): AgentInputQueuedMessage => ({
+      clientId,
+      text: `[From Orca Worker Alpha]\n${body}`,
+      persistedContent: `[From Orca Worker Alpha]\n${body}`,
+      model: 'claude-sonnet-4-6',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/tmp/orca-pr4',
+      chatMessage: {
+        role: 'user',
+        content: `[From Orca Worker Alpha]\n${body}`,
+        createdAt: '2026-12-30T00:00:00.000Z',
+        clientId,
       },
-      {
-        clientId: 'rep-a1-only',
-        text: '[From Orca Worker Alpha]\nAssignment 1 result',
-        origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Assignment 1 result' },
+      createOpts: {
+        agentKind: 'claude-code',
+        workingDir: '/tmp/orca-pr4',
+        model: 'claude-sonnet-4-6',
+        permissionMode: 'default',
       },
+      origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: body },
+    });
+    const leadQueue: AgentInputQueuedMessage[] = [
+      makeQueuedReport('rep-older-untracked', 'Old report'),
+      makeQueuedReport('rep-a1-only', 'Assignment 1 result'),
     ];
     const reportQueue = createOrcaWorkerReportQueue({
       getSessionQueueSnapshot: async () => ({
-        pendingQueue: leadQueue.map((item) => ({ ...item, queuedAt: 1 })),
+        pendingQueue: [...leadQueue],
         consumingClientIds: [],
         isWorking: true,
         willQueue: true,
@@ -7296,7 +7319,7 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       replaceQueuedMessage: (_sessionId, clientId, next) => {
         const idx = leadQueue.findIndex((item) => item.clientId === clientId);
         if (idx < 0) return false;
-        leadQueue[idx] = next as (typeof leadQueue)[number];
+        leadQueue[idx] = next;
         return true;
       },
       removeQueuedMessage: (_sessionId, clientId) => {
@@ -7311,9 +7334,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         if (first < 0) return false;
         const targets = clientIds.map((_id, offset) => leadQueue[first + offset]);
         if (targets.some((item, offset) => item?.clientId !== clientIds[offset])) return false;
-        const replacement = buildReplacement(targets.map((item) => ({ ...item!, queuedAt: 1 })));
+        const replacement = buildReplacement(targets as AgentInputQueuedMessage[]);
         if (!replacement) return false;
-        leadQueue.splice(first, clientIds.length, replacement as (typeof leadQueue)[number]);
+        leadQueue.splice(first, clientIds.length, replacement);
         h.team.forgetWorkerQueuedReports(wSid, clientIds.slice(1));
         return true;
       },
@@ -7353,11 +7376,7 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(merged).toMatchObject({ ok: true, queuedMessageId: 'rep-older-untracked' });
     expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-older-untracked')).toBe('last');
 
-    leadQueue.push({
-      clientId: 'rep-a2-only',
-      text: '[From Orca Worker Alpha]\nAssignment 2 result',
-      origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Assignment 2 result' },
-    });
+    leadQueue.push(makeQueuedReport('rep-a2-only', 'Assignment 2 result'));
     const finishA2 = h.team.captureLocalWorkerReport(wSid, { assignmentId: 'restored-a2' });
     await finishA2(true, { delivered: false, queuedMessageId: 'rep-a2-only' });
     const finishA3Delivered = h.team.captureLocalWorkerReport(wSid, { assignmentId: 'restored-a3' });
@@ -7368,16 +7387,99 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
 
     const finishA2Second = h.team.captureLocalWorkerReport(wSid, { assignmentId: 'restored-a2' });
     await finishA2Second(true, { delivered: false, queuedMessageId: 'rep-a2-second' });
-    leadQueue.push({
-      clientId: 'rep-a2-second',
-      text: '[From Orca Worker Alpha]\nAssignment 2 revised',
-      origin: { kind: 'orca', senderLabel: 'Alpha', senderSessionId: wSid, displayText: 'Assignment 2 revised' },
-    });
+    leadQueue.push(makeQueuedReport('rep-a2-second', 'Assignment 2 revised'));
     expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a2-only')).toBe('covered');
     const allowedFirst = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a2-only' });
     expect(allowedFirst).toEqual({ ok: true, queuedMessageId: 'rep-a2-only' });
     expect(h.team.workerReportWithdrawalStanding(wSid, 'rep-a2-second')).toBe('last');
     const refusedSecond = await reportQueue.cancel({ ...identity, queuedMessageId: 'rep-a2-second' });
     expect(refusedSecond).toMatchObject({ ok: false, errorCode: 'LAST_REPORT' });
+  });
+
+  it('retries deferred done acknowledgements after peer terminal handling across turn-busy, send-lock authority, missing worker, and open peer wait', async () => {
+    for (const scenario of ['active-turn-healthy', 'send-lock-revoked', 'missing-worker'] as const) {
+      let sendLocked = false;
+      let closeCalls = 0;
+      const h = createDesktopPr4Harness({
+        hasSendToSessionLock: () => sendLocked,
+        onCloseWorkerSessionIfIdle: async () => {
+          closeCalls += 1;
+          return true;
+        },
+      });
+      try {
+        const leadSid = `lead-defer-${scenario}`;
+        const wSid = `s-defer-${scenario}`;
+        const wId = `w-defer-${scenario}`;
+        seedTeam(h.rawDb, `team-defer-${scenario}`, leadSid, [
+          { workerId: wId, sessionId: wSid, label: 'Alpha' },
+        ]);
+
+        const dispatched = await h.team.sendToWorker({
+          callerLeadSessionId: leadSid,
+          targetSessionId: wSid,
+          message: `Task for ${scenario}`,
+        });
+        expect(dispatched.ok).toBe(true);
+        const idA = h.deliveredTurns.get(wSid)!.at(-1)!.clientId;
+
+        if (scenario === 'missing-worker') {
+          const cap = h.team.captureWorkerTerminalTurn(wSid);
+          h.rawDb.prepare(`DELETE FROM orca_workers WHERE id = ?`).run(wId);
+          await h.team.handleWorkerTerminalTurn({
+            sessionId: wSid,
+            status: 'done',
+            finalText: 'SHOULD_NOT_AUTOBRIDGE',
+            capture: cap,
+          });
+          expect(h.autoBridgeCalls).toHaveLength(0);
+          expect(closeCalls).toBe(0);
+          continue;
+        }
+
+        const finishReport = h.team.captureLocalWorkerReport(wSid, { assignmentId: idA });
+        await finishReport(true, { delivered: true });
+        h.rawDb.prepare(`UPDATE orca_workers SET status = 'done' WHERE id = ?`).run(wId);
+
+        let authorityAllowed = true;
+        const assertCurrent = async () => {
+          if (!authorityAllowed) throw new Error('Revoked');
+        };
+        if (scenario === 'send-lock-revoked') {
+          h.busySessions.delete(wSid);
+          sendLocked = true;
+        }
+
+        const deferred = await h.team.idleWorker(
+          { callerLeadSessionId: leadSid, workerId: wId, expectedStatus: 'done' },
+          { assertCurrent },
+        );
+        expect(deferred).toMatchObject({ ok: false, errorCode: 'WORKER_STATE_CHANGED' });
+        expect(closeCalls).toBe(0);
+
+        sendLocked = false;
+        if (scenario === 'send-lock-revoked') {
+          authorityAllowed = false;
+        }
+        await h.completeTurn(wSid, 'Worker finished');
+
+        const statusRow = h.rawDb.prepare(`SELECT status FROM orca_workers WHERE id = ?`).get(wId) as { status: string };
+        if (scenario === 'active-turn-healthy') {
+          expect(statusRow.status).toBe('idle');
+          expect(closeCalls).toBe(1);
+          await h.team.handleWorkerTerminalTurn({
+            sessionId: wSid,
+            status: 'done',
+            finalText: 'Duplicate terminal',
+          });
+          expect(closeCalls).toBe(1);
+        } else {
+          expect(statusRow.status).toBe('done');
+          expect(closeCalls).toBe(0);
+        }
+      } finally {
+        await h.dispose();
+      }
+    }
   });
 });
