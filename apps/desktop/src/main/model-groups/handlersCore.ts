@@ -15,6 +15,7 @@ import {
   normalizeModelGroupsConfig,
   sanitizeModelGroupRouteNote,
   sanitizeModelGroupSelection,
+  type ModelGroupsConfig,
   type ModelGroupGetOptions,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
@@ -49,6 +50,7 @@ import {
   MODEL_GROUPS_KEPT_FIELDS,
   commitModelGroupsConfig,
   inspectModelGroupsRevision,
+  readLocalModelGroupsSnapshot,
   readModelGroupsConfig,
   readModelGroupsConfigForSelected,
   writeModelGroupsConfig,
@@ -253,7 +255,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       await runtime.refreshAutoModelGroupRoutes({ waitRemote: !remoteCaller || includeSourceRoutes });
       if (remoteCaller) return modelGroupsConfigForRemote(readModelGroupsConfig(), getOptions);
       const autoModelPriorities = await runtime.autoModelPriorities();
-      const localConfig = readModelGroupsConfig();
+      const localConfig = readLocalModelGroupsSnapshot();
       return autoModelPriorities ? { ...localConfig, autoModelPriorities } : localConfig;
     },
 
@@ -261,14 +263,30 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       assertLocalOnly(assertLocal);
       const update = parseModelGroupsUpdate(raw);
       const scope = captureDataOwnerBroadcastScope();
-      const saved = writeModelGroupsConfig(update.config, update.keep, update.edits);
-      if (scope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(scope)) {
-        try {
-          tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
-        } catch {
-          log.warn('failed to notify remote devices of a local route change');
+      const notify = () => {
+        if (scope.ownerStamp?.dataOwnerId && isDataOwnerBroadcastScopeCurrent(scope)) {
+          try {
+            tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, scope.ownerStamp);
+          } catch {
+            log.warn('failed to notify remote devices of a local route change');
+          }
         }
+      };
+      const expectedRevision = (raw as ModelGroupsConfig).localRevision;
+      if (expectedRevision !== undefined) {
+        if (!expectedRevision) throwIpcError('PRECONDITION_FAILED', 'smart routing is unreadable');
+        return commitModelGroupsConfig(update.config, update.keep, update.edits, {
+          expectedRevision,
+          assertCurrent: () => {
+            if (!isDataOwnerBroadcastScopeCurrent(scope) || ports.isProfileHeld?.()) throwIpcError('OWNER_CHANGED', 'smart routing owner changed');
+          },
+        }).then(({ config, revision }) => {
+          notify();
+          return { ...config, localRevision: revision };
+        });
       }
+      const saved = writeModelGroupsConfig(update.config, update.keep, update.edits);
+      notify();
       return saved;
     },
 

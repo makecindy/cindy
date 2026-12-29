@@ -535,6 +535,66 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     }
   });
 
+  it('marks a cached original fallback only until the workspace image is known to have changed', async () => {
+    const peer = installDesktopPeerMock('modern');
+    const url = 'xdt-file://open?path=%2Fworkspace%2Fchanged.png';
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      deviceId: 'desktop-1',
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const original = { kind: 'image' as const, url };
+    const thumbnail = { ...original, thumbnail: true };
+    const first = openChat();
+    expect(h.fsFiles.get((await first.queue.request(thumbnail)).url)).toEqual(WEBP_PREVIEW_BYTES);
+    expect(h.fsFiles.get((await first.queue.request(original)).url)).toEqual(PNG_BYTES);
+    first.releaseAll();
+
+    const online = h.rpc.getMockImplementation()!;
+    h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
+    const unchanged = openChat();
+    try {
+      const preview = await unchanged.queue.request(thumbnail);
+      expect(h.fsFiles.get(preview.url)).toEqual(WEBP_PREVIEW_BYTES);
+      expect(preview.cachedOriginalFallback).toBeUndefined();
+      const fallback = await unchanged.queue.request(original);
+      expect(h.fsFiles.get(fallback.url)).toEqual(PNG_BYTES);
+      expect(fallback.cachedOriginalFallback).toBe(true);
+
+      h.rpc.mockImplementation(online);
+      const current = await unchanged.queue.request(original, { forceRefresh: true });
+      expect(h.fsFiles.get(current.url)).toEqual(PNG_BYTES);
+      expect(current.cachedOriginalFallback).toBeUndefined();
+    } finally {
+      unchanged.releaseAll();
+    }
+
+    const nextOriginal = PNG_BYTES.map((byte, index) => index === 4 ? byte + 1 : byte);
+    const nextPreview = WEBP_PREVIEW_BYTES.map((byte, index) => index === 12 ? byte + 1 : byte);
+    peer.replaceImage(nextOriginal, nextPreview);
+    const refreshed = openChat();
+    expect(h.fsFiles.get((await refreshed.queue.request(thumbnail)).url)).toEqual(nextPreview);
+    refreshed.releaseAll();
+
+    h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
+    const reopened = openChat();
+    try {
+      const preview = await reopened.queue.request(thumbnail);
+      expect(h.fsFiles.get(preview.url)).toEqual(nextPreview);
+      expect(preview.cachedOriginalFallback).toBeUndefined();
+      await expect(reopened.queue.request(original)).rejects.toThrow('DEVICE_OFFLINE');
+
+      h.rpc.mockImplementation(online);
+      const current = await reopened.queue.request(original, { forceRefresh: true });
+      expect(h.fsFiles.get(current.url)).toEqual(nextOriginal);
+      expect(current.cachedOriginalFallback).toBeUndefined();
+    } finally {
+      reopened.releaseAll();
+    }
+  });
+
   it('keeps cached workspace images readable when the computer is temporarily unreachable', async () => {
     installDesktopPeerMock('modern');
     const url = 'xdt-file://open?path=%2Fworkspace%2Foffline.png';
@@ -598,6 +658,7 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       const originalMedia = await unresponsiveChat.queue.request(original);
       expect(h.fsFiles.get(thumbnailMedia.url)).toEqual(WEBP_PREVIEW_BYTES);
       expect(h.fsFiles.get(originalMedia.url)).toEqual(PNG_BYTES);
+      expect(originalMedia.cachedOriginalFallback).toBe(true);
     } finally {
       unresponsiveChat.releaseAll();
     }
@@ -851,6 +912,59 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
         expect(h.fsFiles.get((await offlineChat.queue.request(original)).url)).toEqual(nextOriginal);
       } finally {
         offlineChat.releaseAll();
+      }
+    },
+  );
+
+  it.each(['changed', 'unchanged', 'original-current'] as const)(
+    'checks a legacy cache pair after a versioned thumbnail refresh (%s)',
+    async (scenario) => {
+      const peer = installDesktopPeerMock('modern');
+      const url = `xdt-file://open?path=%2Fworkspace%2Flegacy-pair-${scenario}.png`;
+      const original = { kind: 'image' as const, url };
+      const thumbnail = { ...original, thumbnail: true };
+      const diskSource = (u: string) => remoteMediaDiskSource(h.userId, 'desktop-1', u);
+      const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+      const openChat = () => createCachedRemoteMediaQueue(() => ({
+        deviceId: 'desktop-1',
+        fetchRemoteMedia: maker.fetchRemoteMedia,
+        apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+        diskSource,
+      }));
+      const nextOriginal = PNG_BYTES.map((byte, i) => i === 4 ? byte + 1 : byte);
+      const nextPreview = WEBP_PREVIEW_BYTES.map((byte, i) => i === 12 ? byte + 1 : byte);
+      const alreadyCurrent = scenario === 'original-current';
+      const cachedBytes = alreadyCurrent ? nextOriginal : PNG_BYTES;
+      const disk = await sharedRemoteMediaDiskCache();
+      expect(await disk.storeBytes(
+        diskSource(url), Buffer.from(cachedBytes).toString('base64'), 'image/png',
+        scenario === 'changed' ? SOURCE_VERSION : createHash('sha256').update(cachedBytes).digest('hex'),
+      )).toBe(true);
+      expect(await disk.storeBytes(
+        'thumb\u0000' + diskSource(url), Buffer.from(WEBP_PREVIEW_BYTES).toString('base64'), 'image/webp',
+        createHash('sha256').update(WEBP_PREVIEW_BYTES).digest('hex'),
+      )).toBe(true);
+      if (scenario !== 'unchanged') peer.replaceImage(nextOriginal, nextPreview);
+      const previewBytes = scenario === 'unchanged' ? WEBP_PREVIEW_BYTES : nextPreview;
+      const online = openChat();
+      try {
+        expect(h.fsFiles.get((await online.queue.request(thumbnail)).url)).toEqual(previewBytes);
+      } finally {
+        online.releaseAll();
+      }
+      h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
+      const offline = openChat();
+      try {
+        expect(h.fsFiles.get((await offline.queue.request(thumbnail)).url)).toEqual(previewBytes);
+        if (scenario === 'changed') {
+          await expect(offline.queue.request(original)).rejects.toThrow('DEVICE_OFFLINE');
+        } else {
+          const fallback = await offline.queue.request(original);
+          expect(fallback.cachedOriginalFallback).toBe(true);
+          expect(h.fsFiles.get(fallback.url)).toEqual(cachedBytes);
+        }
+      } finally {
+        offline.releaseAll();
       }
     },
   );

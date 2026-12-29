@@ -21,7 +21,7 @@ import {
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
 import { chatMigrationReceipts } from '../../../desktop/src/main/maker-ipc/chatMigrationReceipts.js';
-import { createChatServerAgentTools, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupAvatarPorts, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, missingGroupCode, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
@@ -130,7 +130,7 @@ function desktopGroupSummary(
   mainChat: readonly Message[],
   assistantSessionIds?: readonly string[],
 ) {
-  const { avatarUrl: _avatarUrl, supportsGroupAvatar: _supportsGroupAvatar, ...summary } = projection.summary(snapshot, false, capabilities, mainChat);
+  const summary = projection.summary(snapshot, false, capabilities, mainChat);
   return {
     ...summary,
     ...(assistantSessionIds?.length ? { assistantSessionIds: [...assistantSessionIds] } : {}),
@@ -155,6 +155,7 @@ export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
     beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void,
     beforeDispatch?: () => void, singleDispatch?: boolean): Promise<T>;
+  uploadGroupAvatar?: GroupAvatarPorts['upload'];
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -341,7 +342,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return () => endpoint === ports.endpoint?.() && !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
       && db === getCurrentDbClientSnapshot() && (!checkHold || generation === ports.profileHoldGeneration()) && auth === authGeneration;
   };
-  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
+  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false, preparingReply = false): Promise<T> => {
     const current = captureScope();
     const authority = writeAuthority.getStore();
     if (method !== 'GET' && !authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
@@ -366,13 +367,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (authority?.native && dispatched) {
         dispatched = false;
         commit?.();
-        authority.native.committed = true;
-        authority.native.assertReceipt();
+        if (preparingReply) assertCurrent();
+        else {
+          authority.native.committed = true;
+          authority.native.assertReceipt();
+        }
       } else if (authority?.native || !beforeDispatch || authority?.preserveWriteError) assertCurrent();
       return result;
     } catch (error) {
       if (error instanceof RequestNotSentError) throw error.cause ?? error;
-      if (dispatched && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+      if (dispatched && !preparingReply && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         if (authority?.native) authority.native.uncertain = true;
         throwIpcError('RESULT_UNKNOWN', 'The group write was dispatched without a receipt');
       }
@@ -469,6 +473,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       selfId: () => self, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistant,
       canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
       supportsTopicLock: () => capabilities.supportsTopicLock === true,
+      supportsTopicRename: () => capabilities.supportsTopicRename === true,
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
@@ -1195,7 +1200,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (message.id !== id || (message.conversationId !== undefined && message.conversationId !== room)) throw new Error('INVALID_CHAT_RESPONSE');
       return message;
     };
-    const media = createHostCompanionMedia(request, () => { assertController(); return active.current(); }, endpoint,
+    const media = createHostCompanionMedia(
+      (route, method, body, actorId) => request(route, method, body, actorId, false, true),
+      () => { assertController(); return active.current(); }, endpoint,
       (url, init) => hostOutbound.outboundFetch(url, init, assertController));
     const thread = createGroupThreadWrites({
       self: () => person.self, groupRoom: resolve, resolveGroup: resolve,
@@ -1370,6 +1377,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             emitChanged(id);
             break;
           case 'lockTopic':
+          case 'renameTopic':
             await operations.manage(id, action);
             emitChanged(id);
             break;
@@ -1482,6 +1490,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }
   }
   const agentTools = createChatServerAgentTools({
+    ...(ports.uploadGroupAvatar && { groupAvatar: {
+      upload: (image, check, signal) => {
+        const current = captureScope();
+        return ports.uploadGroupAvatar!(image, () => {
+          if (!current() || ports.profileHeld()) throw new Error('OWNER_CHANGED');
+          check();
+        }, signal);
+      },
+      patch: agentRequest,
+    } }),
     ensureReady: ensureAgentToolsReady,
     selfId: () => latestIdentity?.self ?? '',
     supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
@@ -1560,6 +1578,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
     topicLockManagement: true,
+    topicRenameManagement: true,
   });
   const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');

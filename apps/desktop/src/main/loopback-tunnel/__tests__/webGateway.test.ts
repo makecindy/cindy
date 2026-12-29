@@ -111,6 +111,27 @@ it('opens the clicked address through a one-time entry on this computer', async 
   await expect(request(page.url)).resolves.toMatchObject({ status: 410 });
 });
 
+it('issues distinct signed cookies for repeated entries and binds them to their gateway', async () => {
+  const first = await openPage();
+  const second = await openPage('/again');
+  const other = await openPage('/', 'task-2');
+  expect(second.origin).toBe(first.origin);
+  const [name, value] = first.cookie.split('=');
+  const [nonce, signature] = value!.split('.');
+  const [nextNonce, nextSignature] = second.cookie.split('=')[1]!.split('.');
+  expect(nonce !== nextNonce && signature !== nextSignature).toBe(true);
+  for (const cookie of [first.cookie, second.cookie]) {
+    await expect(request(first.origin, { headers: { Cookie: cookie } })).resolves.toMatchObject({ status: 200 });
+  }
+  for (const cookie of [
+    `${name}=${nonce}.${nextSignature}`,
+    `${name}=${nextNonce}.${signature}`,
+    `${name}=${other.cookie.split('=')[1]}`,
+  ]) {
+    await expect(request(first.origin, { headers: { Cookie: cookie } })).resolves.toMatchObject({ status: 403 });
+  }
+});
+
 it('refuses other sites, other host names, forged origins and requests without the entry cookie', async () => {
   let reached = 0;
   handler = (_req, res) => { reached += 1; res.end(); };
@@ -154,18 +175,103 @@ it('sends the site its own host, origin and cookies, and streams uploads', async
   expect(seen?.headers).toMatchObject({ host: new URL(siteUrl).host, origin: siteUrl, referer: `${siteUrl}/form`, cookie: 'sid=9' });
 });
 
-it('keeps cookies of other local sites back when the private host name does not resolve', async () => {
+it('isolates same-name cookies across local sites and fallback gateways, including logout', async () => {
   isolated = false;
-  const seen: Array<string | undefined> = [];
   handler = (req, res) => {
-    seen.push(req.headers.cookie);
-    res.setHeader('Set-Cookie', 'sid=1');
-    res.end();
+    if (req.url === '/login') res.setHeader('Set-Cookie', [
+      'sid=remote==; Domain=localhost; Path=/; HttpOnly; SameSite=Lax',
+      '__Host-pref=dark; Secure; Path=/',
+    ]);
+    if (req.url === '/logout') res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0');
+    res.end(req.headers.cookie ?? '');
+  };
+  const first = await openPage();
+  const second = await openPage('/', 'task-2');
+  expect(new URL(first.origin).hostname).toBe('127.0.0.1');
+  const local = 'sid=local; other_app=private';
+  const visit = (page: typeof first, path: string, extra = '') => request(page.origin + path, {
+    headers: { Cookie: [page.cookie, local, extra].filter(Boolean).join('; ') },
+  });
+  const login = await visit(first, '/login');
+  expect(login.body).toBe('');
+  const [sid, pref] = login.headers['set-cookie']!;
+  expect(sid).toMatch(/^[^=]+?=remote==; Path=\/; HttpOnly; SameSite=Lax$/);
+  expect(sid).not.toMatch(/^sid=/);
+  expect(pref).toMatch(/^__Host-[^=]+=dark; Secure; Path=\/$/);
+  const stored = [sid, pref].map((value) => value!.split(';')[0]).join('; ');
+  expect((await visit(first, '/')).body).toBe('');
+  expect((await visit(first, '/', stored)).body).toBe('sid=remote==; __Host-pref=dark');
+  const other = await visit(second, '/login', stored);
+  expect(other.body).toBe('');
+  expect(other.headers['set-cookie']![0]).not.toBe(sid);
+  expect((await visit(second, '/', stored)).body).toBe('');
+  const logout = await visit(first, '/logout', stored);
+  expect(logout.headers['set-cookie']).toEqual([`${sid!.split('=')[0]}=; Path=/; Max-Age=0`]);
+});
+
+it('keeps near-limit fallback cookies within the browser budget and never combines different updates', async () => {
+  isolated = false;
+  const name = '__Host-layout';
+  const large = 'x'.repeat(4096 - name.length - 2) + '==';
+  handler = (req, res) => {
+    if (req.url === '/set') res.setHeader('Set-Cookie', `${name}=${large}; Domain=localhost; Path=/; Secure; HttpOnly`);
+    if (req.url === '/rotate') res.setHeader('Set-Cookie', `${name}=${'z'.repeat(large.length)}; Path=/; Secure; HttpOnly`);
+    if (req.url === '/shrink') res.setHeader('Set-Cookie', `${name}=small; Path=/; Secure; HttpOnly; Max-Age=600`);
+    if (req.url === '/invalid') res.setHeader('Set-Cookie', `${name}=${large}x; Path=/; Secure; HttpOnly`);
+    if (req.url === '/clear') res.setHeader('Set-Cookie', `${name}=; Path=/; Secure; HttpOnly; Max-Age=0`);
+    res.end(req.headers.cookie ?? '');
+  };
+  const page = await openPage();
+  const visit = (path: string, stored: string[] = []) => request(page.origin + path, {
+    headers: { Cookie: [page.cookie, ...stored].join('; ') },
+  });
+  const read = async (path: string) => {
+    const headers = (await visit(path)).headers['set-cookie']!;
+    for (const header of headers) {
+      expect(header).toMatch(/^__Host-[^=]+=.*; Path=\/; Secure; HttpOnly$/);
+      expect(Buffer.byteLength(header.split(';')[0]!) - 1).toBeLessThanOrEqual(4096);
+    }
+    return headers.map((header) => header.split(';')[0]!);
+  };
+  const first = await read('/set');
+  expect(first).toHaveLength(2);
+  expect((await visit('/', [...first].reverse())).body).toBe(`${name}=${large}`);
+  const next = await read('/rotate');
+  expect((await visit('/', [first[0]!, next[1]!])).body).toBe('');
+  expect((await visit('/', [next[0]!])).body).toBe('');
+  expect((await visit('/', [first[1]!])).body).toBe('');
+  const short = (await visit('/shrink')).headers['set-cookie']!;
+  expect(short[0]).toBe(`${first[0]!.split('=')[0]}=small; Path=/; Secure; HttpOnly; Max-Age=600`);
+  expect(short[1]).toBe(`${first[1]!.split('=')[0]}=; Path=/; Secure; HttpOnly; Max-Age=0`);
+  expect((await visit('/', [short[0]!.split(';')[0]!, next[1]!])).body).toBe(`${name}=small`);
+  expect((await visit('/invalid')).headers['set-cookie']).toBeUndefined();
+  const cleared = (await visit('/clear')).headers['set-cookie']!;
+  expect(cleared.map((part) => part.split('=')[0])).toEqual(first.map((part) => part.split('=')[0]));
+  for (const part of cleared) expect(part).toContain('Max-Age=0');
+});
+
+it('accepts the extra request bytes of several split fallback cookies before restoring them', async () => {
+  isolated = false;
+  const preferences = ['grid', 'tabs', 'menu', 'view'].map((name, index) =>
+    `${name}=${'p'.repeat(4096 - name.length - (index === 3 ? 256 : 0))}`);
+  const original = preferences.join('; ');
+  handler = (req, res) => {
+    if (req.url === '/first') res.setHeader('Set-Cookie', preferences.slice(0, 2));
+    if (req.url === '/second') res.setHeader('Set-Cookie', preferences.slice(2));
+    res.end(req.headers.cookie === original ? 'restored' : 'other');
   };
   const { origin, cookie } = await openPage();
-  expect(new URL(origin).hostname).toBe('127.0.0.1');
-  for (let i = 0; i < 2; i += 1) await request(origin, { headers: { Cookie: `${cookie}; sid=1; other_app=secret` } });
-  expect(seen).toEqual([undefined, 'sid=1']);
+  const stored = [cookie];
+  for (const path of ['/first', '/second']) {
+    const reply = await request(origin + path, { headers: { Cookie: stored.join('; ') } });
+    stored.push(...reply.headers['set-cookie']!.map((header) => header.split(';')[0]!));
+  }
+  const encoded = stored.join('; ');
+  expect(Buffer.byteLength(original)).toBeLessThan(http.maxHeaderSize);
+  expect(Buffer.byteLength(encoded)).toBeGreaterThan(http.maxHeaderSize);
+  const reply = await request(origin + '/settings', { headers: { Cookie: encoded } });
+  expect(reply.status).toBe(200);
+  expect(reply.body).toBe('restored');
 });
 
 it('follows redirects on the same server and stops those to another local port', async () => {

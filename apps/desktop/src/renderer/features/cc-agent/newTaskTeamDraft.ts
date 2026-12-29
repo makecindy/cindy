@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ORCA_WORKER_PERMISSION_MODES } from '../../../shared/orca-worker-permission-mode';
 import { PLUGIN_ENGINE_EFFORTS, PLUGIN_ENGINE_PERMISSION_MODE_IDS } from '../../../shared/pluginEngines';
+import { workingDirEquals } from '../../../shared/workingDir';
 import type { OrcaQueuedMember } from './orcaMemberCreationQueue';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
 
@@ -148,6 +149,22 @@ export function getNewTaskTeamMembersToRecheck(team: NewTaskTeamDraft, deviceId:
     return hasWorkerPermissionSnapshot(form) || form.botId || form.executionDeviceId || form.agent === 'acp' || form.workingDir || form.worktree
       || (form.modelGroup && values?.modelGroupOrigin !== 'lead') || values?.modelSelectionChosen
       || form.agentDeviceId ? [id] : [];
+  });
+}
+
+export function getNewTaskTeamMembersWithStaleLeadProject(
+  team: NewTaskTeamDraft,
+  deviceId: string | null,
+  leadDirectory: string | null | undefined,
+  windows = false,
+): string[] {
+  if (deviceId !== null || (team.hostDeviceId ?? null) !== null) return [];
+  const currentLead = leadDirectory ?? '';
+  return team.members.flatMap(({ id, form }, index) => {
+    const project = team.draft.members[index]?.values.project;
+    if (!project || project.target !== undefined) return [];
+    if (!form.workingDir || !form.worktree) return [];
+    return workingDirEquals(form.workingDir, currentLead, { windows }) ? [] : [id];
   });
 }
 

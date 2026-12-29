@@ -39,7 +39,9 @@ import type { PruneCompanionHotWindowArgs, PruneCompanionHotWindowResult } from 
 import {
   createRoomScanFailureReporter,
   readCompanionRoomHistory,
+  readRoomMessage,
   readTranscriptPage,
+  roomMessageView,
   searchCompanionRooms,
   type CompanionRoomHistoryResult,
   type CompanionRoomSearchFilter,
@@ -47,7 +49,7 @@ import {
 } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, readProfileSnapshot } from './merge.js';
-import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, importCloudHistoryDetailed, removedCloudHistoryIds } from './materialize.js';
+import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, hasLocalCloudMessage, importCloudHistoryDetailed, importCloudHistoryMessages, removedCloudHistoryIds } from './materialize.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
@@ -126,7 +128,7 @@ export interface CompanionCloudRuntime {
   switchHome: (botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
   transcript: (botId: string, before?: string, assertWritable?: () => void) => Promise<CompanionTranscriptPage>;
   profileConfigSnapshot: (botId: string) => Promise<CompanionProfileConfigResult>;
-  receivePrivateReport: (botId: string) => Promise<boolean>;
+  receivePrivateReport: (botId: string, reportId?: string) => Promise<boolean>;
   cindyCopies: () => Promise<CompanionCindyCopy[]>;
   flushHere: (botId: string) => Promise<CompanionCloudActionResult>;
   arrivalNotices: (botId: string) => CompanionArrivalNotice[];
@@ -347,14 +349,15 @@ export function startCompanionCloud(input: {
           if (beforeRoom) await beforeRoom;
           assertCurrent();
           const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
-          const beforeUpload = waitCloudSyncSettled();
-          if (beforeUpload) await beforeUpload;
-          assertCurrent();
+          const checkUpload = async () => {
+            const pending = waitCloudSyncSettled();
+            if (pending) await pending;
+            assertCurrent();
+          };
+          await checkUpload();
           const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
-            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
-          const afterUpload = waitCloudSyncSettled();
-          if (afterUpload) await afterUpload;
-          assertCurrent();
+            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId, checkUpload);
+          await checkUpload();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
         } } : {}),
@@ -675,6 +678,7 @@ export function startCompanionCloud(input: {
   const profileFailures = new Map<string, { actorId: string; failure: BotProfileSourceFailure }>();
   const repairDrafts = new Map<string, { token: string; actorId: string; home: string | null; version: string }>();
   const repairing = new Set<string>();
+  const caughtUpReportRetries = new Map<string, { actorId: string; sessionId: string; roomId: string; reportId: string }>();
   function recordProfileFailure(actor: CompanionRuntimeActor, actorId: string, error: unknown): boolean {
     if (!(error instanceof BotProfileSourceTooLong)) return false;
     if (!live() || actorOf(actor.externalId)?.id !== actorId || actor.homeDeviceId !== input.selfDeviceId || !state.isDemoted(actor.externalId)) return true;
@@ -1632,35 +1636,77 @@ export function startCompanionCloud(input: {
     const sessionId = await input.host.canonicalSession(botId);
     if (!sessionId) throw new Error('CLOUD_REHYDRATE_UNAVAILABLE');
     assertCurrent();
-    const guardedApi: CompanionApi = <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
-      withCompanionRequestGuard(assertCurrent, () => api<T>(route, method, data, targetActorId));
-    const imported = await importCloudHistoryDetailed({
-      api: guardedApi,
-      host,
-      sessionId,
-      botActorId: actorId,
-      roomId,
-      fence: { assertCurrent },
-      mode: 'full',
-      ...(input.media ? { download: input.media.download } : {}),
-      ...(input.log ? { log: input.log } : {}),
-    });
-    assertCurrent();
     const latestRebuildAt = host.latestContextRebuildAt
       ? await host.latestContextRebuildAt(sessionId)
       : null;
     assertCurrent();
-    const needsRebuild = imported.inserted > 0
-      && (latestRebuildAt === null || (imported.maxInsertedCreatedAt ?? Number.POSITIVE_INFINITY) > latestRebuildAt);
-    state.update(botId, actorId, next => {
-      delete next.localPrunedBefore;
-      if (needsRebuild) next.pendingRebuild = true;
-    });
-    if (needsRebuild) {
-      const outcome = await rebuildPending({ state, host, botId, actorId, sessionId, fence: { assertCurrent } })
-        .catch(() => 'busy' as const);
-      if (outcome === 'busy') {
-        state.update(botId, actorId, next => { delete next.pendingRebuild; });
+    const hadPendingRebuild = state.bot(botId)?.actorId === actorId && Boolean(state.bot(botId)?.pendingRebuild);
+    let markedRebuild = false;
+    let mayHaveCommittedQualifying = false;
+    let needsRebuild = hadPendingRebuild;
+    const markPendingRebuild = () => {
+      if (markedRebuild) return;
+      try {
+        state.update(botId, actorId, next => { next.pendingRebuild = true; }, { required: true });
+      } catch (error) {
+        if (errorCode(error) === 'OWNER_CHANGED') throw error;
+        const code = structuredErrorCode(error) ?? 'SYNC_STATE_PERSIST_FAILED';
+        throw Object.assign(new Error(code), { code });
+      }
+      markedRebuild = true;
+    };
+    const rehydrateHost = {
+      ...host,
+      insertHistory: async (...args: Parameters<typeof host.insertHistory>) => {
+        assertCurrent();
+        const [, row] = args;
+        const qualifies = latestRebuildAt === null || row.createdAt > latestRebuildAt;
+        if (qualifies) markPendingRebuild();
+        const previouslyCommitted = mayHaveCommittedQualifying;
+        if (qualifies) mayHaveCommittedQualifying = true;
+        try {
+          return await host.insertHistory(...args);
+        } catch (error) {
+          const code = structuredErrorCode(error) ?? errorCode(error);
+          if (qualifies && !previouslyCommitted
+            && (code === 'REMOTE_OPTIMISTIC_INPUT_CLEARED' || code === 'HISTORY_IMAGE_COMMIT_FAILED')) {
+            mayHaveCommittedQualifying = false;
+          }
+          throw error;
+        }
+      },
+    };
+    const guardedApi: CompanionApi = <T>(route: string, method?: string, data?: unknown, targetActorId?: string) =>
+      withCompanionRequestGuard(assertCurrent, () => api<T>(route, method, data, targetActorId));
+    try {
+      const imported = await importCloudHistoryDetailed({
+        api: guardedApi,
+        host: rehydrateHost,
+        sessionId,
+        botActorId: actorId,
+        roomId,
+        fence: { assertCurrent },
+        mode: 'full',
+        ...(input.media ? { download: input.media.download } : {}),
+        ...(input.log ? { log: input.log } : {}),
+      });
+      assertCurrent();
+      needsRebuild = hadPendingRebuild
+        || (imported.inserted > 0
+          && (latestRebuildAt === null || (imported.maxInsertedCreatedAt ?? Number.POSITIVE_INFINITY) > latestRebuildAt));
+      if (needsRebuild) {
+        markPendingRebuild();
+        const outcome = await rebuildPending({ state, host, botId, actorId, sessionId, fence: { assertCurrent } });
+        if (outcome === 'busy') throw new Error('REHYDRATE_REBUILD_BUSY');
+        assertCurrent();
+      }
+      state.update(botId, actorId, next => {
+        delete next.localPrunedBefore;
+      });
+    } finally {
+      if (markedRebuild && !hadPendingRebuild && !mayHaveCommittedQualifying && !needsRebuild
+        && live() && state.bot(botId)?.actorId === actorId) {
+        try { state.update(botId, actorId, next => { delete next.pendingRebuild; }); } catch {}
       }
     }
   }
@@ -2148,33 +2194,145 @@ export function startCompanionCloud(input: {
       return result;
     },
 
-    receivePrivateReport(botId) {
+    receivePrivateReport(botId, reportId) {
       return mirrors.exclusive(async () => {
         const actor = actorOf(botId), host = input.host.materializer;
         if (!actor || !host || !live() || actor.homeDeviceId !== input.selfDeviceId || runtime.isShadowed(botId) || uploadsBlocked(botId)) return false;
         const sessionId = await input.host.canonicalSession(botId);
         if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
         const roomId = await mirror.ensureRoom(botId, actor.id, actor.name);
-        const [latest] = await input.host.latestRows(sessionId, 1);
-        const imported = await importCloudHistoryDetailed({
-          api: input.api,
-          host,
-          sessionId,
-          botActorId: actor.id,
-          roomId,
-          fence,
-          historyState: { state, botId },
-          ...(latest
-            ? { mode: 'incremental' as const, sinceCreatedAt: Math.max(0, latest.createdAt - CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS) }
-            : { mode: 'hot-window' as const }),
-          ...(input.media ? { download: input.media.download } : {}),
-          ...(input.log ? { log: input.log } : {}),
-        });
-        if (imported.inserted > 0) state.update(botId, actor.id, entry => { entry.pendingRebuild = true; });
-        input.invalidateTranscript?.(roomId);
-        invalidateRoomHistory(actor.id);
-        publish();
-        return true;
+        const isReportActorCurrent = () => {
+          const latestActor = actorOf(botId);
+          return Boolean(latestActor && latestActor.id === actor.id && latestActor.homeDeviceId === input.selfDeviceId
+            && !runtime.isShadowed(botId));
+        };
+        const reportFence = {
+          assertCurrent: () => {
+            fence.assertCurrent();
+            if (!isReportActorCurrent()) throw new Error('COMPANION_ACTOR_CHANGED');
+          },
+          signal: fence.signal,
+        };
+        const hadPendingRebuild = state.bot(botId)?.actorId === actor.id && Boolean(state.bot(botId)?.pendingRebuild);
+        let markedRebuild = false;
+        let mayHaveCommitted = false;
+        let totalInserted = 0;
+        const markPendingRebuild = () => {
+          if (markedRebuild) return;
+          try {
+            state.update(botId, actor.id, entry => { entry.pendingRebuild = true; }, { required: true });
+          } catch (error) {
+            if (errorCode(error) === 'OWNER_CHANGED') throw error;
+            const code = structuredErrorCode(error) ?? 'SYNC_STATE_PERSIST_FAILED';
+            throw Object.assign(new Error(code), { code });
+          }
+          markedRebuild = true;
+        };
+        const reportHost = {
+          ...host,
+          insertHistory: async (...args: Parameters<typeof host.insertHistory>) => {
+            reportFence.assertCurrent();
+            markPendingRebuild();
+            const previouslyCommitted = mayHaveCommitted;
+            mayHaveCommitted = true;
+            try {
+              return await host.insertHistory(...args);
+            } catch (error) {
+              const code = structuredErrorCode(error) ?? errorCode(error);
+              if (!previouslyCommitted && (code === 'REMOTE_OPTIMISTIC_INPUT_CLEARED' || code === 'HISTORY_IMAGE_COMMIT_FAILED')) {
+                mayHaveCommitted = false;
+              }
+              throw error;
+            }
+          },
+        };
+        try {
+          reportFence.assertCurrent();
+          let notified = false;
+          const notifyImported = (count: number) => {
+            reportFence.assertCurrent();
+            if (count > 0) markPendingRebuild();
+            input.invalidateTranscript?.(roomId);
+            invalidateRoomHistory(actor.id);
+            publish();
+            notified = true;
+          };
+          const cachedRetry = reportId ? caughtUpReportRetries.get(botId) : undefined;
+          const skipCatchUp = Boolean(
+            reportId && cachedRetry
+            && cachedRetry.actorId === actor.id
+            && cachedRetry.sessionId === sessionId
+            && cachedRetry.roomId === roomId
+            && cachedRetry.reportId === reportId,
+          );
+          let seenInCatchUp = false;
+          if (!skipCatchUp) {
+            const [latest] = await input.host.latestRows(sessionId, 1);
+            const imported = await importCloudHistoryDetailed({
+              api: input.api,
+              host: reportHost,
+              sessionId,
+              botActorId: actor.id,
+              roomId,
+              fence: reportFence,
+              historyState: { state, botId },
+              ...(latest
+                ? { mode: 'incremental' as const, sinceCreatedAt: Math.max(0, latest.createdAt - CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS) }
+                : { mode: 'hot-window' as const }),
+              ...(reportId ? { collectSeenIds: true, exactIds: new Set([reportId]) } : {}),
+              ...(input.media ? { download: input.media.download } : {}),
+              ...(input.log ? { log: input.log } : {}),
+            });
+            totalInserted += imported.inserted;
+            if (imported.inserted > 0) notifyImported(imported.inserted);
+            seenInCatchUp = Boolean(reportId && imported.seenIds?.has(reportId));
+            if (reportId && !seenInCatchUp) {
+              caughtUpReportRetries.set(botId, { actorId: actor.id, sessionId, roomId, reportId });
+            } else {
+              caughtUpReportRetries.delete(botId);
+            }
+          }
+          let resolved = true;
+          if (reportId && !seenInCatchUp) {
+            reportFence.assertCurrent();
+            const fetched = await withCompanionRequestGuard(reportFence.assertCurrent, () => readRoomMessage(input.api, roomId, reportId));
+            reportFence.assertCurrent();
+            if (fetched.status === 'missing') {
+              resolved = await hasLocalCloudMessage(host, sessionId, reportId);
+              reportFence.assertCurrent();
+            } else if (fetched.status === 'found') {
+              const intentionallyExcluded = Boolean(fetched.message.deleted || fetched.message.origin === 'system' || fetched.message.threadRootId);
+              const view = roomMessageView(fetched.message, actor.id);
+              if (view) {
+                const targetedInserted = await importCloudHistoryMessages({
+                  host: reportHost,
+                  sessionId,
+                  roomId,
+                  messages: [view],
+                  exactIds: new Set([view.id]),
+                  fence: reportFence,
+                  ...(input.media ? { download: input.media.download } : {}),
+                  ...(input.log ? { log: input.log } : {}),
+                });
+                totalInserted += targetedInserted;
+                if (targetedInserted > 0) notifyImported(targetedInserted);
+              } else if (!intentionallyExcluded) {
+                resolved = false;
+              }
+            }
+          }
+          if (resolved) caughtUpReportRetries.delete(botId);
+          if (resolved && !notified) notifyImported(0);
+          return resolved;
+        } catch (error) {
+          if (errorCode(error) === 'COMPANION_ACTOR_CHANGED') return false;
+          throw error;
+        } finally {
+          if (markedRebuild && !hadPendingRebuild && !mayHaveCommitted && totalInserted === 0
+            && live() && state.bot(botId)?.actorId === actor.id) {
+            try { state.update(botId, actor.id, entry => { delete entry.pendingRebuild; }); } catch {}
+          }
+        }
       });
     },
 
@@ -2518,18 +2676,86 @@ export function startCompanionCloud(input: {
           await mirrors.exclusive(() => uploads.exclusive(async () => undefined));
           await hotWindowPruner?.exclusive(async () => undefined);
           fence.assertCurrent();
-          const currentActor = cloudActor(botId);
-          if ((currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self) || state.isDemoted(botId) || installOwner(botId) === 'other')
-            return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor?.homeDeviceId ?? null };
-          const before = { ...syncOf(botId) };
-          const existingEntry = state.bot(botId);
-          if (currentActor && existingEntry?.actorId === currentActor.id && existingEntry.localPrunedBefore !== undefined) {
-            const roomId = existingEntry.roomId ?? await mirror.ensureRoom(botId, currentActor.id, currentActor.name, fence.assertCurrent);
-            await rehydratePrunedCloudHistory(botId, currentActor.id, roomId, input.api, fence.assertCurrent);
+          const hasAmbiguousRegistry = () => {
+            const firstActor = cloudActor(botId);
+            const active = actorOf(botId);
+            return Boolean(active && firstActor && active.id !== firstActor.id);
+          };
+          const switchOffConflict = () => [cloudActor(botId), actorOf(botId)].find(
+            candidate => candidate?.homeDeviceId != null && candidate.homeDeviceId !== self,
+          );
+          let existingEntry = state.bot(botId);
+          let currentActor = hasAmbiguousRegistry() ? undefined : (actorOf(botId) ?? cloudActor(botId));
+          if (hasAmbiguousRegistry() || (existingEntry?.localPrunedBefore !== undefined && (!currentActor || currentActor.id !== existingEntry.actorId))) {
+            await refreshForeground?.();
             fence.assertCurrent();
+            existingEntry = state.bot(botId);
+            currentActor = hasAmbiguousRegistry() ? undefined : (actorOf(botId) ?? cloudActor(botId));
+          }
+          const conflictActor = switchOffConflict();
+          if (conflictActor || state.isDemoted(botId) || installOwner(botId) === 'other')
+            return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: conflictActor?.homeDeviceId ?? null };
+          if (hasAmbiguousRegistry()) throw new Error('ACTOR_REGISTRY_UNAVAILABLE');
+          const before = { ...syncOf(botId) };
+          let assertRehydrateCurrent: (() => void) | undefined;
+          if (existingEntry?.localPrunedBefore !== undefined) {
+            if (!currentActor || currentActor.id !== existingEntry.actorId) throw new Error('ACTOR_REGISTRY_UNAVAILABLE');
+            const expectedActorId = currentActor.id;
+            assertRehydrateCurrent = () => {
+              fence.assertCurrent();
+              const latestConflict = switchOffConflict();
+              if (state.isDemoted(botId) || installOwner(botId) === 'other' || latestConflict) {
+                throw homeConflict(latestConflict?.homeDeviceId ?? null);
+              }
+              const latestActor = hasAmbiguousRegistry() ? undefined : (actorOf(botId) ?? cloudActor(botId));
+              if (!latestActor || latestActor.id !== expectedActorId) {
+                throw new Error('ACTOR_REGISTRY_UNAVAILABLE');
+              }
+            };
+            const roomId = existingEntry.roomId ?? await mirror.ensureRoom(botId, currentActor.id, currentActor.name, assertRehydrateCurrent);
+            await rehydratePrunedCloudHistory(botId, currentActor.id, roomId, input.api, assertRehydrateCurrent);
+            assertRehydrateCurrent();
           }
           if (!before.off) {
             await write(botId, false, Date.now(), fence.assertCurrent);
+            if (assertRehydrateCurrent) {
+              try {
+                assertRehydrateCurrent();
+              } catch (error) {
+                try {
+                  await write(botId, true, before.since, fence.assertCurrent);
+                  sync.set(botId, { off: false, ...(before.since !== undefined ? { since: before.since } : {}) });
+                  publish();
+                } catch (rollbackError) {
+                  if (live() && errorCode(rollbackError) !== 'OWNER_CHANGED') {
+                    const persisted = await input.host.readCloudSync?.().catch(() => undefined);
+                    if (live()) {
+                      const nextSetting: CompanionCloudSyncSetting = persisted
+                        ? (persisted.get(botId) ?? { off: false })
+                        : { off: true, ...(before.since !== undefined ? { since: before.since } : {}) };
+                      sync.set(botId, {
+                        off: nextSetting.off,
+                        ...(nextSetting.since !== undefined ? { since: nextSetting.since } : {}),
+                      });
+                      if (nextSetting.off && currentActor) invalidateRoomHistory(currentActor.id);
+                      publish();
+                    }
+                  }
+                  const controlledCode = (err: unknown, fallback: string) => {
+                    const structured = structuredErrorCode(err);
+                    if (structured) return structured;
+                    const raw = errorCode(err);
+                    return /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : fallback;
+                  };
+                  input.log?.warn('Companion cloud sync rollback failed after actor change', {
+                    botId,
+                    code: controlledCode(rollbackError, 'SYNC_ROLLBACK_FAILED'),
+                    cause: controlledCode(error, 'SYNC_ROLLBACK_TRIGGERED'),
+                  });
+                }
+                throw error;
+              }
+            }
             sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });
             if (currentActor) invalidateRoomHistory(currentActor.id);
             publish();
@@ -2553,6 +2779,7 @@ export function startCompanionCloud(input: {
           fence.assertCurrent();
           return { ok: true };
         } catch (error) {
+          if (error instanceof Error && error.message === 'REHYDRATE_REBUILD_BUSY') return { ok: false, code: 'BUSY' };
           return homeActionFailure('cloudSync', botId, error);
         } finally {
           switchingSync.delete(botId);
@@ -2634,6 +2861,7 @@ export function startCompanionCloud(input: {
       invalidateRoomHistory();
       repairDrafts.clear();
       oversizedMemoryBlocks.clear();
+      caughtUpReportRetries.clear();
       disposed = true;
       aborts.abort();
       uploads.dispose(); mirrors.dispose(); roomClears.dispose(); hotWindowPruner?.dispose(); unsubscribe?.();

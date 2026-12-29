@@ -2029,6 +2029,25 @@ describe('dispatcher 核心语义', () => {
     });
   });
 
+  it('子项目已从 IM 移除: 上级项目还在, 也不能接管或接着它的任务', async () => {
+    const nested = path.join(WS_DIR, 'sub');
+    const fr = fakeRunner({ sessions: { nested: { workingDir: nested, usable: true } } });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'nested');
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, config: { ...CONFIG, removedProjectRoots: [nested] } });
+    const c = collector();
+
+    d.handleDispatch('conn-1', dispatch({ sessionId: 'nested', workspace: null }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'workspace_not_allowed' });
+
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r2' }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted' });
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
+  });
+
   it('rejects an explicit takeover of a private teammate session inside an allowed project', async () => {
     const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable: true, companionOwned: true } } });
     const { d } = makeDispatcher({ runner: fr.runner, bindings: memoryBindings() });
@@ -7451,7 +7470,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
     return { d, fr, c, abortSession };
   }
 
-  it.each(['outcome', 'throw'] as const)(
+  it.each(['outcome', 'throw', 'persisted'] as const)(
     '发送前撞上 SESSION_RUNNING (%s) 不发 error turn.end，会话空闲后同一请求重跑一次',
     async (via) => {
       vi.useFakeTimers();
@@ -7473,6 +7492,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
                 code: 'SESSION_RUNNING',
               });
             }
+            if (via === 'persisted') return { ...sessionBusyBeforeDispatchOutcome(0), busyRetryInputId: 'input-1' };
             return sessionBusyBeforeDispatchOutcome(0);
           }
           return { status: 'ok', finalText: '接上了', errorMessage: null, durationMs: 1 };
@@ -7496,6 +7516,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
         await vi.advanceTimersByTimeAsync(2_000);
         await tick(30);
         expect(calls).toHaveLength(2);
+        expect(calls[1].busyRetryInputId).toBe(via === 'persisted' ? 'input-1' : undefined);
         expect(calls[1]).toMatchObject({ sessionId: LIVE, isNew: false, prompt: calls[0].prompt });
         const ends = c.ofType('turn.end').map((m) => m.payload);
         expect(ends).toHaveLength(1);

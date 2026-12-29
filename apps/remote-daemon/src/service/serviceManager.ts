@@ -5,14 +5,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
+import { bootstrapAfterMacBootout, installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
+import { createWindowsTaskMigrationLog, type WindowsTaskMigrationCode, type WindowsTaskMigrationFailure, type WindowsTaskMigrationStage } from '../platform/windowsDiagnostics.js';
 import {
   computeDirectorySha256,
   VersionedDaemonStore,
 } from '../upgrade/versionedStore.js';
 import {
   buildPlatformServiceSpec,
+  buildWindowsTaskConfig,
+  classifyWindowsTaskMigrationOutput,
   WINDOWS_LAUNCHER,
   WINDOWS_TASK_LAUNCHER,
   WINDOWS_TASK_RETRY_EXIT_CODE,
@@ -155,6 +158,37 @@ async function installWindowsLauncher(store: VersionedDaemonStore, release?: Ins
   }
 }
 
+const windowsTaskMigrationFailures = new WeakMap<Error, { failure: WindowsTaskMigrationFailure; written: boolean }>();
+
+export function wasWindowsTaskMigrationFailureLogged(error: unknown): boolean {
+  return error instanceof Error && windowsTaskMigrationFailures.get(error)?.written === true;
+}
+
+function classifyLauncherError(error: unknown): WindowsTaskMigrationCode {
+  if (error instanceof Error) {
+    if (error.message === 'REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH') return 'DIGEST_MISMATCH';
+    if (error.message === 'REMOTE_DAEMON_LAUNCHER_INVALID') return 'LAUNCHER_INVALID';
+  }
+  return 'IO_ERROR';
+}
+
+function isWindowsTaskRetryExit(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === WINDOWS_TASK_RETRY_EXIT_CODE;
+}
+
+export function describeWindowsTaskMigrationFailure(error: unknown): WindowsTaskMigrationFailure {
+  if (error instanceof Error) {
+    const recorded = windowsTaskMigrationFailures.get(error);
+    if (recorded) return recorded.failure;
+    if (error.message === 'REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH') return { stage: 'launcher', code: 'DIGEST_MISMATCH' };
+    if (error.message === 'REMOTE_DAEMON_LAUNCHER_INVALID') return { stage: 'launcher', code: 'LAUNCHER_INVALID' };
+    const code = (error as { code?: unknown }).code;
+    if (code === WINDOWS_TASK_RETRY_EXIT_CODE) return { stage: 'command', code: 'RETRY_EXHAUSTED' };
+    if (typeof code === 'number') return { stage: 'command', code: 'COMMAND_FAILED' };
+  }
+  return { stage: 'command', code: 'UNKNOWN' };
+}
+
 export async function migrateWindowsDaemonTask(options: {
   daemonRoot: string;
   brandSlug?: string;
@@ -163,32 +197,86 @@ export async function migrateWindowsDaemonTask(options: {
   runCommand?: ServiceCommandRunner;
 }) {
   const store = new VersionedDaemonStore(options.daemonRoot);
+  const report = createWindowsTaskMigrationLog(store.paths.logsDir);
+  const nodeExecutable = path.join(store.paths.stateDir, 'node.exe');
+  const task = buildWindowsTaskConfig({
+    daemonRoot: options.daemonRoot, nodeExecutable, brandSlug: options.brandSlug,
+  });
   const spec = buildPlatformServiceSpec({
     platform: 'win32', homeDir: os.homedir(), daemonRoot: options.daemonRoot,
-    nodeExecutable: path.join(store.paths.stateDir, 'node.exe'), brandSlug: options.brandSlug,
+    nodeExecutable, brandSlug: options.brandSlug,
   });
-  if (!options.authorized()) return;
-  await installWindowsLauncher(store, options.release);
-  if (!options.authorized()) return;
+  const reportFailure = async (error: unknown, stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode) => {
+    const record = { failure: { stage, code }, written: false };
+    await report(stage, code, () => { record.written = true; });
+    if (error instanceof Error) windowsTaskMigrationFailures.set(error, record);
+  };
+  if (!options.authorized()) {
+    await report('authorize', 'ABORTED');
+    return;
+  }
+  try {
+    await installWindowsLauncher(store, options.release);
+  } catch (error) {
+    await reportFailure(error, 'launcher', classifyLauncherError(error));
+    throw error;
+  }
+  if (!options.authorized()) {
+    await report('authorize', 'ABORTED');
+    return;
+  }
   const unitPath = toHostFsPath(spec.unitPath, 'win32');
   const temporary = path.join(store.paths.stateDir, randomUUID() + '.ps1');
   try {
-    await fs.writeFile(temporary, spec.content, { flag: 'wx' });
-    if (!options.authorized()) return;
+    try {
+      await fs.writeFile(temporary, spec.content, { flag: 'wx' });
+    } catch (error) {
+      await reportFailure(error, 'script', 'IO_ERROR');
+      throw error;
+    }
+    if (!options.authorized()) {
+      await report('authorize', 'ABORTED');
+      return;
+    }
     const migrate = () => (options.runCommand ?? runServiceCommand)('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', temporary, '-MigrateOnly',
     ]);
+    let result: { stdout: string; stderr: string };
     try {
-      await migrate();
+      result = await migrate();
     } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== WINDOWS_TASK_RETRY_EXIT_CODE) throw error;
+      if (!isWindowsTaskRetryExit(error)) {
+        await reportFailure(error, 'command', 'COMMAND_FAILED');
+        throw error;
+      }
       await new Promise(resolve => setTimeout(resolve, WINDOWS_TASK_RETRY_DELAY_MS));
-      if (!options.authorized()) return;
-      await migrate();
+      if (!options.authorized()) {
+        await report('authorize', 'ABORTED');
+        return;
+      }
+      try {
+        result = await migrate();
+      } catch (retryError) {
+        await reportFailure(retryError, 'command', isWindowsTaskRetryExit(retryError) ? 'RETRY_EXHAUSTED' : 'COMMAND_FAILED');
+        throw retryError;
+      }
     }
-    if (options.authorized()) await fs.rename(temporary, unitPath);
+    await report('result', classifyWindowsTaskMigrationOutput(result.stdout, task));
+    if (options.authorized()) {
+      try {
+        await fs.rename(temporary, unitPath);
+      } catch (error) {
+        await reportFailure(error, 'registration', 'IO_ERROR');
+        throw error;
+      }
+    }
   } finally {
-    await fs.rm(temporary, { force: true });
+    try {
+      await fs.rm(temporary, { force: true });
+    } catch (error) {
+      await reportFailure(error, 'cleanup', 'IO_ERROR');
+      throw error;
+    }
   }
 }
 
@@ -285,9 +373,13 @@ export async function installPlatformService(
           return { spec, installedVersion, registered: false, deferred: true };
         }
         await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]);
+        if (!await bootstrapAfterMacBootout(job, standby.authorized)) {
+          return { spec, installedVersion, registered: false, deferred: true };
+        }
+      } else {
+        if (!standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
+        await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
       }
-      if (!standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
-      await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
     } else if (!alreadyInstalled || options.forceRestart) {
       await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]).catch(() => {});
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
@@ -308,6 +400,31 @@ export async function installPlatformService(
   }
 
   return { spec, installedVersion, registered: true };
+}
+
+export async function restartPlatformService(options: {
+  daemonRoot: string;
+  platform?: NodeJS.Platform;
+  brandSlug?: string;
+  runCommand?: ServiceCommandRunner;
+  getUid?: () => number;
+}): Promise<boolean> {
+  const platform = options.platform ?? process.platform;
+  const runCommand = options.runCommand ?? runServiceCommand;
+  const { serviceName } = buildPlatformServiceSpec({
+    platform, homeDir: os.homedir(), daemonRoot: options.daemonRoot, nodeExecutable: process.execPath, brandSlug: options.brandSlug,
+  });
+  const restart = platform === 'darwin'
+    ? runCommand('launchctl', ['kill', 'SIGTERM', `gui/${options.getUid?.() ?? process.getuid?.() ?? 501}/${serviceName}`])
+    : platform === 'linux'
+      ? runCommand('systemctl', ['--user', 'restart', serviceName])
+      : runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+          "$ErrorActionPreference = 'Stop'",
+          `Stop-ScheduledTask -TaskName '${serviceName}'`,
+          `foreach ($i in 1..50) { if ((Get-ScheduledTask -TaskName '${serviceName}').State -ne 'Running') { break }; Start-Sleep -Milliseconds 200 }`,
+          `Start-ScheduledTask -TaskName '${serviceName}'`,
+        ].join('; ')]);
+  return restart.then(() => true, () => false);
 }
 
 export async function uninstallPlatformService(options: {

@@ -1,6 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
 import { peerDownloadResumes } from "./peerFileResume";
-import { lookupVideoStart, openVideoRangeCache } from "./videoRangeCache";
+import { adoptDownloadPrefix, downloadPartialKey, hasDownloadPartial, lookupVideoStart, openVideoRangeCache } from "./videoRangeCache";
 import { sniffImageMimeFromBase64 } from "@/session/imageAnnotationModel";
 import {
   CryptoDigestAlgorithm,
@@ -18,7 +18,7 @@ import {
   type NormalizedFilePeerPreview,
 } from "@cindy/device-link";
 import { createRemoteMediaDiskCache } from "@/session/remoteMediaDiskCache";
-import { createExpoRemoteMediaDiskCacheIO, downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from "@/session/remoteMediaDiskCacheExpo";
+import { createExpoRemoteMediaDiskCacheIO, downloadRemoteFileRange, downloadRemoteMediaShareTemp, withDownloadedRemoteMediaFile } from "@/session/remoteMediaDiskCacheExpo";
 import {
   PEER_FILE_DISK_RESERVE_BYTES,
   recordPeerMedia,
@@ -37,6 +37,8 @@ function imagePreviewCacheKey(
 }
 const originalSource = (device: string, url: string) =>
   JSON.stringify([device, isScopedPeer(device) ? url : originalFileCacheUrl(url)]);
+export const DOWNLOAD_INTERRUPTED = 'DOWNLOAD_INTERRUPTED';
+const CLOUD_PIECE_BYTES = 8 * FILE_PEER_RANGE_BYTES;
 const caches = new Map<string, ReturnType<typeof openPeerFileCache>>();
 export function createPeerFileCache(owner: string) {
   let cache = caches.get(owner);
@@ -94,6 +96,36 @@ async function openPeerFileCache(owner: string) {
     dispose();
     return null;
   }
+  async function downloadPieces(device: string, url: string, metadata: Metadata, downloadUrl: string,
+    active: () => boolean, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void) {
+    const { size } = metadata;
+    const ranges = await api.videoRanges(device, url, metadata, size <= CLOUD_PIECE_BYTES);
+    if (!ranges) return;
+    const live = () => active() && !signal?.aborted;
+    let failures = 0;
+    try {
+      for (;;) {
+        const state = ranges.snapshot();
+        if (!state) return;
+        if (!live()) return null;
+        onProgress?.(state.bytes, size);
+        if (state.uri) return await stageCopy(originalSource(device, url), state.uri, metadata, live);
+        const end = Math.min(state.limit, state.start + CLOUD_PIECE_BYTES) - 1;
+        const piece = await downloadRemoteFileRange(downloadUrl, state.start, end, size, signal,
+          loaded => onProgress?.(state.bytes + loaded, size));
+        if (piece === 'unsupported') return;
+        if (!live()) return null;
+        if (!piece) {
+          if (++failures > 2) throw new Error(DOWNLOAD_INTERRUPTED);
+          await new Promise(resolve => setTimeout(resolve, failures * 1000));
+          continue;
+        }
+        failures = 0;
+        ranges.write(state.start, piece);
+        if ((ranges.snapshot()?.bytes ?? 0) <= state.bytes) return;
+      }
+    } finally { ranges.close(); }
+  }
   const api = {
     async lookupVideo(device: string, url: string) {
       const hit = await lookupOriginal(device, url);
@@ -150,7 +182,12 @@ async function openPeerFileCache(owner: string) {
     async download(device: string, url: string, metadata: Metadata, downloadUrl: string,
       active: () => boolean, signal?: AbortSignal,
       onProgress?: (loaded: number, total: number) => void): Promise<LocalPeerMedia | null> {
-      if (!active() || !validFileVersion(metadata.version) || !(await api.prune(device, url, metadata.size))) return null;
+      if (!active() || !validFileVersion(metadata.version)) return null;
+      if (!isScopedPeer(device)) {
+        const pieces = await downloadPieces(device, url, metadata, downloadUrl, active, signal, onProgress);
+        if (pieces !== undefined) return pieces;
+      }
+      if (!active() || !(await api.prune(device, url, metadata.size))) return null;
       const uri = await downloadRemoteMediaShareTemp(downloadUrl, metadata.mimeType, undefined, signal, onProgress);
       if (!uri) return null;
       const file = new File(uri);
@@ -269,29 +306,37 @@ async function openPeerFileCache(owner: string) {
       if (!active() || !hit || hit.size !== metadata.size) return null;
       return stageCopy(hit.source, hit.uri, metadata, active);
     },
-    async resumeVideo(device: string, url: string, metadata: Metadata, active: () => boolean,
-      fetch: (range: FilePeerRange) => Promise<Uint8Array | null>, progress?: (bytes: number, total: number) => void) {
+    async resumeDownload(device: string, url: string, metadata: Metadata, active: () => boolean,
+      fetch: (range: FilePeerRange) => Promise<Uint8Array | null>, progress?: (bytes: number, total: number) => void,
+      turn: <T>(read: () => Promise<T>) => Promise<T> = read => read()) {
       const { version, size } = metadata;
-      if (!active() || isScopedPeer(device) || !metadata.mimeType.startsWith('video/') || !validFileVersion(version)) return null;
+      if (!active() || isScopedPeer(device) || !validFileVersion(version)) return;
       const ranges = await api.videoRanges(device, url, metadata, true);
-      if (!ranges) return null;
+      if (!ranges) return;
       try {
-        let previous = 0;
-        while (active()) {
+        for (;;) {
           const state = ranges.snapshot();
-          if (!state || state.bytes <= previous) return null;
+          if (!state) return;
+          if (!active()) return null;
           try { progress?.(state.bytes, size); } catch {}
           if (state.uri) return await stageCopy(originalSource(device, url), state.uri, metadata, active);
-          previous = state.bytes;
-          const start = state.start;
-          const end = Math.min(state.limit, start + FILE_PEER_RANGE_BYTES) - 1;
-          const data = await fetch({ start, end, version });
-          if (!active() || !data || data.length !== end - start + 1) return null;
-          ranges.write(start, data);
+          const advanced = await turn(async () => {
+            const next = ranges.snapshot();
+            if (!next || next.uri) return true;
+            const start = next.start;
+            const end = Math.min(next.limit, start + FILE_PEER_RANGE_BYTES) - 1;
+            const data = await fetch({ start, end, version });
+            if (!active() || data?.length !== end - start + 1) return false;
+            ranges.write(start, data);
+            return (ranges.snapshot()?.bytes ?? 0) > next.bytes;
+          });
+          if (!advanced) return null;
         }
-        return null;
       } finally { ranges.close(); }
     },
+    partialKey: async (device: string, url: string, metadata: Metadata) => isScopedPeer(device)
+      ? undefined : downloadPartialKey(videoSource(device, url), metadata.version, metadata.size),
+    hasPartial: hasDownloadPartial,
     async store(
       device: string,
       url: string,

@@ -43,6 +43,8 @@
     "deny": "Refuser",
     "denyAccessibility": "Refuser la demande d'autorisation",
     "alwaysAllow": "Autoriser pour la tâche",
+    "sessionAllowScope": "L’autorisation permanente couvre : {{scope}}",
+    "sessionAllowScopeSeparator": ", ",
     "alwaysAllowAccessibility": "Toujours autoriser les demandes d'autorisation pour cette tâche",
     "alwaysAllowConfirm": "Confirmer l'autorisation pour cette tâche",
     "alwaysAllowForgePlugin": "Toujours autoriser",
@@ -170,7 +172,23 @@
     "jumpToSourceContext": "Aller à la question d'origine",
     "followedUpBelow": "Complété plus bas",
     "followUpSending": "Envoi du complément…",
-    "addFollowUp": "Compléter encore"
+    "addFollowUp": "Compléter encore",
+    "restoredTitle": "Questions d’avant le redémarrage · {{count}}",
+    "restoredAskedAt": "Posée {{time}}",
+    "restoredStale": "Cette question a déjà été traitée ou n’est plus disponible",
+    "restoredVerifyFailed": "Impossible de vérifier cette question pour le moment. Réessayez.",
+    "restoredSendFailed": "La réponse n'a pas été envoyée. Réessayez.",
+    "restoredSendUnconfirmed": "Aucune confirmation reçue. Vous pouvez réessayer.",
+    "restoredExpand": "Afficher les questions d’avant le redémarrage",
+    "restoredCollapse": "Masquer les questions d’avant le redémarrage",
+    "restoredDismiss": "Ne plus rappeler",
+    "restoredDismissHint": "Aucun message n’est envoyé à la tâche ; les cartes restent dans l’historique",
+    "restoredFollowUpDisclaimer": "Question d’avant le redémarrage. La tâche vérifiera si ta réponse s’applique encore.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "Précédente",
+    "restoredNext": "Suivante",
+    "restoredLoadFailed": "Impossible de charger cette question pour le moment",
+    "restoredRetry": "Réessayer"
   },
   "kinds": {
     "permission": {
@@ -370,7 +388,7 @@
       "expired": "Transfert de saisie terminé après une attente trop longue."
     },
     "failure": {
-      "permission": "Cindy ne peut pas lire l’interface de ce Mac. Vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « System & App Protection Override ». Sur les versions antérieures, ouvrez Accessibilité. Si Cindy ne peut contrôler que certaines apps, ajoutez aussi celle-ci.",
+      "permission": "Cindy ne peut pas lire l’interface de ce Mac. Vérifiez l’autorisation de contrôle de la copie de Cindy en cours d’exécution. Sous macOS 27.3 ou ultérieur, l’autorisation de contrôle se trouve dans « Ignorer les protections du système et des apps ». Sur les versions antérieures, ouvrez Accessibilité. Si Cindy ne peut contrôler que certaines apps, ajoutez aussi celle-ci.",
       "target_gone": "La fenêtre cible a été fermée.",
       "unreadable": "Cet écran ne peut pas être lu. Vous pouvez terminer sur l'ordinateur hôte, puis rendre la main à l'Agent.",
       "action_failed": "Cette action n'a pas eu d'effet. Vérifiez l'écran et réessayez.",
@@ -496,6 +514,8 @@
       "highRiskTitle": "Autorisation à haut risque à confirmer",
       "highRiskDetail": "Vérifiez la commande, puis confirmez à nouveau pour l'autoriser. Refusez-la en cas de doute.",
       "sessionAllowTitle": "Autoriser une fois ou toujours pour cette tâche",
+      "scopeEditFolder": "la modification des fichiers dans « {{path}} »",
+      "scopeAccessFolder": "l’accès aux fichiers dans « {{path}} » (modifications selon les autorisations actuelles)",
       "allowTitle": "L'ordinateur continuera une fois que vous aurez autorisé cette action",
       "tool": "Outil : {{tool}}",
       "title": "Autoriser {{tool}} ?",

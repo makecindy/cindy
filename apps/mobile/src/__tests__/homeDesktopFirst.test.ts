@@ -37,7 +37,7 @@ function readSource(relativePath: string): string {
 
 const homeSource = ts.createSourceFile('HomeSurface.tsx', readSource('src/session/HomeSurface.tsx'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const feedbackExpressions = new Map<string, string>();
-const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
+const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'connectionSlow', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
 let listScopeEffect = '';
 let directoryRetryEffect = '';
 function collectFeedback(node: ts.Node) {
@@ -65,6 +65,7 @@ function homeFeedback(overrides: Record<string, unknown>) {
   const bindings: Record<string, unknown> = {
     network: 'available', networkUnavailable: false, status: 'online',
     selectedDeviceDisconnected: false, activeConnectionIssue: null,
+    selectedDeviceId: null, slowDeviceIds: new Set(), deviceRows: [{ canOpen: true, device: { deviceId: 'mac' } }],
     homeDeviceRecovery: false, homeDeviceUnresponsive: false, connectionError: null,
     initialHomeSettled: true, homeListFilterChanged: false, indexedSearch: { status: 'idle' },
     homeSyncDeviceIds: ['mac'], homeListOwnedDeviceIdsRef: { current: new Set(['mac']) },
@@ -143,6 +144,22 @@ describe('mobile Home connection feedback', () => {
       initialHomeLoading: false, initialHomeError: true,
     });
     expect(homeFeedback({})).toMatchObject({ initialHomeLoading: false, initialHomeError: false });
+  });
+
+  it.each([
+    ['the only computer is slow', { slowDeviceIds: new Set(['mac']) }, true],
+    ['another computer is still usable', { slowDeviceIds: new Set(['studio']) }, false],
+    ['the selected computer is slow', { slowDeviceIds: new Set(['studio']), selectedDeviceId: 'studio' }, true],
+    ['a different computer is selected', { slowDeviceIds: new Set(['studio']), selectedDeviceId: 'mac' }, false],
+    ['the selected computer is confirmed offline', { slowDeviceIds: new Set(['mac']), selectedDeviceDisconnected: true }, false],
+  ])('explains a slow connection only when it affects the list: %s', (_name, state, slow) => {
+    const feedback = homeFeedback(state);
+    expect(feedback.connectionSlow).toBe(slow);
+    if (slow) {
+      expect(feedback).toMatchObject({ showConnectionRow: true, connectionTitle: i18n.t('deviceLink.slow.title') });
+    } else {
+      expect(feedback.connectionTitle).not.toBe(i18n.t('deviceLink.slow.title'));
+    }
   });
 
   it('does not offer manual sync for the device-prefixed unresponsive error shown on Home', () => {
@@ -797,7 +814,8 @@ describe('mobile home desktop-first surface', () => {
   it('keeps presence global while reconnecting only the visible Home sync scope', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
-    expect(source).toContain('void loadHome({ visible: false });');
+    expect(source).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(source).toContain('void loadHome(request);');
     expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId,\s*homeDeviceDirectoryScopeKey\)/);
     expect(source).toContain('await syncInFlightRef.current;');
     expect(source).toMatch(/startBoundedStartupRead\(\s*loadDeviceIdentityCache\(\)/);
@@ -880,7 +898,8 @@ describe('mobile home desktop-first surface', () => {
     expect(silentSync).toContain('!deviceIdentityCacheReady');
     expect(silentSync).toContain('!homeListCacheHydrated');
     expect(silentSync).toContain('!homeViewPreferencesHydrated');
-    expect(silentSync).toContain('void loadHome({ visible: false });');
+    expect(silentSync).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(silentSync).toContain('void loadHome(request);');
     expect(silentSync).toContain('useFocusEffect(');
     expect(silentSync).toContain('startSilentHomeSync();');
     expect(silentSync).toContain("AppState.addEventListener('change'");

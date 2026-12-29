@@ -2,6 +2,8 @@ import { createElement, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const reading = vi.hoisted(() => ({ multiplier: 1 }));
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => <i data-testid={testID} />));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   View: 'View',
@@ -40,6 +42,7 @@ vi.mock('../session/sessionList', () => ({ formatRemoteSessionSidebarTime: () =>
 vi.mock('../session/SessionRightSpinner', () => ({ SessionRightSpinner: 'SessionRightSpinner' }));
 
 import { CompanionListRow, COMPANION_TRAILING_ACTION_STYLE } from '../session/CompanionListRow';
+import { TouchShield } from '../session/HomeReadingRow';
 import { isHomeProjectMachineLabelVisible } from '../session/HomeProjectMachineLabel';
 import { iconSize, READING_SCALE_VALUES, spacing } from '../theme/tokens';
 
@@ -53,7 +56,7 @@ function flattenStyle(style: unknown): Record<string, unknown> {
   return typeof style === 'object' ? (style as Record<string, unknown>) : {};
 }
 
-function collectByType(node: unknown, type: string, out: NodeLike[] = []): NodeLike[] {
+function collectByType(node: unknown, type: unknown, out: NodeLike[] = []): NodeLike[] {
   if (!node || typeof node !== 'object') return out;
   if (Array.isArray(node)) {
     for (const child of node) collectByType(child, type, out);
@@ -170,7 +173,7 @@ describe('CompanionListRow title flex sizing', () => {
     expect(flattenStyle(plain.previewRow.props.style).paddingRight).toBeUndefined();
     expect(flattenStyle(withAction.previewRow.props.style).paddingRight).toBe(iconSize.sm + spacing.xs);
 
-    const slot = collectByType(actionTree, 'View').find((view) => flattenStyle(view.props.style).position === 'absolute');
+    const slot = (actionTree.props.children as NodeLike[]).find((view) => flattenStyle(view?.props.style).position === 'absolute');
     expect(slot).toBeDefined();
     expect(flattenStyle(slot!.props.style)).toMatchObject({ position: 'absolute', right: 0, bottom: 0, width: 44, height: 44 });
   });
@@ -199,7 +202,7 @@ describe('CompanionListRow at every reading size', () => {
       accessibilityLabel: 'Cindy',
       onPress: () => {},
     }) as NodeLike;
-    const styles = [tree, ...collectByType(tree, 'View')].map(node => flattenStyle(node.props.style));
+    const styles = [tree, ...collectByType(tree, 'View'), ...collectByType(tree, TouchShield)].map(node => flattenStyle(node.props.style));
     const row = styles.find(style => style.position === 'relative')!;
     const slot = styles.find(style => style.position === 'absolute' && style.width === COMPANION_TRAILING_ACTION_STYLE.width)!;
     const preview = styles.find(style => style.paddingRight === iconSize.sm + spacing.xs && style.flexDirection === 'row')!;
