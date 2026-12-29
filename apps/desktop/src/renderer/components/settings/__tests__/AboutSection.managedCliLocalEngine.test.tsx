@@ -443,4 +443,47 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
     });
   });
+
+  it('keeps choose enabled when a stale PRECONDITION_FAILED rejection resolves after another window reinstalled Codex', async () => {
+    renderAbout();
+
+    await screen.findByText('C:\\tools\\codex.exe');
+    const chooseCodexBtn = screen.getByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    }) as HTMLButtonElement;
+    expect(chooseCodexBtn.disabled).toBe(false);
+
+    const pendingRejection = Promise.withResolvers<never>();
+    const baseSource = engineRootSource.getMockImplementation()!;
+    engineRootSource.mockImplementation((kind: ManagedKind, action: 'get' | 'choose' | 'reset') => {
+      if (kind === 'codex' && action === 'choose') {
+        return pendingRejection.promise;
+      }
+      return baseSource(kind, action);
+    });
+
+    fireEvent.click(chooseCodexBtn);
+
+    disabledByKind.codex = false;
+    localSourceByKind.codex = { path: '', invalid: false };
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+
+    await act(async () => {
+      pendingRejection.reject(
+        new Error(
+          "Error invoking remote method 'engine-root:source': Error: [PRECONDITION_FAILED] managed cli is uninstalled",
+        ),
+      );
+    });
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Codex — settings.about.harnessUninstalledError');
+      expect(chooseCodexBtn.disabled).toBe(false);
+      expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
+    });
+  });
 });

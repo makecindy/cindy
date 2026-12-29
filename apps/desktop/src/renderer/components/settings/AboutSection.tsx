@@ -645,12 +645,12 @@ function LocalEngineRow({
   kind,
   cliStatus,
   refreshTick = 0,
-  onCliDisabled,
+  onCliStatusChange,
 }: {
   kind: ManagedCliKind;
   cliStatus?: ManagedCliStatus;
   refreshTick?: number;
-  onCliDisabled?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
+  onCliStatusChange?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
 }) {
   const { t } = useTranslation();
   const [source, setSource] = useState<{ path: string; invalid: boolean }>();
@@ -694,8 +694,16 @@ function LocalEngineRow({
       ) {
         const cliState = api.managedCli ? await api.managedCli(kind, 'get').catch(() => null) : null;
         if (!active.current) return;
+        let nextDisabled = cliState ? Boolean(cliState.disabled) : true;
         const nextLockedByEnv = Boolean(cliState?.lockedByEnv);
-        onCliDisabled?.(kind, { disabled: true, lockedByEnv: nextLockedByEnv });
+        if (!nextDisabled) {
+          const versionRes = await window.electronAPI.maker?.agent?.getBinaryVersion(kind).catch(() => null);
+          if (!active.current) return;
+          if (!versionRes || versionRes.error === 'engine_disabled' || versionRes.error === 'binary_not_ready') {
+            nextDisabled = true;
+          }
+        }
+        onCliStatusChange?.(kind, { disabled: nextDisabled, lockedByEnv: nextLockedByEnv });
         void api.source(kind, 'get').then(value => {
           if (active.current) setSource(value);
         }).catch(() => {});
@@ -734,11 +742,11 @@ function LocalEngineRow({
 function EngineRootRow({
   cliStatusByKind,
   refreshTickByKind,
-  onCliDisabled,
+  onCliStatusChange,
 }: {
   cliStatusByKind?: Partial<Record<ManagedCliKind, ManagedCliStatus>>;
   refreshTickByKind?: Partial<Record<ManagedCliKind, number>>;
-  onCliDisabled?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
+  onCliStatusChange?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
 } = {}) {
   const { t } = useTranslation();
   const [root, setRoot] = useState('');
@@ -786,13 +794,13 @@ function EngineRootRow({
           kind="claude-code"
           cliStatus={cliStatusByKind?.['claude-code']}
           refreshTick={refreshTickByKind?.['claude-code']}
-          onCliDisabled={onCliDisabled}
+          onCliStatusChange={onCliStatusChange}
         />
         <LocalEngineRow
           kind="codex"
           cliStatus={cliStatusByKind?.codex}
           refreshTick={refreshTickByKind?.codex}
-          onCliDisabled={onCliDisabled}
+          onCliStatusChange={onCliStatusChange}
         />
       </>}
     </SettingsBlock>
@@ -836,13 +844,13 @@ export function AboutSection() {
   const handleManagedCliAction = useCallback((kind: ManagedCliKind, active: boolean) => {
     localManagedCliActionRef.current[kind] = active;
   }, []);
-  const handleLocalEngineDisabled = useCallback((kind: ManagedCliKind, status: ManagedCliStatus) => {
-    const wasDisabled = managedCliByKindRef.current[kind]?.disabled === true;
+  const handleLocalEngineStatusChange = useCallback((kind: ManagedCliKind, status: ManagedCliStatus) => {
+    const prevDisabled = managedCliByKindRef.current[kind]?.disabled;
     updateManagedCliStatus(kind, status);
-    if (!wasDisabled) {
+    if (prevDisabled !== status.disabled) {
       setExternalRefreshByKind(prev => ({
         ...prev,
-        [kind]: { tick: (prev[kind]?.tick ?? 0) + 1, checkLatest: false },
+        [kind]: { tick: (prev[kind]?.tick ?? 0) + 1, checkLatest: !status.disabled },
       }));
     }
   }, [updateManagedCliStatus]);
@@ -918,7 +926,7 @@ export function AboutSection() {
           <EngineRootRow
             cliStatusByKind={managedCliByKind}
             refreshTickByKind={localEngineRefreshTick}
-            onCliDisabled={handleLocalEngineDisabled}
+            onCliStatusChange={handleLocalEngineStatusChange}
           />
         )}
         <AgentVersionsRows
