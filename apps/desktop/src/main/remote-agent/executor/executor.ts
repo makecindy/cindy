@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 
 import {
@@ -55,6 +56,7 @@ export type ExecutorTaskMediaReader = (url: string, signal?: AbortSignal) => Pro
 
 export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
+  onLocalProcess?(child: ChildProcess): void;
   gate: ExecutorGate;
   rgPath: string;
   compactToolCatalog?: boolean;
@@ -151,8 +153,9 @@ export class RemoteExecutor {
     this.unwatchCredentialGrant = opts.credentialGrant?.watch?.(() => this.revokeCredentialGrant());
     this.workspace = opts.workspace;
     this.gate = opts.gate;
-    this.rg = createRipgrepRunner(opts.rgPath);
+    this.rg = createRipgrepRunner(opts.rgPath, opts.onLocalProcess);
     this.shell = new ShellSession({
+      onLocalProcess: opts.onLocalProcess,
       env: () => this.forwardedBashEnv(),
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
@@ -499,7 +502,7 @@ export class RemoteExecutor {
             : this.opts.confirm && !this.gate.needsCredentialConsent({ kind: 'read', path: root })
               ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
               : undefined;
-          const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile);
+          const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile, this.opts.onLocalProcess);
           return { ...result, text: await this.mapText(result.text) };
         }
         case 'exec.run': {
@@ -668,7 +671,7 @@ export class RemoteExecutor {
         literal: args.literal === true,
         ...(optionalNumber(args, 'context') !== undefined ? { context: optionalNumber(args, 'context') } : {}),
         ...(optionalNumber(args, 'limit') !== undefined ? { limit: optionalNumber(args, 'limit') } : {}),
-      }, signal, skipFile);
+      }, signal, skipFile, this.opts.onLocalProcess);
       return textResult(await this.mapText(result.text));
     }
     if (name === 'ReadDir') {

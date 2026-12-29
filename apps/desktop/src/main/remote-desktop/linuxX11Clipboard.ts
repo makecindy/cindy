@@ -8,6 +8,7 @@ import { isWaylandDesktop } from './waylandCapture';
 
 interface X11LockOptions {
   checkLock?: boolean;
+  includeSelection?: boolean;
 }
 
 export function isX11Clipboard(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -123,19 +124,23 @@ export async function readX11ClipboardSnapshot(
 export async function writeX11Clipboard(
   content: RemoteClipboardContent,
   current: () => boolean,
-  { checkLock = true }: X11LockOptions = {},
+  { checkLock = true, includeSelection = false }: X11LockOptions = {},
 ): Promise<void> {
   const check = await openClipboard(checkLock);
   await check();
   if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+  const text = content.text || content.url;
   clipboard.write({
-    ...(content.text || content.url ? { text: content.text || content.url } : {}),
+    ...(text ? { text } : {}),
     ...(content.html ? { html: content.html } : {}),
     ...(content.rtf ? { rtf: content.rtf } : {}),
     ...(content.png
       ? { image: nativeImage.createFromBuffer(Buffer.from(content.png, 'base64')) }
       : {}),
   });
+  if (includeSelection && text) {
+    clipboard.writeText(text, 'selection');
+  }
   await check();
   if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
 }

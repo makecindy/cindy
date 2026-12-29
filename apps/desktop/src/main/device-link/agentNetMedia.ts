@@ -5,6 +5,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { agentNetClientForMediaSlot, agentNetMediaTarget, agentNetRequiresEncryption, agentNetSelectionKey, agentNetAllowsLegacy } from './agentNetRuntime.js';
 import { agentNetMediaDestination, installAgentNetMediaBackend } from './agentNetMediaRouting.js';
+import { agentNetMediaBackendError } from './agentNetMediaFailure.js';
 import { agentNetSharingMediaTarget, agentNetSharingMediaClient } from './agentNetSharing.js';
 import { linkedProviderShareMediaClient, linkedProviderShareMediaTarget } from './agentNetLinkedShares.js';
 
@@ -24,7 +25,9 @@ function currentGuard(assertCaller?: () => void, pendingMediaSlot?: string) {
   const selection = agentNetSelectionKey(pendingMediaSlot);
   return () => {
     assertCaller?.();
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope || selection !== agentNetSelectionKey(pendingMediaSlot)) throw new Error('AGENT_NET_OWNER_CHANGED');
+    if (isAppSessionBoundaryPending()) throw agentNetMediaBackendError('AGENT_NET_OWNER_CHANGED', 'session_boundary');
+    if (activeOwnerScopeKey() !== scope) throw agentNetMediaBackendError('AGENT_NET_OWNER_CHANGED', 'owner_changed');
+    if (selection !== agentNetSelectionKey(pendingMediaSlot)) throw agentNetMediaBackendError('AGENT_NET_OWNER_CHANGED', 'selection_changed');
   };
 }
 export async function uploadAgentNetMedia(size: number, contentType: string, read: (offset: number, length: number) => Promise<Uint8Array>,
@@ -64,25 +67,29 @@ function apiFor(key: AgentNetMediaKey, recheck = false) {
     ?? (key.sharedTask ? null : linkedProviderShareMediaClient(key.slot, key.networkId, caller));
   if (!scoped && (key.sharedTask || isScopedPeer(caller))) throw new Error('AGENT_NET_MEDIA_SCOPE_MISMATCH');
   const api = scoped ?? agentNetClientForMediaSlot(key.slot, key.networkId, recheck);
-  if (!api && !key.grantId) return null;
-  if (!api || (api.delegation && api.delegation.id !== key.grantId)) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
+  if (!api || typeof api === 'string') return api ?? 'client_unavailable';
+  if (api.delegation && api.delegation.id !== key.grantId) {
+    throw agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'grant_mismatch');
+  }
   return { api, ...(scoped ? { binding: agentNetMediaBinding(key.slot) } : {}) };
 }
 async function withMediaSource<T>(key: string, signal: AbortSignal | undefined,
-  use: (parsed: AgentNetMediaKey, source: NonNullable<ReturnType<typeof apiFor>>, assertCurrent: () => void) => Promise<T>,
+  use: (parsed: AgentNetMediaKey, source: Exclude<ReturnType<typeof apiFor>, string>, assertCurrent: () => void) => Promise<T>,
 ): Promise<T> {
   const parsed = parseAgentNetMediaKey(key); if (!parsed) throw new Error('INVALID_MEDIA_KEY');
   const assertCurrent = currentGuard();
   signal?.throwIfAborted();
   assertCurrent();
   const source = apiFor(parsed);
-  if (source) return use(parsed, source, assertCurrent);
+  if (typeof source !== 'string') return use(parsed, source, assertCurrent);
+  if (parsed.grantId) throw agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', source);
   const assertPending = currentGuard(undefined, parsed.slot);
   await waitForMediaClient(signal);
   signal?.throwIfAborted();
   assertPending();
   const recovered = apiFor(parsed, true);
-  if (!recovered || recovered.binding) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
+  if (typeof recovered === 'string') throw agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', recovered);
+  if (recovered.binding) throw agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'scope_changed');
   assertPending();
   return use(parsed, recovered, currentGuard());
 }
