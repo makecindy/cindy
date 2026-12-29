@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
-import { assertBotHome, captureWorkspaceResources } from '../workspace-migration/service.js';
+import { assertBotHome, captureWorkspaceWithIdentity } from '../workspace-migration/service.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
 
@@ -76,10 +76,11 @@ async function captureLinkedWorkspace(root: string, teammateId: string) {
   const homePin = pinDirectory(owner, home);
   try {
     await assertBotHome(owner, teammateId);
-    const workspace = await captureWorkspaceResources(owner, teammateId);
+    const workspace = await captureWorkspaceWithIdentity(owner, teammateId);
     if (!workspace.completedRedirect) reject('UNSAFE_FILE');
     return {
       directory: workspace.directory,
+      assertPinnedRoot: workspace.assertPinnedRoot,
       assertCurrent() {
         const pin = pinDirectory(owner, home);
         try {
@@ -107,7 +108,7 @@ async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>, t
     if (!insideCanonicalRoot(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
     const logicalParent = path.join(root, path.relative(canonical, path.dirname(real)));
     const parent = linked
-      ? pinDirectory(path.parse(canonical).root, path.dirname(real))
+      ? pinDirectory(canonical, path.dirname(real), { assertRoot: linked.assertPinnedRoot })
       : pinDirectory(root, logicalParent);
     try {
       linked?.assertCurrent();

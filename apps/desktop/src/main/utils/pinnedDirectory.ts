@@ -74,20 +74,33 @@ function pinWindowsDirectory(
   directory: string,
   allowChildChanges: boolean,
   expectedRoot?: { path: string; stat: fs.BigIntStats },
+  checkpoint?: { path: string; assertRoot: (stat: fs.BigIntStats) => void },
 ) {
   const volume = path.parse(directory).root;
   const segments = path.relative(volume, directory).split(path.sep).filter(Boolean);
   const expectedPath = expectedRoot ? path.resolve(expectedRoot.path).toLowerCase() : undefined;
   const includeVolumeRoot = segments.length === 0
+    || (checkpoint && !path.relative(volume, checkpoint.path))
     || (expectedPath !== undefined && path.resolve(volume).toLowerCase() === expectedPath);
   const pins = nativePins();
   const chain: { name: string; pin: object }[] = [];
   const close = () => { while (chain.length) pins.close(chain.pop()!.pin); };
   try {
+    let checked = !checkpoint;
+    const verifyCheckpoint = (name: string, pin: object) => {
+      if (!checkpoint || path.relative(name, checkpoint.path)) return;
+      const stat = fs.lstatSync(name, { bigint: true });
+      if (!stat.isDirectory()) changed();
+      pins.verify(pin, toUint64StatId(stat.dev), toUint64StatId(stat.ino));
+      checkpoint.assertRoot(stat);
+      checked = true;
+    };
     if (includeVolumeRoot) {
       const leaf = !allowChildChanges && segments.length === 0;
       const rootOpenPath = volume.startsWith('\\\\?\\') ? volume : path.toNamespacedPath(volume);
-      chain.push({ name: volume, pin: pins.open(rootOpenPath, leaf) });
+      const pin = pins.open(rootOpenPath, leaf);
+      chain.push({ name: volume, pin });
+      verifyCheckpoint(volume, pin);
     }
     let current = volume;
     for (const [index, segment] of segments.entries()) {
@@ -96,7 +109,9 @@ function pinWindowsDirectory(
       const leaf = !allowChildChanges && index === segments.length - 1;
       const pin = parent ? pins.open(segment, leaf, parent.pin) : pins.open(path.toNamespacedPath(current), leaf);
       chain.push({ name: current, pin });
+      verifyCheckpoint(current, pin);
     }
+    if (!checked) changed();
     let matchedRoot = expectedPath === undefined;
     let stat: fs.BigIntStats | undefined;
     for (const entry of chain) {
@@ -127,7 +142,7 @@ function sameApprovedResolution(
     && sameFile(after.physicalStat, before.physicalStat);
 }
 
-export function pinDirectory(root: string, directory: string, options?: { allowChildChanges?: boolean }) {
+export function pinDirectory(root: string, directory: string, options?: { allowChildChanges?: boolean; assertRoot?: (stat: fs.BigIntStats) => void }) {
   const relative = path.relative(root, directory);
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) changed();
   if (process.platform === 'win32') {
@@ -140,6 +155,9 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
       options?.allowChildChanges === true,
       resolution.status === 'approved'
         ? { path: resolution.configuredPhysicalPath, stat: resolution.configuredPhysicalStat }
+        : undefined,
+      options?.assertRoot
+        ? { path: resolution.status === 'approved' ? resolution.physicalPath : root, assertRoot: options.assertRoot }
         : undefined,
     );
     if (resolution.status === 'approved' && !sameApprovedResolution(resolution, resolveApprovedUserDataRoot(root))) {
@@ -173,7 +191,15 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
       if (!sameFile(fs.statSync(anchor, { bigint: true }), stat)) changed();
       return anchor;
     }
-    pinned = openDirectory(physicalRoot);
+    if (options?.assertRoot && resolution.status !== 'approved') {
+      const volume = path.parse(path.resolve(root)).root;
+      pinned = openDirectory(volume);
+      for (const segment of path.relative(volume, root).split(path.sep).filter(Boolean)) {
+        pinned = openDirectory(path.join(pinned, segment));
+      }
+    } else {
+      pinned = openDirectory(physicalRoot);
+    }
     if (resolution.status === 'approved') {
       if (!sameFile(fs.fstatSync(descriptors[0], { bigint: true }), resolution.configuredPhysicalStat)
         || !sameApprovedResolution(resolution, resolveApprovedUserDataRoot(root))) {
@@ -183,6 +209,7 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
         pinned = openDirectory(path.join(pinned, segment));
       }
     }
+    options?.assertRoot?.(fs.fstatSync(descriptors[descriptors.length - 1], { bigint: true }));
     for (const segment of relative.split(path.sep).filter(Boolean)) pinned = openDirectory(path.join(pinned, segment));
     if (!descriptors.length) changed();
     return { path: pinned, stat: fs.fstatSync(descriptors[descriptors.length - 1], { bigint: true }), close };

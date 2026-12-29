@@ -36,6 +36,14 @@ import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { ProviderView } from '@cindy/model-providers';
+import { openAcpSession } from '@cindy/maker-core';
+import {
+  getClaudeSessionBackgroundActivity,
+  noteClaudeSessionTurnState,
+  observePluginEngineEvent,
+  resetClaudeBackgroundActivityForTests,
+  setClaudeBackgroundActivityBroadcaster,
+} from '../../main/maker-host/claude-session-background-activity';
 import type { Session } from '@/lib/ccAgent.types';
 import type { BotProfile } from '@/features/bots/botStore';
 import { toast } from '@/lib/toast';
@@ -998,6 +1006,120 @@ it('requests a model group switch only after automatic retries end', async () =>
     cleanup();
     makerChatStore.purgeSession(row.id);
     makerChatStore.__teardownGlobalListeners();
+  }
+});
+
+it('shows the remaining ACP commands after the foreground reply ends and clears the background status automatically', async () => {
+  const row: Session = { ...session('Background commands'), id: 'acp-background-commands', source: 'desktop', agentKind: 'acp' as Session['agentKind'] };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'prompt', role: 'user',
+    content: 'Run the checks', createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message });
+  type MakerApi = typeof window.electronAPI.maker;
+  const events = new Set<Parameters<MakerApi['onEvent']>[0]>();
+  const activity = new Set<Parameters<MakerApi['onSessionBackgroundActivityChanged']>[0]>();
+  const unsubscribe = () => () => {};
+  Object.assign(window.electronAPI.maker, {
+    onEvent: (listener: Parameters<MakerApi['onEvent']>[0]) => {
+      events.add(listener);
+      return () => events.delete(listener);
+    },
+    getSessionBackgroundActivity: async (sessionId: string) => ({ active: getClaudeSessionBackgroundActivity(sessionId) }),
+    onSessionBackgroundActivityChanged: (listener: Parameters<MakerApi['onSessionBackgroundActivityChanged']>[0]) => {
+      activity.add(listener);
+      return () => activity.delete(listener);
+    },
+    onInputProjection: unsubscribe, onStatusChanged: unsubscribe,
+  });
+  Object.assign(window.electronAPI.localDb.messages, {
+    onCreated: unsubscribe, onDeleted: unsubscribe, onErrorPersisted: unsubscribe,
+  });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+
+  let receiveLine: ((line: string) => void) | undefined;
+  let finishPrompt: (() => void) | undefined;
+  const receive = (payload: Record<string, unknown>) => receiveLine!(JSON.stringify({ jsonrpc: '2.0', ...payload }));
+  const update = (update: Record<string, unknown>) => {
+    receive({ method: 'session/update', params: { sessionId: 'background-agent', update } });
+  };
+  const complete = (toolCallId: string) => update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
+  let acp: Awaited<ReturnType<typeof openAcpSession>> | undefined;
+  let forwardEvents: Promise<void> | undefined;
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    const statusText = () => view.container.querySelector('[data-running-status-text]')?.textContent ?? '';
+    await view.findByText(message.content);
+    vi.useFakeTimers();
+    setClaudeBackgroundActivityBroadcaster(payload => { for (const notify of activity) notify(payload); });
+    acp = await openAcpSession({
+      cwd: '/fixture', clientInfo: { name: 'cindy', version: 'test' },
+      transport: {
+        write(line) {
+          const { method, id } = JSON.parse(line) as { method: string; id?: number };
+          if (id === undefined) return;
+          queueMicrotask(() => {
+            if (method === 'initialize') receive({ id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+            else if (method === 'session/new') receive({ id, result: { sessionId: 'background-agent' } });
+            else if (method === 'session/prompt') finishPrompt = () => receive({ id, result: { stopReason: 'end_turn' } });
+            else receive({ id, error: { code: -32601, message: 'Method not found' } });
+          });
+        },
+        onLine(listener) { receiveLine = listener; return () => { receiveLine = undefined; }; },
+        onClose: unsubscribe,
+        async close() {},
+      },
+    });
+    const activeSession = acp;
+    forwardEvents = (async () => {
+      for await (const event of activeSession.events()) {
+        if (event.type === 'status' && event.turnScope !== 'background' && (event.data as { isRunning?: boolean }).isRunning) {
+          noteClaudeSessionTurnState(row.id, true);
+        }
+        observePluginEngineEvent(row.id, event);
+        for (const notify of events) notify({ sessionId: row.id, event });
+        if (event.type === 'done' && event.turnScope !== 'background') noteClaudeSessionTurnState(row.id, false);
+      }
+    })();
+
+    await act(async () => { await activeSession.send({ type: 'user', content: message.content }); });
+    expect(finishPrompt).toBeTypeOf('function');
+    await act(async () => {
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', title: 'Build', kind: 'execute',
+        rawInput: { command: 'npm run build' }, status: 'in_progress' });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'b', title: 'Lint', kind: 'execute',
+        rawInput: { command: 'npm run lint' }, status: 'in_progress' });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Both checks are running.' } });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    const bothCommands = /^等待 2 个后台工具：(Build, Lint|Lint, Build)$/;
+    expect(statusText()).toMatch(bothCommands);
+
+    await act(async () => { finishPrompt!(); });
+    expect(activeSession.isTurnRunning()).toBe(false);
+    expect.soft(statusText()).toMatch(bothCommands);
+
+    await act(async () => { complete('a'); });
+    expect.soft(statusText()).toBe('等待后台工具：Lint');
+    expect(activeSession.isTurnRunning()).toBe(false);
+
+    await act(async () => { complete('b'); });
+    expect.soft(statusText()).not.toMatch(/等待.*后台工具/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(statusText()).not.toMatch(/等待.*后台工具|正在后台继续工作/);
+    expect(activeSession.isTurnRunning()).toBe(false);
+  } finally {
+    await acp?.close();
+    await forwardEvents;
+    cleanup();
+    resetClaudeBackgroundActivityForTests();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+    vi.useRealTimers();
   }
 });
 

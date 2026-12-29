@@ -244,7 +244,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
               </Text>
             ) : null}
             {notice ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
+              <Text numberOfLines={row.windowNotice ? undefined : 2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>
@@ -1779,7 +1779,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               </Text>
             ) : null}
             {notice ? (
-              <Text numberOfLines={2} style={styles.rowNotice}>{notice}</Text>
+              <Text numberOfLines={row.windowNotice ? undefined : 2} style={styles.rowNotice}>{notice}</Text>
             ) : null}
             {quota ? (
               <Text numberOfLines={1} style={styles.quotaText}>

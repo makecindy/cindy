@@ -32,6 +32,21 @@ afterEach(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
+it('verifies the pinned root before opening a missing child and releases it on rejection', () => {
+  const directory = path.join(scratch, 'verified-root');
+  fs.mkdirSync(directory);
+  const expected = fs.lstatSync(directory, { bigint: true });
+  const refused = new Error('Root refused');
+  expect(() => pinDirectory(directory, path.join(directory, 'missing'), {
+    assertRoot(stat) {
+      expect(stat.ino).toBe(expected.ino);
+      expect(stat.dev).toBe(expected.dev);
+      throw refused;
+    },
+  })).toThrow(refused);
+  fs.renameSync(directory, path.join(scratch, 'released'));
+});
+
 it('pins a startup-approved linked userData root, its descendants, and subdirectories while rejecting linked children, hard links, and unconfigured roots', async () => {
   const physicalTarget = path.join(scratch, 'external-userdata');
   const symlinkRoot = path.join(scratch, 'Cindy');
