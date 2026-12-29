@@ -235,6 +235,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
     'src/assembly/wave4-worker-lifecycle.test.ts',
   ]);
   const ran = [];
+  const shardSizes = [];
   const walls = [];
   const splittable = [];
   for (const shard of shardArgs(ciHostShards.windows)) {
@@ -250,6 +251,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
       assert.equal(mode, listed.includes(file) ? '--test-concurrency=1' : 'parallel', `${shard} ${file}`);
     }
     ran.push(...files.map(({ file }) => file));
+    shardSizes.push(files.length);
     const serial = ({ file, mode }) => isolated.has(file) || mode === '--test-concurrency=1';
     const lanes = [0, 0, 0];
     for (const { file } of files.filter(entry => !serial(entry)).sort((a, b) => a.file < b.file ? -1 : 1)) {
@@ -259,6 +261,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
     if (files.length > 1) splittable.push(walls.at(-1));
   }
   assert.equal(new Set(ran).size, ran.length);
+  assert.ok(Math.max(...shardSizes) <= 2 * Math.ceil(ran.length / ciHostShards.windows), shardSizes.join(', '));
   assert.deepEqual(ran.filter(file => listed.includes(file)).sort(), [...listed].sort());
   const mean = walls.reduce((sum, ms) => sum + ms, 0) / walls.length;
   const seconds = walls.map(ms => Math.round(ms / 1000)).join(', ');
