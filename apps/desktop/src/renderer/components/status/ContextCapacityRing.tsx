@@ -89,6 +89,7 @@ export function ContextCapacityRing(props: ContextCapacityRingProps) {
   if (sessionId && !reportedOnly) {
     return (
       <ContextWindowBudgetChip
+        visible={visible}
         sessionId={sessionId}
         contextTokens={contextTokens}
         model={model}

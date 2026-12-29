@@ -22,6 +22,8 @@ const native = vi.hoisted(() => ({
   logoutCleanup: vi.fn(),
   unregisterPush: vi.fn(),
   clearAnalyticsConsent: vi.fn(async () => {}),
+  clearOutbox: vi.fn(async () => {}),
+  clearComposerDrafts: vi.fn(async () => {}),
   clearSpeaker: vi.fn(),
   retrySpeaker: vi.fn(),
   prepareBeta: vi.fn(),
@@ -163,6 +165,8 @@ vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
 vi.mock('@/session/cacheWriteNotice', () => ({ notifyCacheWriteFailure: vi.fn() }));
 vi.mock('@/session/mobileSessionMessageCache', () => ({ clearCachedSessionMessages: async () => {} }));
 vi.mock('@/session/remoteHistoryDiskCache', () => ({ clearHistoryDisk: async () => {} }));
+vi.mock('@/session/mobileDurableOutbox', () => ({ clearAllMobileDurableOutbox: native.clearOutbox }));
+vi.mock('@/session/composerDraftStore', () => ({ clearComposerDrafts: native.clearComposerDrafts }));
 vi.mock('@/session/mobileVoiceCredentialStore', () => ({ clearAllMobileVoiceCredentials: async () => {} }));
 vi.mock('@/session/mobileSpeakerFilterStorage', () => ({
   clearMobileSpeakerFilterForAccount: native.clearSpeaker,
@@ -275,6 +279,8 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.logoutCleanup.mockReset();
     native.unregisterPush.mockReset();
     native.clearAnalyticsConsent.mockClear();
+    native.clearOutbox.mockReset().mockResolvedValue(undefined);
+    native.clearComposerDrafts.mockReset().mockResolvedValue(undefined);
     native.clearSpeaker.mockReset().mockResolvedValue(undefined);
     native.retrySpeaker.mockReset().mockResolvedValue(undefined);
     native.prepareBeta.mockReset().mockResolvedValue(undefined);
@@ -479,6 +485,8 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await act(async () => { await auth[action](); });
     expect(native.clearSpeaker).toHaveBeenCalledWith(owner.accountKey);
+    expect(native.clearOutbox).toHaveBeenCalledTimes(1);
+    expect(native.clearComposerDrafts).toHaveBeenCalledTimes(1);
     expect(native.chatFiles.size).toBe(0);
     expect(native.storage.has('cindy.mobile.auth.session.v1')).toBe(false);
     expect(native.storage.has('cindy.mobile.auth.userProfile')).toBe(false);

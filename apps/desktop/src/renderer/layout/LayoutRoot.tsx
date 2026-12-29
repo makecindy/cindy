@@ -1714,7 +1714,7 @@ export function LayoutRoot({
           <PaneWidthProvider value={rootWidths.panelWidths}>
             <div
               ref={layoutRootRef}
-              data-testid="layout-root-content"
+              data-layout-root="" data-testid="layout-root-content"
               className="flex min-w-0 flex-1 overflow-hidden"
               style={rootStyle}
             >
@@ -1862,7 +1862,7 @@ export function LayoutRoot({
       <PaneWidthProvider value={rootWidths.panelWidths}>
         <div
           ref={layoutRootRef}
-          data-testid="layout-root-content"
+          data-layout-root="" data-testid="layout-root-content"
           className="flex min-w-0 flex-1 overflow-hidden"
           style={rootStyle}
         >

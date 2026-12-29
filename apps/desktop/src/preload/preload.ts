@@ -4960,6 +4960,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineRoot: {
     source: (kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }> =>
       ipcRenderer.invoke('engine-root:source', kind, action),
+    managedCli: (
+      kind: 'claude-code' | 'codex',
+      action: 'get' | 'uninstall' | 'install',
+    ): Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }> =>
+      ipcRenderer.invoke('engine-root:managed-cli', kind, action),
     get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
     choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
     reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
@@ -6043,6 +6053,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     discardFile: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }): Promise<ReviewStageOperationResult> =>
       ipcRenderer.invoke('git-review:discard-file', params),
     stageHunk: (params: ReviewHunkOperationRequest): Promise<ReviewStageOperationResult> =>
@@ -6062,6 +6074,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     discardAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
@@ -6684,6 +6698,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:session-import:cancel', { requestId }),
       relocate: (sessionId: string, workingDir: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:session-import:relocate', { sessionId, workingDir }),
+      listOriginal: (request: { providerId: string; cwd?: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:list-original', request),
+      openOriginal: (request: { providerId: string; id: string }): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:session-import:open-original', request),
       onProgress: (cb: (view: unknown) => void) => fanOutSessionImportProgress(cb as IpcCallback),
     },
     sessionShare: {
