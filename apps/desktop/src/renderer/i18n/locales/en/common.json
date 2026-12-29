@@ -20986,6 +20986,10 @@
       "dismissTitle": "Dismiss past failure notice"
     },
     "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
+    "worktreeCheckoutRecovery": "For external queries over SSH or other tools, request an isolated copy in this session and confirm checkout. Your current permissions still apply.",
+    "worktreeCheckoutInsert": "Insert checkout request",
+    "worktreeCheckoutRequest": "Request an isolated copy so I can continue my external query with the tools I requested.",
+    "worktreeCheckoutInsertFailed": "Couldn’t insert the request. Try again when the input box is available.",
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",

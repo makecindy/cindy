@@ -20846,6 +20846,10 @@
       "dismissTitle": "關閉歷史失敗提示"
     },
     "worktreeCheckoutPending": "工作區 {{workspace}} 等待簽出。簽出時才會建立分支 {{branch}}。唯讀快照限制插件呼叫和外部存取，暫不支援桌面操作。可在本任務中請 Cindy 簽出後繼續。僅憑工具缺失無法判斷插件是否已安裝、已授權或閘道是否正常。",
+    "worktreeCheckoutRecovery": "如需使用 SSH 等工具查詢外部資訊，請在此任務中申請建立隔離副本並確認簽出。工具和網路存取仍受任務權限限制。",
+    "worktreeCheckoutInsert": "填入簽出請求",
+    "worktreeCheckoutRequest": "請申請建立隔離副本，用我指定的工具繼續查詢外部資訊。",
+    "worktreeCheckoutInsertFailed": "無法填入請求，請在輸入框可用後重試。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",

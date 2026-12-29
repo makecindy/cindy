@@ -763,6 +763,8 @@ describe('guest adoption snapshot', () => {
       'orca_workers',
       'orca_worker_creation_reservations',
       'orca_remote_opens',
+      'orca_team_links',
+      'orca_team_messages',
       'im_notification_origins',
       'ghost_cards',
       'schedule_runs',
