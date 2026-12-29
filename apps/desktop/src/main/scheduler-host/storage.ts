@@ -2030,21 +2030,24 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     this.admitWrite();
     const db = this.getDb();
     const readAt = Date.now();
-    const [snapshot] = await db.select({ ids: sql<string>`json_group_array(schedule_runs.id)` })
-      .from(scheduleRuns).where(and(scope, unreadTerminalRunWhere()));
-    const ids: string[] = JSON.parse(snapshot.ids);
+    const [snapshot] = await db.select({
+      runs: sql<string>`json_group_array(json_array(schedule_runs.id, schedule_runs.status, schedule_runs.finished_at))`,
+    }).from(scheduleRuns).where(and(scope, unreadTerminalRunWhere()));
+    const runs: [id: string, status: ScheduleRun['status'], finishedAt: number | null][] = JSON.parse(snapshot.runs);
     const batchSize = 256;
     let updated = 0;
     try {
-      for (let offset = 0; offset < ids.length; offset += batchSize) {
+      for (let offset = 0; offset < runs.length; offset += batchSize) {
         if (offset > 0) await new Promise<void>(resolve => setImmediate(resolve));
         this.admitWrite();
-        const batch = JSON.stringify(ids.slice(offset, offset + batchSize));
+        const batch = JSON.stringify(runs.slice(offset, offset + batchSize));
         const result = await db.update(scheduleRuns).set({ readAt })
           .where(sql`schedule_runs.rowid IN (
             SELECT schedule_runs.rowid FROM json_each(${batch}) AS batch
-            CROSS JOIN schedule_runs ON schedule_runs.id = batch.value
+            CROSS JOIN schedule_runs ON schedule_runs.id = json_extract(batch.value, '$[0]')
             WHERE ${scope} AND ${unreadTerminalRunWhere()}
+              AND schedule_runs.status = json_extract(batch.value, '$[1]')
+              AND schedule_runs.finished_at IS json_extract(batch.value, '$[2]')
           )`).run();
         updated += result.changes;
       }

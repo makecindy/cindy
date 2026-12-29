@@ -4166,6 +4166,45 @@ describe('batch read of schedule runs', () => {
     } finally { h.close(); }
   });
 
+  it.each([true, false])('leaves a resumed run result unread when it completes between batches (global=%s)', async (global) => {
+    const h = setup();
+    const sessionId = 'continued-task';
+    const runId = 'resumed-run';
+    const scheduler = new Scheduler({
+      storage: h.storage, clock: { now: () => 50 },
+      runner: { fire: async () => ({ sessionId, resultText: 'continued' }) },
+    });
+    try {
+      h.sqlite.exec(`
+        UPDATE schedules SET cron_expr = '* * * * *' WHERE id = 'one';
+        UPDATE schedule_runs SET status = 'interrupted' WHERE schedule_id = 'one' AND status = 'success';
+        INSERT INTO sessions (id, title, active_turn_started_at) VALUES ('continued-task', 'task', 20);
+      `);
+      await h.storage.insertRun({ id: runId, scheduleId: 'one', sessionId,
+        firedAt: 10, finishedAt: 25, status: 'interrupted', errorMsg: 'app restarted' });
+      h.sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+        VALUES ('input', 'input', ?, 'user', 'continue', ?, 15)`)
+        .run(sessionId, JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'one', runId } }));
+      await scheduler.start();
+
+      const resume = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+        expect(h.count()).toBe(256);
+        expect((await h.storage.listRuns('one', 1))[0]).toMatchObject({ id: runId, status: 'interrupted', readAt: undefined });
+        const resumed = await scheduler.resumeInterruptedRun(sessionId, undefined, runId);
+        await expect(resumed?.completion).resolves.toMatchObject({ runId });
+        expect((await h.storage.listRuns('one', 1))[0]).toMatchObject({ id: runId, status: 'success', finishedAt: 50, readAt: undefined });
+      });
+      const [updated] = await Promise.all([h.mark(global), resume]);
+
+      expect((await h.storage.listRuns('one', 1))[0]).toMatchObject({ id: runId, status: 'success', readAt: undefined });
+      expect(updated).toBe(global ? 1103 : 1102);
+      expect(await h.mark(global)).toBe(1);
+    } finally {
+      await scheduler.stop();
+      h.close();
+    }
+  });
+
   it('skips restored failures and replacement runs that reuse a deleted rowid', async () => {
     const h = setup();
     try {
