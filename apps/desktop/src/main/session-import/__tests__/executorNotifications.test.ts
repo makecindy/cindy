@@ -9,6 +9,8 @@ installImportRuntime(desktopRuntime);
 import type { ImportJobView, NormalizedMessage, SourceSession } from '../types';
 import { cancelImport, onImportProgress, pickPluginEngineRoute, recoverInterruptedImports, startImport } from '../executor';
 import { createSessionImportRemoteProvider, SESSION_IMPORT_COLLECTION, SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE, SESSION_IMPORT_PRIMITIVE } from '../remoteResource';
+import { antigravityAdapter } from '../sources/antigravity';
+import { deepseekAdapter } from '../sources/deepseek';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 
 const h = vi.hoisted(() => ({
@@ -115,6 +117,8 @@ vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({
 }));
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
   listPluginEngineViews: () => [],
+  listPluginEngineViewsForAdmission: async () => [],
+  readPluginEngineModelCatalog: async () => undefined,
 }));
 vi.mock('../scan.js', () => ({
   resolveSourceSessions: async () => new Map(h.sources),
@@ -541,12 +545,12 @@ describe('import completion notifications without an import page', () => {
     } as unknown as PluginEngineView;
     const disabledView = { ...agyView, providerId: 'plugin-engine:disabled', suspended: true } as unknown as PluginEngineView;
 
-    expect(pickPluginEngineRoute('antigravity', undefined, [disabledView, agyView, dshView])).toMatchObject({
+    expect(pickPluginEngineRoute(antigravityAdapter.preferredPluginEngine, undefined, [disabledView, agyView, dshView])).toMatchObject({
       agentKind: 'acp',
       providerId: 'plugin-engine:antigravity',
       harnessLabel: 'Antigravity',
     });
-    expect(pickPluginEngineRoute('deepseek', undefined, [agyView, dshView])).toMatchObject({
+    expect(pickPluginEngineRoute(deepseekAdapter.preferredPluginEngine, undefined, [agyView, dshView])).toMatchObject({
       agentKind: 'acp',
       providerId: 'plugin-engine:dsh',
       harnessLabel: 'DeepSeek Harness',

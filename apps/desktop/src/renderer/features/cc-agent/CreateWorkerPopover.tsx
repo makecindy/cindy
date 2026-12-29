@@ -253,6 +253,7 @@ export interface CreateWorkerPopoverProps {
       leadProject?: DraftWorkerLeadProject;
       seedDraft?: WorkerTeamDraft;
       recheckMembers?: ReadonlySet<string>;
+      recheckProjectMembers?: ReadonlySet<string>;
       recheckPermissionDefaults?: boolean;
       onCancel?: () => void;
     };
@@ -943,8 +944,10 @@ function CreateWorkerPopoverForm({
                 modelId: activePluginEngine.modelId,
                 ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
                 ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+                ...(activePluginEngine.fastMode ? { fastMode: activePluginEngine.fastMode } : {}),
               }
             : null,
+          speedConfigurable: true,
           readCatalogue: pickerPluginEngines.readCatalogue,
           onSelect: (selection: PluginEngineSelection) => {
             interactedRef.current = true;
@@ -965,6 +968,7 @@ function CreateWorkerPopoverForm({
                   modelId: selection.modelId,
                   ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
                   ...(effort ? { effort } : {}),
+                  ...(selection.fastMode ? { fastMode: selection.fastMode } : {}),
                 },
               };
             });
@@ -1457,6 +1461,7 @@ function CreateWorkerPopoverForm({
             modelId: currentLead.model,
             ...(leadAgentDeviceIdRef.current ? { deviceId: leadAgentDeviceIdRef.current } : {}),
             ...(currentLead.effort ? { effort: currentLead.effort as PluginEngineEffort } : {}),
+            ...(currentLead.fast ? { fastMode: currentLead.fast } : {}),
           },
           pluginEngineOrigin: 'lead',
         });
@@ -1782,6 +1787,7 @@ function CreateWorkerPopoverForm({
             modelId: nextModel,
             ...(nextLocation ? { deviceId: nextLocation } : {}),
             ...(nextEffort ? { effort: nextEffort as PluginEngineEffort } : {}),
+            ...(nextFast ? { fastMode: nextFast } : {}),
           },
           pluginEngineOrigin: 'restored',
           modelGroup: primaryRoute?.modelGroup ?? null,
@@ -2129,6 +2135,7 @@ function CreateWorkerPopoverForm({
           providerId: activePluginEngine.engine.providerId,
           model: activePluginEngine.modelId,
           ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+          ...(activePluginEngine.fastMode ? { fast: activePluginEngine.fastMode } : {}),
           agentDeviceId: activePluginEngine.engine.deviceId ?? null,
           ...(attachedSourceRoute && modelGroupsAllowed
             ? { modelGroup: attachedSourceRoute, routeTaskEffort: routeTaskEffort ?? null } : {}),
@@ -2190,7 +2197,7 @@ function CreateWorkerPopoverForm({
       remoteDirMode,
       agentLocationSelectable,
       activePluginEngine,
-      attachedSourceRoute: modelGroupsAllowed ? attachedSourceRoute : null,
+      modelGroupsAllowed,
       usingCompanionDefaults,
       submitProviderId,
       submitEffort,
@@ -2906,7 +2913,11 @@ function CreateWorkerPopoverForm({
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
           projectName={(id) => memberPreparations.get(id)?.projectName}
           worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
-          memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
+          memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id)
+            ? t('orca.newTaskTeam.recheckMember')
+            : teamEnable?.newTask?.recheckProjectMembers?.has(id)
+              ? t('orca.newTaskTeam.recheckLeadProjectMember')
+              : undefined}
           memberWarning={id => memberPreparations.get(id)?.warning}
           memberNeedsGoal={id => memberPreparations.get(id)?.missingCompanionGoal === true}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}

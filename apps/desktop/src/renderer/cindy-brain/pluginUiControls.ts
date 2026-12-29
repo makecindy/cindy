@@ -21,10 +21,10 @@ export class PluginUiControls {
   }) {}
 
   snapshot(interest: PluginUiInterest): PluginUiControlState | undefined {
-    return this.owner === this.deps.owner() ? this.consumers.get(pluginUiInterestKey(interest))?.latest?.state : undefined;
+    return this.snapshotChange(interest)?.state;
   }
 
-  current(interest: PluginUiInterest) {
+  snapshotChange(interest: PluginUiInterest): PluginUiStateChange | undefined {
     return this.owner === this.deps.owner() ? this.consumers.get(pluginUiInterestKey(interest))?.latest : undefined;
   }
 
@@ -102,10 +102,14 @@ const controls = new PluginUiControls({
   listen: receive => window.electronAPI.maker.onPluginUiState(receive),
 });
 
-export function usePluginUiControl(interest: PluginUiInterest, authority: object, active = true) {
+export function usePluginUiControlChange(interest: PluginUiInterest, authority: object, active = true) {
   const subscribe = useCallback((changed: () => void) => active ? controls.subscribe(interest, changed) : () => {}, [interest, authority, active]);
-  const snapshot = useCallback(() => active ? controls.snapshot(interest) : undefined, [interest, authority, active]);
+  const snapshot = useCallback(() => active ? controls.snapshotChange(interest) : undefined, [interest, authority, active]);
   return useSyncExternalStore(subscribe, snapshot, () => undefined);
+}
+
+export function usePluginUiControl(interest: PluginUiInterest, authority: object, active = true) {
+  return usePluginUiControlChange(interest, authority, active)?.state;
 }
 
 const NO_STATES: readonly (PluginUiControlState | undefined)[] = [];
@@ -124,7 +128,7 @@ export function usePluginUiControlStates(interests: readonly PluginUiInterest[],
 }
 
 export function readPluginUiControl(interest: PluginUiInterest) {
-  return controls.current(interest);
+  return controls.snapshotChange(interest);
 }
 
 export function invalidatePluginUiControl(interest: PluginUiInterest, expected: PluginUiStateChange) {

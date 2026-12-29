@@ -43,6 +43,8 @@
     "deny": "拒絕",
     "denyAccessibility": "拒絕權限請求",
     "alwaysAllow": "本任務總是允許",
+    "sessionAllowScope": "本任務總是允許的範圍：{{scope}}",
+    "sessionAllowScopeSeparator": "、",
     "alwaysAllowAccessibility": "本任務總是允許權限請求",
     "alwaysAllowConfirm": "確認本任務允許",
     "alwaysAllowForgePlugin": "始終允許",
@@ -170,7 +172,23 @@
     "jumpToSourceContext": "定位原位置",
     "followedUpBelow": "已在下方補答",
     "followUpSending": "補答傳送中…",
-    "addFollowUp": "繼續補充"
+    "addFollowUp": "繼續補充",
+    "restoredTitle": "重新啟動前的問題 · {{count}}",
+    "restoredAskedAt": "提問於 {{time}}",
+    "restoredStale": "這個問題已處理或已失效",
+    "restoredVerifyFailed": "暫時沒核對成功，請重試",
+    "restoredSendFailed": "補答沒有發出去，請重試",
+    "restoredSendUnconfirmed": "沒收到確認，可以再試一次",
+    "restoredExpand": "展開重新啟動前的問題",
+    "restoredCollapse": "收合重新啟動前的問題",
+    "restoredDismiss": "不再提醒",
+    "restoredDismissHint": "不會傳訊息給任務，卡片仍保留在對話記錄中",
+    "restoredFollowUpDisclaimer": "重新啟動前的問題，送出後由任務判斷是否仍適用。",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "上一張",
+    "restoredNext": "下一張",
+    "restoredLoadFailed": "暫時讀不到這個問題",
+    "restoredRetry": "重試"
   },
   "kinds": {
     "permission": {
@@ -370,7 +388,7 @@
       "expired": "等待時間過長，代輸入已結束。"
     },
     "failure": {
-      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標視窗已關閉。",
       "unreadable": "無法讀取這個介面。可以在主機電腦上直接完成，然後交還給 Agent。",
       "action_failed": "剛才的操作沒有生效，請檢查介面後重試。",
@@ -492,6 +510,8 @@
       "highRiskTitle": "高風險授權需要二次確認",
       "highRiskDetail": "先核對指令內容，再點一次確認允許；不確定就拒絕。",
       "sessionAllowTitle": "可以只允許一次，也可以本任務總是允許",
+      "scopeEditFolder": "修改「{{path}}」中的檔案",
+      "scopeAccessFolder": "存取「{{path}}」中的檔案（修改依目前權限）",
       "allowTitle": "允許後電腦端會繼續執行",
       "tool": "工具：{{tool}}",
       "title": "允許使用 {{tool}}？",

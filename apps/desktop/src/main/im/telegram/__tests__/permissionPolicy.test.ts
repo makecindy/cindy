@@ -4,7 +4,7 @@ import { createTelegramGuestTurnPermissionPolicy } from '../permissionPolicy';
 
 describe('telegram guest turn permission policy(一群一会话的成员轮次收紧)', () => {
   it('破坏性 shell 与包装的 MCP 写操作强制确认', () => {
-    const policy = createTelegramGuestTurnPermissionPolicy('-100200|11');
+    const policy = createTelegramGuestTurnPermissionPolicy('-100200|11')!;
 
     expect(policy.origin).toEqual({
       kind: 'im',
@@ -35,7 +35,7 @@ describe('telegram guest turn permission policy(一群一会话的成员轮次�
   });
 
   it('读/搜自动放行; Codex 不透明写(file_change/permissions)保守强确认', () => {
-    const policy = createTelegramGuestTurnPermissionPolicy('-100200|12');
+    const policy = createTelegramGuestTurnPermissionPolicy('-100200|12')!;
 
     expect(policy.forceConfirmToolCall('Read', { path: 'README.md' })).toBe(false);
     expect(policy.forceConfirmToolCall('Grep', { pattern: 'foo' })).toBe(false);
@@ -54,8 +54,8 @@ describe('telegram guest turn permission policy(一群一会话的成员轮次�
 });
 
 
-it('keeps trusted requester authority separate from message text', () => {
-  expect(createTelegramGuestTurnPermissionPolicy('message', true).autoReviewContext).toEqual({ requesterAuthority: 'owner', source: 'group' });
-  expect(createTelegramGuestTurnPermissionPolicy('message', false).autoReviewContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
-  expect(createTelegramGuestTurnPermissionPolicy('message').autoReviewContext?.requesterAuthority).toBe('unknown');
+it('returns no turn policy for owner self-zone turns and keeps guest/unknown authority', () => {
+  expect(createTelegramGuestTurnPermissionPolicy('message', true)).toBeUndefined();
+  expect(createTelegramGuestTurnPermissionPolicy('message', false)?.autoReviewContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
+  expect(createTelegramGuestTurnPermissionPolicy('message')?.autoReviewContext?.requesterAuthority).toBe('unknown');
 });

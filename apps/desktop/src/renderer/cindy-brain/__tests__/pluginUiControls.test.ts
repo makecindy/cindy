@@ -107,18 +107,18 @@ it('rejects only a stale snapshot and makes a fresh publication usable without r
     replace: async () => ({ updates: [{ key, revision: 0, state: {} }] }),
   });
   const stop = controls.subscribe(interest, vi.fn());
-  expect(controls.current(interest)).toBeUndefined();
+  expect(controls.snapshotChange(interest)).toBeUndefined();
   await Promise.resolve();
   await Promise.resolve();
-  const initial = controls.current(interest)!;
+  const initial = controls.snapshotChange(interest)!;
   expect(initial.revision).toBe(0);
   publish!(1);
   controls.invalidate(interest, initial);
   expect(controls.snapshot(interest)?.visible).toBe(true);
-  controls.invalidate(interest, controls.current(interest)!);
+  controls.invalidate(interest, controls.snapshotChange(interest)!);
   expect(controls.snapshot(interest)?.visible).toBe(false);
   publish!(2);
   expect(controls.snapshot(interest)?.visible).toBe(true);
   stop();
-  expect(controls.current(interest)).toBeUndefined();
+  expect(controls.snapshotChange(interest)).toBeUndefined();
 });

@@ -1,4 +1,5 @@
 import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
+import { isScopedPeer } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
@@ -6,7 +7,7 @@ import { isDraftAppend, validDraftAppendText, GHOST_COMPOSER_STATE_TOPIC, isHost
 import { allowsRemotePluginStatus, getApprovedGhostHostUi, ghostInstallApprovalToken, ghostTaskEventApproved, GHOST_PIPE_CALL_MAX_TOTAL_MS, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
-import { invalidatePluginUiControl, readPluginUiControl, usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
+import { invalidatePluginUiControl, readPluginUiControl, usePluginUiControl, usePluginUiControlChange, usePluginUiControlStates } from './pluginUiControls';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginActionMessage, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
 import { MESSAGE_ACTION_BUTTON_CLASS, MESSAGE_ACTION_ICON_CLASS } from '@/components/chat/chatChrome';
 import { useMessageAction } from './PluginMessageSurface';
@@ -224,7 +225,8 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const entries = directory.get(position);
   const origin = getStickySessionDeviceId(target.sessionId);
   const deviceId = target.deviceId;
-  const disabled = !!target.disabled || !!origin && origin !== deviceId || !!deviceId && !target.sessionId;
+  const disabled = !!target.disabled || !!origin && origin !== deviceId || !!deviceId && !target.sessionId ||
+    !!deviceId && isScopedPeer(deviceId);
   const { role, tool, plugin } = target;
   return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ ghost, contribution }) => {
     const { match } = contribution;
@@ -261,7 +263,7 @@ export async function runPluginUiEntry(entry: PluginUiEntry, sessionId: string |
     { ...action.arguments, ...(value === undefined ? {} : { value }), ...(selection === undefined ? {} : { selection }) }, workingDir);
   if (!action.tool) return;
   const result = await window.electronAPI.maker.mcpApps(sessionId, { op: 'plugin-action',
-    instanceId: entry.instanceId, id: action.id, value, ...(input ? { input } : {}),
+    instanceId: entry.instanceId, id: action.id, value, ...(entry.deviceId ? { deviceId: entry.deviceId } : {}), ...(input ? { input } : {}),
     ...(selection === undefined ? {} : { selection }) });
   if (result && typeof result === 'object' && 'isError' in result && result.isError) throw new Error('MCP_APP_ACTION_FAILED');
 }
@@ -361,17 +363,23 @@ const HEADER_OVERFLOW_MAX_WIDTH = 416;
 const HEADER_TOOLTIP_CLASS = 'max-w-[min(20rem,calc(100vw-1rem))]';
 
 function createPendingActions() {
-  const keys = new Set<string>();
+  const actions = new Map<string, { scope?: object }>();
   const listeners = new Set<() => void>();
   const emit = () => { for (const changed of listeners) changed(); };
   return {
-    has: (key: string) => keys.has(key),
-    begin(key: string) {
-      if (keys.has(key)) return false;
-      keys.add(key); emit();
-      return true;
+    has: (key: string, scope?: object) => !!actions.get(key) && actions.get(key)?.scope === scope,
+    begin(key: string, scope?: object) {
+      const active = actions.get(key);
+      if (active && active.scope === scope) return null;
+      const action = { scope };
+      actions.set(key, action);
+      emit();
+      return () => {
+        if (actions.get(key) !== action) return;
+        actions.delete(key);
+        emit();
+      };
     },
-    end(key: string) { keys.delete(key); emit(); },
     subscribe(changed: () => void) {
       listeners.add(changed);
       return () => { listeners.delete(changed); };
@@ -380,15 +388,15 @@ function createPendingActions() {
 }
 const PendingActionsContext = createContext<ReturnType<typeof createPendingActions> | null>(null);
 
-function usePendingAction(entry: PluginUiEntry, sessionId: string | null, clientId?: string) {
+function usePendingAction(entry: PluginUiEntry, sessionId: string | null, clientId?: string, scope?: object) {
   const shared = useContext(PendingActionsContext);
   const [local] = useState(createPendingActions);
   const store = shared ?? local;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId, getStickySessionDeviceId(sessionId) ?? null,
-    entry.instanceId, entry.contribution.id, clientId ?? null, entry.item?.id ?? null]);
-  const pending = useSyncExternalStore(store.subscribe, () => store.has(key));
-  const begin = () => store.begin(key) ? () => store.end(key) : null;
+    entry.deviceId ?? null, entry.instanceId, entry.contribution.id, clientId ?? null, entry.item?.id ?? null]);
+  const pending = useSyncExternalStore(store.subscribe, () => store.has(key, scope));
+  const begin = () => store.begin(key, scope);
   return [pending, begin] as const;
 }
 
@@ -623,10 +631,10 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
 function EntryControl({ entry, sessionId, clientId, active, appearance }: { entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance }) {
   const { t } = useTranslation();
   const task = sessionId ?? '';
-  const [pending, beginPending] = usePendingAction(entry, sessionId, clientId);
+  const popoverTarget = JSON.stringify([task, entry.deviceId ?? null]);
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
-  const value = values[task] ?? '';
-  const { open, setOpen, onCloseAutoFocus } = useTaskPopover(task);
+  const value = values[popoverTarget] ?? '';
+  const { open, setOpen, onCloseAutoFocus } = useTaskPopover(popoverTarget);
   const action = entry.contribution;
   const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
     ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
@@ -638,8 +646,10 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     binding.active = active;
     return () => { binding.active = false; };
   }, [binding, active]);
-  const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
-  const { prepare, state } = useMessageAction(entry, sessionId, clientId, active, entry.itemState ?? observedState);
+  const observed = usePluginUiControlChange(interest, entry.ghost, active && !entry.item);
+  const { prepare, state, restoration } = useMessageAction(entry, sessionId, clientId, active,
+    entry.itemState ?? observed?.state, observed?.revision);
+  const [pending, beginPending] = usePendingAction(entry, sessionId, clientId, restoration);
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
   useEffect(() => { if (!active || state?.disabled || !visible) setOpen(false); }, [active, state?.disabled, visible]);
   const run = async (next?: string) => {
@@ -649,7 +659,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     try {
       const input = prepare ? await prepare() : undefined;
       await runPluginUiEntry(entry, sessionId, next, undefined, input);
-      if (next !== undefined) setValues(current => ({ ...current, [task]: next }));
+      if (next !== undefined) setValues(current => ({ ...current, [popoverTarget]: next }));
     }
     catch { toast.error(t('pluginUi.actionFailed')); }
     finally { endPending(); }
@@ -670,12 +680,15 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
   if (action.position === 'message.actions' && action.iconOnly === true && action.icon && !action.presentation) {
     const ActionIcon = action.icon === 'languages' ? Languages : action.icon === 'sparkles' ? Sparkles : Icon;
-    const waiting = pending || !!state?.message?.busy && !state.message.items.length;
-    return <Tip text={title}><button type="button" className={MESSAGE_ACTION_BUTTON_CLASS}
-      aria-label={title} aria-description={sourceTitle} aria-busy={waiting} disabled={waiting || state?.disabled}
+    const message = state?.message;
+    const expanded = action.messageAccess === 'append' && message ? message.items.length > 0 : undefined;
+    const waiting = pending || !!message?.busy && !message.items.length;
+    const busy = action.messageAccess === 'append' ? pending || !!message?.busy : waiting;
+    return <Tip text={title}><button type="button" className={`${MESSAGE_ACTION_BUTTON_CLASS} aria-expanded:bg-[var(--surface-chip)]`}
+      aria-label={title} aria-description={sourceTitle} aria-busy={busy} aria-expanded={expanded} disabled={waiting || state?.disabled}
       onClick={event => { event.stopPropagation(); void run(); }}>
-      {waiting ? <Spinner size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />
-        : <ActionIcon size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />}
+      {busy ? <Spinner size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />
+        : <ActionIcon size={14} strokeWidth={2} className={expanded ? 'text-[var(--msg-assistant-text)]' : MESSAGE_ACTION_ICON_CLASS} />}
     </button></Tip>;
   }
   if (isDraftAppend(action)) {
@@ -683,7 +696,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     const snapshot = readPluginUiControl(interest);
     const approval = entry.ghost.approval;
     if (!snapshot || approval.state !== 'approved' || (entry.item
-      ? !snapshot.state.items?.includes(entry.item) : snapshot.state !== observedState)) return null;
+      ? !snapshot.state.items?.includes(entry.item) : snapshot !== observed)) return null;
     const text = entry.item?.appendText ?? action.appendText;
     const current = () => binding.active && !composer.disabled && generation === getDataOwnerGeneration() &&
       !getStickySessionDeviceId(sessionId) && readPluginUiControl(interest) === snapshot &&
@@ -750,7 +763,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
       aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2"
       onCloseAutoFocus={onCloseAutoFocus}>
       {open && active && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={action.view}
-        sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
+        sessionId={sessionId} deviceId={entry.deviceId} composerPlacement={JSON.stringify([action.id, clientId])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;

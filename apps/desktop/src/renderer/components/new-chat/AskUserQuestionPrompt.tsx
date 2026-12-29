@@ -136,6 +136,7 @@ function AutoGrowingAnswerTextarea({
 
 interface AskUserQuestionPromptProps {
   keyboardShortcutsEnabled?: boolean;
+  showShortcutHints?: boolean;
   voiceBridge?: VoiceQuestionBridge;
   voiceShortcutPreferred?: boolean;
   hostVisible?: boolean;
@@ -185,6 +186,7 @@ export function AskUserQuestionPrompt({
 
 function AskUserQuestionForm({
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+  showShortcutHints = true,
   sessionId,
   allowImageAttachments = false,
   pending,
@@ -330,6 +332,25 @@ function AskUserQuestionForm({
     ? options.find((opt) => selectedLabels.has(opt.label))?.label ?? ''
     : '';
   const cardRef = useRef<HTMLElement | null>(null);
+  const optionPress = useRef<{ x: number; y: number } | null>(null);
+  const optionSelectionHandlers = {
+    onMouseDown(event: React.MouseEvent<HTMLElement>) {
+      optionPress.current = event.target instanceof HTMLInputElement
+        ? null
+        : { x: event.clientX, y: event.clientY };
+    },
+    onClickCapture(event: React.MouseEvent<HTMLElement>) {
+      const start = optionPress.current;
+      optionPress.current = null;
+      if (!start || !event.detail || (start.x === event.clientX && start.y === event.clientY)) return;
+      const row = event.currentTarget;
+      const selection = row.ownerDocument.getSelection();
+      if (selection && !selection.isCollapsed && row.contains(selection.anchorNode)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+  };
   const setCardNode = useCallback((node: HTMLElement | null) => {
     cardRef.current = node;
   }, []);
@@ -865,7 +886,22 @@ function AskUserQuestionForm({
       isBusy: () => dictationRef.current.isBusy || pendingVoiceStartRef.current,
       canStart: () => viewerState !== 'minimized' && hostVisible,
     });
-    const claim = (phase?: 'start' | 'tap' | 'end') => {
+    const claim = (phase?: 'start' | 'tap' | 'end' | 'cancel') => {
+      if (phase === 'cancel') {
+        const startedFromPress = voiceShortcutStartedPressRef.current;
+        voiceShortcutStartedPressRef.current = false;
+        if (!startedFromPress) return;
+        const hadPendingStart = pendingVoiceStartRef.current;
+        pendingVoiceStartRef.current = false;
+        if (
+          !hadPendingStart &&
+          dictationRef.current.state !== 'submitting' &&
+          dictationRef.current.state !== 'refining'
+        ) {
+          void dictationRef.current.cancel();
+        }
+        return;
+      }
       const now = performance.now();
       if (now - voiceShortcutAtRef.current < 250) return;
       voiceShortcutAtRef.current = now;
@@ -1484,7 +1520,7 @@ function AskUserQuestionForm({
               <span className="text-14 italic text-[var(--ask-option-custom)]">
                 {t('chat.askUserQuestion.customAnswer')}
               </span>
-              <span className="sr-only">{options.length + 1}</span>
+              {showShortcutHints && <span className="sr-only">{options.length + 1}</span>}
             </button>
             {addImageButton}
             {!voiceBridge && (
@@ -1501,14 +1537,14 @@ function AskUserQuestionForm({
                 onStop={() => { void dictationRef.current.stop(); }}
               />
             )}
-            <div
+            {showShortcutHints && <div
               aria-hidden="true"
               data-testid="ask-user-custom-badge"
               onClick={handleCustomOptionClick}
               className="flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium text-[var(--ask-badge-text)]"
             >
               {options.length + 1}
-            </div>
+            </div>}
 
           </div>
         )}
@@ -1779,19 +1815,19 @@ function AskUserQuestionForm({
               const optionText = (
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
+                    <div className="min-w-0 select-text break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
                       {displayLabel}
                     </div>
                     {recommended && <AskOptionRecommendationBadge />}
                   </div>
                   {opt.description && (
-                    <div className="mt-1 break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
+                    <div className="mt-1 select-text break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
                       {opt.description}
                     </div>
                   )}
                 </div>
               );
-              const numberBadge = (
+              const numberBadge = showShortcutHints && (
                 <div className="ml-3 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium tabular-nums text-[var(--ask-badge-text)]">
                   {idx + 1}
                 </div>
@@ -1802,6 +1838,7 @@ function AskUserQuestionForm({
                   {idx > 0 && <div className="h-px bg-[var(--ask-option-divider)]" />}
                   {isMultiSelect ? (
                     <label
+                      {...optionSelectionHandlers}
                       className={cn(
                         rowClassName,
                         voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
@@ -1823,6 +1860,7 @@ function AskUserQuestionForm({
                       type="button"
                       disabled={voiceLocked}
                       aria-pressed={singleSelectDraftMode ? selectedLabels.has(opt.label) : undefined}
+                      {...optionSelectionHandlers}
                       className={cn(
                         rowClassName,
                         voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',

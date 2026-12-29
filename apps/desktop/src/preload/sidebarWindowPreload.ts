@@ -1,4 +1,5 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createComposerClipboardBridge } from './composerClipboard';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
@@ -27,6 +28,7 @@ import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import { createVoiceInputBridge } from './voiceInputBridge';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
+import { RESOURCE_USAGE_WINDOW_SESSION_CHANNEL } from '../shared/resourceUsageWindow';
 import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC } from '../shared/providerGroup';
@@ -86,7 +88,9 @@ if (selectedAttachments) {
 }
 
 let windowHidden = true;
-onPayload<boolean>('window-hidden-change', (hidden) => {
+let physicalWindowHidden: boolean | undefined;
+onPayloadWithMetadata<boolean, boolean>('window-hidden-change', (hidden, physicalHidden) => {
+  physicalWindowHidden = physicalHidden;
   windowHidden = hidden;
 });
 
@@ -150,9 +154,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onSelectionContextMenuAddToChat: (callback: () => void): (() => void) =>
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),
   accessibilitySupport: createAccessibilitySupportBridge(),
-  onWindowHiddenChange: (cb: (hidden: boolean) => void): (() => void) => {
-    const off = onPayload('window-hidden-change', cb);
-    cb(windowHidden);
+  composerClipboard: createComposerClipboardBridge(),
+  onWindowHiddenChange: (cb: (hidden: boolean, physicalHidden?: boolean) => void): (() => void) => {
+    const notify = (hidden: boolean, physicalHidden?: boolean) => {
+      if (physicalHidden === undefined) cb(hidden);
+      else cb(hidden, physicalHidden);
+    };
+    const off = onPayloadWithMetadata('window-hidden-change', notify);
+    notify(windowHidden, physicalWindowHidden);
     return off;
   },
   preferredSystemLocale: readPreferredSystemLocale(),
@@ -338,6 +347,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onRecover: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:recover', cb),
   },
   processMonitor: {
+    openSession: (request: { pid: number; processInstanceId: string }): Promise<void> =>
+      ipcRenderer.invoke(RESOURCE_USAGE_WINDOW_SESSION_CHANNEL, request),
     subscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:subscribe'),
     unsubscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:unsubscribe'),
     terminate: (request: unknown): Promise<unknown> => ipcRenderer.invoke('process-monitor:terminate-agent', request),
@@ -578,6 +589,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   sidebarTabWindow: {
+    groupPluginShare: {
+      query: ({ scope, query, cursor }: import('../shared/pluginMarket').PluginMarketQuery) =>
+        ipcRenderer.invoke('plugin-market:query', { scope: scope === 'organization' ? scope : 'public', query, cursor, limit: 20 }),
+      organizationPreviews: (ids: string[]) =>
+        ipcRenderer.invoke('plugin-market:organization-previews', ids),
+      publicSharePreview: (url: string) =>
+        ipcRenderer.invoke('plugin-market:public-share-preview', url),
+      prepareShare: (pluginId: string) =>
+        ipcRenderer.invoke('plugin-market:prepare-share', pluginId, { includeAttribution: false }),
+    },
     getState: (): Promise<SidebarTabWindowsState> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     onStateChanged: (cb: (state: SidebarTabWindowsState) => void): (() => void) =>

@@ -32,6 +32,7 @@ export interface SchedulerMcpSessionCtx {
   workingDir: string;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
   sessionId?: string;
+  sessionInstanceId?: string;
   vendorOptions?: Record<string, unknown>;
   hostCaller?: LiziMcpSessionContext['hostCaller'];
 }
