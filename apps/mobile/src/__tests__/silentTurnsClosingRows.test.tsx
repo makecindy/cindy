@@ -106,6 +106,12 @@ const Pressable = ({ onPress, children }: { onPress(): void; children: React.Rea
     if (laid) laid.laidStyle = { height: HEADER };
   } }, children);
 
+function MessageWithActions() {
+  const [appear] = React.useState(() => new Value(1));
+  React.useEffect(() => { if (phone.reduceMotion) appear.setValue(1); }, [appear]);
+  return <Host style={{ height: MESSAGE }}><Host style={{ opacity: appear }} /></Host>;
+}
+
 function timing(value: Value, { toValue, duration, useNativeDriver }: { toValue: number; duration: number; useNativeDriver: boolean }) {
   let frame = 0;
   let stop = () => {};
@@ -182,7 +188,7 @@ async function mountChat(os: 'android' | 'ios', arrives = false) {
     maintainVisibleContentPosition={{ data: false, size: true }}
     renderItem={({ item }: { item: string }) => item === 'fold'
       ? <Host style={{ name: 'fold' }}>
-        <SilentTurns item={fold} gate={gate} revealKey={null} renderItem={child => <Host key={child.key} style={{ height: MESSAGE }} />} />
+        <SilentTurns item={fold} gate={gate} revealKey={null} renderItem={child => <MessageWithActions key={child.key} />} />
       </Host>
       : <Host style={{ name: item, height: item === 'letter' || item === 'work' ? MESSAGE : ROW }} />}
   />;
@@ -190,7 +196,7 @@ async function mountChat(os: 'android' | 'ios', arrives = false) {
   const root = view.container;
   let shownAheadOfReact: { fold: number; gap: number }[] | null = null;
   Value.moved = value => {
-    if (shownAheadOfReact && [...root.querySelectorAll<Laid>('div')].some(node => node.laidStyle?.height === value)) {
+    if (shownAheadOfReact && [...root.querySelectorAll<Laid>('div')].some(node => Object.values(node.laidStyle ?? {}).includes(value))) {
       const [fold, next] = [row('fold'), row('next')];
       shownAheadOfReact.push({ fold: fold.bottom - fold.top, gap: next.top - fold.bottom });
     }

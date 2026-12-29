@@ -78,10 +78,12 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   const atRest = useRef(true);
   const bounded = travel !== undefined;
   const furthest = bounded ? Math.min(contentHeight, travel) : contentHeight;
-  const [disclosure, setDisclosure] = useState({ revision, open, moving: false });
+  const [disclosure, setDisclosure] = useState({ revision, open, moving: false, covered: false });
   const movesRowsBelow = onResize !== undefined;
   const still = movesRowsBelow && reduceMotion !== false;
-  if (disclosure.revision !== revision || disclosure.open !== open) setDisclosure({ revision, open, moving: !instant && !still });
+  if (disclosure.revision !== revision || disclosure.open !== open) {
+    setDisclosure({ revision, open, moving: !instant && !still, covered: open && still && !instant });
+  }
   const onClosedRef = useRef(onClosed);
   const onResizeRef = useRef(onResize);
   useLayoutEffect(() => {
@@ -98,7 +100,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     if (open && contentHeight === 0) return;
     if (atRest.current && !open) height.setValue(furthest);
     atRest.current = false;
-    const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
+    const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false, covered: false } : current);
     if (open && bounded && reduceMotion === false) return animateDisclosureOpening(height, furthest, settled);
     if (movesRowsBelow) height.stopAnimation(from => {
       unboundHeight.setValue(from);
@@ -124,21 +126,25 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       animation.stop();
     };
   }, [revision, open, contentHeight, bounded, furthest, height, unboundHeight, reduceMotion, disclosure.moving, movesRowsBelow]);
-  const laidOut = useRef({ open, drawnHeight });
+  const { covered } = disclosure;
+  useEffect(() => {
+    if (covered) setDisclosure(current => ({ ...current, covered: false }));
+  }, [covered]);
+  const laidOut = useRef({ open, drawnHeight, covered });
   useLayoutEffect(() => {
-    const { open: wasOpen, drawnHeight: before } = laidOut.current;
-    if (wasOpen === open && before === drawnHeight) return;
-    laidOut.current = { open, drawnHeight };
+    const { open: wasOpen, drawnHeight: heightBefore, covered: wasCovered } = laidOut.current;
+    if (wasOpen === open && heightBefore === drawnHeight && wasCovered === covered) return;
+    laidOut.current = { open, drawnHeight, covered };
     if (still && wasOpen && !open) {
       setUncovered(0);
       onClosedRef.current?.();
     }
     onResizeRef.current?.();
-  }, [open, drawnHeight, still]);
+  }, [open, drawnHeight, covered, still]);
   if (!open && !mounted) return null;
   const opacity = !shownWhole || !disclosure.moving ? undefined : contentHeight === 0 ? 0
     : Math.min(1, Math.max(0, 1 - (contentHeight - drawnHeight) / SUMMARY_TITLE_CLEARANCE));
-  return <Animated.View style={{ height: !disclosure.moving ? undefined : movesRowsBelow ? drawnHeight : height, overflow: 'hidden', opacity }}
+  return <Animated.View style={{ height: covered ? 0 : !disclosure.moving ? undefined : movesRowsBelow ? drawnHeight : height, overflow: 'hidden', opacity }}
     onLayout={event => {
       const visible = event.nativeEvent.layout.height;
       if (bounded) setUncovered(visible);
