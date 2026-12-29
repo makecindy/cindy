@@ -1019,8 +1019,13 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
           ? [{ deviceId: device.certificate.deviceId, isSelf: true as const, selfName: device.selfName }] : []);
       });
     } } : {}),
-    onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); },
-    onPeerDial(deviceId, report) { dialFailures.note(deviceId, report, socket); },
+    onPathChanged(deviceId, route) {
+      if (route) { connectedAt.set(deviceId, performance.now()); dialFailures.forget(deviceId); }
+      else connectedAt.delete(deviceId);
+    },
+    onPeerDial(deviceId, report) {
+      try { dialFailures.note(deviceId, report, socket); } catch { dialFailures.forget(deviceId); }
+    },
     onDirectory(directory) {
       assertOwner();
       liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));

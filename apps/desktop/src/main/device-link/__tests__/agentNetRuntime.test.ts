@@ -263,6 +263,18 @@ it('keeps dial evidence for the live socket only', async () => {
     await createAgentNetAppSocket();
     open.mock.calls[0]![0].onPeerDial!('peer', failed);
     expect(agentNetDialEvidence('peer')).toEqual({ reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 2, relay: 'udp', otherPeerLinked: false });
+    const callbacks = open.mock.calls[0]![0];
+    callbacks.onPathChanged!('peer', null);
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: 'NATIVE_CONNECT_TIMEOUT' });
+    callbacks.onPathChanged!('peer', 'relay');
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: null, attempt: null });
+    const route = vi.spyOn(first, 'relayRoute').mockImplementation(() => { throw new Error('route unavailable'); });
+    expect(() => callbacks.onPeerDial!('peer', failed)).not.toThrow();
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: 'NATIVE_CONNECT_TIMEOUT', relay: null });
+    const unreadable = { get outcome(): 'failed' { throw new Error('report unavailable'); } } as unknown as typeof failed;
+    expect(() => callbacks.onPeerDial!('peer', unreadable)).not.toThrow();
+    expect(agentNetDialEvidence('peer')).toMatchObject({ reason: null, relay: null });
+    route.mockRestore();
     await createAgentNetAppSocket();
     open.mock.calls[0]![0].onPeerDial!('peer', failed);
     expect(agentNetDialEvidence('peer')).toEqual({ reason: null, attempt: null, relay: 'udp', otherPeerLinked: false });

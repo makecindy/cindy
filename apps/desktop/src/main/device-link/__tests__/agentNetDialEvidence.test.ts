@@ -45,6 +45,15 @@ describe('AgentNetDialFailures', () => {
     expect(failures.read('peer', socket)).toEqual({ reason: null, attempt: null, relay: 'down', otherPeerLinked: false });
   });
 
+  it('keeps the dial reason when the relay route cannot be read', () => {
+    const failures = new AgentNetDialFailures();
+    const socket = { relayConnected: () => true, relayRoute: () => { throw new Error('route unavailable'); }, peerRoutes: () => [] };
+    expect(() => failures.note('peer', FAILED, socket)).not.toThrow();
+    expect(failures.read('peer', socket)).toEqual({
+      reason: 'NATIVE_CONNECT_TIMEOUT', attempt: 7, relay: null, otherPeerLinked: false,
+    });
+  });
+
   it('leaves missing evidence unknown', () => {
     const failures = new AgentNetDialFailures();
     failures.note('peer', FAILED, undefined);
