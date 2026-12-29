@@ -508,4 +508,157 @@ describe('analyzeSkillUsageTranscript', () => {
       commandCallCount: 1,
     });
   });
+
+  it('produces the same document hash for Claude Skill tool body without frontmatter and Read output with a trailing blank line', () => {
+    const document = skillDocument('code-discipline', 'Use local patterns before editing.');
+    const bodyOnly = ['# code-discipline', '', 'Use local patterns before editing.'].join('\n');
+    const skillDir = '/agent-skill-roots/claude/code-discipline';
+    const result = analyzeSkillUsageTranscript({
+      agentKind: 'claude-code',
+      sessionId: 'claude-local',
+      sdkSessionId: claudeSessionId,
+      rawFilePath: '/agent-transcripts/claude/session-skill-and-read.jsonl',
+      lines: [
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'toolu_skill',
+                name: 'Skill',
+                input: { skill: 'code-discipline' },
+              },
+            ],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          isMeta: true,
+          sourceToolUseID: 'toolu_skill',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: claudeSkillInjection(skillDir, bodyOnly),
+              },
+            ],
+          },
+        }),
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'toolu_read_trailing_tab',
+                name: 'Read',
+                input: { file_path: `${skillDir}/SKILL.md` },
+              },
+            ],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'toolu_read_trailing_tab',
+                content: [
+                  '     1\t---',
+                  '     2\tname: code-discipline',
+                  '     3\tdescription: code-discipline description',
+                  '     4\t---',
+                  '     5\t# code-discipline',
+                  '     6\t',
+                  '     7\tUse local patterns before editing.',
+                  '     8\t',
+                ].join('\n'),
+              },
+            ],
+          },
+        }),
+      ],
+    });
+
+    expect(result.exposures).toHaveLength(2);
+    const expectedHash = hashSkillContent(document);
+    expect(result.exposures[0]).toMatchObject({
+      skillName: 'code-discipline',
+      source: 'claude_skill_tool',
+      skillDocumentHash: expectedHash,
+    });
+    expect(result.exposures[1]).toMatchObject({
+      skillName: 'code-discipline',
+      source: 'claude_skill_file_read',
+      skillDocumentHash: expectedHash,
+    });
+  });
+
+  it('keeps leading horizontal rules intact when hashing frontmatter-less skill bodies and handles arrow line numbers', () => {
+    const bodyWithRule = ['---', '# section one', '---', 'Body line.'].join('\n');
+    const document = ['---', 'name: rule-skill', 'description: desc', '---', bodyWithRule].join('\n');
+    const skillDir = '/agent-skill-roots/claude/rule-skill';
+    const result = analyzeSkillUsageTranscript({
+      agentKind: 'claude-code',
+      sessionId: 'claude-local',
+      sdkSessionId: claudeSessionId,
+      rawFilePath: '/agent-transcripts/claude/session-arrow-and-rule.jsonl',
+      lines: [
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'toolu_skill', name: 'Skill', input: { skill: 'rule-skill' } }],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          isMeta: true,
+          sourceToolUseID: 'toolu_skill',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: claudeSkillInjection(skillDir, bodyWithRule) }],
+          },
+        }),
+        claudeLine({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'toolu_read_arrow', name: 'Read', input: { file_path: `${skillDir}/SKILL.md` } }],
+          },
+        }),
+        claudeLine({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [{
+              type: 'tool_result',
+              tool_use_id: 'toolu_read_arrow',
+              content: [
+                '     1→---',
+                '     2→name: rule-skill',
+                '     3→description: desc',
+                '     4→---',
+                '     5→---',
+                '     6→# section one',
+                '     7→---',
+                '     8→Body line.',
+                '     9→',
+              ].join('\n'),
+            }],
+          },
+        }),
+      ],
+    });
+
+    expect(result.exposures).toHaveLength(2);
+    expect(result.exposures[0].skillDocumentHash).toBe(hashSkillContent(document));
+    expect(result.exposures[1].skillDocumentHash).toBe(hashSkillContent(document));
+  });
 });

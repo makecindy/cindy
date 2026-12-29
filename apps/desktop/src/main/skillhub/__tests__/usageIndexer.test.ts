@@ -152,7 +152,7 @@ function insertUsageExposure(
   rawFilePath: string,
   options: { analyzerVersion?: string; seenAt?: number; sourceMtimeMs?: number } = {},
 ): void {
-  const analyzerVersion = options.analyzerVersion ?? '7';
+  const analyzerVersion = options.analyzerVersion ?? '8';
   db.prepare(`
     INSERT INTO skill_usage_sources (
       raw_file_path, analyzer_version, agent_kind, session_id, sdk_session_id,
@@ -222,7 +222,7 @@ describe('discoverTranscriptSources', () => {
     insertUsageExposure(db, firstPath, { sourceMtimeMs: 100 });
     insertUsageExposure(db, secondPath, { sourceMtimeMs: 200 });
     db.prepare(
-      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '7')",
+      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '8')",
     ).run();
 
     const query = vi.fn(async (sql: string, params: unknown[] = []) => (
@@ -509,8 +509,8 @@ describe('discoverTranscriptSources', () => {
       const activeVersion = db.prepare(`
         SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'
       `).pluck().get();
-      expect(row).toEqual({ analyzerVersion: '7', skillName: 'word-doc' });
-      expect(activeVersion).toBe('7');
+      expect(row).toEqual({ analyzerVersion: '8', skillName: 'word-doc' });
+      expect(activeVersion).toBe('8');
     } finally {
       db.close();
     }
@@ -658,7 +658,7 @@ describe('discoverTranscriptSources', () => {
       nowMs,
     );
     const db = createUsageDb();
-    insertUsageExposure(db, rawFilePath, { analyzerVersion: '7', sourceMtimeMs: 1 });
+    insertUsageExposure(db, rawFilePath, { analyzerVersion: '8', sourceMtimeMs: 1 });
 
     try {
       await refreshLocalSkillUsageAnalytics(db, {
@@ -727,7 +727,7 @@ describe('discoverTranscriptSources', () => {
       seenAt: nowMs - dayMs,
     });
     insertUsageExposure(db, path.join(codexHome, 'sessions', 'partial-current.jsonl'), {
-      analyzerVersion: '7',
+      analyzerVersion: '8',
       seenAt: nowMs,
     });
 
@@ -796,7 +796,7 @@ describe('discoverTranscriptSources', () => {
       `).pluck().get();
       expect(readCallCount).toBe(3);
       expect(row.count).toBe(0);
-      expect(activeVersion).toBe('7');
+      expect(activeVersion).toBe('8');
     } finally {
       db.close();
     }

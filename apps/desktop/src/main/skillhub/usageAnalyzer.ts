@@ -313,7 +313,7 @@ function handleClaudeRecord(
     const pendingSkillRead = state.pendingSkillReads.get(result.toolUseId);
     if (!pendingSkillRead) continue;
     state.pendingSkillReads.delete(result.toolUseId);
-    const output = stripLineNumbers(commandStdout(result.text));
+    const output = stripLineNumbers(commandStdout(result.text)).trim();
     addDocumentExposures(skillDocumentsFromToolOutput(output, pendingSkillRead.skillPaths), state.addExposure, {
       lineNo, seenAt, source: 'claude_skill_file_read', toolUseId: result.toolUseId, documentIncomplete: false,
     });
@@ -402,7 +402,7 @@ function handleCodexRecord(
       return;
     }
     state.pendingSkillReads.delete(callId);
-    const documents = skillDocumentsFromToolOutput(commandStdout(output.text), pendingSkillRead.skillPaths);
+    const documents = skillDocumentsFromToolOutput(commandStdout(output.text).trim(), pendingSkillRead.skillPaths);
     const runningCellId = runningScriptCellId(output.text);
     if (documents.length === 0 && runningCellId) {
       state.runningSkillReads.set(runningCellId, pendingSkillRead);
@@ -753,7 +753,7 @@ function parseSkillTagPath(text: string): string | null {
 }
 
 export function parseFrontmatterName(text: string): string | null {
-  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^\uFEFF/, ''));
   if (!match) return null;
   for (const line of match[1].split(/\r?\n/)) {
     const nameMatch = /^name:\s*(.+)$/.exec(line);
@@ -766,8 +766,15 @@ function stripSkillArguments(text: string): string {
   return text.replace(/\r?\nARGUMENTS:[\s\S]*$/i, '');
 }
 
+function stripSkillFrontmatter(text: string): string {
+  const match = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);
+  if (!match || !/^[A-Za-z0-9_-]+\s*:/m.test(match[1])) return text;
+  const body = text.slice(match[0].length).trim();
+  return body || text;
+}
+
 function normalizeSkillContent(text: string): string {
-  return text.replace(/\r\n/g, '\n').trim();
+  return stripSkillFrontmatter(text.replace(/\r\n/g, '\n').replace(/^\uFEFF/, '').trim());
 }
 
 function resolveDocumentHash(
@@ -805,10 +812,11 @@ function pendingSkillForContent(
   text: string,
   pendingSkillTools: Map<string, PendingSkillTool>,
 ): PendingSkillTool | null {
-  const skillName = parseSkillContent(text).skillName;
+  const parts = parseSkillContent(text);
+  const skillName = parts.skillName ?? basenameWithoutTrailingSlash(parts.skillPath);
   if (skillName) {
     for (const pending of pendingSkillTools.values()) {
-      if (pending.skillName === skillName) return pending;
+      if (pending.skillName === skillName || pending.skillName === `cindy:${skillName}`) return pending;
     }
   }
   const firstPending = pendingSkillTools.values().next().value;
@@ -865,7 +873,7 @@ function commandStdout(output: string): string {
   const normalized = output.replace(/\r\n/g, '\n');
   const marker = '\nOutput:\n';
   const index = normalized.indexOf(marker);
-  return (index >= 0 ? normalized.slice(index + marker.length) : normalized).trim();
+  return index >= 0 ? normalized.slice(index + marker.length) : normalized;
 }
 
 function splitSkillDocuments(text: string): string[] {

@@ -122,7 +122,7 @@ const MAX_DISCOVERED_TRANSCRIPT_FILES = 100_000;
 const TRANSCRIPT_STAT_CONCURRENCY = 32;
 const ANALYZER_VERSION_META_KEY = 'skill_usage_analyzer_version';
 const MIN_BACKGROUND_REFRESH_INTERVAL_MS = 15_000;
-const ANALYZER_VERSION = '7';
+const ANALYZER_VERSION = '8';
 interface SkillUsageRefreshState {
   promise: Promise<void> | null;
   lastBackgroundRefreshFinishedAt: number;
@@ -134,13 +134,14 @@ let activeRefreshCount = 0;
 export async function getLocalSkillUsageSummary(params: {
   skillName: string;
   currentSkillContent?: string | null;
+  builtIn?: boolean;
   db?: Database.Database;
   client?: DbClient;
 }): Promise<SkillUsageSummaryResult> {
   const currentDocumentHash = params.currentSkillContent
     ? hashSkillContent(params.currentSkillContent)
     : null;
-  const skillAliases = declaredSkillNames(params.currentSkillContent);
+  const skillAliases = skillUsageAliases(params.skillName, params.currentSkillContent, params.builtIn);
   const database = params.db ?? params.client ?? getDbClient();
   const analyzerVersion = await readActiveAnalyzerVersion(database);
   return {
@@ -164,15 +165,30 @@ export async function getLocalSkillUsageSummary(params: {
   };
 }
 
-function declaredSkillNames(content: string | null | undefined): string[] {
+function skillUsageAliases(
+  skillName: string,
+  content: string | null | undefined,
+  builtIn?: boolean,
+): string[] {
+  const aliases = new Set<string>();
   const declared = content ? parseFrontmatterName(content.trimStart()) : null;
-  return declared ? [declared] : [];
+  if (declared) aliases.add(declared);
+  if (builtIn) {
+    for (const candidate of [skillName, ...(declared ? [declared] : [])]) {
+      const baseName = candidate.startsWith('cindy:') ? candidate.slice('cindy:'.length) : candidate;
+      if (!baseName) continue;
+      aliases.add(baseName);
+      aliases.add(`cindy:${baseName}`);
+    }
+  }
+  return [...aliases];
 }
 
 export async function getLocalSkillUsageDiagnosisContext(params: {
   skillName: string;
   currentSkillContent?: string | null;
   skillPath?: string | null;
+  builtIn?: boolean;
   db?: Database.Database;
   client?: DbClient;
   readOnly?: boolean;
@@ -180,7 +196,7 @@ export async function getLocalSkillUsageDiagnosisContext(params: {
   const currentDocumentHash = params.currentSkillContent
     ? hashSkillContent(params.currentSkillContent)
     : null;
-  const skillAliases = declaredSkillNames(params.currentSkillContent);
+  const skillAliases = skillUsageAliases(params.skillName, params.currentSkillContent, params.builtIn);
   const database = params.db ?? params.client ?? getDbClient();
   if (!params.readOnly) await refreshLocalSkillUsageAnalytics(database);
   const analyzerVersion = await readActiveAnalyzerVersion(database);
