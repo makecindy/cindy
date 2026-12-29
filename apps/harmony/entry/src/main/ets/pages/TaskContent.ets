@@ -13,7 +13,7 @@ import { TaskTodoCard } from './TaskTodoCard';
 import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { TaskWorkActivity } from './TaskWorkActivity';
 import { AnswerImageActions, TaskAnswerCards } from '../services/richCards';
-import { managementText } from '../services/homeManagement';
+import { managementText, taskErrorTitle } from '../services/homeManagement';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan, redactErrorDetails, userMessageCollapseInfo, UserMessageCollapseInfo } from '../services/taskModel';
 
 @Component
@@ -175,11 +175,13 @@ export struct WorkElapsed {
 
 @Component
 export struct TaskErrorCard {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @Prop cardId: string = 'task-error';
   @Prop @Watch('rawChanged') rawError: string = '';
   @Prop reason: string = '';
+  @Prop waitingForComputer: boolean = false;
   @Prop retryable: boolean = false;
   @Prop dismissable: boolean = false;
   @Prop busy: boolean = false;
@@ -204,9 +206,9 @@ export struct TaskErrorCard {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
           .fontSize(16)
-          .fontColor([$r('app.color.status_error')])
+          .fontColor([(this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.status_error'))])
           .margin({ top: 2 })
-        Text(managementText(this.interfaceLocale, 'taskDetail.replyFailed'))
+        Text(taskErrorTitle(this.interfaceLocale, this.reason, this.rawError, this.waitingForComputer))
           .id(this.cardId + '-title')
           .fontSize(14 * this.uiScale)
           .lineHeight(20 * this.uiScale)

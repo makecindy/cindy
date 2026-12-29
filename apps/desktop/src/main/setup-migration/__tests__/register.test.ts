@@ -774,6 +774,30 @@ describe('setup migration Skill scans', () => {
     },
   );
 
+  it('reserves the existing skill change before delegating to an older Host and preserves its failure', async () => {
+    const order: string[] = [];
+    const { registerSetupMigration } = await import('../register.js');
+    registerSetupMigration({
+      hostClient: true,
+      scanHostSkills: async () => { order.push('scan'); return { success: true, skills: [] }; },
+      setHostSkillEnabled: async () => {
+        order.push('send');
+        throw Object.assign(new Error('Host busy'), { code: 'SKILL_BUSY' });
+      },
+      getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    });
+    await expect(deps().apply.setSkillEnabled('/host/skills/notes', true, async write => {
+      order.push('reserve');
+      await write({
+        assertCurrent: () => { order.push('assert'); },
+        check: async () => { order.push('check'); },
+        publishLocked: h.blocked, recordWritten: h.blocked,
+      });
+    })).rejects.toMatchObject({ code: 'SKILL_BUSY' });
+    expect(order).toEqual(['reserve', 'assert', 'scan', 'check', 'send']);
+  });
+
   it('switches an existing disabled Host skill to the source state through set-enabled', async () => {
     const host = hostSetupSkillHarness();
     const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];

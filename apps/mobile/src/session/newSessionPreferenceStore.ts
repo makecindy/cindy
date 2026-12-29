@@ -14,7 +14,7 @@ import {
   normalizeNewSessionAgentKind,
   normalizeNewTaskDefaultPermission,
   resolvePermissionModeForNewSessionAgent,
-  sanitizeCustomModelGroupId,
+  sanitizeDraftModelGroupId,
   type NewSessionAgentKind,
   type NewSessionDeviceOption,
   type NewSessionModelGroupSelection,
@@ -442,7 +442,7 @@ function withModelGroupSelection(
   selection: NewSessionModelGroupSelection | null,
 ): Record<string, NewSessionModelGroupSelection> {
   const { [deviceId]: _previous, ...rest } = current;
-  const id = selection ? sanitizeCustomModelGroupId(selection.id) : null;
+  const id = selection ? sanitizeDraftModelGroupId(selection.id) : null;
   if (!id) return rest;
   const name = readString(selection?.name)?.slice(0, 40) ?? undefined;
   return {
@@ -556,7 +556,7 @@ function normalizeModelGroupByDevice(value: unknown): Record<string, NewSessionM
     const deviceId = controlledDeviceId.trim();
     const item = readRecord(rawSelection);
     if (!deviceId || !item) continue;
-    const id = sanitizeCustomModelGroupId(item.id);
+    const id = sanitizeDraftModelGroupId(item.id);
     if (!id) continue;
     const name = readString(item.name)?.slice(0, 40) ?? undefined;
     out[deviceId] = {

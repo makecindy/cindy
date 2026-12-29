@@ -26,6 +26,7 @@ import {
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 vi.mock('react-native', () => ({ AppState: { currentState: 'unknown' } }));
 
@@ -38,10 +39,8 @@ function pageCallback(name: string, bindings: Record<string, unknown>): (...args
   if (cached) return new Function(...Object.keys(bindings), `${cached}\nreturn callback;`)(...Object.values(bindings));
   let expression: ts.Expression | undefined;
   const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name
-      && node.initializer && ts.isCallExpression(node.initializer)
-      && node.initializer.expression.getText(source) === 'useCallback') {
-      expression = node.initializer.arguments[0];
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
+      expression = callbackExpression(node.initializer) ?? expression;
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'useEffect') {
       const callback = node.arguments[0];
@@ -1278,6 +1277,18 @@ describe('production session recovery callbacks', () => {
       session,
       { preserveFields: ['permissionMode', 'planModeEnabled', 'extraDirs'] },
     );
+  });
+
+  it('keeps a task name that changes while its metadata is being read', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.advanceSnapshotFences('s1', ['title']);
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('d1', 'test', session, { preserveFields: ['title'] });
   });
 
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {

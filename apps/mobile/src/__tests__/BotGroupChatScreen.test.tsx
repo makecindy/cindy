@@ -18,12 +18,14 @@ import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFi
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { consumeRenderErrorBoundary } from '@/debug/renderErrorBoundary';
 import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeModalPresentation';
+import { RECONCILED_WATCHDOG_INTERVAL_MS, reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { ApiError } from '@/api/client';
 
 const testThemeContext = createContext('light');
 
 const h = vi.hoisted(() => ({
   window: { width: 390, height: 844, fontScale: 1, scale: 3 },
+  apiFetch: async () => ({}),
   processRead: vi.fn(),
   processSubscribe: vi.fn(async () => {}),
   processUnsubscribe: vi.fn(async () => {}),
@@ -48,6 +50,7 @@ const h = vi.hoisted(() => ({
   focused: true, themeMode: 'light', accountGeneration: 1,
   nativeMenus: true,
   appState: 'active',
+  windowSceneState: 'foregroundActive',
   appStateListeners: new Set<(state: string) => void>(),
   screenReader: false,
   reduceMotion: true,
@@ -72,7 +75,9 @@ const h = vi.hoisted(() => ({
   cloudRows: null as any[] | null,
   uuid: 0,
   scroll: null as any,
-  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean; staleOnScroll?: boolean; staleOffset?: number },
+  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean; staleOnScroll?: boolean; staleOffset?: number; start?: number; rows?: { ids: string[]; tops: number[] } },
+  paneEdge: undefined as number | undefined,
+  run: null as null | { height: number; width: number }, runHeights: {} as Record<number, number>, runLayout: null as null | ((event: any) => void), syncLayout: () => {},
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
   retainListCells: false,
@@ -95,12 +100,16 @@ const h = vi.hoisted(() => ({
   discarded: [] as any[],
   deleted: [] as string[],
   keyboardAvoidingView: null as any,
-  spacer: null as any, menuText: null as any, platform: { OS: 'ios' }, insets: { top: 59, bottom: 34, left: 0, right: 0 },
+  spacer: null as any, menuText: null as any, platform: { OS: 'ios' }, panesSlide: false, insets: { top: 59, bottom: 34, left: 0, right: 0 },
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
 }));
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
+vi.mock('@/session/NativeResidentHistory', async original => ({
+  ...await original<typeof import('@/session/NativeResidentHistory')>(),
+  get sessionPanesCanSlide() { return h.panesSlide; },
+}));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/session/ConversationShareSvg', () => ({ ConversationShareSvg: ({ ref, messages }: any) => {
   h.exported.push(messages); useImperativeHandle(ref, () => ({ exportPng: h.pngExport })); return null;
@@ -120,17 +129,19 @@ vi.mock('react-native-uitextview', () => ({
   },
 }));
 vi.mock('@/session/SelectionMenuText', () => ({
-  SelectionMenuText: ({ children, testID, onPress, onTouchStart, style }: any) => {
+  SelectionMenuText: ({ children, testID, onPress, onTouchStart, style, onLayout }: any) => {
     h.textRender();
+    if (onLayout) h.runLayout = onLayout;
     return el('span', { 'data-testid': testID, onClick: onPress, onTouchStart,
       'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
   },
 }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: h.windowSceneState }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: { cache: 'file:///test-cache' } }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
-vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, renderItem, ListHeaderComponent, ListFooterComponent, ...props }: any) => {
+vi.mock('@legendapp/list/react-native', () => ({ useSyncLayout: () => h.syncLayout, LegendList: ({ ref, data, renderItem, ListHeaderComponent, ListFooterComponent, ...props }: any) => {
   if (h.listFailure && data.some((item: any) => item.value.id === h.listFailure!.rowId)) throw h.listFailure.error;
   h.scroll = props; h.scrolls[props.testID] = props;
   const positions = useMemo(() => new Map<string, number>(), []);
@@ -151,20 +162,29 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
-  useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
-      positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined),
-      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : h.nativeRows ? { ...state, ...nativeRows } : state,
+  const handle = useRef<any>(null);
+  useImperativeHandle(ref, () => new Proxy({}, { get: (_target, key) => handle.current[key] }), []);
+  const rowPosition = (index: number) => h.nativeMentionLayout?.rows ? h.nativeMentionLayout.rows.tops[index]
+    : positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined);
+  handle.current = { getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
+      ...(h.nativeMentionLayout.start !== undefined && { start: h.nativeMentionLayout.start }),
+      elementAtIndex: () => ({ getBoundingClientRect: () => ({ top: h.nativeMentionLayout!.viewportY - h.nativeMentionLayout!.offset, width: 400, height: h.nativeMentionLayout!.height + 20 }) }),
+      positionAtIndex: rowPosition,
+      positionByKey: (key: string) => h.nativeMentionLayout?.rows ? h.nativeMentionLayout.rows.tops[h.nativeMentionLayout.rows.ids.indexOf(key)]
+        : rowPosition(data.findIndex((item: any, index: number) => props.keyExtractor(item, index) === key)),
+      sizeAtIndex: (index: number) => h.nativeMentionLayout?.rows ? 100 : h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : h.nativeRows ? { ...state, ...nativeRows } : state,
     getNativeScrollRef: h.nativeRows ? () => ({ measureInWindow: (callback: any) => callback(0, 62, 400, 600) }) : h.nativeMentionLayout ? () => ({
       measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
     }) : undefined,
     scrollToEnd: h.scrollToEnd,
+    setVisibleContentAnchorOffset: (value: (offset: number) => number) => { h.nativeMentionLayout!.offset += value(0); },
     scrollToOffset: ({ offset, animated }: any) => {
       if (h.nativeMentionLayout) {
         if (h.nativeMentionLayout.staleOnScroll) h.nativeMentionLayout.staleOffset = h.nativeMentionLayout.offset;
         h.nativeMentionLayout.offset = offset;
       }
       return h.scrollTo({ y: offset, animated });
-    }, scrollToItem: h.scrollToItem, }));
+    }, scrollToItem: h.scrollToItem };
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
     h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) && (h.omitPinnedCells || !props.alwaysRender?.indices?.includes(index)) ? [] : [el('div',
       { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
@@ -190,6 +210,9 @@ vi.mock('react-native', () => {
               callback(0, native.viewportY + native.contentY - offset, native.invalid ? 0 : 402, native.height);
             } else callback(0, 62, 402, 812);
           };
+          const { width } = Object.assign({}, ...[style].flat());
+          if (h.runHeights[width]) node.getBoundingClientRect = () => (
+            { top: 0, width, height: h.runHeights[width]! * node.textContent.length / 1600 });
           node.measureLayout = (_cell: unknown, callback: any) => {
             const layout = node.mockLayout;
             if (layout) callback(layout.x ?? 0, layout.y ?? 0, layout.width ?? 280, layout.height);
@@ -318,7 +341,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
+  ['Puzzle', 'Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
     'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'MoreHorizontal', 'Pencil', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
     .map((name) => [name, () => null]),
 ));
@@ -331,7 +354,7 @@ vi.mock('@/theme', async () => {
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.processRead, subscribe: h.processSubscribe, unsubscribe: h.processUnsubscribe,
   openLink: h.openLink, onRemoteResourceChanged: h.resourceChanged, getPresenceAvailability: h.availability }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
-  user: { id: 'owner' }, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: async () => ({}),
+  user: { id: 'owner' }, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: h.apiFetch,
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
@@ -509,6 +532,9 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({ resolveContextSheetMedi
 vi.mock('@/session/useRecentPhotosPrefetch', () => ({ useRecentPhotosPrefetch: vi.fn() }));
 vi.mock('expo-file-system/legacy', () => ({ deleteAsync: async (uri: string) => { h.deleted.push(uri); } }));
 vi.mock('@/session/ContextSheet', () => ({
+  ContextSheetChoiceRow: ({ options, onChange, testID }: any) => el('div', {}, ...options.map((option: any) =>
+    el('button', { key: option.id, 'data-testid': testID + '.' + option.id, onClick: () => onChange(option.id) }, option.label))),
+  ContextSheetTextField: ({ value, onChange, testID }: any) => el('input', { value, 'data-testid': testID, onChange: (e: any) => onChange(e.target.value) }),
   ContextSheet: ({ visible, children, media, error, title, testID }: any) => visible
     ? el('div', { 'data-testid': testID, 'aria-label': title }, media, children, error) : null,
   ContextSheetGroup: ({ label, children }: any) => el('section', { 'aria-label': label }, children),
@@ -589,6 +615,7 @@ vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
 const taskCardDevices = vi.hoisted(() => [] as string[]);
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionTaskCard: ({ deviceId }: { deviceId: string }) => { taskCardDevices.push(deviceId); return null; } }));
 import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
+import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
 import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes, spacing } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
@@ -675,15 +702,16 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
     ...h.chat,
     state: kind === 'ready' ? { kind, group: data } : kind === 'error' ? { kind, message: 'x' } : { kind },
   };
+  const screen = el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId, sessionEntry: h.sessionEntry });
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
-    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId, sessionEntry: h.sessionEntry }))));
+    h.paneEdge === undefined ? screen : el(SettledPaneEdgeProvider, { value: h.paneEdge }, screen))));
 }
 
 beforeEach(() => {
   h.holdInformationalAlert = false;
   h.keyboardVisible = false; h.keyboardHeight = 0;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
-  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
+  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null; h.paneEdge = undefined; h.run = null; h.runHeights = {}; h.runLayout = null; h.syncLayout = () => {};
   h.retainListCells = false; h.listAtEnd = false; h.listFailure = null; h.nativeRows = null;
   h.nativeMenus = true;
   shareSelectionStore.exit();
@@ -695,6 +723,7 @@ beforeEach(() => {
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
   h.appState = 'active'; h.appStateListeners.clear();
+  h.windowSceneState = 'foregroundActive';
   h.screenReader = false; h.reduceMotion = true; h.screenReaderListeners.forEach(listener => listener(false));
   h.platform.OS = 'ios'; h.focused = true; h.inputFocused = false; h.keyboardVisible = false; h.keyboardAvoidingView = null; h.headerBlur = []; h.headerFade = []; h.screenOptions = [];
   h.insets = { top: 59, bottom: 34, left: 0, right: 0 };
@@ -715,10 +744,122 @@ afterEach(async () => {
     root.unmount();
     for (const dismiss of h.informationalAlertDismissals.splice(0)) dismiss();
   });
+  resetAppForegroundStateForTests();
   vi.useRealTimers();
 });
 
 describe('group timeline', () => {
+  it.each(['reading', 'latest', 'dragging', 'touched'])('holds the line being read when the sidebar rewraps a long reply (%s)', async mode => {
+    vi.useFakeTimers();
+    h.platform.OS = 'android';
+    h.paneEdge = 0;
+    const item = message('long-reply', 1, { content: '阅读位置'.repeat(400) });
+    const room = `sidebar-reading-${mode}`;
+    const data = group({ id: room, messages: [item], openPlan: null, plans: [] });
+    h.nativeMentionLayout = { id: item.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 0, contentLength: 4100, start: 0 };
+    await render(data, 'ready', undefined, 'mac', room);
+    const offset = mode === 'latest' ? 3600 : 1500;
+    const event = { nativeEvent: { contentOffset: { y: offset }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onScrollBeginDrag();
+      h.nativeMentionLayout!.offset = offset;
+      h.scroll.onScroll(event);
+      if (mode !== 'dragging') h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.scrollTo.mockClear();
+    h.paneEdge = 280;
+    await render(data, 'ready', undefined, 'mac', room);
+    Object.assign(h.nativeMentionLayout, { height: 5580, contentLength: 5700 });
+    await act(async () => {
+      if (mode === 'touched') h.scroll.onTouchStart?.();
+      h.scroll.onItemSizeChanged({ itemKey: item.id });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    const next = h.nativeMentionLayout.offset;
+    if (mode === 'dragging' || mode === 'touched') return expect(next).toBe(offset);
+    if (mode === 'latest') return expect(next).toBeGreaterThanOrEqual(offset);
+    expect(next).toBeGreaterThan(2150);
+    expect(next).toBeLessThanOrEqual(2200);
+  });
+
+  it('holds the line in the commit that rewraps a plain group reply below its name', async () => {
+    vi.useFakeTimers();
+    h.platform.OS = 'android';
+    h.paneEdge = 0;
+    const item = message('long-reply', 1, { content: '阅读位置'.repeat(400) });
+    const data = group({ id: 'sidebar-run', messages: [item], openPlan: null, plans: [] });
+    h.nativeMentionLayout = { id: item.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 0, contentLength: 4100, start: 0 };
+    h.run = { height: 3600, width: 700 };
+    h.runHeights = { 700: 3600, 460: 5400 };
+    await render(data, 'ready', undefined, 'mac', 'sidebar-run');
+    const event = { nativeEvent: { contentOffset: { y: 1500 }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.runLayout!({ nativeEvent: { layout: {} }, currentTarget: {
+        getBoundingClientRect: () => ({ ...h.run!, top: 100 - h.nativeMentionLayout!.offset + 300 }),
+      } });
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onScrollBeginDrag();
+      h.nativeMentionLayout!.offset = 1500;
+      h.scroll.onScroll(event);
+      h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.scrollTo.mockClear();
+    h.syncLayout = () => {
+      h.run = { height: 5400, width: 460 };
+      Object.assign(h.nativeMentionLayout!, { height: 5780, contentLength: 5900 });
+    };
+    h.paneEdge = 280;
+    await render(data, 'ready', undefined, 'mac', 'sidebar-run');
+    const listPaddingTop = 12;
+    expect(Math.abs(h.nativeMentionLayout.offset - 1500 - (1750 - listPaddingTop - 300) * (5400 / 3600 - 1))).toBeLessThan(15);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(h.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it.each([[true, { minIndexForVisible: 0 }], [false, undefined]])('holds the native scroll position on iOS when the panes slide: %s', async (slides, expected) => {
+    h.panesSlide = slides;
+    try {
+      await render(group({ id: `anchor-${slides}`, messages: [message('m', 1, {})], openPlan: null, plans: [] }), 'ready', undefined, 'mac', `anchor-${slides}`);
+      expect(h.scroll.renderScrollComponent({}).props.maintainVisibleContentPosition).toEqual(expected);
+    } finally {
+      h.panesSlide = false;
+    }
+  });
+
+  it.each([['expands', 0, 5700], ['collapses', 280, 2900]])('keeps the latest group reply at the bottom in the commit that rewraps it when the sidebar %s', async (_name, edge, contentLength) => {
+    vi.useFakeTimers();
+    h.paneEdge = edge;
+    const item = message('long-reply', 1, { authorBotId: 'mimi', content: '阅读位置'.repeat(400) });
+    const room = `sidebar-end-${edge}`;
+    const data = group({ id: room, messages: [item], openPlan: null, plans: [] });
+    h.nativeMentionLayout = { id: item.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 3600, contentLength: 4100, start: 0 };
+    await render(data, 'ready', undefined, 'mac', room);
+    const event = { nativeEvent: { contentOffset: { y: 3600 }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onScrollBeginDrag();
+      h.scroll.onScroll(event);
+      h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.scrollTo.mockClear();
+    h.nativeMentionLayout.offset = 3600;
+    h.syncLayout = () => {
+      const clamped = Math.min(3600, contentLength - 500);
+      Object.assign(h.nativeMentionLayout!, { contentLength, height: contentLength - 120, offset: 3600 });
+      nativeClamp = 3600 - clamped;
+    };
+    let nativeClamp = 0;
+    h.paneEdge = 280 - edge;
+    await render(data, 'ready', undefined, 'mac', room);
+    expect(h.nativeMentionLayout.offset - nativeClamp).toBe(contentLength - 500);
+    expect(h.scrollTo).not.toHaveBeenCalled();
+  });
+
   it('shows a cloud group timeline without offering a send or run control before group execution is installed', async () => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     await render(group({ serverBacked: true, supportsGroupExecution: false,
@@ -2938,7 +3079,7 @@ describe('group composer', () => {
     data.plans[0] = { ...data.plans[0]!, kind: 'work', status: 'running', currentStep: 0, steps: [{ ...data.plans[0]!.steps[0]!, status: 'running' }, data.plans[0]!.steps[1]!] };
     await render(data);
     expect(byId('botGroup.composer.menu')).toBeNull();
-    expect(byId('botGroup.composer.more')).toBeNull();
+    expect(byId('botGroup.composer.more')).not.toBeNull();
     expect(byId('placeholder')?.textContent).toBe(replyMode === 'mentioned'
       ? 'groupChat.composer.placeholder' : 'groupChat.composer.placeholderPlanRunning(name=咪咪)');
     await click('botGroup.composer.stop');
@@ -3056,13 +3197,17 @@ describe('group attachments', () => {
     expect(byId('botGroup.contextSheetDivisionRow')).toBeNull();
     expect(byId('botGroup.composer.menu')).toBeNull();
     await render({ ...data, supportsAttachments: undefined }, 'ready', 'm1', '');
-    expect(byId('botGroup.composer.more')).toBeNull();
+    expect(byId('botGroup.composer.more')?.disabled).toBe(true);
+    expect(byId('botGroup.contextSheetFileRow')).toBeNull();
   });
 
   it('offers no attachments when the computer does not support them, and ignores pasted images', async () => {
     await render(group({ openPlan: null }));
-    expect(byId('botGroup.composer.more')).toBeNull();
+    expect(byId('botGroup.composer.more')).not.toBeNull();
     expect(byId('botGroup.contextSheet')).toBeNull();
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheetPluginRow')).not.toBeNull();
+    expect(byId('botGroup.contextSheetFileRow')).toBeNull();
     expect(byId('botGroup.contextSheetPhotoRow')).toBeNull();
     await act(async () => { h.row.onPasteImages(['file:///cache/cindy-composer-paste-1.png']); });
     expect(h.local.addPastedImages).not.toHaveBeenCalled();
@@ -3071,6 +3216,124 @@ describe('group attachments', () => {
     await render(group({ openPlan: null, supportsAttachments: true }));
     expect(byId('botGroup.composer.menu')).toBeNull();
     expect(byId('botGroup.composer.more')?.disabled).toBe(true);
+  });
+
+  it.each([['bot', true], ['bot', false], ['user', true], ['user', false]] as const)('renders the original enterprise plugin after posting a %s reply to the group (authored=%s)', async (authorKind, sharedByAuthor) => {
+    const api = await import('@/plugins/groupPluginShare');
+    const pluginId = 'c' + '6'.repeat(24);
+    const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{ pluginId, name: 'Meeting rooms', description: null, icon: undefined }]);
+    onTestFinished(() => read.mockRestore());
+    const share = { messageId: 'source', threadRootId: 'root', status: 'available' as const, authorKind,
+      authorBotId: null, authorName: 'Ann', sharedByAuthor, content: 'Check\n[[cindy:org-plugin:' + pluginId + ']]',
+      attachments: [], createdAt: 1000, edited: false };
+    const data = group({ openPlan: null, messages: [message('posted', 1, { authorKind: 'user', isSelf: true, content: '', threadShare: share })] });
+    await render(data);
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.posted') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 140 } } });
+      (byId(sharedByAuthor ? 'botGroup.message.user' : 'botGroup.original.posted') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 120 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Meeting rooms');
+    h.focused = false;
+    await render(data);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Meeting rooms');
+    const calls = read.mock.calls.length;
+    read.mockImplementationOnce(() => new Promise(() => {}));
+    h.focused = true;
+    await render(data);
+    expect(read.mock.calls.length).toBeGreaterThan(calls);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Meeting rooms');
+    expect(node.textContent).not.toContain(pluginId);
+  });
+
+  it.each(['user', 'bot'] as const)('opens an authorized organization card from a %s and redacts the content on a later denied read', async authorKind => {
+    const api = await import('@/plugins/groupPluginShare');
+    const id = 'c' + '4'.repeat(24);
+    const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{
+      pluginId: id, name: 'Team calendar', description: 'Book a room', icon: undefined,
+    }]);
+    const publicRead = vi.spyOn(api, 'readGroupPluginPreview').mockResolvedValue(null);
+    onTestFinished(() => { read.mockRestore(); publicRead.mockRestore(); });
+    await render(group({ openPlan: null, messages: [message('org', 1, { isSelf: false, authorKind,
+      content: 'Hello\n[[cindy:org-plugin:' + id + ']]' })] }));
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.org') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 140 } } });
+      (byId('botGroup.original.org') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 120 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
+    });
+    expect(read).toHaveBeenCalledWith([id], h.apiFetch);
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Team calendar');
+    await click('botGroup.pluginCard');
+    expect(h.push).toHaveBeenCalledWith({ pathname: '/plugins', params: { sharedOrganizationPlugin: id } });
+    read.mockRejectedValueOnce(Error('NETWORK_ERROR'));
+    await act(async () => { h.appStateListeners.forEach(listener => listener('active')); });
+    expect(byId('botGroup.pluginDenied')).toBeNull();
+    await click('botGroup.pluginRetry');
+    expect(byId('botGroup.pluginCard')?.textContent).toContain('Team calendar');
+    read.mockRejectedValue(Error('NOT_FOUND'));
+    await act(async () => { h.appStateListeners.forEach(listener => listener('active')); });
+    expect(byId('botGroup.pluginDenied')).not.toBeNull();
+    expect(node.textContent).not.toContain('Team calendar');
+    expect(node.textContent).not.toContain('Book a room');
+    expect(publicRead).not.toHaveBeenCalled();
+    expect(h.linkingOpenURL).not.toHaveBeenCalled();
+  });
+
+  it('sends only an organization reference and never creates a public share for it', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const id = 'c' + '1'.repeat(24);
+    const plugin = { id, scope: 'organization', name: 'Team calendar', currentRelease: { icon: null } } as any;
+    const query = vi.spyOn(api, 'groupPluginPage').mockResolvedValue({ items: [plugin], nextCursor: null });
+    const read = vi.spyOn(api, 'readOrganizationGroupPlugin').mockResolvedValue(plugin);
+    const prepare = vi.spyOn(api, 'prepareGroupPluginShare');
+    onTestFinished(() => { query.mockRestore(); read.mockRestore(); prepare.mockRestore(); });
+    await render(group({ openPlan: null }));
+    await click('botGroup.composer.more');
+    vi.useFakeTimers();
+    try {
+      await click('botGroup.contextSheetPluginRow');
+      await click('botGroup.pluginScope.organization');
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    } finally { vi.useRealTimers(); }
+    expect(query).toHaveBeenLastCalledWith('', null, 'organization', expect.any(Function));
+    const item = [...node.querySelectorAll('button')].find(button => button.textContent === plugin.name);
+    await act(async () => item!.click());
+    await click('botGroup.composer.send');
+    expect(read).toHaveBeenCalledWith(id, expect.any(Function));
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: '[[cindy:org-plugin:' + id + ']]' }));
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('shares a public plugin without attachments and never opens the plugin picker in a direct chat', async () => {
+    const api = await import('@/plugins/groupPluginShare');
+    const url = 'https://share.cindy.app/s/' + 'p'.repeat(32);
+    const pluginId = 'c' + '1'.repeat(24);
+    const query = vi.spyOn(api, 'groupPluginPage').mockResolvedValue({
+      items: [{ id: pluginId, name: 'GitHub', currentRelease: { icon: null } } as any], nextCursor: null,
+    });
+    const prepare = vi.spyOn(api, 'prepareGroupPluginShare').mockResolvedValue(url);
+    onTestFinished(() => { query.mockRestore(); prepare.mockRestore(); });
+    await render(group({ openPlan: null }));
+    await click('botGroup.composer.more');
+    vi.useFakeTimers();
+    try {
+      await click('botGroup.contextSheetPluginRow');
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    } finally { vi.useRealTimers(); }
+    const item = [...node.querySelectorAll('button')].find(button => button.textContent === 'GitHub');
+    expect(item).toBeTruthy();
+    await act(async () => item!.click());
+    expect(byId('botGroup.pluginDraft')).not.toBeNull();
+    expect(prepare).not.toHaveBeenCalled();
+    await click('botGroup.composer.send');
+    expect(prepare).toHaveBeenCalledWith(pluginId);
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({ text: url }));
+    expect(byId('botGroup.pluginDraft')).toBeNull();
+    await render(group({ openPlan: null, conversationKind: 'direct', supportsAttachments: true }));
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheetPluginRow')).toBeNull();
   });
 
   it('opens the 1:1 attachment panel with 安排分工 next to it, and keeps the plan condition', async () => {
@@ -3299,11 +3562,16 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
-  it.each(['ios', 'android'])('acknowledges visible personal mentions while preserving the draft and keeps offscreen or covered mentions unread (%s)', async platform => {
+  it.each([['ios', 'active'], ['android', 'active'], ['ios', 'iOS confirms foreground']])(
+    'acknowledges visible personal mentions while preserving the draft and keeps offscreen or covered mentions unread (%s, %s)', async (platform, state) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
+    if (state !== 'active') {
+      h.appState = 'background';
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    }
     h.chat.server = true; h.chat.verified = true;
-    const room = 'personal-mention-draft-' + platform;
+    const room = 'personal-mention-draft-' + platform + (state === 'active' ? '' : '-reconciled');
     const first = message('qa-first-' + platform, 1, { authorName: 'Nana', authorBotId: 'nana', authorKind: 'user', isSelf: false, content: '@我 第一条' });
     const second = message('qa-second-' + platform, 2, { ...first, id: 'qa-second-' + platform, sequence: 2, createdAt: 2000, content: '@我 第二条' });
     let unread = [second, first].map(item => ({ messageId: item.id, sequence: String(item.sequence), authorName: 'Nana', text: item.content }));
@@ -3504,6 +3772,135 @@ describe('group settings', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(receipts.sort()).toEqual([original.id, later.id].sort());
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+  });
+
+  it('keeps paging past five history pages to locate an older unread personal mention', async () => {
+    vi.useFakeTimers();
+    h.platform.OS = 'ios';
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-deep-history';
+    const original = message('deep-original', 1, { authorKind: 'user', isSelf: false, content: '@我 很早的提及' });
+    const latest = message('latest-msg', 700, { authorKind: 'user', isSelf: false, content: '最新消息' });
+    const mention = { messageId: original.id, sequence: String(original.sequence), authorName: 'Nana', text: original.content };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    let current = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [latest], hasMoreBefore: true, plans: [], openPlan: null });
+    let pagesLoaded = 0;
+    h.chat.loadOlder = vi.fn(async () => {
+      pagesLoaded += 1;
+      const older = pagesLoaded === 6
+        ? [original]
+        : [message(`filler-${pagesLoaded}`, 700 - pagesLoaded * 100, { authorKind: 'user', isSelf: false, content: `历史消息 ${pagesLoaded}` })];
+      current = { ...current, messages: [...older, ...current.messages], hasMoreBefore: pagesLoaded < 6, updatedAt: current.updatedAt + 1 };
+      h.chat = { pending: [], ...h.chat, state: { kind: 'ready', group: current } };
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { drawerCoveringChat: false, deviceId: 'mac', deviceName: 'Mac', groupId: room, sessionEntry: h.sessionEntry })));
+    });
+    h.nativeMentionLayout = { id: original.id, contentY: 140, height: 60, viewportY: 100, viewportHeight: 400, offset: 0, contentLength: 800 };
+    h.alert.mockClear();
+    await render(current, 'ready', undefined, 'mac', room);
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 400 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 800 }, layoutMeasurement: { height: 400 } } });
+    });
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.' + original.id);
+    for (let step = 0; step < 6; step++) {
+      await act(async () => { await Promise.resolve(); });
+    }
+    expect(h.chat.loadOlder).toHaveBeenCalledTimes(6);
+    expect(h.alert).not.toHaveBeenCalled();
+    await act(async () => {
+      (byId('botGroup.row.' + original.id) as any).nativeLayout({ nativeEvent: { layout: { y: 140, height: 80 } } });
+      (byId('botGroup.original.' + original.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+    });
+    await act(async () => { await vi.advanceTimersToNextFrame(); });
+    expect(byId('botGroup.highlight.' + original.id)).not.toBeNull();
+  });
+
+  it('bounds consecutive stalled mention loads across pushes and resets the count on older history', async () => {
+    const mention = { messageId: 'old-mention', sequence: '1', authorName: 'Nana', text: '@我' };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    let finish!: () => void;
+    const loadOlder = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    Object.assign(h.chat, { server: true, verified: true, loadingOlder: false, loadOlder });
+    let current = group({ id: 'mention-push', serverBacked: true, supportsPersonalMask: true,
+      messages: [message('latest', 700, {})], pageOldestSequence: 700, hasMoreBefore: true, plans: [], openPlan: null });
+    await render(current, 'ready', undefined, 'mac', current.id);
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.old-mention');
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      expect(loadOlder).toHaveBeenCalledTimes(attempt);
+      current = attempt === 5
+        ? { ...current, pageOldestSequence: 600, messages: [message('older', 600, {}), ...current.messages] }
+        : { ...current, messages: [...current.messages, message('push-' + attempt, 700 + attempt, {})] };
+      await render(current, 'ready', undefined, 'mac', current.id);
+      await act(async () => { finish(); });
+    }
+    expect(loadOlder).toHaveBeenCalledTimes(10);
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.quote.unavailable');
+  });
+
+  it('waits for an in-flight older load before paging for an unread personal mention', async () => {
+    h.platform.OS = 'ios';
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-inflight';
+    const original = message('old-mention', 1, { authorKind: 'user', isSelf: false, content: '@我 等待翻页' });
+    const latest = message('latest-msg', 700, { authorKind: 'user', isSelf: false, content: '最新消息' });
+    const mention = { messageId: original.id, sequence: '1', authorName: 'Nana', text: original.content };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    const base = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [latest], hasMoreBefore: true, plans: [], openPlan: null });
+    h.chat.loadingOlder = true;
+    h.chat.loadOlder = vi.fn(() => new Promise<void>(() => {}));
+    h.alert.mockClear();
+    await render(base, 'ready', undefined, 'mac', room);
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.' + original.id);
+    expect(h.chat.loadOlder).not.toHaveBeenCalled();
+    h.chat.loadingOlder = false;
+    await render({ ...base, updatedAt: base.updatedAt + 1 }, 'ready', undefined, 'mac', room);
+    expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops a missing mention jump when the latest page is exhausted in a merged unread window', async () => {
+    const rows = (start: number, count: number) => Array.from({ length: count }, (_, i) =>
+      message('msg' + (start + i), start + i, { serverSequence: String(start + i) }));
+    const mention = { messageId: 'gone', sequence: '1', authorName: 'Nana', text: '@我' };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    const loadOlder = vi.fn(() => new Promise<void>(() => {}));
+    Object.assign(h.chat, { server: true, verified: true, loadingOlder: true, loadOlder, markRead: vi.fn(),
+      threadMeta: { shares: {}, readSeq: '6' },
+      loadReadingPage: vi.fn().mockResolvedValue({ messages: rows(7, 50), plans: [], next: '56' }) });
+    const base = group({ id: 'merged-mention', serverBacked: true, supportsPersonalMask: true, messages: rows(37, 100), hasMoreBefore: true, pageOldestSequence: 37 });
+    await render(base, 'ready', undefined, 'mac', 'merged-mention');
+    expect(byId('botGroup.row.msg7')).not.toBeNull();
+    expect(byId('botGroup.row.msg136')).not.toBeNull();
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.gone');
+    h.chat.loadingOlder = false;
+    await render({ ...base, hasMoreBefore: false }, 'ready', undefined, 'mac', 'merged-mention');
+    expect(loadOlder).not.toHaveBeenCalled();
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.quote.unavailable');
+  });
+
+  it('still caps non-mention quote jumps at five history pages', async () => {
+    h.platform.OS = 'ios';
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'quote-jump-five-page-cap';
+    const quoteReply = message('quote-reply', 700, {
+      authorKind: 'user', isSelf: false, content: '回复旧消息',
+      quote: { messageId: 'missing-quote-target', sequence: 1, authorName: 'Nana', authorKind: 'user', excerpt: '很早的引用原文', attachmentCount: 0, attachmentName: null },
+    });
+    const base = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [quoteReply], hasMoreBefore: true, plans: [], openPlan: null });
+    h.chat.loadingOlder = false;
+    h.chat.loadOlder = vi.fn(async () => {});
+    h.alert.mockClear();
+    await render(base, 'ready', undefined, 'mac', room);
+    await click('botGroup.quote');
+    for (let step = 0; step < 6; step++) {
+      await act(async () => { await Promise.resolve(); });
+    }
+    expect(h.chat.loadOlder).toHaveBeenCalledTimes(5);
+    expect(h.alert.mock.lastCall?.slice(0, 1)).toEqual(['groupChat.quote.unavailable']);
   });
 
   it('dismisses a mention sheet when its group loses focus or changes without marking the mention read', async () => {
@@ -3717,6 +4114,43 @@ describe('group settings', () => {
     expect(byId(option)?.getAttribute('data-state')).toBe('on');
     await click(option);
     expect(h.chat.act).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains the guest task messaging restriction before granting tools from chat', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
+    data.members[1] = { ...data.members[1], actorId: 'bot', actorKind: 'bot', isOwned: true, guestAccess: 'chat', accessRevision: 1 };
+    h.chat.server = true;
+    const manage = vi.fn(async () => ({ effects: [] }));
+    h.management = { group: data, editable: false, ready: true, loading: false, reason: 'permission', act: manage, refresh: vi.fn() };
+    await openSettings(data);
+    await click('botGroup.settings.teammate.abu');
+    h.confirm.mockResolvedValueOnce(false);
+    await click('botGroup.settings.access.tools');
+    const restriction = 'When other members ask, the buddy cannot send messages to other sessions';
+    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining(restriction) }));
+    expect(manage).not.toHaveBeenCalled();
+    expect(i18n.t('groupChat.mask.access.toolsHint', { lng: 'en' })).toContain(restriction);
+  });
+
+  it('explains the guest task messaging restriction in the member list and tools editor', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
+    data.members[1] = { ...data.members[1], actorId: 'bot', actorKind: 'bot', isOwned: true, guestAccess: 'tools', accessRevision: 1 };
+    data.members[2] = { ...data.members[2], actorId: 'foreign', actorKind: 'bot', isOwned: false, guestAccess: 'tools' };
+    await openSettings(data);
+    const restriction = 'When other members ask, the buddy cannot send messages to other sessions';
+    await click('botGroup.settings.tab.members');
+    for (const id of ['abu', 'xiaoman']) {
+      const row = byId(`botGroup.settings.member.${id}`)!;
+      expect(row.textContent).toContain(restriction);
+      expect(row.getAttribute('aria-description')).toContain(restriction);
+    }
+    await click('botGroup.settings.tab.settings');
+    await click('botGroup.settings.teammate.abu');
+    expect(byId('botGroup.settings.access')?.textContent).toContain(restriction);
   });
 
   it.each([true, false])('withdraws own companions from their settings page (direct=%s)', async direct => {
@@ -4513,6 +4947,65 @@ describe('direct server group presentation', () => {
   });
 });
 
+
+it('acknowledges the measured group tail when iOS confirms foreground', async () => {
+  h.appState = 'background';
+  h.chat.server = true;
+  h.chat.markRead = vi.fn(async () => {});
+  await render(group({ messages: [message('incoming', 12, { authorKind: 'user', isSelf: false })], plans: [], openPlan: null }));
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    h.scroll.onContentSizeChange(400, 400);
+  });
+  expect(h.chat.markRead).not.toHaveBeenCalled();
+  await act(async () => {
+    expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  });
+  expect(h.chat.markRead).toHaveBeenLastCalledWith(['incoming']);
+  await act(async () => { h.appStateListeners.forEach(listener => listener('background')); });
+  h.chat.markRead.mockClear();
+  await act(async () => { h.scroll.onContentSizeChange(400, 400); });
+  expect(h.chat.markRead).not.toHaveBeenCalled();
+});
+
+it('pauses tail reads and restarts mention dwell when only the reconciled iOS scene becomes inactive', async () => {
+  vi.useFakeTimers();
+  h.appState = 'background';
+  expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  h.chat.server = true; h.chat.verified = true;
+  h.chat.markRead = vi.fn(async () => {});
+  const incoming = message('scene-mention', 1, { authorKind: 'user', isSelf: false, content: '@我' });
+  const readIds: string[] = [];
+  h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+    if (input?.readIds) readIds.push(...input.readIds);
+    const mentions = readIds.length ? [] : [{ messageId: incoming.id, sequence: '1', authorName: 'Nana', text: incoming.content }];
+    return { result: { mentions, hasMore: false } };
+  });
+  const room = 'scene-visibility';
+  await render(group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [incoming],
+    hasMoreBefore: false, plans: [], openPlan: null }), 'ready', undefined, 'mac', room);
+  const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await advance(RECONCILED_WATCHDOG_INTERVAL_MS - 400);
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    (byId('botGroup.row.scene-mention') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 100 } } });
+    (byId('botGroup.original.scene-mention') as any).nativeLayout({ nativeEvent: { layout: { y: 10, height: 60 } } });
+  });
+  h.windowSceneState = 'foregroundInactive';
+  await advance(400);
+  h.chat.markRead.mockClear();
+  await act(async () => { h.scroll.onContentSizeChange(400, 400); });
+  await advance(800);
+  expect.soft(h.chat.markRead).not.toHaveBeenCalled();
+  expect(readIds).toEqual([]);
+  h.windowSceneState = 'foregroundActive';
+  await advance(RECONCILED_WATCHDOG_INTERVAL_MS - 800);
+  expect(h.chat.markRead).toHaveBeenLastCalledWith([incoming.id]);
+  await advance(799);
+  expect(readIds).toEqual([]);
+  await advance(1);
+  expect(readIds).toEqual([incoming.id]);
+});
 
 it.each([true, false])('acknowledges other humans at the measured visible tail (direct: %s)', async server => {
   h.chat.server = server;
@@ -6342,6 +6835,44 @@ describe('mobile group threads', () => {
         expect(offsets()).toEqual([120 + prependBy + 80]);
       });
 
+      it.each(['reported', 'not reported yet', 'not made'])('counts the sidebar rewrap once when an older page lands with its correction %s', async correction => {
+        h.paneEdge = 0;
+        const { finish } = await startPagingAt(120);
+        h.nativeMentionLayout = { id: 'reply-5', contentY: 0, height: 400, viewportY: 100, viewportHeight: 600, offset: 120, contentLength: 1600,
+          start: correction === 'not made' ? undefined : 1 };
+        await act(async () => { layout(rootId, 0, 130); layout('reply-5', 230); });
+        h.syncLayout = () => { layout(rootId, 0, 190); layout('reply-5', 290); };
+        h.paneEdge = 280;
+        await render(initial(), 'ready', rootId, '');
+        h.syncLayout = () => {};
+        expect(h.nativeMentionLayout.offset).toBe(correction === 'not made' ? 120 : 180);
+        if (correction === 'reported') await act(async () => { h.scroll.onScroll(scrollEvent(180)); });
+        h.scrollTo.mockClear();
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 290 + prependBy); finish(); });
+        expect(offsets()).toEqual([510]);
+      });
+
+      it('leaves the reading row to the page when one older reply lands in the same commit as the sidebar', async () => {
+        h.paneEdge = 0;
+        const { finish } = await startPagingAt(120);
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(310)); h.scroll.onScrollEndDrag(scrollEvent(310)); });
+        const headerInset = 84;
+        const rowsAt = (messages: { id: string }[], first: number) => ({ ids: messages.map(item => item.id),
+          tops: messages.map((_, index) => index && first - headerInset + (index - 1) * 100) });
+        h.nativeMentionLayout = { id: 'reply-5', contentY: 0, height: 100, viewportY: 100, viewportHeight: 600, offset: 310, contentLength: 1600, start: 2,
+          rows: rowsAt(initial().messages, 200) };
+        const page = initial();
+        const landed = { ...page, messages: [page.messages[0]!, replies()[2]!, ...page.messages.slice(1)] };
+        h.syncLayout = () => { Object.assign(h.nativeMentionLayout!, { contentLength: 1760, rows: rowsAt(landed.messages, 260) }); };
+        h.paneEdge = 280;
+        await render(landed, 'ready', rootId, '');
+        h.syncLayout = () => {};
+        expect(h.nativeMentionLayout.offset).toBe(310);
+        await act(async () => { layout('reply-5', 360); finish(); });
+        expect(offsets()).toEqual([470]);
+      });
+
       it('compensates each older page once in turn', async () => {
         const { finish } = await startPagingAt(120);
         const onePage = prepended();
@@ -7387,6 +7918,34 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).toHaveBeenCalledTimes(2);
     expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
     expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+  });
+
+  it.each([['the end', 3600, 5200], ['the middle', 1500, 2150]])('stays at %s of the fallback when the sidebar rewraps its last reply', async (_name, offset, expected) => {
+    vi.useFakeTimers();
+    h.paneEdge = 0;
+    const last = message('msg1101', 1101, { authorBotId: 'mimi', serverSequence: '1101', content: '阅读位置'.repeat(400) });
+    const loadForward = vi.fn().mockRejectedValue(new Error('REQUEST_TIMEOUT'));
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead: vi.fn(), threadMeta: { shares: {}, readSeq: '200' } });
+    const page = group({ serverBacked: true, messages: [last], hasMoreBefore: true, pageOldestSequence: 1101 });
+    h.nativeMentionLayout = { id: last.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 3600, contentLength: 4100, start: 0 };
+    await render(page, 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1101')).not.toBeNull();
+    const event = { nativeEvent: { contentOffset: { y: offset }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.scroll.onScrollBeginDrag();
+      h.nativeMentionLayout!.offset = offset;
+      h.scroll.onScroll(event);
+      h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.syncLayout = () => { Object.assign(h.nativeMentionLayout!, { contentLength: 5700, height: 5580 }); };
+    h.paneEdge = 280;
+    await render(page, 'ready', undefined, '');
+    await act(async () => {
+      h.scroll.onItemSizeChanged({ itemKey: last.id });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(Math.abs(h.nativeMentionLayout.offset - expected)).toBeLessThan(60);
   });
 
   it('keeps the fallback when the first unread page fails with INTERNAL', async () => {

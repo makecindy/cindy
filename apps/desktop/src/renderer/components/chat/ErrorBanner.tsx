@@ -1,7 +1,10 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { omittedImageName } from '@/lib/omittedImageName';
-import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
+import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
@@ -25,19 +28,24 @@ import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
 
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import type { TFunction } from 'i18next';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import {
   isCodexResumeNotReadyProjectionError,
   isWorkdirMissingProjectionError,
   readRemoteModelWindowRefusal,
   remoteModelWindowPair,
+  remoteModelVersionMismatch,
 } from '@cindy/maker-shared/agent-input-projection';
 import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
   codexCompactProxyLimit,
   isRequestBodyTooLargeAfterRecovery,
   isRequestBodyTooLargeErrorMessage,
@@ -63,7 +71,7 @@ import {
   isRemoteAgentResumeRejectedError,
   isClaudeSessionOwnerRefusedError,
 } from '@cindy/maker-shared/error-redaction';
-import { chatRemoteErrorGuidanceKey } from '@/lib/autoReviewUnavailableGuidance';
+import { chatRemoteErrorGuidanceKey, hasAutoReviewRecoveryActions } from '@/lib/autoReviewUnavailableGuidance';
 import { AlertCircle, ArrowRightLeft, Check, Split, Play, RotateCcw, RefreshCw, Timer, Wallet } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
@@ -111,6 +119,16 @@ import type { AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 export interface ErrorRecoverySwitchOffer { label: string; onSwitch: () => Promise<boolean> }
 export type PendingModelSwitch = Pick<AgentSwitchIntentRecord, 'model' | 'preparation'>;
 
+export function localizePiContextWindowBudget(t: TFunction, reason: string | null | undefined, message: string) {
+  if (reason !== CONTEXT_OVERFLOW_REASON || !message.startsWith(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE)) return;
+  const details = /^ Estimated input: (\d+) tokens\. Available input: (\d+) tokens \((\d+) window, (\d+) reserved for output\)\.$/
+    .exec(message.slice(PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE.length));
+  if (!details) return;
+  const [estimatedInput, availableInput, contextWindow, outputReserve] = details.slice(1).map(Number);
+  if (![estimatedInput, availableInput, contextWindow, outputReserve].every(Number.isSafeInteger)) return;
+  return t('chat.errorBanner.piContextWindowBudget', { estimatedInput, availableInput, contextWindow, outputReserve });
+}
+
 interface ErrorBannerProps {
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
@@ -124,6 +142,7 @@ interface ErrorBannerProps {
   errorReason?: string | null;
   actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
   retryText?: string | null;
@@ -211,6 +230,7 @@ export function ErrorBanner({
   errorReason,
   actionRequired,
   reconnectHandoff,
+  modelGroupRecoveryStop,
   toolLoop,
   outputLimit,
   retryText,
@@ -324,8 +344,9 @@ export function ErrorBanner({
     agentKind === 'codex' &&
     !isRemoteCompactEncryptedContentError(error, errorReason) &&
     !isAnyRemoteSession &&
-    !silentEncryptedRetryEnabled &&
+    !agentDeviceId &&
     isInvalidEncryptedContentError(error);
+  const hideRetryForEncryptedRecovery = showInvalidEncryptedContentRecovery && !silentEncryptedRetryEnabled && Boolean(onForkStripEncrypted);
   const showHistoryRecovery = Boolean(onForkStripEncrypted) && !isSharedTaskPeer(deviceLinkDeviceId) && canOfferCodexHistoryRecovery({
     message: error, agentKind, remoteHostId, agentDeviceId, running: isRecoverable,
   });
@@ -466,7 +487,7 @@ export function ErrorBanner({
       : toolLoopI18nKey && toolLoop
         ? t(toolLoopI18nKey, { count: toolLoop.count })
         : errorReasonI18nKey
-          ? t(errorReasonI18nKey)
+          ? localizePiContextWindowBudget(t, errorReason, error) ?? t(errorReasonI18nKey)
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
   const attachmentSourceUnavailable = parseAttachmentSourceUnavailable(ipcRefusal);
@@ -490,7 +511,7 @@ export function ErrorBanner({
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
     ?? (isMemberTokenLimitPaused(error) ? 'providerShare.memberTokenLimit.paused' : null)
-    ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
+    ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource, error);
   const remoteGuidance = localizeUnavailableModelGroup(error, t)
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
@@ -560,7 +581,7 @@ export function ErrorBanner({
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
     isCodexThreadStale ||
-    showInvalidEncryptedContentRecovery ||
+    hideRetryForEncryptedRecovery ||
     isOversizedHistoryError ||
     isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
@@ -693,6 +714,7 @@ export function ErrorBanner({
     providerId: quotaSourceProviderId,
     providers: errorProviders,
   });
+  const remoteRunKey = remoteRunInterruptionKey(errorReason, error, networkRecoveryWait);
   let displayError: string;
   let showingRetry = false;
   let explain: NoticeExplainContent | undefined;
@@ -716,7 +738,12 @@ export function ErrorBanner({
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (remoteWindow) {
-    displayError = remoteModelWindowPair(remoteWindow, modelId, pendingModelId) + t(`chat.errorBanner.${remoteWindow.reason}`);
+    const pair = remoteModelWindowPair(remoteWindow, modelId, pendingModelId);
+    const versions = (pair || !remoteWindow.to) && agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId)
+      && !isSharedTaskPeer(deviceLinkDeviceId)
+      ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), deviceLinkDeviceId, agentDeviceId) : null;
+    displayError = pair + t(`chat.errorBanner.${remoteWindow.reason}`)
+      + (versions ? '\n' + t('chat.errorBanner.remoteModelVersions', versions) : '');
     hasSpecialGuidance = false;
   } else if (windowRefused || usageUnknown) {
     displayError = modelSwitchErrorText(new Error(error), t);
@@ -749,6 +776,9 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (isResponsesLiteParallelToolCallsError(error)) {
     displayError = t('chat.errorBanner.requestFormatError');
+  } else if (remoteRunKey) {
+    displayError = t(`chat.errorBanner.${remoteRunKey}`);
+    hasSpecialGuidance = false;
   } else if (remoteGuidance && !localizedReasonError) {
     displayError = remoteGuidance;
     hasSpecialGuidance = false;
@@ -981,7 +1011,7 @@ export function ErrorBanner({
     'REMOTE_AGENT_RESUME_UNAVAILABLE', 'REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY',
     'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
   ].includes(remoteErrorCode ?? '');
-  if (sharedRecoveryReason && !keepRemoteGuidance) {
+  if (sharedRecoveryReason && !keepRemoteGuidance && !remoteRunKey) {
     displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
     explain = undefined;
   }
@@ -1128,6 +1158,18 @@ export function ErrorBanner({
     );
   }
 
+  if (errorReason === ACP_POLICY_REFUSAL_REASON) {
+    return (
+      <ErrorNotice
+        ref={bannerRef}
+        className={cn('mx-auto', className)}
+        style={style}
+        message={error.trim() || t('chat.errorBanner.acpPolicyRefusal')}
+        onDismiss={onCancel}
+      />
+    );
+  }
+
   if (errorReason === ACP_ACTION_REQUIRED_REASON) {
     const retry = retryText ? () => onRetry(retryText) : !isRecoverable ? onContinueAfterError : undefined;
     return (
@@ -1209,7 +1251,7 @@ export function ErrorBanner({
       }
       actions={showingRetry ? undefined : (
         <>
-          {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
+          {isLocalAuthSession && hasAutoReviewRecoveryActions(remoteErrorKey) && <AutoReviewRecoveryActions />}
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} pluginInstanceId={pluginManagedSignIn?.ghostId} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
@@ -1454,7 +1496,9 @@ export function ErrorBanner({
           )}
         </>
       )}
-    />
+    >
+      {modelGroupRecoveryStop && <ModelGroupRecoveryDetails detail={modelGroupRecoveryStop} />}
+    </ErrorNotice>
   );
 }
 

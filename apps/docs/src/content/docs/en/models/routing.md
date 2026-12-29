@@ -5,6 +5,10 @@ sidebar:
   order: 2
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/ModelGroupRouteExceptions.tsx"
+  - "apps/desktop/src/shared/modelGroupRouteFor.ts"
+  - "apps/desktop/src/shared/modelGroups.ts"
+  - "apps/desktop/src/main/model-groups/turnRouting.ts"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
@@ -14,6 +18,9 @@ sources:
   - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
+  - "apps/desktop/src/main/model-groups/switchOffer.ts"
+  - "apps/desktop/src/main/maker-ipc/interruptedTurnAutoResumeHooks.ts"
+  - "apps/desktop/src/renderer/components/chat/ModelGroupRecoveryDetails.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/main/quota-overview/widgetSnapshot.ts"
@@ -22,8 +29,8 @@ sources:
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
   - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
   - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
-verified: 2026-12-26
-verifiedRevision: 587b12856a46a1751a43aa2e54ccada397d88290
+verified: 2026-12-27
+verifiedRevision: d57a73647cb77462d939ec3b386d0a8ef1b4ae53
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
@@ -40,6 +47,18 @@ If a pending model switch is blocked because Cindy cannot verify context usage, 
 
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
+## Choose a model by time of day
+
+Suppose your provider offers off-peak pricing for model B from 23:00 until 08:00 the next day.
+
+1. In **Settings → Providers → Smart routing**, use **New route** to create two smart model routes. Put only model A in “Everyday” and only model B in “Off-peak”.
+2. Open “Everyday”. Under **Exceptions → Add an exception**, choose **A time of day**. Set the hours to 23:00 and 08:00, select “Off-peak” under **Use instead**, and click **Add**.
+3. Choose “Everyday” when starting a new task. New tasks use model B from 23:00 and switch back to model A at 08:00.
+
+The time zone is local to the computer that runs the routing rules. Leave the days blank for every day. If you select only Friday, the early hours of Saturday count as part of Friday night.
+
+An ongoing task may keep its current model to reuse cached context. If **Switch sources automatically when one fails** is off, a task may also keep using model B after off-peak hours end. To apply the current time slot immediately, start a new task and choose “Everyday”.
+
 ## Keep backup sources in reserve
 
 Choose **Auto** and set each source to **Primary**, **Backup** or **Fallback**. New sources start as Primary. If any primary source can handle the request, it stays in use even when its quota is low. Backup sources take over only when no primary source is available. Fallback sources are last.
@@ -49,6 +68,10 @@ Within a tier, routing considers remaining quota, concurrent sessions and recent
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
 
 When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
+
+On desktop, if no model can take over, the error banner and the error in chat history list the models in group order and explain why each failed or was skipped. If automatic recovery reached its retry limit, the error says so. Check the connection and quota, then retry manually or choose another model.
+
+If a source has just one subscription account on the task computer and its quota runs out, new tasks from your phone won’t fall back to that account to use remaining credits without your approval. Choose another available source or retry when the quota resets.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 

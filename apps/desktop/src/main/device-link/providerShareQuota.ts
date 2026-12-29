@@ -22,7 +22,7 @@ import {
 } from '../maker-ipc/usage.js';
 import { remoteBackgroundInvoke } from './index.js';
 import { createProviderShareQuotaAccounts } from './providerShareQuotaAccountCore.js';
-import { createProviderShareGroupQuotaReader } from './providerShareGroupQuotaCore.js';
+import { createProviderShareGroupQuotaReader, type ProviderShareGroupQuotaSources } from './providerShareGroupQuotaCore.js';
 
 const quotaAccounts = createProviderShareQuotaAccounts({
   captureManagement: () => captureProviderManagementScope(),
@@ -62,12 +62,15 @@ export function readProviderShareQuotaAccountResult(providerId: string): Promise
   return quotaAccounts.result(providerId);
 }
 
-export const readProviderShareQuota = createProviderShareGroupQuotaReader({
-  quotaAccounts,
-  readGroup: providerId => readProviderGroup(providerId),
-  remoteAccounts: async (deviceId, providerId) => await invokeProviderManagement(
-    remoteBackgroundInvoke,
-    deviceId,
-    { action: 'manage-share', command: { action: 'quota-account', providerId } },
-  ) as ProviderShareQuotaAccountResult,
-});
+export function createDesktopShareQuotaReader(readReshare: ProviderShareGroupQuotaSources['readReshare']) {
+  return createProviderShareGroupQuotaReader({
+    quotaAccounts,
+    readReshare,
+    readGroup: providerId => readProviderGroup(providerId),
+    remoteAccounts: async (deviceId, providerId) => await invokeProviderManagement(
+      remoteBackgroundInvoke,
+      deviceId,
+      { action: 'manage-share', command: { action: 'quota-account', providerId } },
+    ) as ProviderShareQuotaAccountResult,
+  });
+}

@@ -3,6 +3,7 @@ import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
+import { convergeFastMode, normalizeModelSpeeds, type FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import {
   isAntigravityEngine,
@@ -43,32 +44,30 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
+type ModelReadOptions = { allowStale?: boolean; passive?: boolean };
+
 function discoveredModelsFor(
   harness: PluginHarness,
   key: string,
-  allowStaleModels = false,
+  options?: ModelReadOptions,
 ): PluginEngineView['models'] {
   return harness.accounts?.methods.length && accountProvidersAccess
-    ? accountProvidersAccess.models(
-        pluginEngineProviderId(key),
-        undefined,
-        allowStaleModels ? { allowStale: true } : undefined,
-      )
+    ? accountProvidersAccess.models(pluginEngineProviderId(key), undefined, options)
     : getCachedPluginHarnessModels(harness.key);
 }
 
 function engineModels(
   harness: PluginHarness,
   key = harness.key,
-  allowStaleModels = false,
+  options?: ModelReadOptions,
 ): PluginEngineView['models'] {
   if (harness.models?.length) {
     const accounts = Boolean(harness.accounts?.methods.length && accountProvidersAccess);
-    const missingEfforts = harness.models.some((model) => !model.efforts?.length);
-    const discovered = accounts || missingEfforts
-      ? discoveredModelsFor(harness, key, allowStaleModels)
+    const incomplete = harness.models.some((model) => !model.efforts?.length || !model.speeds?.length);
+    const discovered = accounts || incomplete
+      ? discoveredModelsFor(harness, key, options)
       : [];
-    const published = publishedModelsWithDiscoveredEfforts(harness.models, discovered);
+    const published = publishedModelsWithDiscoveredOptions(harness.models, discovered);
     const ids = new Set(published.map((model) => model.id));
     const extra = accounts
       ? discovered.flatMap((model) => {
@@ -82,6 +81,7 @@ function engineModels(
           ...(model.group ? { group: model.group } : {}),
           ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
           ...(defaultEffort ? { defaultEffort } : {}),
+          ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
         }];
       })
       : [];
@@ -92,9 +92,10 @@ function engineModels(
       ...(model.group ? { group: model.group } : {}),
       ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+      ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
     }));
   }
-  const cached = discoveredModelsFor(harness, key, allowStaleModels);
+  const cached = discoveredModelsFor(harness, key, options);
   return cached.map((model) => ({
     id: model.id,
     displayName: model.displayName,
@@ -102,7 +103,16 @@ function engineModels(
     ...(model.group ? { group: model.group } : {}),
     ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
     ...(validDefaultEffort(model.efforts, model.defaultEffort) ? { defaultEffort: model.defaultEffort } : {}),
+    ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
   }));
+}
+
+export function pluginEngineStartFastMode(providerId: string, modelId: string | undefined, fastMode: FastMode): FastMode {
+  if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
+  const key = pluginEngineKeyFromProviderId(providerId);
+  const harness = key ? getPluginHarnessRegistry().list().find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, '')) : undefined;
+  const model = harness && engineModels(harness, key!, { allowStale: true }).find((item) => item.id === modelId);
+  return model ? convergeFastMode(model.speeds, fastMode) : fastMode;
 }
 
 export function pluginEngineModelsOf(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
@@ -129,19 +139,22 @@ function validDefaultEffort(
     : undefined;
 }
 
-function publishedModelsWithDiscoveredEfforts(
+function publishedModelsWithDiscoveredOptions(
   published: NonNullable<PluginHarness['models']>,
   discovered: readonly PluginEngineView['models'][number][],
 ): NonNullable<PluginHarness['models']> {
   const discoveredById = new Map(discovered.map((model) => [model.id, model]));
   return published.map((model) => {
-    const source = model.efforts?.length ? model : discoveredById.get(model.id);
-    const { efforts: _efforts, defaultEffort: _defaultEffort, ...base } = model;
+    const seen = discoveredById.get(model.id);
+    const source = model.efforts?.length ? model : seen;
+    const speeds = model.speeds?.length ? model.speeds : seen?.speeds;
+    const { efforts: _efforts, defaultEffort: _defaultEffort, speeds: _speeds, ...base } = model;
     const defaultEffort = validDefaultEffort(source?.efforts, source?.defaultEffort);
     return {
       ...base,
       ...(source?.efforts?.length ? { efforts: [...source.efforts] } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
+      ...(normalizeModelSpeeds(speeds) ? { speeds: normalizeModelSpeeds(speeds) } : {}),
     };
   });
 }
@@ -207,7 +220,7 @@ export interface PluginEngineAccountProvidersAccess {
   models(
     providerId: string,
     pending?: Promise<unknown>[],
-    options?: { allowStale?: boolean },
+    options?: ModelReadOptions,
   ): PluginEngineView['models'];
   onChange(listener: () => void): () => void;
 }
@@ -229,7 +242,7 @@ function toView(
   harness: PluginHarness,
   key = harness.key,
   declared = defaultProviderNameOf(harness),
-  allowStaleModels = false,
+  options?: ModelReadOptions,
 ): PluginEngineView {
   const settings = pluginEngineSettingsOf({ key });
   const providerId = pluginEngineProviderId(key);
@@ -240,7 +253,7 @@ function toView(
     iconDataUrl: harness.iconDataUrl,
   };
   const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
-  const listed = engineModels(harness, key, allowStaleModels).map(model => {
+  const listed = engineModels(harness, key, options).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
@@ -299,7 +312,7 @@ function toView(
   };
 }
 
-function separateProviderViews(harness: PluginHarness, allowStaleModels = false): PluginEngineView[] {
+function separateProviderViews(harness: PluginHarness, options?: ModelReadOptions): PluginEngineView[] {
   if (harness.boundByokModels !== undefined || !harness.accounts?.methods.length || !accountProvidersAccess) return [];
   const baseName = defaultProviderNameOf(harness);
   return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
@@ -312,7 +325,7 @@ function separateProviderViews(harness: PluginHarness, allowStaleModels = false)
       harness,
       `${harness.key}~${suffix}`,
       identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`,
-      allowStaleModels,
+      options,
     );
     return {
       ...view,
@@ -322,11 +335,11 @@ function separateProviderViews(harness: PluginHarness, allowStaleModels = false)
   });
 }
 
-export function listPluginEngineViews(options?: { allowStaleModels?: boolean }): PluginEngineView[] {
-  const allowStaleModels = options?.allowStaleModels === true;
+export function listPluginEngineViews(options?: { allowStaleModels?: boolean; passive?: boolean }): PluginEngineView[] {
+  const read = { passive: options?.passive !== false, allowStale: options?.allowStaleModels === true };
   return getPluginHarnessRegistry().list().flatMap((harness) => [
-    toView(harness, harness.key, defaultProviderNameOf(harness), allowStaleModels),
-    ...separateProviderViews(harness, allowStaleModels),
+    toView(harness, harness.key, defaultProviderNameOf(harness), read),
+    ...separateProviderViews(harness, read),
   ]);
 }
 
@@ -345,6 +358,7 @@ export function refreshPluginEngineModelsForAdmission(
 function refreshAccountModels(
   providerId: string | null | undefined,
   selection: { model?: string | null; requireEfforts?: boolean } | 'full',
+  passive = false,
 ): Promise<void> | undefined {
   const key = pluginEngineKeyFromProviderId(providerId);
   const accounts = accountProvidersAccess;
@@ -370,7 +384,7 @@ function refreshAccountModels(
   }
   const owner = getDataOwnerLifetime();
   const pending: Promise<unknown>[] = [];
-  accounts.models(pluginEngineProviderId(key), pending);
+  accounts.models(pluginEngineProviderId(key), pending, { passive });
   if (!pending.length) return;
   return Promise.all(pending).then(() => {
     if (owner !== getDataOwnerLifetime() || isAppSessionBoundaryPending() || accounts !== accountProvidersAccess) {
@@ -379,11 +393,15 @@ function refreshAccountModels(
   });
 }
 
-function refreshListedPluginEngines(engines: readonly PluginEngineView[], fullCatalog = false): Promise<PluginEngineView[]> | undefined {
+function refreshListedPluginEngines(
+  engines: readonly PluginEngineView[],
+  catalog?: 'full' | 'passive',
+): Promise<PluginEngineView[]> | undefined {
+  const passive = catalog === 'passive';
   const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
-    .map(engine => refreshAccountModels(engine.providerId, fullCatalog ? 'full' : {}))
+    .map(engine => refreshAccountModels(engine.providerId, catalog ? 'full' : {}, passive))
     .filter(Boolean);
-  return pending.length ? Promise.all(pending).then(() => listPluginEngineViews()) : undefined;
+  return pending.length ? Promise.all(pending).then(() => listPluginEngineViews({ passive })) : undefined;
 }
 
 export type PluginModelTarget = { providerId: string | null; model: string; requireEfforts?: boolean };
@@ -394,19 +412,19 @@ export async function listPluginEngineViewsForAdmission(
   model?: string | null,
 ): Promise<PluginEngineView[]> {
   if (target === undefined) {
-    const engines = listPluginEngineViews();
+    const engines = listPluginEngineViews({ passive: false });
     return refreshListedPluginEngines(engines) ?? engines;
   }
   if (target && typeof target === 'object') {
     if (target.selection === 'all') {
       if (target.providerId) {
         await refreshAccountModels(target.providerId, 'full');
-        return listPluginEngineViews();
+        return listPluginEngineViews({ passive: false });
       }
-      const engines = listPluginEngineViews();
-      return refreshListedPluginEngines(engines, true) ?? engines;
+      const engines = listPluginEngineViews({ passive: false });
+      return refreshListedPluginEngines(engines, 'full') ?? engines;
     }
-    const engines = target.includeCatalog ? listPluginEngineViews() : undefined;
+    const engines = target.includeCatalog ? listPluginEngineViews({ passive: false }) : undefined;
     const catalogs = engines && target.includeCatalog ? engines.filter(target.includeCatalog) : [];
     const pending = [
       ...catalogs.map(view => refreshAccountModels(view.providerId, 'full')),
@@ -415,11 +433,11 @@ export async function listPluginEngineViewsForAdmission(
     ].filter(Boolean);
     if (!pending.length && engines) return engines;
     if (pending.length) await Promise.all(pending);
-    return listPluginEngineViews();
+    return listPluginEngineViews({ passive: false });
   }
   const refresh = refreshPluginEngineModelsForAdmission(target, model);
   if (refresh) await refresh;
-  return listPluginEngineViews();
+  return listPluginEngineViews({ passive: false });
 }
 
 function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
@@ -429,7 +447,7 @@ function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
 }
 
 export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
-  return listPluginEngineViews().map(withReportedModelDetails);
+  return listPluginEngineViews({ passive: false }).map(withReportedModelDetails);
 }
 
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);
@@ -502,7 +520,7 @@ export function pluginEngineDescriptors(
   name: string;
   available: boolean;
   message?: string;
-  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string }>;
+  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string; speeds?: string[] }>;
 }> {
   const standalone = views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
@@ -518,6 +536,7 @@ export function pluginEngineDescriptors(
         id: model.id,
         label: model.displayName,
         ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+        ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
       })),
     ],
   }));
@@ -596,10 +615,10 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       const staleWhileRevalidate = input && typeof input === 'object' && !Array.isArray(input)
         && (input as { staleWhileRevalidate?: unknown }).staleWhileRevalidate === true;
       const fresh = forceRefresh || !staleWhileRevalidate;
-      const engines = listPluginEngineViews(omitIcons && !fresh ? { allowStaleModels: true } : undefined);
-      if (omitIcons && fresh) {
-        const pending = refreshListedPluginEngines(engines, true);
-        if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
+      const engines = listPluginEngineViews({ passive: !forceRefresh, allowStaleModels: omitIcons === true && !fresh });
+      if (forceRefresh || (omitIcons && fresh)) {
+        const pending = refreshListedPluginEngines(engines, forceRefresh ? 'full' : 'passive');
+        if (pending) return pending.then(updated => remotePluginEngineViews(updated, !omitIcons));
       }
       const views = remotePluginEngineViews(engines, true);
       if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {
@@ -627,7 +646,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     }
     requestPluginHarnessRefresh(Date.now(), targetGhostId);
   });
-  opts.handle(PLUGIN_ENGINES_INVOKE.USAGE, (event, key, task) => {
+  opts.handle(PLUGIN_ENGINES_INVOKE.USAGE, async (event, key, task) => {
     const isRemote = remote();
     if (!isRemote) opts.assertTrusted(event);
     if (typeof key !== 'string') return null;
@@ -659,11 +678,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         });
       }
     }
-    return readPluginHarnessUsage(key, undefined, {
+    let workerFailed = false;
+    const usage = await readPluginHarnessUsage(key, undefined, {
       reportWorkerFailure: isRemote,
       ...(isRemote && !forceRefresh ? { staleWhileRevalidate: true } : {}),
       ...(forceRefresh ? { force: true } : {}),
+      ...(!isRemote ? { onWorkerFailure: () => { workerFailed = true; } } : {}),
     });
+    return !isRemote && workerFailed && usage ? { ...usage, readFailed: true as const } : usage;
   });
   opts.handle(PLUGIN_ENGINES_INVOKE.SET_REMOTE_USE, async (event, input) => {
     if (remote()) throw new Error('Remote use of a plugin engine can only be changed on the computer that has the plugin');
@@ -732,7 +754,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('INTERNAL', 'Plugin engine settings could not be saved');
     }
     publish();
-    const updated = harness ? listPluginEngineViews().find((view) => view.key === key) : undefined;
+    const updated = harness ? listPluginEngineViews({ passive: false }).find((view) => view.key === key) : undefined;
     return updated ? withReportedModelDetails(updated) : null;
   });
   const publishToWindows = (engines: PluginEngineView[]): void => {

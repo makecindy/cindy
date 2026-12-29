@@ -76,6 +76,11 @@ const readersReply = z.object({
   messageId: id, eligibleCount: z.number().int().min(0),
   readCount: z.number().int().min(0).optional(), listed: z.boolean().optional(),
   readers: z.array(z.object({ actorId: id, readAt: z.string().nullable() })),
+  relevant: z.object({
+    readers: z.array(z.object({ actorId: id, readAt: z.string().nullable() })),
+    unread: z.array(z.object({ actorId: id })),
+    truncated: z.boolean().optional(),
+  }).optional(),
 });
 const reactorRows = z.array(z.object({ actor_id: id }).passthrough());
 
@@ -319,11 +324,23 @@ export function createMessageReaders(ports: MessageReadersPorts) {
     const key = `${room}:${i.messageId}`;
     const known = cache.get(key);
     if (known && now() - known.at < MESSAGE_READERS_TTL_MS) return { readers: known.value };
-    await ports.refresh(room);
+    const refreshed = await ports.refresh(room) as { members?: Member[] } | null | undefined;
     const started = epoch;
     const reply = inviteResponse(readersReply, await ports.api(`/conversations/${room}/messages/${i.messageId}/readers`));
-    const members = await ports.api<Member[]>(`/conversations/${room}/members`);
-    const nameOf = (actorId: string) => { const member = members.find(m => m.id === actorId); return member ? ports.memberName(member, members) : null; };
+    const neededActorIds = reply.listed !== false
+      ? reply.readers.map(entry => entry.actorId)
+      : reply.relevant
+        ? [...reply.relevant.readers.map(entry => entry.actorId), ...reply.relevant.unread.map(entry => entry.actorId)]
+        : [];
+    const cachedMembers = refreshed?.members;
+    const covered = cachedMembers ? new Set(cachedMembers.map(member => member.id)) : undefined;
+    const members = neededActorIds.length === 0
+      ? []
+      : cachedMembers && neededActorIds.every(actorId => covered!.has(actorId))
+        ? cachedMembers
+        : await ports.api<Member[]>(`/conversations/${room}/members`);
+    const memberById = new Map(members.map(member => [member.id, member]));
+    const nameOf = (actorId: string) => { const member = memberById.get(actorId); return member ? ports.memberName(member, members) : null; };
     const value = projectMessageReaders(reply, members, nameOf);
     ports.checkAccess(room);
     if (ports.canCache(room)) {

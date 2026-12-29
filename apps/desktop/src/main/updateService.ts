@@ -36,7 +36,7 @@ import { compareAppUpdateVersions } from './updateVersionPolicy';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
 import { syncWindowsVersionAfterUpdate, windowsInstallKey } from './windowsInstallationVersion';
 import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update';
-import { hotUpdate as hotUpdateAgentBinary } from './agent-binaries/index.js';
+import { hotUpdate as hotUpdateAgentBinary, isManagedCliDisabled } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
 import {
@@ -82,6 +82,7 @@ import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
 import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { handoffMacOSUpdate, MacUpdateHandoffError } from './updateMacOSHandoff';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
@@ -113,6 +114,7 @@ import {
 const log = createLogger('updateService');
 let cancelStartupBinaryUpdateCheck: (() => void) | undefined;
 let cancelStartupInterruptedResume: (() => void) | undefined;
+let readUpdateOwnerId: () => string | null = () => null;
 
 function cancelStartupUpdateMarkers(): void {
   cancelStartupBinaryUpdateCheck?.();
@@ -1675,18 +1677,32 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   if (typeof start !== 'function') return handleApplyFailure(start);
   incrementApplyAttempts();
   const child = start();
+  let settled = false;
+  const terminateUpdater = (): void => {
+    try { child.kill?.(); } catch { }
+  };
   const spawnTimeout = setTimeout(() => {
+    if (settled) return;
+    settled = true;
     log.error('updater spawn timed out after 5 s');
+    terminateUpdater();
     handleApplyFailure('spawn_timeout');
   }, 5_000);
 
   child.on('spawn', () => {
+    if (settled) {
+      terminateUpdater();
+      return;
+    }
+    settled = true;
     clearTimeout(spawnTimeout);
     child.unref();
     forceQuit();
   });
 
   child.on('error', (err: NodeJS.ErrnoException) => {
+    if (settled) return;
+    settled = true;
     clearTimeout(spawnTimeout);
     log.error('updater spawn failed: %s (code=%s)', err.message, err.code);
     handleApplyFailure(err.code ?? 'unknown');
@@ -2147,7 +2163,10 @@ async function executeRelaunchUnguarded(
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
 
-  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(app.getPath('userData'));
+  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(
+    resolveBusinessUserDataDir(app.getPath('userData')),
+    { version: readyVersion, ownerId: readUpdateOwnerId() },
+  );
   if (!cancelStartupInterruptedResume) {
     log.warn('could not write startup interrupted-task resume marker');
   }
@@ -2638,7 +2657,11 @@ export function writeAutoUpdatePolicyForPeer(patch: {
 export function initUpdateService({
   hostClientMode = false,
   getMainWindow,
-}: { hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null } = {}): void {
+  currentOwnerId,
+}: {
+  hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null; currentOwnerId?: () => string | null;
+} = {}): void {
+  if (currentOwnerId) readUpdateOwnerId = currentOwnerId;
   if (getMainWindow) getScheduledRelaunchPromptWindow = getMainWindow;
   if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {
     void syncWindowsVersionAfterUpdate({
@@ -2834,6 +2857,10 @@ export function initUpdateService({
       || expectedVersion.length === 0 || expectedVersion.length > 128) {
       throwIpcError('INVALID_PARAMS', 'kind and expectedVersion required');
     }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
+    }
     preparedHarnessVersions.delete(kind);
     const signal = AbortSignal.timeout(180_000);
     const manifest = await fetchManifest(undefined, signal);
@@ -2858,6 +2885,10 @@ export function initUpdateService({
     if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if (kind !== 'claude-code' && kind !== 'codex') {
       throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
+    }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
     }
     if (preparedVersion !== undefined) {
       if (typeof preparedVersion !== 'string' || preparedHarnessVersions.get(kind) !== preparedVersion) {

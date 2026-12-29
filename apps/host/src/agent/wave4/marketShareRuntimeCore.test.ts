@@ -161,6 +161,10 @@ async function setup(t: TestContext, mode: 'cloud' | 'local') {
     if (dest.pathname === `/api/local-plugin-shares/uploads/${snapshotId}/commit`) {
       return Response.json({ status: 'ready', snapshotId, expiresAt, snapshot });
     }
+    if (dest.pathname === '/api/shares/' + shareId) {
+      return Response.json({ schemaVersion: 1, kind: 'plugin', url: shareBase + '/s/' + shareId,
+        plugin: { schemaVersion: 1, pluginId, name: 'Public Tool', description: null, author: null, version: '1.0.0', publishedAt: '2026-12-17T00:00:00.000Z' } });
+    }
     if (dest.pathname === '/api/shares') {
       return Response.json({
         schemaVersion: 1, kind: body.kind, shareId, includeAttribution: body.includeAttribution,
@@ -281,6 +285,18 @@ async function setup(t: TestContext, mode: 'cloud' | 'local') {
     stagingEntries: () => fs.readdirSync(tempRoot),
   };
 }
+
+test('a public group preview reads anonymously from the configured share endpoint only', async t => {
+  const f = await setup(t, 'cloud');
+  const win = f.openDocument();
+  const channel = 'plugin-market:public-share-preview';
+  assert.equal(await f.core.invoke(channel, win.req(), ['https://other.invalid/s/' + shareId]), null);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(await f.core.invoke(channel, win.req(), [shareBase + '/s/' + shareId]), {
+    pluginId, name: 'Public Tool', description: null,
+  });
+  assert.deepEqual(f.calls, [{ url: shareBase + '/api/shares/' + shareId, method: 'GET', auth: null }]);
+});
 
 test('cloud mode runs all four sharing channels with hold, staging cleanup, and passthrough error mapping', async t => {
   const f = await setup(t, 'cloud');

@@ -2,6 +2,7 @@ import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
 import { pluginHasToolUi, type GhostReadmeContent } from '@cindy/plugin-protocol';
 import type { PreparedPluginContribution } from '../../../shared/pluginContributions';
 import { PluginShareButton } from './PluginShareButton';
+import { PluginAskCindy } from './PluginAskCindy';
 import { PluginUiMenu } from '@/cindy-brain/PluginUiContributions';
 import { Button } from '@/components/ui/button';
 import { GithubAccountCard } from '@/features/cc-agent/GithubAccountCard';
@@ -103,6 +104,7 @@ interface GhostPluginDetailViewProps {
   remoteConfiguration?: ReactNode;
   remote?: boolean;
   remoteFileUpdate?: boolean;
+  remoteAccountNotice?: string;
   ghost: InstalledGhost | null;
   onSettingsRevealed?: () => void;
   sharePluginId?: string;
@@ -114,7 +116,6 @@ interface GhostPluginDetailViewProps {
   enabledOverride?: boolean;
   onBack: () => void;
   onManagePublication?: () => void;
-  onShowDetails?: () => void;
   onReviewChanged?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -151,6 +152,7 @@ const DETAIL_SURFACE_INTERACTIVE_CLASS =
 export function GhostPluginDetailView({
   remote = false,
   remoteFileUpdate = false,
+  remoteAccountNotice,
   remoteConfiguration,
   ghost,
   onSettingsRevealed,
@@ -161,7 +163,6 @@ export function GhostPluginDetailView({
   enabledOverride,
   onBack,
   onManagePublication,
-  onShowDetails,
   onReviewChanged,
   backLabel,
   relatedCatalog,
@@ -307,9 +308,11 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
-      marketItem={marketItem} onShowDetails={onShowDetails}
+      marketItem={marketItem}
       pluginId={remote ? undefined : marketItem?.sourceType === 'server' ? marketItem.pluginId : authorReviewPluginId}
-      name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
+      name={detail.name} installedVersion={detail.version}
+      pluginFallback={{ ghostId: detail.ghostId, description: detail.description, whenToUse: ghost?.manifest.whenToUse, enabled }}
+      onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
     <PluginInstalledDetailFrame
       label={backLabel ?? t('settings.ghosts.detail.backToList')}
@@ -437,7 +440,7 @@ export function GhostPluginDetailView({
                       className="max-w-[260px] px-1 text-13 font-medium"
                     />
                   ) : null}
-                  {updateVersion && (!updateProgress || updateFailed) ? (
+                  {updateVersion && !marketItem?.pendingUpdateVersion && (!updateProgress || updateFailed) ? (
                     <Button
                       variant="cta"
                       size="lg"
@@ -496,6 +499,9 @@ export function GhostPluginDetailView({
                   {t('settings.ghosts.contribution.publishPlugin')}
                 </Button>
               ) : null}
+              {!remote ? <PluginAskCindy intent="use" name={detail.name} ghostId={detail.ghostId}
+                installedVersion={detail.version} enabled={enabled} description={detail.description}
+                whenToUse={ghost?.manifest.whenToUse} permissions={permissionFacts} /> : null}
             </>
           }
           enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
@@ -528,6 +534,9 @@ export function GhostPluginDetailView({
               {reconnectSuggested ? <OauthReconnectSuggestedBadge suggestion={reconnectSuggested} /> : null}
               {detail.hasSettingsUi && ghost?.oauthScopeStale ? <OauthScopeStaleBadge /> : null}
             </div>
+          ) : null}
+          {remote && enabled && remoteAccountNotice ? (
+            <div className="mt-3"><OauthWarningBadge>{remoteAccountNotice}</OauthWarningBadge></div>
           ) : null}
           </>}
           sections={<>
