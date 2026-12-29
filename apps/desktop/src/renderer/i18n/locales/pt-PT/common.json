@@ -21127,6 +21127,7 @@
       "contextOverflow": "Este pedido excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os por partes.",
       "piContextWindowEstimate": "A estimativa local indica que incluir os resultados das ferramentas pode exceder o limite de contexto do modelo. Por isso, este pedido não foi enviado ao modelo. Comprima o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
       "piContextWindowBudget": "Após reduzir os resultados das ferramentas, a verificação local estima que este pedido precisa de {{estimatedInput, number}} tokens. A entrada pode usar até {{availableInput, number}} tokens ({{contextWindow, number}} no total, com {{outputReserve, number}} reservados para a saída). O pedido não foi enviado ao modelo. Comprima o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
+      "piOllamaContextNearLimit": "O contexto pode estar perto do limite de execução do modelo e o modelo local devolveu um erro de modelo. Compacte o contexto e tente novamente, reduza o tamanho de um resultado de ferramenta ou crie uma nova tarefa com as informações necessárias para continuar.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada.",
       "attachmentSourceUnavailableNamed": "O anexo «{{name}}» já não está disponível",
       "attachmentSourceUnavailable": "Um anexo já não está disponível",

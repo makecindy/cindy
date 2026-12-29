@@ -21127,6 +21127,7 @@
       "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "piContextWindowEstimate": "D’après une estimation locale, les résultats des outils risquent de faire dépasser la limite de contexte du modèle. Cette requête n’a donc pas été envoyée au modèle. Compactez le contexte et réessayez, ou créez une tâche avec moins de contenu.",
       "piContextWindowBudget": "Après avoir raccourci les résultats des outils, la vérification locale estime cette requête à {{estimatedInput, number}} tokens. L’entrée dispose de {{availableInput, number}} tokens ({{contextWindow, number}} au total, dont {{outputReserve, number}} réservés à la sortie). La requête n’a pas été envoyée au modèle. Compactez le contexte et réessayez, ou créez une tâche avec moins de contenu.",
+      "piOllamaContextNearLimit": "Le contexte approche peut-être la limite d’exécution du modèle et le modèle local a renvoyé une erreur de modèle. Compactez le contexte et réessayez, réduisez la taille d’un résultat d’outil ou créez une nouvelle tâche avec les informations nécessaires pour continuer.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentSourceUnavailableNamed": "La pièce jointe « {{name}} » est indisponible",
       "attachmentSourceUnavailable": "Une pièce jointe est indisponible",

@@ -2578,6 +2578,29 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 
+  it.each([10, 33_500])('keeps the user and tool call paired in a 32K Ollama continuation (%i items)', async itemCount => {
+    const { fire } = await loadRejectedRequestHooks();
+    const abort = vi.fn();
+    const model = { api: 'openai-completions', contextWindow: 32_768 };
+    const messages = [
+      { role: 'user', content: 'Read the log and summarize what you find.' },
+      { role: 'assistant', tool_calls: [{ id: 'call_read', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'call_read', content: ' item'.repeat(itemCount) },
+    ];
+    const payload = { messages };
+    const next = await fire('before_provider_request', { payload }, { model, abort, ui: { setStatus: vi.fn() } });
+    const outgoing = (next ?? payload).messages;
+    expect(outgoing.slice(0, 2)).toEqual(messages.slice(0, 2));
+    expect(outgoing[2]).toMatchObject({ role: 'tool', tool_call_id: 'call_read' });
+    expect(abort).not.toHaveBeenCalled();
+    if (itemCount === 10) {
+      expect(outgoing[2].content).toBe(messages[2]!.content);
+    } else {
+      expect(outgoing[2].content).toContain(' item');
+      expect(outgoing[2].content.length).toBeLessThan(messages[2]!.content!.length);
+    }
+  });
+
   it('uses the last measured usage instead of re-estimating sealed history before a small tool continuation', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const model = { api: 'openai-responses', id: 'gpt-6.3-astra', contextWindow: 272_000 };

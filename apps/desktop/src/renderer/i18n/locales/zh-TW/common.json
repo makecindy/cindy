@@ -20790,6 +20790,7 @@
       "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "piContextWindowEstimate": "本機預估，加入工具結果後可能超過模型的上下文上限，因此未向模型傳送這次請求。可以先壓縮上下文再試，或建立新任務並精簡輸入內容。",
       "piContextWindowBudget": "本機預估，縮短工具結果後，本次輸入仍需約 {{estimatedInput, number}} tokens，可用輸入上限為 {{availableInput, number}} tokens（總視窗 {{contextWindow, number}}，為輸出保留 {{outputReserve, number}}）。這次請求未向模型傳送。可以先壓縮上下文再試，或建立新任務並精簡輸入。",
+      "piOllamaContextNearLimit": "上下文可能接近上限，本機模型回傳了範本錯誤。可以先壓縮上下文再試，或縮小單次工具輸出，必要時建立新任務並寫明繼續所需的資訊。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
       "attachmentSourceUnavailable": "有附件已無法使用",

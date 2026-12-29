@@ -20877,6 +20877,7 @@
       "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "piContextWindowEstimate": "Menurut perkiraan lokal, menyertakan hasil alat dapat melampaui batas konteks model. Karena itu, permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
       "piContextWindowBudget": "Setelah hasil alat dipersingkat, pemeriksaan lokal memperkirakan permintaan ini memerlukan {{estimatedInput, number}} token. Masukan hanya dapat memakai {{availableInput, number}} token (total {{contextWindow, number}}, dengan {{outputReserve, number}} dicadangkan untuk keluaran). Permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
+      "piOllamaContextNearLimit": "Konteks mungkin mendekati batas berjalan model dan model lokal mengembalikan kesalahan templat. Ringkas konteks lalu coba lagi, kurangi ukuran hasil satu alat, atau mulai tugas baru dengan informasi yang diperlukan untuk melanjutkan.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
       "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
