@@ -937,6 +937,7 @@ export function MessageRenderer(incomingProps: {
   hasPendingInteraction?: boolean;
   onUserScrollBegin?: () => void;
   scrollResetKey?: string;
+  foldedAway?: boolean;
   syncingWhileEmpty?: boolean;
   testID?: string;
   devRecycleItems?: boolean;
@@ -1054,6 +1055,7 @@ export function MessageRenderer(incomingProps: {
   onCompanionReadThrough,
   companionEntry,
   silentTurns,
+  foldedAway = false,
   syncingWhileEmpty,
   testID,
   devExposeList,
@@ -1089,6 +1091,8 @@ export function MessageRenderer(incomingProps: {
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
+  const foldedAwayRef = useRef(foldedAway);
+  foldedAwayRef.current = foldedAway;
   const historyActiveRef = useRef(historyActive);
   historyActiveRef.current = historyActive;
   const detachedReadingRef = useRef(detachedReading);
@@ -1730,7 +1734,8 @@ export function MessageRenderer(incomingProps: {
             metrics,
             stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
             userControllingScroll: isUserControllingScroll(),
-            preservingHistory: readingOlderRef.current || !historyPositioningRef.current
+            preservingHistory: readingOlderRef.current
+              || (!historyPositioningRef.current && (!foldedAwayRef.current || anchoredTurnTopKeyRef.current !== null))
               || disclosureResizePendingRef.current.size > 0,
             layoutSettleAt: mvcpSettleAtRef.current,
             animatedScrollUntil: programmaticAnimatedScrollInFlightRef.current
@@ -2395,6 +2400,9 @@ export function MessageRenderer(incomingProps: {
   const runStickToLatestVerify = useCallback(() => {
     getTailFollower().reconcile();
   }, [getTailFollower]);
+  useEffect(() => {
+    if (foldedAway) runStickToLatestVerify();
+  }, [foldedAway, runStickToLatestVerify]);
 
   useEffect(() => {
     if (!__DEV__) return;
@@ -3598,7 +3606,17 @@ export function MessageRenderer(incomingProps: {
   ) => {
     messageListVisibility.viewportChanged();
     richContent?.onScroll();
-    if (!historyPositioningRef.current) return;
+    if (!historyPositioningRef.current) {
+      if (foldedAwayRef.current && nearBottomRef.current) {
+        scrollMetricsRef.current = {
+          contentHeight: event.nativeEvent.contentSize.height,
+          offsetY: event.nativeEvent.contentOffset.y,
+          viewportHeight: event.nativeEvent.layoutMeasurement.height,
+        };
+        runStickToLatestVerify();
+      }
+      return;
+    }
     const isDragSample = isDraggingRef.current
       || (isFinalDragSample && dragStartOffsetYRef.current !== null);
     nativeScrollEventSequenceRef.current += 1;

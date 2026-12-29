@@ -882,6 +882,7 @@ function productionHarness(options: {
     historyTouchTriggeredRef,
     userScrollForOlderRef,
     openedRowHoldsHistoryRef: ref(false),
+    foldedAwayRef: ref(false),
     lastAutoLoadEarlierKeyRef,
     programmaticScrollGenerationRef,
     programmaticScrollTimerRef,
