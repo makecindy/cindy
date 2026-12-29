@@ -216,12 +216,32 @@ function hasOrdinaryParent() {
 
 export const botTopicReadKey = (topicSessionId: string) => `thread:${topicSessionId}`;
 
+function topicReadPositionHoldCondition(
+  pendingItemIdsByTopic: Readonly<Record<string, readonly string[]>>,
+  runningTopicIds: readonly string[],
+) {
+  const unconfirmed = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
+    AND EXISTS (
+      SELECT 1 FROM json_each(${JSON.stringify(pendingItemIdsByTopic)}) AS pending_topic
+      JOIN json_each(pending_topic.value) AS pending_item
+        ON pending_item.value = json_extract(${messages.agentMeta}, '$.agentMessageId')
+      WHERE pending_topic.key = ${messages.sessionId}
+    ))`;
+  if (!runningTopicIds.length) return unconfirmed;
+  return or(unconfirmed, and(
+    inArray(messages.sessionId, [...runningTopicIds]),
+    sql`${canonicalReplyCompleted()} IS NOT 1`,
+    ...canonicalReplyVisibility(),
+  ));
+}
+
 export async function readBotTopicActivity(
   db: DbClient['drizzle'],
   topicSessionIds: readonly string[],
   options: {
     readPositions: ReadonlyMap<string, number>;
     isTurnRunning(id: string): boolean;
+    pendingItemIds(id: string): readonly string[];
     assertCurrent(): void;
     missingReadPositions?: Record<string, number>;
   },
@@ -288,14 +308,36 @@ export async function readBotTopicActivity(
       offset += limit;
       limit = CANONICAL_PREVIEW_SCAN;
     }
+    const missingReadPositions = options.missingReadPositions;
+    const missingIds = missingReadPositions
+      ? batch.filter(id => options.readPositions.get(botTopicReadKey(id)) === undefined)
+      : [];
+    if (missingIds.length && missingReadPositions) {
+      const pendingItemIdsByTopic = Object.fromEntries(missingIds.map(id => [id, options.pendingItemIds(id)]));
+      const runningIds = missingIds.filter(id => options.isTurnRunning(id));
+      const heldRows = await db.select({ topicId: messages.sessionId, createdAt: messages.createdAt }).from(messages).where(and(
+        inArray(messages.sessionId, missingIds),
+        eq(messages.role, 'assistant'),
+        isNull(messages.rewindAt),
+        gt(messages.createdAt, sql`COALESCE((SELECT ${sessions.clearedAt} FROM ${sessions}
+          WHERE ${sessions.id} = ${messages.sessionId}), 0)`),
+        topicReadPositionHoldCondition(pendingItemIdsByTopic, runningIds),
+      )).orderBy(messages.sessionId, messages.createdAt, messages.id);
+      options.assertCurrent();
+      const firstHeldAt = new Map<string, number>();
+      for (const row of heldRows) if (!firstHeldAt.has(row.topicId)) firstHeldAt.set(row.topicId, row.createdAt);
+      for (const id of missingIds) {
+        const latest = activity.get(id)?.lastMessageAt ?? 0;
+        const heldAt = firstHeldAt.get(id);
+        const seedAt = heldAt !== undefined && heldAt <= latest ? heldAt - 1 : latest;
+        missingReadPositions[botTopicReadKey(id)] = Math.max(1, seedAt);
+      }
+    }
     const unreadIds = batch.filter(id => {
       const key = botTopicReadKey(id);
       const readAt = options.readPositions.get(key);
       const latest = activity.get(id)?.lastMessageAt ?? 0;
-      if (readAt === undefined && options.missingReadPositions) {
-        options.missingReadPositions[key] = Math.max(1, latest);
-        return false;
-      }
+      if (readAt === undefined && options.missingReadPositions) return false;
       return latest > (readAt ?? 0);
     });
     const counted = unreadIds.length ? await db.select({
@@ -330,17 +372,13 @@ export async function clampBotTopicReadAt(
   const readAt = Math.min(Math.floor(at), latest.createdAt ?? 0);
   const floor = Math.max(clearedAt ?? 0, lastReadAt);
   if (readAt <= floor) return readAt;
-  const unconfirmed = sql`(COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0
-    AND json_extract(${messages.agentMeta}, '$.agentMessageId') IN (SELECT value FROM json_each(${JSON.stringify(live.pendingItemIds)})))`;
   const [held] = await db.select({ createdAt: messages.createdAt }).from(messages).where(and(
     eq(messages.sessionId, topicSessionId),
     eq(messages.role, 'assistant'),
     isNull(messages.rewindAt),
     gt(messages.createdAt, floor),
     lte(messages.createdAt, readAt),
-    live.running
-      ? or(unconfirmed, and(sql`${canonicalReplyCompleted()} IS NOT 1`, ...canonicalReplyVisibility()))
-      : unconfirmed,
+    topicReadPositionHoldCondition({ [topicSessionId]: live.pendingItemIds }, live.running ? [topicSessionId] : []),
   )).orderBy(messages.createdAt).limit(1);
   return held ? held.createdAt - 1 : readAt;
 }

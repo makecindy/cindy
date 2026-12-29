@@ -349,7 +349,9 @@ function createTopicActivityReader(
       assertCurrent();
       const missingReadPositions = rosterSeeds ?? {};
       const activity = await readBotTopicActivity(client.drizzle, topicSessionIds, {
-        readPositions: readPositions(), isTurnRunning: isBotTurnRunning, assertCurrent, missingReadPositions,
+        readPositions: readPositions(), isTurnRunning: isBotTurnRunning,
+        pendingItemIds: getPendingAssistantSamplingItemIds,
+        assertCurrent, missingReadPositions,
       });
       if (!rosterSeeds) {
         assertCurrent();
