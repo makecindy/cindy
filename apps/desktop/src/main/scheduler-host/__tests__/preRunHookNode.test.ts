@@ -274,7 +274,10 @@ describe('pre-run hook node dependency', () => {
       spawnCalls.commands.length = 0;
       spawnCalls.cwds.length = 0;
       await stabilizeScheduleHookCommand({
-        command: PR_GATE_COMMAND, workingDir: '/tmp/removed-session-worktree', env, decoupledPrWatch: true,
+        command: process.platform === 'win32' ? WINDOWS_PR_GATE_COMMAND : PR_GATE_COMMAND,
+        workingDir: '/tmp/removed-session-worktree',
+        env,
+        decoupledPrWatch: true,
       });
       const probe = spawnCalls.commands.indexOf('node --version');
       expect(probe).toBeGreaterThanOrEqual(0);
