@@ -26,11 +26,18 @@ const SIBLING_CINDY_PROFILE_NAME_RE =
     ? /^cindy(?:global|dev)?(?:[-.][a-z0-9._-]+)?$/
     : /^Cindy(?:Global|Dev)?(?:[-.][A-Za-z0-9._-]+)?$/;
 
-function comparable(value: string): string {
-  const plain = process.platform === 'win32'
+const CODEX_ACCOUNT_OWNER_RE = /^[a-f0-9]{64}$/;
+const CODEX_ACCOUNT_PROVIDER_RE = /^[a-z0-9_-]{1,40}$/;
+const CODEX_PLUGIN_OVERLAY_MARKER = '.cindy-capability-routing.json';
+
+function stripWindowsNamespace(value: string): string {
+  return process.platform === 'win32'
     ? value.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '')
     : value;
-  const resolved = resolve(plain);
+}
+
+function comparable(value: string): string {
+  const resolved = resolve(stripWindowsNamespace(value));
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
@@ -71,6 +78,55 @@ function uniqueComparable(values: readonly (string | undefined)[]): string[] {
   return result;
 }
 
+function splitRelativeSegments(root: string, target: string): string[] | null {
+  const rel = relative(comparable(root), comparable(target));
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  const depth = rel.split(sep).length;
+  const parts: string[] = [];
+  let current = resolve(stripWindowsNamespace(target));
+  for (let i = 0; i < depth; i += 1) {
+    parts.unshift(basename(current));
+    current = dirname(current);
+  }
+  return parts;
+}
+
+interface LocatedCodexEntry {
+  codexHome: string;
+  isPrimary: boolean;
+  rest: string[];
+}
+
+function locateManagedCodexEntry(
+  entryPath: string,
+  profileRootPaths: readonly string[],
+): LocatedCodexEntry | null {
+  for (const root of profileRootPaths) {
+    const segments = splitRelativeSegments(root, entryPath);
+    if (!segments) continue;
+    if (segments[0] === 'codex-home' && segments.length >= 2) {
+      return {
+        codexHome: join(root, 'codex-home'),
+        isPrimary: true,
+        rest: segments.slice(1),
+      };
+    }
+    if (
+      segments[0] === 'codex-accounts' &&
+      segments.length >= 4 &&
+      CODEX_ACCOUNT_OWNER_RE.test(segments[1]!) &&
+      CODEX_ACCOUNT_PROVIDER_RE.test(segments[2]!)
+    ) {
+      return {
+        codexHome: join(root, 'codex-accounts', segments[1]!, segments[2]!),
+        isPrimary: false,
+        rest: segments.slice(3),
+      };
+    }
+  }
+  return null;
+}
+
 async function expandExactTargetKeys(candidates: readonly string[]): Promise<Set<string>> {
   const allowed = new Set<string>();
   for (const candidate of candidates) {
@@ -80,6 +136,11 @@ async function expandExactTargetKeys(candidates: readonly string[]): Promise<Set
     if (canonical !== undefined) allowed.add(canonical);
   }
   return allowed;
+}
+
+async function expandContainerKeys(directory: string): Promise<string[]> {
+  const realDir = await realpath(directory).catch(() => undefined);
+  return uniqueComparable([directory, realDir]);
 }
 
 function isProfileManagedSkillSegments(innerSegments: readonly string[]): boolean {
@@ -133,6 +194,35 @@ function isAllowedCindySkillTarget(
   return false;
 }
 
+async function verifyDirectoryLinkDestination(
+  entryPath: string,
+  entryStat: BigIntStats,
+  containerKeys: readonly string[],
+  validateDestination?: (destination: string) => boolean,
+): Promise<void> {
+  const destination = await realpath(entryPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  });
+  if (destination !== null) {
+    const comparableDestination = comparable(destination);
+    if (containerKeys.some((dir) => isSameOrInside(comparableDestination, dir))) {
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    }
+    if (validateDestination && !validateDestination(destination)) {
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    }
+    const landed = await lstat(destination, { bigint: true }).catch(() => {
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    });
+    if (!landed.isDirectory()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+  const after = await lstat(entryPath, { bigint: true }).catch(() => {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  });
+  if (!sameEntry(entryStat, after)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+}
+
 export async function readManagedCodexLinks(
   profile: string,
   options: ManagedCodexLinksOptions = {},
@@ -147,7 +237,10 @@ export async function readManagedCodexLinks(
     appDataDir && isSafeAbsolutePath(appDataDir) ? realpath(appDataDir).catch(() => undefined) : Promise.resolve(undefined),
   ]);
 
-  const profileRoots = uniqueComparable([profile, realProfile]);
+  const profileRootPaths = realProfile && comparable(realProfile) !== comparable(profile)
+    ? [profile, realProfile]
+    : [profile];
+  const profileRoots = uniqueComparable(profileRootPaths);
   const appDataRoots = uniqueComparable([
     appDataDir && isSafeAbsolutePath(appDataDir) ? appDataDir : undefined,
     realAppDataDir,
@@ -162,8 +255,6 @@ export async function readManagedCodexLinks(
   const sharedRoots = uniqueComparable([...sharedRootCandidates, ...realSharedRoots]);
 
   const authLinkKeys = new Set(profileRoots.map((root) => comparable(join(root, 'codex-home', 'auth.json'))));
-  const skillsDirKeys = uniqueComparable(profileRoots.map((root) => join(root, 'codex-home', 'skills')));
-  const skillsDirKeySet = new Set(skillsDirKeys);
 
   const sourceCodexHomes: string[] = [];
   if (isSafeAbsolutePath(homeDir)) {
@@ -183,6 +274,8 @@ export async function readManagedCodexLinks(
     if (realHomeDir) agentsSkillCandidates.push(join(realHomeDir, '.agents', 'skills'));
   }
 
+  const sourcePluginCacheDirs = sourceCodexHomes.map((dir) => join(dir, 'plugins', 'cache'));
+
   const [allowedAuthTargets, allowedLegacyCodexSkillTargets, allowedAgentsSkillTargets] = await Promise.all([
     expandExactTargetKeys(sourceCodexHomes.map((dir) => join(dir, 'auth.json'))),
     expandExactTargetKeys(sourceCodexHomes.map((dir) => join(dir, 'skills'))),
@@ -192,10 +285,17 @@ export async function readManagedCodexLinks(
   return {
     async verify(entryPath, entryStat) {
       if (!entryStat.isSymbolicLink()) return null;
-      const entryKey = comparable(entryPath);
-      const isAuthLink = authLinkKeys.has(entryKey);
-      const isSkillLink = skillsDirKeySet.has(comparable(dirname(entryPath)));
-      if (!isAuthLink && !isSkillLink) return null;
+      const located = locateManagedCodexEntry(entryPath, profileRootPaths);
+      if (!located) return null;
+
+      const { codexHome, isPrimary, rest } = located;
+      const isAuthLink = isPrimary && rest.length === 1 && rest[0] === 'auth.json';
+      const isSkillLink = rest.length === 2 && rest[0] === 'skills';
+      const isDirectMarketplaceLink = rest.length === 3 && rest[0] === 'plugins' && rest[1] === 'cache';
+      const isOverlayPluginLink = rest.length === 4 && rest[0] === 'plugins' && rest[1] === 'cache';
+      if (!isAuthLink && !isSkillLink && !isDirectMarketplaceLink && !isOverlayPluginLink) {
+        return null;
+      }
 
       const raw = await readlink(entryPath).catch(() => {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -221,48 +321,75 @@ export async function readManagedCodexLinks(
         return raw;
       }
 
-      const name = basename(entryPath);
-      const isLegacyCodex = name === CODEX_LEGACY_CODEX_SKILLS_LINK_NAME;
-      const isAgents = name === CODEX_SHARED_AGENTS_SKILLS_LINK_NAME;
-      const isCindySkill = name.startsWith('cindy-') && name.length > 'cindy-'.length;
-      if (!isLegacyCodex && !isAgents && !isCindySkill) {
+      if (isSkillLink) {
+        const name = rest[1]!;
+        const isLegacyCodex = name === CODEX_LEGACY_CODEX_SKILLS_LINK_NAME;
+        const isAgents = name === CODEX_SHARED_AGENTS_SKILLS_LINK_NAME;
+        const isCindySkill = name.startsWith('cindy-') && name.length > 'cindy-'.length;
+        if (!isLegacyCodex && !isAgents && !isCindySkill) {
+          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        const skillsDirKeys = await expandContainerKeys(join(codexHome, 'skills'));
+        if (skillsDirKeys.some((dir) => isSameOrInside(comparableRaw, dir))) {
+          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        if (isLegacyCodex && !allowedLegacyCodexSkillTargets.has(comparableRaw)) {
+          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        if (isAgents && !allowedAgentsSkillTargets.has(comparableRaw)) {
+          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        if (isCindySkill && !isAllowedCindySkillTarget(raw, profileRoots, sharedRoots, appDataRoots)) {
+          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        await verifyDirectoryLinkDestination(
+          entryPath,
+          entryStat,
+          skillsDirKeys,
+          isCindySkill
+            ? (destination) => isAllowedCindySkillTarget(destination, profileRoots, sharedRoots, appDataRoots)
+            : undefined,
+        );
+        return raw;
+      }
+
+      const marketplace = rest[2]!;
+      if (!marketplace || marketplace.startsWith('.')) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
-      if (skillsDirKeys.some((dir) => isSameOrInside(comparableRaw, dir))) {
-        throw new AdmissionError('HANDOVER_UNVERIFIED');
-      }
-      if (isLegacyCodex && !allowedLegacyCodexSkillTargets.has(comparableRaw)) {
-        throw new AdmissionError('HANDOVER_UNVERIFIED');
-      }
-      if (isAgents && !allowedAgentsSkillTargets.has(comparableRaw)) {
-        throw new AdmissionError('HANDOVER_UNVERIFIED');
-      }
-      if (isCindySkill && !isAllowedCindySkillTarget(raw, profileRoots, sharedRoots, appDataRoots)) {
+      const cacheDirKeys = await expandContainerKeys(join(codexHome, 'plugins', 'cache'));
+      if (cacheDirKeys.some((dir) => isSameOrInside(comparableRaw, dir))) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
 
-      const destination = await realpath(entryPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return null;
-        throw new AdmissionError('HANDOVER_UNVERIFIED');
-      });
-      if (destination !== null) {
-        const comparableDestination = comparable(destination);
-        if (skillsDirKeys.some((dir) => isSameOrInside(comparableDestination, dir))) {
+      if (isDirectMarketplaceLink) {
+        const allowedTargets = await expandExactTargetKeys(
+          sourcePluginCacheDirs.map((dir) => join(dir, marketplace)),
+        );
+        if (!allowedTargets.has(comparableRaw)) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        if (isCindySkill && !isAllowedCindySkillTarget(destination, profileRoots, sharedRoots, appDataRoots)) {
-          throw new AdmissionError('HANDOVER_UNVERIFIED');
-        }
-        const landed = await lstat(destination, { bigint: true }).catch(() => {
-          throw new AdmissionError('HANDOVER_UNVERIFIED');
-        });
-        if (!landed.isDirectory()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys);
+        return raw;
       }
 
-      const after = await lstat(entryPath, { bigint: true }).catch(() => {
+      const pluginName = rest[3]!;
+      if (!pluginName || pluginName === CODEX_PLUGIN_OVERLAY_MARKER) {
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+      const markerStat = await lstat(join(dirname(entryPath), CODEX_PLUGIN_OVERLAY_MARKER), { bigint: true }).catch(() => {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       });
-      if (!sameEntry(entryStat, after)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (!markerStat.isFile() || markerStat.nlink !== 1n) {
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+      const allowedTargets = await expandExactTargetKeys(
+        sourcePluginCacheDirs.map((dir) => join(dir, marketplace, pluginName)),
+      );
+      if (!allowedTargets.has(comparableRaw)) {
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+      await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys);
       return raw;
     },
   };
