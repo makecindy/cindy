@@ -29,6 +29,14 @@ const SLOW_DIAL_MS = 5_000;
 const SESSION_PRESENCE_FEATURE = 'presence-v1';
 const PRESENCE_DECLARATION_WAIT_MS = 1500;
 const NOTIFY_QUEUE_LIMIT = 32;
+const CALLBACK_FAILURE_CODES: ReadonlySet<string> = new Set(['EIO', 'EACCES', 'EPERM', 'EBUSY', 'ENOSPC', 'EMFILE']);
+
+function callbackFailureCode(error: unknown): string {
+  try {
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+    return typeof code === 'string' && CALLBACK_FAILURE_CODES.has(code) ? code : 'UNKNOWN';
+  } catch { return 'UNKNOWN'; }
+}
 
 function peerRuleOf(rule: PeerRule): { allowed: Set<string> | null; refused: Set<string> } {
   const ids = (list: readonly unknown[]) => new Set(list.filter((id): id is string => typeof id === 'string'));
@@ -141,6 +149,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private lastLinkOpens = new Map<string, { id: string; via?: number }>();
   private connections = 0;
   private closed = false;
+  private reportedOnBrokenFailure = false;
   private recoveryCheck?: ReturnType<typeof setTimeout>;
   private hadConnectedPeer = false;
   private ready = false;
@@ -371,7 +380,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
             this.sessions.delete(scope.key);
             if (this.sessionKeys.get(deviceId) === scope.key) this.sessionKeys.delete(deviceId);
           }
-          try { handlers.onBroken?.(code); } catch { }
+          try {
+            const onBroken = handlers.onBroken;
+            if (onBroken !== null && onBroken !== undefined) {
+              onBroken.call(handlers, code);
+              this.reportedOnBrokenFailure = false;
+            }
+          } catch (error) {
+            this.reportOnBrokenFailure(error);
+          }
           if (this.peers.get(deviceId) === peer) {
             if (code === 'UNAUTHORIZED') peer.channel.close({ drain: false });
             else if (code.startsWith('AGENT_NET_SESSION_')) peer.channel.close();
@@ -388,6 +405,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
   }
   get deviceId(): string { return this.options.client.identity.deviceId; }
+  private reportOnBrokenFailure(error: unknown): void {
+    try {
+      if (this.reportedOnBrokenFailure) return;
+      this.reportedOnBrokenFailure = true;
+      this.options.onLog?.('warn', `agent-net session callback failed op=session.onBroken stage=callback code=${callbackFailureCode(error)}`);
+    } catch { }
+  }
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
     if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;

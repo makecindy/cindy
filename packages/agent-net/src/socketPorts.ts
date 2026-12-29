@@ -85,6 +85,7 @@ export interface PortableSocketOptions {
   onDirectAddress?(deviceId: string, address: { address: string; port: number }): void;
   onUdpRebound?(reason: import('./types.js').UdpRebindReason): void;
   onIdentityRefused?(reason: string): boolean;
+  onLog?: import('./types.js').TransportOptions['onLog'];
   bindings: {
     notify?(recipient: DeviceView, payload: import('@cindy/device-link-protocol').NotifyPayload, signal: AbortSignal, client: SocketClient): Promise<void>;
     verifyCertificate(rootPublicKey: string, certificate: DeviceCertificate, now?: number): boolean;
