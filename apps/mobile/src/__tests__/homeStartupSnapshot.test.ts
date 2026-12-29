@@ -234,7 +234,13 @@ function mountHomeForeground(app: Awaited<ReturnType<typeof boot>>) {
     ${effects.join('\n')}
     return { homeAppActive, homeAppBackgrounded, replayNoticeVisible, replayNotice, reportReplayNotice };
   }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const useHomeForeground = new Function(...Object.keys(bindings), hook)(...Object.values(bindings));
+  const useHomeForeground: () => {
+    homeAppActive: boolean;
+    homeAppBackgrounded: boolean;
+    replayNoticeVisible: boolean;
+    replayNotice: string | null;
+    reportReplayNotice: ReturnType<typeof useOfflineInboxReplayNotice>['report'];
+  } = new Function(...Object.keys(bindings), hook)(...Object.values(bindings));
   return { ...renderHook(useHomeForeground), manifest, setRemoteHomeCollections, setInboxNow, setError };
 }
 
