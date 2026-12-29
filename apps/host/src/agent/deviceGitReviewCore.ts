@@ -286,7 +286,12 @@ function reportGuestFailure(message: string, details: { count: number } | { code
 }
 
 function isFixedReviewMessage(message: string): boolean {
-  return FIXED_GUEST_REVIEW_TEXTS.has(message.replace(/^(?:\[[A-Z][A-Z0-9_]*\] )+/, ''));
+  let text = message;
+  for (;;) {
+    const prefix = /^\[([A-Z][A-Z0-9_]*)\] /.exec(text);
+    if (!prefix || !(isIpcErrorCode(prefix[1]) || prefix[1] === 'SSH_UNAVAILABLE')) return FIXED_GUEST_REVIEW_TEXTS.has(text);
+    text = text.slice(prefix[0].length);
+  }
 }
 
 function reviewErrorCode(message: string): IpcErrorCode {
@@ -297,12 +302,30 @@ function reviewErrorCode(message: string): IpcErrorCode {
 function withoutRawDiffErrors(diffs: readonly FileDiff[]): FileDiff[] {
   let replaced = 0;
   const safe = diffs.map(diff => {
-    if (diff.kind !== 'unrenderable' || diff.error === null) return diff;
-    replaced++;
-    return { ...diff, error: null };
+    if (diff.kind !== 'unrenderable') return diff;
+    if (diff.error !== null) replaced++;
+    return { ...diff, error: null, index: { oldOid: null, newOid: null } };
   });
   if (replaced > 0) reportGuestFailure('guest review could not read some diffs', { count: replaced });
   return safe;
+}
+
+function guestReviewScope(scope: ReviewScope): ReviewScope {
+  return { ...scope, workdir: null, worktreePath: null, workingDir: null, repoRoot: null, resolutionChain: [] };
+}
+
+export function guestReviewResult<T extends ReviewData | ReviewFileDiffData>(result: T): T {
+  const scoped = { ...result, scope: guestReviewScope(result.scope) };
+  if (!('status' in scoped) || !scoped.status) return scoped;
+  const { status } = scoped;
+  return {
+    ...scoped,
+    status: {
+      ...status,
+      scope: guestReviewScope(status.scope),
+      inProgress: status.inProgress.map(state => ({ ...state, path: '' })),
+    },
+  };
 }
 
 export function guestReviewReply(reply: GitReviewRemoteOpResult): GitReviewRemoteOpResult {

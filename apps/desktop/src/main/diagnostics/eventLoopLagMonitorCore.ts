@@ -80,6 +80,16 @@ function toMb(bytes: number): number {
   return Math.round((bytes / (1024 * 1024)) * 10) / 10;
 }
 
+function readMainThreadCpuUs(platform: NodeJS.Platform): number | undefined {
+  if (platform !== 'linux' || typeof process.threadCpuUsage !== 'function') return;
+  try {
+    const { user, system } = process.threadCpuUsage();
+    return user + system;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): EventLoopLagMonitor {
   const sampleIntervalMs = Math.max(50, options.sampleIntervalMs ?? DEFAULT_LAG_SAMPLE_INTERVAL_MS);
   const warnThresholdMs = Math.max(50, options.warnThresholdMs ?? DEFAULT_LAG_WARN_THRESHOLD_MS);
@@ -102,11 +112,20 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
 
   let running = true;
   let lastTickAt = nowFn();
+  let lastCpuUs = readMainThreadCpuUs(platform);
   let lastReportAt = Number.NEGATIVE_INFINITY;
   let windowStartAt = lastTickAt;
-  let tagWindowStartAt = lastTickAt;
   let windowLagEvents = 0;
-  let windowMaxLagMs = 0;
+  let peak: {
+    lagMs: number;
+    driftMs: number;
+    histogramMaxMs: number;
+    p99Ms: number;
+    recentTags: string[];
+    sampleEndAtMs: number;
+    sampleElapsedMs: number;
+    mainThreadCpuMs: number | undefined;
+  } | null = null;
   let suppressedEvents = 0;
   let totalLagEvents = 0;
   let severeLagEvents = 0;
@@ -114,27 +133,23 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   let lastLagMs = 0;
   let lastLagAt: number | null = null;
 
-  const flushReport = (
-    nowMs: number,
-    lagMs: number,
-    driftMs: number,
-    histogramMaxMs: number,
-    p99Ms: number,
-    tagWindowStartAt: number,
-  ) => {
-    const severe = lagMs >= severeThresholdMs || windowMaxLagMs >= severeThresholdMs;
+  const flushReport = (nowMs: number) => {
+    if (!peak) return;
+    const { lagMs, driftMs, histogramMaxMs, p99Ms, recentTags } = peak;
+    const severe = lagMs >= severeThresholdMs;
     const mem = memoryFn();
-    const tagWindowMs = Math.max(15_000, lagMs + sampleIntervalMs, nowMs - tagWindowStartAt);
-    const recentTags = readTags(tagWindowMs);
     options.logger.warn('main process event loop lag detected', {
       severity: severe ? 'severe' : 'warn',
       lagMs: Math.round(lagMs),
       driftMs: Math.round(driftMs),
+      sampleEndAtMs: peak.sampleEndAtMs,
+      sampleElapsedMs: peak.sampleElapsedMs,
+      ...(peak.mainThreadCpuMs !== undefined ? { mainThreadCpuMs: peak.mainThreadCpuMs } : {}),
       histogramMaxMs: Math.round(histogramMaxMs),
       p99Ms: Math.round(p99Ms),
       lagEventsInWindow: windowLagEvents,
       suppressedEvents,
-      maxLagInWindowMs: Math.round(windowMaxLagMs),
+      maxLagInWindowMs: Math.round(lagMs),
       windowMs: Math.max(0, Math.round(nowMs - windowStartAt)),
       platform,
       rssMb: toMb(mem.rss),
@@ -144,16 +159,17 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
     lastReportAt = nowMs;
     windowStartAt = nowMs;
     windowLagEvents = 0;
-    windowMaxLagMs = 0;
+    peak = null;
     suppressedEvents = 0;
   };
 
   const tick = () => {
     if (!running) return;
-    const previousTickAt = lastTickAt;
     const nowMs = nowFn();
     const elapsedMs = Math.max(0, nowMs - lastTickAt);
     lastTickAt = nowMs;
+    const previousCpuUs = lastCpuUs;
+    lastCpuUs = readMainThreadCpuUs(platform);
     const driftMs = Math.max(0, elapsedMs - sampleIntervalMs);
     const histogramMaxMs = histogram ? Math.max(0, histogram.max / 1e6 - HISTOGRAM_RESOLUTION_MS) : 0;
     const p99Ms = histogram ? Math.max(0, histogram.percentile(99) / 1e6 - HISTOGRAM_RESOLUTION_MS) : 0;
@@ -161,31 +177,29 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
 
     const lagMs = Math.max(driftMs, histogramMaxMs);
     if (lagMs >= warnThresholdMs) {
-      if (windowLagEvents === 0) tagWindowStartAt = previousTickAt;
       totalLagEvents += 1;
       windowLagEvents += 1;
       if (lagMs >= severeThresholdMs) severeLagEvents += 1;
       if (lagMs > maxObservedLagMs) maxObservedLagMs = lagMs;
-      if (lagMs > windowMaxLagMs) windowMaxLagMs = lagMs;
+      if (!peak || lagMs > peak.lagMs) {
+        const recentTags = readTags(Math.max(15_000, lagMs + sampleIntervalMs));
+        const mainThreadCpuMs = lastCpuUs !== undefined && previousCpuUs !== undefined
+          ? Math.round((lastCpuUs - previousCpuUs) / 1000) : undefined;
+        peak = {
+          lagMs, driftMs, histogramMaxMs, p99Ms, recentTags,
+          sampleEndAtMs: nowMs, sampleElapsedMs: elapsedMs, mainThreadCpuMs,
+        };
+      }
       lastLagMs = lagMs;
       lastLagAt = nowMs;
 
-      const cooldownElapsed = nowMs - lastReportAt >= reportCooldownMs;
-      const firstSevereInWindow = lagMs >= severeThresholdMs && suppressedEvents === 0 && lastReportAt === Number.NEGATIVE_INFINITY;
-      if (cooldownElapsed || firstSevereInWindow) {
-        flushReport(
-          nowMs,
-          lagMs,
-          driftMs,
-          histogramMaxMs,
-          p99Ms,
-          tagWindowStartAt,
-        );
+      if (nowMs - lastReportAt >= reportCooldownMs) {
+        flushReport(nowMs);
       } else {
         suppressedEvents += 1;
       }
     } else if (suppressedEvents > 0 && nowMs - lastReportAt >= reportCooldownMs) {
-      flushReport(nowMs, windowMaxLagMs, driftMs, histogramMaxMs, p99Ms, tagWindowStartAt);
+      flushReport(nowMs);
     }
   };
 

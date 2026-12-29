@@ -120,7 +120,7 @@ function sameJson(left: unknown, right: unknown): boolean {
 function isSafeSessionPermissionUpdate(value: unknown, toolName: string): boolean {
   const update = record(value);
   if (!update || update.destination !== 'session') return false;
-  if (update.type === 'codexSessionApproval') {
+  if (update.type === 'codexSessionApproval' || update.type === 'acpSessionApproval') {
     return Object.keys(update).every((key) => key === 'type' || key === 'destination');
   }
   if (update.type !== 'addRules' || update.behavior !== 'allow' ||

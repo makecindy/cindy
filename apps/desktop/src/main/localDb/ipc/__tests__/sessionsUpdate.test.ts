@@ -13,7 +13,7 @@ import { archiveQuietSilentTask } from '../../../scheduler-host/quietRunArchive.
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
-import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { openSession, setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
 import { readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
@@ -248,6 +248,7 @@ import {
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
   renameSessionTitlesInDb,
+  setOnUserSessionTitleWritten,
   setSideChatArchiveCleanup,
   restoreArchivedSessionForSend,
   persistSessionFields,
@@ -1208,6 +1209,45 @@ describe('local-db:sessions:update handler wiring', () => {
       expect(pluginTitles()).toEqual([generated]);
     });
 
+    it.each([
+      ['local-db:sessions:update', (title: string) => invokeUpdate('codex-local', { title })],
+      ['local-db:sessions:patch-meta', (title: string) => patchSessionMetaInDb('codex-local', { title })],
+    ])('keeps a user name that repeats the placeholder when the generated title arrives late via %s', async (_path, rename) => {
+      const generated = Promise.withResolvers<string>();
+      const generating = Promise.withResolvers<void>();
+      const core = createSessionAutoTitleCore({
+        getDefaultDeps: () => ({
+          resolveOverwritableTitle: getOverwritableAutoTitle,
+          generateTitle: () => { generating.resolve(); return generated.promise; },
+          persistTitle: persistSessionTitleIfStillDraft,
+        }),
+        isUntitledSessionAwaitingAutoTitle,
+      });
+      setOnUserSessionTitleWritten((id, owner) => core.markSessionManuallyRenamed(id, owner));
+      try {
+        const running = core.runSessionAutoTitle({ sessionId: 'codex-local', text: long, agentKind: 'codex' });
+        await generating.promise;
+        const placeholder = storedTitle();
+        expect(placeholder).toBe(long.slice(0, 40));
+        await rename(placeholder);
+        generated.resolve('Release notes');
+        await running;
+        expect(storedTitle()).toBe(placeholder);
+      } finally {
+        setOnUserSessionTitleWritten(null);
+      }
+    });
+
+    it.each([
+      ['local-db:sessions:update', (patch: Record<string, unknown>) => invokeUpdate('codex-local', patch)],
+      ['local-db:sessions:patch-meta', (patch: Record<string, unknown>) => invokePatchMeta('codex-local', patch)],
+    ])('renames without moving the task in time via %s', async (_path, rename) => {
+      h.sqlite!.prepare("UPDATE sessions SET updated_at = 1234 WHERE id = 'codex-local'").run();
+      await rename({ title: 'Travel budget' });
+      expect(h.sqlite!.prepare("SELECT title, updated_at AS updatedAt FROM sessions WHERE id = 'codex-local'").get())
+        .toEqual({ title: 'Travel budget', updatedAt: 1234 });
+    });
+
     it('withholds the formatted placeholder of a created task', async () => {
       await autoTitle('Release notes').refineCreatedTaskTitle('codex-local', long, {
         initialTitle: 'New Maker', format: topic => `Chat · ${topic}`,
@@ -1844,7 +1884,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
     });
     expect(projector({
@@ -1861,7 +1901,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
       runtimeBaseline: null,
       runtimeEffective: null,
@@ -3311,6 +3351,27 @@ it.each(['visible', 'hidden', 'missing', 'unregistered'])('checks the %s local p
   });
 });
 
+it('only persists a creating session supplied by the host and keeps it immutable through renderer edits', async () => {
+  const createdBySession = { kind: 'session', sessionId: 'bot-local', botId: 'fixture-bot' } as const;
+  const body = { agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', createdBySession } as const;
+  const read = h.sqlite!.prepare('SELECT title, created_by_session FROM sessions WHERE id = ?');
+  await invokeCreate({ id: 'renderer-task', ...body });
+  expect(read.get('renderer-task')).toMatchObject({ created_by_session: null });
+
+  await openSession({ id: 'host-task', body });
+  const get = h.handlers.get('local-db:sessions:get')!;
+  expect(await get({}, 'host-task')).toMatchObject({ createdBySession });
+
+  const forged = { kind: 'session', sessionId: 'cc-local' };
+  for (const [id, origin] of [['renderer-task', null], ['host-task', JSON.stringify(createdBySession)]] as const) {
+    await invokeUpdate(id, { title: 'Updated', createdBySession: forged });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+    await expect(invokePatchMeta(id, { title: 'Patched', createdBySession: forged }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS', message: expect.stringContaining('createdBySession') });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+  }
+});
+
 it('opens a normal renderer task through shared model admission', async () => {
   const admission = vi.fn(async (body: SessionOpenBody) => ({ ...body, agentKind: 'codex' as const,
     model: 'selected-model', providerId: 'selected-provider', effort: '', fastMode: false }));
@@ -4131,6 +4192,7 @@ describe('task snooze persistence', () => {
 
     const switchRow = await readAgentSwitchSessionRow(example.sessionId);
     expect(switchRow?.scheduledModelBaseline).toBe(remoteBaseline);
+    expect(switchRow?.fastMode).toBe(false);
 
     const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
     const updateScheduledPreference = createUpdateScheduledPreference({

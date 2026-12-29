@@ -95,6 +95,7 @@ export function createSessionImportRemoteProvider(): RemoteResourceProvider {
             archived: c.archived,
             sizeBytes: c.sizeBytes,
             missingDir: c.missingDir === true,
+            ...(c.missingDir === null ? { directoryUnconfirmed: true } : {}),
             unsupported: !!c.unsupportedVersion,
           })),
           hiddenTotal: scan.hiddenCounts.cindy + scan.hiddenCounts.temp + scan.hiddenCounts.internal + scan.hiddenCounts.imported,

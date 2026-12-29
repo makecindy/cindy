@@ -1863,6 +1863,16 @@
           "$value": "{reference.defaults.bot-unread-fg.dark}"
         }
       },
+      "bot-avatar-unread-pill-bg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-avatar-unread-pill-bg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-avatar-unread-pill-bg.dark}"
+        }
+      },
       "bot-group-mention-self-bg": {
         "light": {
           "$type": "color",

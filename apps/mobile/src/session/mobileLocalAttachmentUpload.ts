@@ -472,6 +472,8 @@ export function createMobileLocalAttachmentUploadController(
       if (task.handoff) await task.handoff.promise;
       task.delivering = false;
       if (outcome === 'failed' && !disposed) {
+        task.uploadPromise = undefined;
+        task.uploadToken = undefined;
         cleanupTaskLocalUris(task, true);
         task.state = 'failed';
       } else {

@@ -70,6 +70,7 @@ const desktopE2eInclude = [
   'src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts',
   'src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts',
+  'src/main/remote-agent/__tests__/execServerHttp.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts',
   'src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts',
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
@@ -123,10 +124,12 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'scripts/windows-installer-host-stop.guard.test.mjs',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/main/security/__tests__/appWindowNavigation.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
+  'src/renderer/components/login/__tests__/releaseStartupSelectors.guard.test.ts',
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
   'src/main/maker-orchestration/__tests__/orchestrationNodeLoadable.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
@@ -542,6 +545,7 @@ export default {
     },
     noCollectableWorkspace('@cindy/embedding-client', 'packages/embedding-client'),
     requiredUnitWorkspace('@cindy/file-browser-core', 'packages/file-browser-core'),
+    requiredUnitWorkspace('@cindy/frontmatter', 'packages/frontmatter'),
     noCollectableWorkspace('@cindy/github-client', 'packages/github-client'),
     noCollectableWorkspace('@cindy/gitlab-client', 'packages/gitlab-client'),
     noCollectableWorkspace('@cindy/heartbeat-client', 'packages/heartbeat-client'),
