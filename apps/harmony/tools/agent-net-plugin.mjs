@@ -12,7 +12,6 @@ export function agentNetGuestPlugin(root) {
     b.onResolve({filter:/.*/},({path,importer})=>{
       if(modules.has(path) && /[\\/]device-link[\\/](agentNetSharing|agentNetNative|agentNetMediaRouteStore)\.ts$/.test(importer)) return {path:ports};
     });
-    // Keep the mobile adapter's fetch and binary socket local to these modules.
     b.onLoad({filter:/[\\/](agentNetSharing|portableClient)\.ts$/},({path})=>{
       if(!path.endsWith('agentNetSharing.ts') && !path.replaceAll('\\','/').endsWith('/agent-net/src/portableClient.ts')) return;
       const source=readFileSync(path,'utf8');

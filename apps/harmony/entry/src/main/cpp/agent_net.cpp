@@ -35,7 +35,6 @@ bool input(napi_env env, napi_value value, std::string &text) {
 
 void finalize(napi_env, void *data, void *) { delete static_cast<Handle *>(data); }
 
-// The wrapped object, its finalizer and the two methods share one Ark runtime thread.
 napi_value create(napi_env env, napi_callback_info info) {
     napi_value arg, result;
     size_t count = 1;

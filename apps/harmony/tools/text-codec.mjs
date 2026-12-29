@@ -1,7 +1,5 @@
 import util from '@ohos.util';
 
-// Ark's encodeInto returns the encoded bytes. The web codec's encodeInto writes
-// into a second argument, so let portable session lanes use their encode branch.
 export const TextEncoder=globalThis.TextEncoder ?? class {
   encode(value='') {return new util.TextEncoder().encodeInto(value);}
 };

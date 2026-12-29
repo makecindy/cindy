@@ -385,7 +385,6 @@ export class GuestTasks {
   async pickAttachments(kind, existing = []) {
     const a = this.active;
     if (!a || !this.app.native?.pickFile || !this.app.native?.uploadFile) throw feedbackError('action_unavailable');
-    // A network-scoped resource cannot use ordinary shared-task OSS credentials.
     if (a.guest && this.app.guestNetwork?.mediaTarget(a.peer)) throw feedbackError('action_unavailable');
     const remaining = Math.max(0, 20 - existing.length);
     if (remaining <= 0) throw feedbackError('action_unavailable');

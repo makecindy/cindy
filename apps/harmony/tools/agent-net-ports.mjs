@@ -1,5 +1,3 @@
-// Adapters for the guest-only mobile sharing runtime. A binding belongs to one
-// signed-in Workspace. Do not expose a regular private network membership here.
 let active;
 const observers=new Set();
 const current=()=>{

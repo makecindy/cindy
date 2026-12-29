@@ -1274,7 +1274,6 @@ function buildHarmonyArtifact() {
     path.join(REPO_ROOT, "packages", "agent-net-native", "Cargo.toml"),
     "aarch64-unknown-linux-ohos",
   );
-  // The local Rust workspace is part of Cindy and covered by the HAP's LICENSE.
   agentNet.packages = agentNet.packages.filter((entry) => entry.name !== "agent-net-core");
   const katex = packages.find((entry) => entry.name === "katex" &&
     source.includes(`MOBILE_KATEX_VERSION = "${entry.version}"`));

@@ -5,8 +5,6 @@ import engine from 'libcindy_agent_net.so';
 import { accountUrl, readSession, request, saveSession } from './platform';
 import { bindAgentNetGuest } from './protocol.generated';
 
-// The invitation's network receives only requests prepared by the shared Agent-Net client.
-// The signed-in Cindy account is used exclusively with the configured identity endpoint.
 async function sharingFetch(url, init={}) {
   if (!String(url).startsWith('https://') || init.signal?.aborted) throw Error('AGENT_NET_REQUEST_UNAVAILABLE');
   const client=http.createHttp();
