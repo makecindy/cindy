@@ -22821,6 +22821,7 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
+        "groupChat": "Aufgaben aus Gruppenchats",
         "im": "IM-Aufgaben",
         "emptyProjects": "Leere Projekte"
       },
