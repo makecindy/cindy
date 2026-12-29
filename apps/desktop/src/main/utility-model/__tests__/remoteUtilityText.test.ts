@@ -78,6 +78,7 @@ function executionHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0
       supportsLocalModel: () => true,
       run: (request, assertAllowed, signal, onUsage) => runHostedUtilityText({ request, assertAllowed, signal, onUsage }),
     },
+    checkHostedReserve: async () => 'ok' as const,
     captureOwner: () => 'owner',
     isOwnerCurrent: () => true,
     runsRoot,
