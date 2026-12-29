@@ -5124,6 +5124,96 @@ describe('AcpSession model and effort', () => {
     }
   });
 
+  it('waits for deferred MCP sync turn lease before resuming send queued behind permission mode change', async () => {
+    const modeChoice = deferred<AcpRecord>();
+    const mcpResolveGate = deferred<{
+      servers: AcpMcpServer[];
+      commit: () => void;
+      discard: () => void;
+    }>();
+    let currentMode = 'default';
+    let resolveMcpCalls = 0;
+    const modeConfigOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const agent = createFakeAgent({
+      configOptions: modeConfigOptions,
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+        }),
+        'session/set_config_option': ({ value }) => modeChoice.promise.then(() => {
+          if (typeof value === 'string') currentMode = value;
+          return {
+            configOptions: modeConfigOptions.map((opt) => ({ ...opt, currentValue: currentMode })),
+          };
+        }),
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: () => {
+        resolveMcpCalls += 1;
+        return mcpResolveGate.promise;
+      },
+    });
+    const session = new Session({
+      id: 'task',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      capabilities: handle.capabilities,
+      logger: silentLogger,
+    });
+    const modeChange = session.setPermissionMode('plan');
+    let sendPromise: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(1));
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+
+      sendPromise = session.send('after permission and mcp sync');
+      modeChoice.resolve({});
+      await modeChange;
+      await vi.waitFor(() => expect(resolveMcpCalls).toBe(1));
+      expect(agent.prompts).toHaveLength(0);
+
+      mcpResolveGate.resolve({
+        servers: [helperServer],
+        commit: vi.fn(),
+        discard: vi.fn(),
+      });
+      await expect(sendPromise).resolves.toEqual({ accepted: true });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      modeChoice.resolve({});
+      mcpResolveGate.resolve({
+        servers: [helperServer],
+        commit: vi.fn(),
+        discard: vi.fn(),
+      });
+      await Promise.allSettled([modeChange, ...(sendPromise ? [sendPromise] : [])]);
+      await session.close();
+    }
+  });
+
   it('reports ACP context for the confirmed selection and explicit image support', async () => {
     const choice = deferred<AcpRecord>();
     const next = configOptions.map(option =>

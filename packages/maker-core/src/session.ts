@@ -914,17 +914,23 @@ export class Session {
         : null;
     const alreadyCancelled = cancelledBeforeReservation();
     if (alreadyCancelled !== null) return alreadyCancelled;
-    while (this.hostTurnLeases.size > 0) {
-      if (await this.waitForGateOrAbort(Promise.all([...this.hostTurnLeases]), handleOpts.signal)) {
-        return { accepted: false, reason: 'cancelled-before-dispatch' };
+    while (
+      this.hostTurnLeases.size > 0
+      || this.externalPermissionModeChangesInFlight > 0
+      || this.permissionModeChangesInFlight > 0
+    ) {
+      if (this.hostTurnLeases.size > 0) {
+        if (await this.waitForGateOrAbort(Promise.all([...this.hostTurnLeases]), handleOpts.signal)) {
+          return { accepted: false, reason: 'cancelled-before-dispatch' };
+        }
+        continue;
       }
-    }
-    while (this.externalPermissionModeChangesInFlight > 0) {
-      if (await this.waitForGateOrAbort(this.externalPermissionModeChangeChain, handleOpts.signal)) {
-        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      if (this.externalPermissionModeChangesInFlight > 0) {
+        if (await this.waitForGateOrAbort(this.externalPermissionModeChangeChain, handleOpts.signal)) {
+          return { accepted: false, reason: 'cancelled-before-dispatch' };
+        }
+        continue;
       }
-    }
-    while (this.permissionModeChangesInFlight > 0) {
       if (await this.waitForGateOrAbort(this.permissionModeChangeChain, handleOpts.signal)) {
         return { accepted: false, reason: 'cancelled-before-dispatch' };
       }
