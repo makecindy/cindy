@@ -4,6 +4,8 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/SessionModelQuota.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
@@ -42,8 +44,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
+verified: 2026-12-29
+verifiedRevision: 2c97eba8be065a4b5ba6a9d1d5792ea07ea5766d
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -75,6 +77,12 @@ verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ```
 
 保存后重启 Cindy。各推理档位共用这个正整数上限。输出空间不足时，Pi 会缩小预算，为正文预留 1024 个 token。输出上限不超过 1024 时省略预算。删除 `thinkingTokenBudget` 后重启即可恢复默认行为，通用自定义连接默认不发送预算，vLLM 预设按档位自动计算。
+
+## 在电脑上查看伙伴当前账号的剩余额度
+
+打开伙伴对话，查看输入框里模型名旁的百分比。它表示当前会话所用 OpenAI 或 Claude 订阅账号的可用额度。切换来源后，等新账号确认再看读数。
+
+有多个额度周期时，通常显示周额度。如果短周期额度已经用完，会显示 0%。打开模型选择器可以核对来源。账号未确认或没有可用读数时，模型名旁不显示百分比。
 
 ## 在电脑上查看企业模型组额度
 
