@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
@@ -32,16 +33,40 @@ export function readKnowledgeFile(filePath: string): KnowledgeFile {
   };
 }
 
+export function writeFileAtomically(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.pctx-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
+  let created = false;
+  let renamed = false;
+  try {
+    const fd = fs.openSync(tmpPath, 'wx');
+    created = true;
+    try {
+      fs.writeFileSync(fd, content, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, filePath);
+    renamed = true;
+  } finally {
+    if (created && !renamed) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        void 0;
+      }
+    }
+  }
+}
+
 export function writeKnowledgeFile(
   filePath: string,
   frontmatter: KnowledgeFrontmatter,
   body: string,
 ): void {
   const serialized = stringifyFrontmatterDocument(body, frontmatter as unknown as Record<string, unknown>);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp`;
-  fs.writeFileSync(tmpPath, serialized, 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  writeFileAtomically(filePath, serialized);
 }
 
 export function createSkeletonBody(id: string, type: KnowledgeType): string {

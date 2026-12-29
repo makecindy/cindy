@@ -24,6 +24,11 @@ import {
   queueBrowserTabNavigation,
   settleBrowserTabNavigation,
 } from '../../lib/browserTabNavigation';
+import {
+  applyBrowserAutomationFeedback,
+  getBrowserTabAutomationFeedback,
+  resetBrowserAutomationFeedback,
+} from '../../lib/browserAutomationFeedback';
 
 interface MockWebview {
   isConnected?: boolean;
@@ -1219,5 +1224,45 @@ describe('useBrowserWebview', () => {
     expect(() => act(() => result!.goForward())).not.toThrow();
     expect(mockWebview.goBack).not.toHaveBeenCalled();
     expect(mockWebview.goForward).not.toHaveBeenCalled();
+  });
+
+  it('clears automation cursor on guest main-frame navigation and crash while keeping control glow', () => {
+    resetBrowserAutomationFeedback();
+    try {
+      render(createElement(HookProbe, { visible: true, onResult: () => undefined }));
+
+      applyBrowserAutomationFeedback({ kind: 'control-state', tabId: 'tab-a', active: true });
+      applyBrowserAutomationFeedback({
+        kind: 'cursor',
+        tabId: 'tab-a',
+        cursor: { x: 120, y: 180, action: 'click', pressed: false, seq: 1 },
+      });
+      expect(getBrowserTabAutomationFeedback('tab-a').cursor).not.toBeNull();
+
+      act(() => {
+        mockWebview.dispatch('did-navigate', { url: 'https://www.taptap.cn/next' });
+      });
+      expect(getBrowserTabAutomationFeedback('tab-a')).toEqual({
+        controlled: true,
+        cursor: null,
+      });
+
+      applyBrowserAutomationFeedback({
+        kind: 'cursor',
+        tabId: 'tab-a',
+        cursor: { x: 64, y: 96, action: 'hover', pressed: false, seq: 2 },
+      });
+      expect(getBrowserTabAutomationFeedback('tab-a').cursor).not.toBeNull();
+
+      act(() => {
+        mockWebview.dispatch('render-process-gone', { details: { reason: 'crashed' } });
+      });
+      expect(getBrowserTabAutomationFeedback('tab-a')).toEqual({
+        controlled: true,
+        cursor: null,
+      });
+    } finally {
+      resetBrowserAutomationFeedback();
+    }
   });
 });

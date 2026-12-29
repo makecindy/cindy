@@ -361,6 +361,11 @@ export function isPureHostRoutedPluginEngine(
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
+export function offersOriginalSessions(engine: PluginEngineView): boolean {
+  return !engine.accountProviderOf && !engine.suspended && engine.availability.state !== 'unavailable'
+    && !isPureHostRoutedPluginEngine(engine);
+}
+
 export function isByokRelayOnlyPluginEngine(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels' | 'boundByokModels'>,
 ): boolean {
@@ -578,7 +583,7 @@ export function resolveHostRoutedPluginHarnessEfforts(
 
 const HOST_ROUTED_PLUGIN_AGENT_ORDER: readonly AgentKind[] = ['codex', 'pi', 'claude-code'];
 
-function stripHostRoutedModelPrefix(modelId: string, hostProviderId: string, isXai: boolean): string {
+export function stripHostRoutedModelPrefix(modelId: string, hostProviderId: string, isXai: boolean): string {
   const trimmed = modelId.trim();
   if (isXai) {
     if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);

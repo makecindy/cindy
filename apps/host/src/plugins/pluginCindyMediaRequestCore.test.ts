@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { configureHostOwner } from '../agent/claude-auth.mjs';
 import {
+  JPEG,
   MP4,
   SPEECH,
+  WEBP,
   gatewayImage,
+  gatewayImageAsyncEdit,
+  gatewayImageGenerateOnly,
+  gatewayImageMultipart,
+  gatewayKey,
   gatewaySpeech,
   gatewayTranscribe,
   gatewayVideo,
@@ -12,6 +19,7 @@ import {
   imageFixture,
   otherPlugin,
   ownImage,
+  ownerB,
   plugin,
   unapprovedPlugin,
 } from './pluginCindyImage.fixture.js';
@@ -180,7 +188,8 @@ test('an unapproved plugin, a model outside the gateway or an unknown operation 
   assert.deepEqual(await direct(f, { ...drawImage, model: ownImage }), DENIED);
   assert.deepEqual(await direct(f, { ...drawImage, model: gatewaySpeech }), DENIED);
   assert.deepEqual(await direct(f, { ...drawImage, model: gatewayVideo }), DENIED);
-  assert.equal((await direct(f, { ...drawImage, operation: 'image.edit' })).errorCode, 'INVALID_INPUT');
+  assert.deepEqual(await direct(f, { operation: 'image.edit', model: gatewayImageGenerateOnly, body: { prompt: 'recolor' } }), DENIED);
+  assert.equal((await direct(f, { ...drawImage, operation: 'image.upscale' })).errorCode, 'INVALID_INPUT');
   nothingSent(f);
   assert.deepEqual(f.gw.audio, []);
 });
@@ -323,4 +332,266 @@ test('a page closed while the gateway accepts the video still registers its sett
   await until(() => f.a.settlements()[0]!.state === 'complete', 'the settlement of the accepted task');
   assert.equal(f.a.charged(), 1.5);
   assert.equal(f.a.sessionCost('task-1'), 1.5);
+});
+
+test('a 401 from the gateway on media_request reports the rejected key so the Host can re-sync it', async t => {
+  const f = await mediaFixture(t);
+  const accepted = await direct(f, makeVideo);
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+
+  f.gw.expectedKey = 'rotated-gateway-key';
+
+  const image = await direct(f, drawImage);
+  assert.equal(image.ok, true, JSON.stringify(image));
+  assert.equal(image.status, 401);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+
+  const poll = await direct(f, { operation: 'video.poll', model: gatewayVideo, jobRef: accepted.jobRef });
+  assert.equal(poll.ok, true, JSON.stringify(poll));
+  assert.equal(poll.status, 401);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey, gatewayKey]);
+
+  const speech = await direct(f, { operation: 'audio.speech', model: gatewaySpeech, body: { input: 'hello', voice: 'alloy' } });
+  assert.equal(speech.ok, true, JSON.stringify(speech));
+  assert.equal(speech.status, 401);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey, gatewayKey, gatewayKey]);
+
+  const video = await direct(f, makeVideo);
+  assert.equal(video.ok, true, JSON.stringify(video));
+  assert.equal(video.status, 401);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey, gatewayKey, gatewayKey, gatewayKey]);
+  assert.equal(f.a.charged(), 0);
+  assert.equal(f.a.settlements().length, 1);
+});
+
+test('a late 401 after a profile hold or account switch does not report the retired gateway lease key', async t => {
+  const f = await mediaFixture(t);
+  const heldGateway = f.holdGateway();
+  const heldPending = direct(f, drawImage);
+  await f.reachedGateway(heldPending);
+  f.gw.expectedKey = 'rotated-gateway-key';
+  f.holdProfile();
+  f.releaseProfile();
+  heldGateway.open();
+  assert.deepEqual(await heldPending, DENIED);
+  assert.deepEqual(f.rejectedKeys, []);
+
+  f.gw.expectedKey = gatewayKey;
+  const switchedGateway = f.holdGateway();
+  const switchedPending = direct(f, drawImage);
+  await f.reachedGateway(switchedPending);
+  f.gw.expectedKey = 'rotated-gateway-key';
+  configureHostOwner({ userDataDir: f.root, ownerId: ownerB });
+  f.switchAccount();
+  switchedGateway.open();
+  assert.deepEqual(await switchedPending, SLOT_DENIED);
+  assert.deepEqual(f.rejectedKeys, []);
+});
+
+test('on a standalone Host without an admission lease, media_request and pending video settlement still work and report 401', async t => {
+  const f = await imageFixture(t, { video: ['generate', 'edit'], mediaRequest: true, admission: 'standalone' });
+  askingTask(f);
+  const image = await direct(f, { ...drawImage, callId: 'call-1' });
+  assert.equal(image.ok, true, JSON.stringify(image));
+  assert.equal(image.status, 200);
+  assert.equal(f.a.charged(), 0.25);
+
+  const accepted = await direct(f, { ...makeVideo, callId: 'call-1' });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(f.a.settlements()[0]?.state, 'pending');
+  const taskId = JSON.parse(String(accepted.body)).task_id as string;
+  f.gw.tasks.get(taskId)!.settled = true;
+  assert.equal(f.a.makeSettlementsDue(), 1);
+  f.videos!.settlement.start();
+  await until(() => f.a.settlements()[0]?.state === 'complete', 'standalone settlement completion');
+  assert.equal(f.a.charged(), 1.75);
+
+  f.gw.expectedKey = 'rotated-gateway-key';
+  const unauthorized = await direct(f, drawImage);
+  assert.equal(unauthorized.ok, true, JSON.stringify(unauthorized));
+  assert.equal(unauthorized.status, 401);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+
+  const heldGateway = f.holdGateway();
+  const heldPending = direct(f, drawImage);
+  await f.reachedGateway(heldPending);
+  f.holdProfile();
+  f.releaseProfile();
+  heldGateway.open();
+  assert.deepEqual(await heldPending, DENIED);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+
+  const switchedGateway = f.holdGateway();
+  const switchedPending = direct(f, drawImage);
+  await f.reachedGateway(switchedPending);
+  configureHostOwner({ userDataDir: f.root, ownerId: ownerB });
+  f.switchAccount();
+  switchedGateway.open();
+  assert.deepEqual(await switchedPending, SLOT_DENIED);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+});
+
+test('on an admitted Host, a retired admission lease blocks media_request and suppresses late 401 reports', async t => {
+  const f = await mediaFixture(t);
+  const gateway = f.holdGateway();
+  const pending = direct(f, drawImage);
+  await f.reachedGateway(pending);
+  f.gw.expectedKey = 'rotated-gateway-key';
+  f.retireLease();
+  gateway.open();
+  await pending;
+  assert.deepEqual(f.rejectedKeys, []);
+
+  const afterRetire = await direct(f, drawImage);
+  assert.equal(afterRetire.ok, false);
+  assert.equal(afterRetire.errorCode, 'CONNECTION_UNAVAILABLE');
+  assert.deepEqual(f.rejectedKeys, []);
+});
+
+test('an approved plugin edits a gateway image via sync JSON and is charged once without leaking into gallery', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const jsonEdit = {
+    operation: 'image.edit',
+    model: gatewayImage,
+    body: { prompt: 'turn sky crimson', image: 'data:image/png;base64,AQID' },
+    callId: 'call-1',
+  };
+  const rejectedWithFiles = await direct(f, { ...jsonEdit, files: { image: 'a'.repeat(64) } });
+  assert.equal(rejectedWithFiles.errorCode, 'INVALID_INPUT', JSON.stringify(rejectedWithFiles));
+  nothingSent(f);
+
+  const result = await direct(f, jsonEdit);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.status, 200);
+  assert.deepEqual(f.gw.paths, ['/images/edits']);
+  assert.deepEqual(f.gw.bodies, [{ prompt: 'turn sky crimson', image: 'data:image/png;base64,AQID', model: gatewayImage }]);
+  assert.equal(f.a.charged(), 0.25);
+  assert.equal(f.a.sessionCost('task-1'), 0.25);
+  assert.equal(f.a.gallery(), 0);
+});
+
+test('multipart image.edit enforces plugin ownership, MIME, ordering, mask, and async refusal before billing', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const firstHash = await f.imageOf(plugin);
+  const secondHash = await f.imageOf(plugin, JPEG, 'image/jpeg');
+  const maskHash = await f.imageOf(plugin, WEBP, 'image/webp');
+  const othersHash = await f.imageOf(otherPlugin, Buffer.concat([JPEG, Buffer.from('other')]), 'image/jpeg');
+  const audioHash = await f.audioOf(plugin);
+
+  const refusedCrossPlugin = await direct(f, {
+    operation: 'image.edit', model: gatewayImageMultipart, body: { prompt: 'steal' }, files: { image: othersHash },
+  });
+  assert.equal(refusedCrossPlugin.errorCode, 'INVALID_INPUT', JSON.stringify(refusedCrossPlugin));
+
+  const refusedLocalPath = await direct(f, {
+    operation: 'image.edit', model: gatewayImageMultipart, body: { prompt: 'path' }, files: { image: '/etc/passwd' },
+  });
+  assert.equal(refusedLocalPath.errorCode, 'INVALID_INPUT', JSON.stringify(refusedLocalPath));
+
+  const refusedNonImage = await direct(f, {
+    operation: 'image.edit', model: gatewayImageMultipart, body: { prompt: 'audio' }, files: { image: audioHash },
+  });
+  assert.equal(refusedNonImage.errorCode, 'INVALID_INPUT', JSON.stringify(refusedNonImage));
+
+  const largeJpegHash = await f.imageOf(plugin, Buffer.concat([JPEG, Buffer.alloc(2_500_000, 0)]), 'image/jpeg');
+  const refusedOversize = await direct(f, {
+    operation: 'image.edit', model: gatewayImageMultipart, body: { prompt: 'too big' }, files: { image: [largeJpegHash, largeJpegHash] },
+  });
+  assert.equal(refusedOversize.errorCode, 'INVALID_INPUT', JSON.stringify(refusedOversize));
+
+  const refusedAsync = await direct(f, {
+    operation: 'image.edit', model: gatewayImageAsyncEdit, body: { prompt: 'async' },
+  });
+  assert.equal(refusedAsync.errorCode, 'UNAVAILABLE', JSON.stringify(refusedAsync));
+  nothingSent(f);
+
+  const edited = await direct(f, {
+    operation: 'image.edit',
+    model: gatewayImageMultipart,
+    body: { prompt: 'combine in order', watermark: false, n: 2 },
+    files: { image: [firstHash, secondHash], mask: maskHash },
+    callId: 'call-1',
+  });
+  assert.equal(edited.ok, true, JSON.stringify(edited));
+  assert.equal(edited.status, 200);
+  assert.equal(f.gw.multipartEdits.length, 1);
+  const sent = f.gw.multipartEdits[0]!;
+  assert.equal(sent.path, '/images/edits');
+  assert.match(sent.contentType, /^multipart\/form-data; boundary=/);
+  const wire = sent.raw.toString('latin1');
+  assert.ok(wire.includes(`name="model"\r\n\r\n${gatewayImageMultipart}`));
+  assert.ok(wire.includes('name="prompt"\r\n\r\ncombine in order'));
+  assert.ok(wire.includes('name="watermark"\r\n\r\nfalse'));
+  assert.ok(wire.includes('name="n"\r\n\r\n2'));
+  const firstPos = wire.indexOf('name="image[]"; filename="image-1.png"');
+  const secondPos = wire.indexOf('name="image[]"; filename="image-2.jpg"');
+  const maskPos = wire.indexOf('name="mask"; filename="mask-1.webp"');
+  assert.ok(firstPos > 0 && secondPos > firstPos && maskPos > secondPos, 'multipart image order and mask must be preserved');
+  assert.ok(sent.raw.includes(JPEG));
+  assert.ok(sent.raw.includes(WEBP));
+  assert.equal(f.a.charged(), 0.25);
+  assert.equal(f.a.sessionCost('task-1'), 0.25);
+
+  const theirs = await direct(f, {
+    operation: 'image.edit', model: gatewayImageMultipart, body: { prompt: 'own edit' }, files: { image: othersHash },
+  }, otherPlugin);
+  assert.equal(theirs.ok, true, JSON.stringify(theirs));
+  assert.equal(f.a.charged(), 0.5);
+});
+
+test('multipart image.edit respects approval revocation, account switch, owner write drain, and 401 reporting on Host', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const hash = await f.imageOf(plugin);
+  const multipartEdit = {
+    operation: 'image.edit',
+    model: gatewayImageMultipart,
+    body: { prompt: 'snowy' },
+    files: { image: hash },
+    callId: 'call-1',
+  };
+
+  const drainedGateway = f.holdGateway();
+  const drainedPending = direct(f, multipartEdit);
+  await f.reachedGateway(drainedPending);
+  f.drainOwnerWrites();
+  drainedGateway.open();
+  assert.deepEqual(await drainedPending, DENIED);
+  assert.equal(f.a.charged(), 0);
+  f.endOwnerWriteDrain();
+
+  const revokedGateway = f.holdGateway();
+  const revokedPending = direct(f, multipartEdit);
+  await f.reachedGateway(revokedPending);
+  f.revokeApproval();
+  revokedGateway.open();
+  assert.deepEqual(await revokedPending, SLOT_DENIED);
+  assert.equal(f.a.charged(), 0.25);
+  assert.equal(f.a.sessionCost('task-1'), 0.25);
+  assert.deepEqual(await direct(f, multipartEdit), SLOT_DENIED);
+
+  const otherHash = await f.imageOf(otherPlugin);
+  const otherEdit = {
+    operation: 'image.edit',
+    model: gatewayImageMultipart,
+    body: { prompt: 'other snowy' },
+    files: { image: otherHash },
+  };
+  f.gw.expectedKey = 'rotated-gateway-key';
+  const unauthorized = await direct(f, otherEdit, otherPlugin);
+  assert.equal(unauthorized.ok, true, JSON.stringify(unauthorized));
+  assert.equal(unauthorized.status, 401);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+
+  f.gw.expectedKey = gatewayKey;
+  const switchedGateway = f.holdGateway();
+  const switchedPending = direct(f, otherEdit, otherPlugin);
+  await f.reachedGateway(switchedPending);
+  const b = await f.switchDatabase();
+  switchedGateway.open();
+  assert.deepEqual(await switchedPending, SLOT_DENIED);
+  assert.equal(f.a.charged(), 0.25);
+  assert.equal(b.charged(), 0);
 });

@@ -1,6 +1,9 @@
 import path from 'node:path';
 
-import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
+import {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinRoot,
+} from '@cindy/maker-core';
 
 import type {
   FileDiff,
@@ -153,7 +156,7 @@ export function reviewChangeSetContentPaths(
     const relative = path.relative(root, absolute);
     const escapesRoot = relative === '..' || relative.startsWith(`..${path.sep}`);
     if (escapesRoot || path.isAbsolute(relative)) return;
-    if (isReviewSensitiveCredentialPath(absolute)) return;
+    if (isReviewSensitiveCredentialPathWithinRoot(absolute, root)) return;
     paths.add(absolute);
   };
 

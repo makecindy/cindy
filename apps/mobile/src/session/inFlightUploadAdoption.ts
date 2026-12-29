@@ -110,8 +110,12 @@ export function cancelAdoptedInFlightUploads(
   }
 }
 
-export function clearAdoptedInFlightUploadsForTests(): void {
+export function cancelAllAdoptedInFlightUploads(): void {
   for (const key of [...registry.keys()]) {
     cancelAdoptedInFlightUpload(key);
   }
+}
+
+export function clearAdoptedInFlightUploadsForTests(): void {
+  cancelAllAdoptedInFlightUploads();
 }

@@ -4273,16 +4273,19 @@ test('Agent-Net control refuses profile hold and rechecks the owner inside the s
   });
 });
 
-test('cindy-host remote rejoin reports why it could not rejoin, and asks the official service only when it may', async t => {
+for (const unattended of [false, true]) test(unattended
+  ? 'cindy-host unattended remote rejoin points to service login when registration or rejoin is unavailable'
+  : 'cindy-host remote rejoin reports why it could not rejoin, and asks the official service only when it may', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-rejoin-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'rejoin-owner' });
   fs.writeFileSync(path.join(profile, 'device-link-settings.json'), '{"agentNetEnabled":false,"remoteControlEnabled":false}');
+  let registered = true;
   let held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   const requests = [];
   let answer = async () => ({ deviceId: 'host', rejoined: true });
   const host = createHostDeviceLink({
-    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', getWsUrl: () => 'ws://127.0.0.1:9',
-    getToken: async () => null, canRegister: () => true, profileHold: () => held,
+    unattended, profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', getWsUrl: () => 'ws://127.0.0.1:9',
+    getToken: async () => null, canRegister: () => registered, profileHold: () => held,
     invoke: async () => ({ status: 200, body: {} }), subscribe: () => () => {},
     createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {}, disableShareAvailability: async () => {},
     agentNet: { base: () => null, subject: () => null, deviceId: () => null },
@@ -4307,6 +4310,15 @@ test('cindy-host remote rejoin reports why it could not rejoin, and asks the off
   assert.equal(requests.length, 0);
   held = null;
   answer = async () => { throw new ServerApiError('NOT_FOUND', 404, 'Not Found'); };
+  if (unattended) {
+    const unsupported = await rejoin();
+    assert.equal(unsupported.result, 'unsupported');
+    assert.match(unsupported.hint, /cindy-host help unattended/);
+    registered = false;
+    assert.match((await rejoin()).hint, /cindy-host help unattended/);
+    await assert.rejects(host.setEnabled(true), /cindy-host help unattended/);
+    return;
+  }
   assert.deepEqual(await rejoin(), { result: 'unsupported',
     hint: 'The Cindy service does not support rejoining yet. Sign in again with cindy-host login.' });
   answer = async () => ({ deviceId: 'host', rejoined: true });
@@ -4315,7 +4327,9 @@ test('cindy-host remote rejoin reports why it could not rejoin, and asks the off
     [['/api/device-link/rejoin', 'POST', {}], ['/api/device-link/rejoin', 'POST', {}]]);
 });
 
-test('cindy-host remote agent-net-on rejoins a Host removed from the account before turning Agent-Net on', async t => {
+for (const unattended of [false, true]) test(unattended
+  ? 'cindy-host unattended remote rejoin keeps the service profile in Agent-Net approval instructions'
+  : 'cindy-host remote agent-net-on rejoins a Host removed from the account before turning Agent-Net on', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-agent-net-on-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'agent-net-on-owner' });
   fs.writeFileSync(path.join(profile, 'device-link-settings.json'), '{"agentNetEnabled":true,"remoteControlEnabled":false}');
@@ -4324,7 +4338,7 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
   let directory = async () => new Response(JSON.stringify({ rootPublicKey: bootstrap.rootPublicKey, devices: [] }), { status: 200 });
   let directoryReads = 0, listed = null, enrollmentNeedsApproval = false;
   const host = createHostDeviceLink({
-    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', getWsUrl: () => 'ws://127.0.0.1:9',
+    unattended, profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', getWsUrl: () => 'ws://127.0.0.1:9',
     getToken: async () => null, canRegister: () => true, profileHold: () => null,
     invoke: async () => ({ status: 200, body: {} }), subscribe: () => () => {},
     createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {}, disableShareAvailability: async () => {},
@@ -4350,6 +4364,13 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profile, { recursive: true, force: true });
   });
+  if (unattended) {
+    enrollmentNeedsApproval = true;
+    const { rejoin } = await host.rejoin();
+    assert.equal(rejoin.agentNet, 'requires-approval');
+    assert.match(rejoin.hint, /cindy-host unattended remote rejoin/);
+    return;
+  }
   const turnOn = async () => { await host.setAgentNetEnabled(false); const result = await host.setAgentNetEnabled(true); return result.rejoin; };
 
   await host.setAgentNetEnabled(false);

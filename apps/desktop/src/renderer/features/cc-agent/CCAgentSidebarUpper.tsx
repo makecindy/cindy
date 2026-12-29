@@ -250,6 +250,7 @@ import {
   type AutomationSessionGroup,
 } from './lib/automationSidebarGrouping';
 import {
+  capturePreviewDeletion,
   remoteProjectsStore,
   useRemoteScheduleIndex,
   useRemoteUnreadScheduleRows,
@@ -285,6 +286,7 @@ import {
   RailPanelShell,
 } from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
+import { RailDeviceMenu } from './sidebar/RailDeviceMenu';
 import {
   panelHasBlockingOverlay,
   panelHasInteractivePopper,
@@ -1042,6 +1044,7 @@ interface ConfirmState {
   sessionId: string;
   action: 'delete';
   worktreeWarningKey: DeleteWorktreeWarningKey | null;
+  discardFailedPreview?: () => Promise<boolean>;
   sharedTaskId?: string;
   session?: Session;
   onDeleteSuccess?: () => void;
@@ -1598,14 +1601,14 @@ function ExpandedView({
   );
 
   const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
-  const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
+  const { hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity } = filter;
   const inboxFilter = filter.inbox;
   const tasksHideAttentionSignals = useTaskCreatedHideAttentionSignals(hideTaskCreated);
   const inboxHideAttentionSignals = useTaskCreatedHideAttentionSignals(inboxFilter.hideTaskCreated);
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
-      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
+      { hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity },
       taskCreatorIndex,
       undefined,
       tasksHideAttentionSignals,
@@ -1613,7 +1616,7 @@ function ExpandedView({
     return filter.pluginSources === 'all' || filter.pluginSources === undefined
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceView = useSidebarDeviceView();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices' || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
@@ -1624,7 +1627,7 @@ function ExpandedView({
         && matchesSidebarSessionStatus(session, filter.status, effectiveIncludeArchived));
     const tasks = filterSidebarTasks(
       sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, projectKeyScope),
-      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
+      { hideAutomations, hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity },
       taskCreatorIndex,
       undefined,
       tasksHideAttentionSignals,
@@ -1633,7 +1636,7 @@ function ExpandedView({
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
   }, [deviceView, taskListMode, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
-    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
+    hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const scopeInboxSessions = useCallback((selection: typeof selectedMachineId) => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selection)
       .filter(session => isTaskListSession(session)
@@ -3182,8 +3185,14 @@ function ExpandedView({
           beforeArchive: () => closeOwnedSharedTask(sharedTaskId),
         });
       }
+      const previewDeletion = action === 'delete' ? capturePreviewDeletion(session) : undefined;
+      if (previewDeletion?.kind === 'blocked') {
+        toast.error(t('ccAgent.sidebar.deleteFailed'));
+        return;
+      }
+      const discardFailedPreview = previewDeletion?.discard;
       if (
-        isRemoteSessionWriteBlocked(session) &&
+        isRemoteSessionWriteBlocked(session) && !discardFailedPreview &&
         !(action === 'complete' && canHandleOfflineInbox)
       ) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -3273,10 +3282,10 @@ function ExpandedView({
         return archived ? 'handled' as const : undefined;
       }
       if (action === 'delete') {
-        const worktreeWarningKey = deleteWorktreeWarningKey(
+        const worktreeWarningKey = discardFailedPreview ? null : deleteWorktreeWarningKey(
           await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId),
         );
-        setConfirm({ open: true, sessionId, action, worktreeWarningKey,
+        setConfirm({ open: true, sessionId, action, worktreeWarningKey, discardFailedPreview,
           ...(sharedTaskId ? { sharedTaskId } : {}),
           ...(sessionOverride ? { session: sessionOverride } : {}),
           ...(onDeleteSuccess ? { onDeleteSuccess } : {}),
@@ -3390,24 +3399,32 @@ function ExpandedView({
   const handleConfirm = useStableCallback(async () => {
     const { sessionId, action, sharedTaskId, session: confirmSession, onDeleteSuccess } = confirm;
     const session = confirmSession ?? sessionsById.get(sessionId);
-    if (isRemoteSessionWriteBlocked(session)) {
+    if (!confirm.discardFailedPreview && capturePreviewDeletion(session)) {
+      toast.error(t('ccAgent.sidebar.deleteFailed'));
+      setConfirm(CONFIRM_INITIAL);
+      return;
+    }
+    if (!confirm.discardFailedPreview && isRemoteSessionWriteBlocked(session)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       setConfirm(CONFIRM_INITIAL);
       return;
     }
-    if (!(await closeOwnedSharedTask(sharedTaskId))) {
+    if (!confirm.discardFailedPreview && !(await closeOwnedSharedTask(sharedTaskId))) {
       return;
     }
+    const activeId = confirm.discardFailedPreview && session?.deviceLinkDeviceId !== viewedSessionDeviceId
+      ? undefined : viewedSessionId;
     const deleteRedirectRoute =
-      sessionId === viewedSessionId
+      sessionId === activeId
         ? await resolveSessionRemovalRedirect(new Set([sessionId]), sessionId)
         : null;
     const deleted = await runSessionAction(sessionId, action, {
-      activeSessionId: viewedSessionId,
+      activeSessionId: activeId,
       ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
         ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
         : { kind: 'local' } as const }),
       deleteRedirectRoute,
+      discardFailedPreview: confirm.discardFailedPreview,
       deleteTarget:
         action === 'delete'
           ? session?.sideChatPromoted
@@ -3436,17 +3453,29 @@ function ExpandedView({
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
     const action = beginBulkSessionAction(confirmDialog);
-    if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
+    const candidates = selectedSessions.filter((session) => session.status !== 'deleted');
+    const discards = new Map(candidates.map(session => [session, capturePreviewDeletion(session)]));
+    const ambiguous = candidates.some(session => {
+      const deletion = discards.get(session);
+      if (!deletion) return false;
+      return deletion.kind === 'blocked' || [allSessionsForAttention, sessions, remoteProjectSessions].some(rows =>
+        rows.some(row => row.id === session.id && row.deviceLinkDeviceId !== session.deviceLinkDeviceId));
+    });
+    if (ambiguous) {
+      toast.error(t('ccAgent.sidebar.deleteFailed'));
+      return;
+    }
+    const statusWrites = candidates.filter(session => !discards.get(session));
+    if (statusWrites.some(isRemoteSessionWriteBlocked)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    const candidates = selectedSessions.filter((session) => session.status !== 'deleted');
     if (candidates.length === 0) {
       handleClearSelection();
       return;
     }
 
-    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates, 'delete');
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(statusWrites, 'delete');
 
     const ok = await action.confirm({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
@@ -3489,6 +3518,11 @@ function ExpandedView({
     try {
       for (const session of candidates) {
         if (!action.isCurrent()) return;
+        const deletion = discards.get(session);
+        if (deletion || capturePreviewDeletion(session)) {
+          if (deletion?.kind !== 'discard' || !await deletion.discard()) failed.add(session.id);
+          continue;
+        }
         makerChatStore.closeSessionQuery(session.id);
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
@@ -4384,6 +4418,7 @@ function CollapsedView({
         }}
         onClick={() => navigateToView('bots')}
       />
+      <RailDeviceMenu isCollapsed={isCollapsed} />
 
       <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
 
