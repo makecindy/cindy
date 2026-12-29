@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as directories from '../../utils/pinnedDirectory.js';
 import { attachmentSummary, issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
 
 const target = { sessionId: 'task', teammateId: 'bot', groupId: 'group', threadRootId: 'thread' };
@@ -20,6 +21,40 @@ describe('teammate PDF attachments', () => {
   afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
   const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
+
+  it('requires a fresh pinned parent for both issuance and resolution of nested files', async () => {
+    const parent = path.join(workingDir, 'reports', 'weekly');
+    await fs.mkdir(parent, { recursive: true });
+    const file = path.join(parent, 'nested.pdf');
+    await fs.writeFile(file, pdf);
+    const issued = await issue(file);
+    if (!issued.ok) throw new Error(issued.errorCode);
+    const resolve = () => resolveAttachmentRefs({ ...target, refs: [issued.ref] });
+    const pin = vi.spyOn(directories, 'pinDirectory').mockImplementation(() => { throw new Error('Directory unavailable'); });
+    try {
+      expect(await issue(file)).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+      expect(await resolve()).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+    } finally {
+      pin.mockRestore();
+    }
+    expect(await resolve()).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
+  });
+
+  it('reads only from the pinned directory and releases it on a missing leaf', async () => {
+    const file = path.join(workingDir, 'pinned.pdf');
+    await fs.writeFile(file, pdf);
+    const empty = path.join(workingDir, 'empty');
+    await fs.mkdir(empty);
+    const close = vi.fn();
+    const stat = await fs.stat(empty, { bigint: true });
+    const pin = vi.spyOn(directories, 'pinDirectory').mockReturnValue({ path: empty, stat, close });
+    try {
+      expect(await issue(file)).toEqual({ ok: false, errorCode: 'ATTACHMENT_UNAVAILABLE' });
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      pin.mockRestore();
+    }
+  });
 
   it.each([false, true])('checks the resolved group for a named destination (thread: %s)', async thread => {
     const bound = { ...target, groupId: '00000000-0000-4000-8000-000000000001', threadRootId: thread ? 'root' : undefined };
