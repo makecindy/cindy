@@ -2083,15 +2083,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!/^\.[a-z0-9_-]{1,64}$/i.test(ext) && ext !== '') continue;
         if (!privateImportDir) {
           const reserved = new Set<string>();
-          for (const entry of payload.importFiles ?? []) {
-            if (entry.base !== 'session') continue;
-            const resolved = path.resolve(sessionRoot, ...entry.path.split('/'));
-            const top = path.relative(sessionRoot, resolved).split(path.sep)[0];
+          const reserve = (target: string) => {
+            const top = path.relative(shadowDir, target).split(path.sep)[0];
             reserved.add(top.toLowerCase().replace(/[. ]+$/, ''));
+          };
+          for (const dir of virtualAll) reserve(dir);
+          for (const entry of [...payload.projectFiles, ...payload.personal.files, ...(payload.personal.managedFiles ?? [])]) {
+            reserve(path.join(shadowDir, ...entry.path.split('/')));
           }
-          let name = 'imports';
-          for (let index = 1; reserved.has(name); index++) name = `imports-${index}`;
-          privateImportDir = path.join(sessionRoot, name);
+          for (const entry of payload.importFiles ?? []) {
+            if (entry.base === 'workspace') reserve(path.resolve(shadowDir, ...entry.path.split('/')));
+          }
+          let name = '.cindy-imports';
+          for (let index = 1; reserved.has(name); index++) name = `.cindy-imports-${index}`;
+          privateImportDir = path.join(shadowDir, name);
+          await fsp.mkdir(privateImportDir, { mode: 0o700 });
         }
         const id = createHash('sha256').update(file.path).digest('hex').slice(0, 32);
         target = path.join(privateImportDir, id + ext);
