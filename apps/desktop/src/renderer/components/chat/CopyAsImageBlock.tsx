@@ -31,7 +31,7 @@ export function tableToTsv(node: HTMLElement): string | undefined {
   return rows
     .map((row) =>
       Array.from(row.querySelectorAll('th, td'))
-        .map((cell) => originalCellText(cell as HTMLElement).replace(/\s*\n\s*/g, ' ').trim())
+        .map((cell) => originalCellText(cell as HTMLElement).replace(/\s*[\t\n]\s*/g, ' ').trim())
         .join('\t'),
     )
     .join('\n');

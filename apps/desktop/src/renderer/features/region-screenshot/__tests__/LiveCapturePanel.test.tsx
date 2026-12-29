@@ -41,7 +41,9 @@ function deferred<T>() {
 const button = (name: string) => screen.getByRole('button', { name: `regionScreenshot.live.${name}` });
 const click = async (name: string) => act(async () => { fireEvent.click(button(name)); });
 
-async function setup() {
+type Frame = Awaited<ReturnType<RegionScreenshotOverlayBridge['liveFrame']>>;
+
+async function setup(mode: 'video' | 'gif' = 'video', firstFrame?: Promise<Frame>) {
   vi.useFakeTimers();
   vi.stubGlobal('ImageData', class {
     data: Uint8ClampedArray;
@@ -56,17 +58,71 @@ async function setup() {
   const bridge = {
     startAudio: vi.fn<RegionScreenshotOverlayBridge['startAudio']>(async () => null),
     stopAudio: vi.fn(async () => {}), readAudio: vi.fn(async () => new Uint8Array(0)),
-    holdCapture: vi.fn(async () => {}), liveFrame: vi.fn(async () => ({ image, cursor: null })),
+    holdCapture: vi.fn(async () => {}), liveFrame: vi.fn<RegionScreenshotOverlayBridge['liveFrame']>(async () => ({ image, cursor: null, keys: null })),
     previewRecording: vi.fn(async () => true),
     cancel: vi.fn(),
   };
-  const begin: RegionCaptureBegin = { mode: 'video', first: image, selection: { x: 0, y: 0, width: 2, height: 2 }, recordingLayout: { viewport: { width: 800, height: 600 }, controls: { x: 0, y: 10, width: 340, height: 80 } } };
+  if (firstFrame) bridge.liveFrame.mockReturnValueOnce(firstFrame);
+  const begin: RegionCaptureBegin = { mode, first: image, selection: { x: 0, y: 0, width: 2, height: 2 }, recordingLayout: { viewport: { width: 800, height: 600 }, controls: { x: 0, y: 10, width: 340, height: 80 } } };
   const view = render(<LiveCapturePanel begin={begin} token="recording" bridge={bridge as unknown as RegionScreenshotOverlayBridge} audioOptions={{ system: true, microphone: false }} />);
   await act(async () => {});
-  await act(async () => { await vi.advanceTimersByTimeAsync(3600); });
-  expect(recorder.add).toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(firstFrame ? 3200 : 3600); });
+  if (!firstFrame) expect(recorder.add).toHaveBeenCalled();
   return { audio, recorder, bridge, ...view };
 }
+
+const liveImage = { width: 2, height: 2, data: new Uint8Array(16).fill(255) };
+
+it.each([
+  ['video', 'Escape', 'mp4'],
+  ['gif', 'finish', 'gif'],
+] as const)('keeps the first pending %s frame when ending with %s', async (mode, action, format) => {
+  const first = deferred<Frame>();
+  try {
+    const h = await setup(mode, first.promise);
+    expect(h.bridge.liveFrame).toHaveBeenCalledOnce();
+    expect(h.recorder.add).not.toHaveBeenCalled();
+    if (action === 'finish') {
+      await click('finish');
+      fireEvent.keyDown(window, { key: 'Escape' });
+    } else fireEvent.keyDown(window, { key: 'Escape' });
+    expect(h.bridge.cancel).not.toHaveBeenCalled();
+    expect(h.bridge.previewRecording).not.toHaveBeenCalled();
+    await act(async () => { first.resolve({ image: liveImage, cursor: null, keys: null }); });
+    expect(h.recorder.add).toHaveBeenCalledExactlyOnceWith(0, true);
+    expect(h.recorder.finish).toHaveBeenCalledOnce();
+    expect(h.bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('recording', new Uint8Array([1]), format);
+    expect(screen.queryByRole('alert')).toBeNull();
+  } finally {
+    cleanup();
+    first.resolve(null);
+    await first.promise;
+  }
+});
+
+it.each(['missing', 'timeout', 'unmount', 'encode failure'] as const)('does not preview a stale first frame on %s', async (reason) => {
+  const first = deferred<Frame>();
+  try {
+    const h = await setup('video', first.promise);
+    await click('finish');
+    if (reason === 'unmount') h.unmount();
+    if (reason === 'encode failure') h.recorder.add.mockRejectedValueOnce(new Error('first frame failed'));
+    if (reason === 'timeout') {
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.getByRole('alert').textContent).toBe('regionScreenshot.live.captureFailed');
+    }
+    await act(async () => { first.resolve(reason === 'missing' ? null : { image: liveImage, cursor: null, keys: null }); });
+    if (reason !== 'unmount') expect(screen.getByRole('alert').textContent).toBe('regionScreenshot.live.captureFailed');
+    if (reason === 'encode failure') expect(h.recorder.dispose).toHaveBeenCalledOnce();
+    else expect(h.recorder.add).not.toHaveBeenCalled();
+    expect(h.bridge.previewRecording).not.toHaveBeenCalled();
+    expect(h.audio.stop).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    first.resolve(null);
+    await first.promise;
+  }
+});
 
 it('releases audio on pause and waits for reacquisition before resuming recording', async () => {
   const h = await setup();
