@@ -22901,6 +22901,17 @@
           "system": "狀"
         }
       },
+      "projectFolder": {
+        "move": "移入組",
+        "create": "新建專案組",
+        "ungrouped": "不入組",
+        "actions": "{{name}}之組務",
+        "rename": "更易組名",
+        "remove": "移除組",
+        "name": "組名",
+        "save": "存組",
+        "saveFailed": "未能存專案組"
+      },
       "projectAction": {
         "addFolderAsProject": "將此目錄添為專案",
         "menu": "「{{name}}」專案之目",

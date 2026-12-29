@@ -22901,6 +22901,17 @@
           "system": "狀態"
         }
       },
+      "projectFolder": {
+        "move": "移至群組",
+        "create": "新增專案群組",
+        "ungrouped": "不分組",
+        "actions": "{{name}}的群組操作",
+        "rename": "重新命名群組",
+        "remove": "移除群組",
+        "name": "群組名稱",
+        "save": "儲存群組",
+        "saveFailed": "無法儲存專案群組"
+      },
       "projectAction": {
         "addFolderAsProject": "將此資料夾新增為專案",
         "menu": "「{{name}}」專案選單",

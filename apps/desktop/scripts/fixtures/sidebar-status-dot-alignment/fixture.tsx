@@ -213,6 +213,7 @@ function SidebarSpecimen() {
       <ProjectsSection
         unclassified={[]}
         projects={projects}
+        allProjectSessions={allSessions}
         dialogues={dialogues}
         allKnownProjects={projects}
         dialogueCount={dialogues.length}

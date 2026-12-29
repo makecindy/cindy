@@ -22901,6 +22901,17 @@
           "system": "状"
         }
       },
+      "projectFolder": {
+        "move": "移入组",
+        "create": "新建项目组",
+        "ungrouped": "不入组",
+        "actions": "{{name}}之组务",
+        "rename": "更易组名",
+        "remove": "移除组",
+        "name": "组名",
+        "save": "存组",
+        "saveFailed": "未能存项目组"
+      },
       "projectAction": {
         "addFolderAsProject": "将此目录添为项目",
         "menu": "「{{name}}」项目之目",

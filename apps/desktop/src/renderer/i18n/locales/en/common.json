@@ -23049,6 +23049,17 @@
           "system": "State"
         }
       },
+      "projectFolder": {
+        "move": "Move to group",
+        "create": "New project group",
+        "ungrouped": "Ungrouped",
+        "actions": "Actions for {{name}}",
+        "rename": "Rename group",
+        "remove": "Remove group",
+        "name": "Group name",
+        "save": "Save group",
+        "saveFailed": "Couldn’t save the project group"
+      },
       "projectAction": {
         "addFolderAsProject": "Add folder as project",
         "menu": "Project menu for {{name}}",

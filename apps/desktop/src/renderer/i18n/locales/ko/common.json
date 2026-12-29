@@ -22901,6 +22901,17 @@
           "system": "상태"
         }
       },
+      "projectFolder": {
+        "move": "그룹으로 이동",
+        "create": "새 프로젝트 그룹",
+        "ungrouped": "그룹 없음",
+        "actions": "{{name}} 그룹 작업",
+        "rename": "그룹 이름 변경",
+        "remove": "그룹 제거",
+        "name": "그룹 이름",
+        "save": "그룹 저장",
+        "saveFailed": "프로젝트 그룹을 저장하지 못했습니다"
+      },
       "projectAction": {
         "addFolderAsProject": "이 폴더를 프로젝트로 추가",
         "menu": "{{name}} 프로젝트 메뉴",

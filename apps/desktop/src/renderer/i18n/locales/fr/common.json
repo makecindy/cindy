@@ -23324,6 +23324,17 @@
           "system": "État"
         }
       },
+      "projectFolder": {
+        "move": "Déplacer vers un groupe",
+        "create": "Nouveau groupe de projets",
+        "ungrouped": "Sans groupe",
+        "actions": "Actions pour {{name}}",
+        "rename": "Renommer le groupe",
+        "remove": "Supprimer le groupe",
+        "name": "Nom du groupe",
+        "save": "Enregistrer le groupe",
+        "saveFailed": "Impossible d’enregistrer le groupe de projets"
+      },
       "projectAction": {
         "addFolderAsProject": "Ajouter ce dossier comme projet",
         "menu": "Menu du projet {{name}}",

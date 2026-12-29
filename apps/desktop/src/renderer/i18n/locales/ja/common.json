@@ -22901,6 +22901,17 @@
           "system": "状態"
         }
       },
+      "projectFolder": {
+        "move": "グループに移動",
+        "create": "新しいプロジェクトグループ",
+        "ungrouped": "グループなし",
+        "actions": "{{name}}の操作",
+        "rename": "グループ名を変更",
+        "remove": "グループを削除",
+        "name": "グループ名",
+        "save": "グループを保存",
+        "saveFailed": "プロジェクトグループを保存できませんでした"
+      },
       "projectAction": {
         "addFolderAsProject": "このフォルダをプロジェクトとして追加",
         "menu": "「{{name}}」のプロジェクトメニュー",

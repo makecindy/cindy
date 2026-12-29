@@ -48,12 +48,69 @@ export default {
     devices: { about: 'Device grouping (text mode): each device header leads with its hardware icon (Mac Studio / Mac mini / MacBook); remote task rows end with the same icon; collapsed device dots align with nested group/project/task dots and swap on hover' },
     'remote-rows': { about: 'Flat list with the remote icon enabled: remote task rows end with their own device icon (Mac mini / MacBook) instead of a generic monitor; hovering the icon opens the same device card as the session title bar' },
     'devices-list': { about: 'Device grouping (list mode): collapsed device dots align with list cards and folder rows' },
+    'project-folders': { about: 'Create and rename a project group, bring two local projects together, collapse it, and return projects to the sidebar' },
   },
   async ready(page) {
     await page.locator('[data-sidebar-right-status="done"]').first().waitFor();
   },
   async check(page, ui) {
     await page.mouse.move(4, 4);
+
+    if (ui.case === 'project-folders') {
+      const row = (name) => page.locator('[data-project-header]').filter({ hasText: name }).first();
+      const moveMenu = async (name) => {
+        await row(name).click({ button: 'right' });
+        const label = await ui.t('ccAgent.sidebar.projectFolder.move');
+        await page.getByRole('menuitem', { name: label }).hover();
+      };
+      const group = page.locator('[data-sidebar-project-folder]');
+      const cindy = row('Cindy');
+      const toolkit = row('Toolkit');
+
+      await moveMenu('Cindy');
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.projectFolder.create') }).click();
+      await page.getByRole('textbox', { name: await ui.t('ccAgent.sidebar.projectFolder.name') }).fill('Product');
+      await page.getByRole('button', { name: await ui.t('ccAgent.sidebar.projectFolder.save') }).click();
+      await group.locator(cindy).waitFor();
+
+      await moveMenu('Toolkit');
+      await page.getByRole('menuitemradio', { name: 'Product' }).click();
+      await group.locator(toolkit).waitFor();
+      await ui.capture('expanded');
+
+      await group.getByRole('button', { name: 'Product', exact: true }).click();
+      await group.locator(cindy).waitFor({ state: 'hidden' });
+      await group.locator(toolkit).waitFor({ state: 'hidden' });
+      await ui.capture('collapsed');
+
+      const saved = await page.evaluate(() => {
+        const key = 'cc-agent.sidebar.projectFolders.v1.owner.fixture';
+        const folders = JSON.parse(localStorage.getItem(key) ?? '[]');
+        window.dispatchEvent(new StorageEvent('storage', { key }));
+        return folders.map(({ name, collapsed, projectKeys }) => ({ name, collapsed, count: projectKeys.length }));
+      });
+      if (saved.length !== 1 || saved[0].name !== 'Product' || !saved[0].collapsed || saved[0].count !== 2) {
+        throw new Error(`Expected two projects in the saved, collapsed group: ${JSON.stringify(saved)}`);
+      }
+      await group.getByRole('button', { name: 'Product', exact: true, expanded: false }).waitFor();
+      await group.getByRole('button', { name: await ui.t('ccAgent.sidebar.projectFolder.actions', { name: 'Product' }) }).click();
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.projectFolder.rename') }).click();
+      await page.getByRole('textbox', { name: await ui.t('ccAgent.sidebar.projectFolder.name') }).fill('Client projects');
+      await page.getByRole('button', { name: await ui.t('ccAgent.sidebar.projectFolder.save') }).click();
+      await group.getByRole('button', { name: 'Client projects', exact: true, expanded: false }).click();
+      await group.locator(toolkit).waitFor();
+
+      await moveMenu('Toolkit');
+      await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.projectFolder.ungrouped') }).click();
+      await group.locator(toolkit).waitFor({ state: 'detached' });
+      await toolkit.waitFor();
+      await group.getByRole('button', { name: await ui.t('ccAgent.sidebar.projectFolder.actions', { name: 'Client projects' }) }).click();
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.projectFolder.remove') }).click();
+      await group.waitFor({ state: 'detached' });
+      await cindy.waitFor();
+      await ui.capture('ungrouped');
+      return;
+    }
 
     const measureDoneDots = async () =>
       page.evaluate(() => {

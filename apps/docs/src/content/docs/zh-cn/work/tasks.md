@@ -16,6 +16,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectFolder.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
@@ -268,6 +269,12 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 在桌面或手机的任务里，点击消息的来源标签，可回到发出它的任务或群聊。如果消息保存了来源位置，Cindy 会滚动到原对话并高亮对应消息；没有保存位置的旧消息仍会打开来源任务或群聊。
 
 群聊分工步骤完成时，空文件和大于 100 MiB 的文件不会作为附件上传。步骤结果会列出跳过的文件名和原因，其他合格文件仍会上传。
+
+## 在桌面侧栏给项目分组
+
+在桌面端的任务列表中，右键点击一个本机项目，选择 **移到分组** → **新建项目分组**。输入名称后点击 **保存分组**。要把另一个项目放进同一个分组，打开该项目的 **移到分组** 菜单，选已有的分组名称。
+
+点击分组名可以展开或折叠。用分组的 **⋯** 菜单重命名或移除分组，也可以在项目菜单里选择 **不分组**，只移出这个项目。移除分组后，组内项目会回到主列表。分组只影响侧栏展示，各个项目仍保留自己的目录和任务。分组偏好按账号保存在这台电脑上。
 
 ## 把任务移到其他项目
 

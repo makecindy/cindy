@@ -16,6 +16,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectFolder.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
@@ -268,6 +269,12 @@ Select **×** on the card to close it; the same recap won’t come back. To turn
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
 
 When a group task step finishes, Cindy skips empty files and files larger than 100 MiB. The step result lists each skipped file and the reason. Other eligible files still upload.
+
+## Group projects in the desktop sidebar
+
+In the desktop task list, right-click a local project and choose **Move to group** → **New project group**. Enter a name and select **Save group**. To bring another project into the same group, open that project’s **Move to group** menu and select the group name.
+
+Select the group name to collapse or expand it. Use the group’s **⋯** menu to rename or remove it, or select **Ungrouped** in a project’s menu to move just that project out. Removing a group returns its projects to the main list. Grouping changes the sidebar display and keeps each project’s own directories and tasks. This computer remembers groups separately for each account.
 
 ## Move a task to another project
 

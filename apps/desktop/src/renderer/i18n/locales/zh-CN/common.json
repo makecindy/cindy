@@ -22901,6 +22901,17 @@
           "system": "状态"
         }
       },
+      "projectFolder": {
+        "move": "移到分组",
+        "create": "新建项目分组",
+        "ungrouped": "不分组",
+        "actions": "{{name}}的分组操作",
+        "rename": "重命名分组",
+        "remove": "移除分组",
+        "name": "分组名称",
+        "save": "保存分组",
+        "saveFailed": "无法保存项目分组"
+      },
       "projectAction": {
         "addFolderAsProject": "将此文件夹添加为项目",
         "menu": "「{{name}}」项目菜单",

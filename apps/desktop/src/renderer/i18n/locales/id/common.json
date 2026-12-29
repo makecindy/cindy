@@ -22996,6 +22996,17 @@
           "system": "Status"
         }
       },
+      "projectFolder": {
+        "move": "Pindahkan ke grup",
+        "create": "Grup proyek baru",
+        "ungrouped": "Tanpa grup",
+        "actions": "Tindakan untuk {{name}}",
+        "rename": "Ganti nama grup",
+        "remove": "Hapus grup",
+        "name": "Nama grup",
+        "save": "Simpan grup",
+        "saveFailed": "Grup proyek tidak dapat disimpan"
+      },
       "projectAction": {
         "addFolderAsProject": "Tambahkan folder sebagai proyek",
         "menu": "Menu proyek '{{name}}'",
