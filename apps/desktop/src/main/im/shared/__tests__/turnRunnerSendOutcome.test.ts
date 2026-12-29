@@ -5923,6 +5923,69 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     },
   );
 
+  it.each(['preparation', 'acceptance', 'retry delay', 'retry preparation', 'retry acceptance', 'retry continuation', 'stop'] as const)(
+    'honors a task pause during %s without duplicating IM dispatch', async phase => {
+      vi.useFakeTimers();
+      const runtime = readImRuntimePorts();
+      const originalPause = runtime.isExecutionPaused;
+      const harness = setupSession(async () => ({ accepted: true }));
+      const provider = vi.fn();
+      const abandon = vi.fn(async () => {});
+      const retry = phase.startsWith('retry');
+      let paused = phase === 'stop';
+      let armed = !retry;
+      runtime.isExecutionPaused = id => id === harness.session.id && paused;
+      runtime.prepareDirectTurn = async () => {
+        if (armed && phase.endsWith('preparation')) paused = true;
+        return abandon;
+      };
+      mocks.persistUserMessage.mockResolvedValue({ clientId: 'paused-input' });
+      harness.send.mockImplementation(async (message, options) => {
+        await options?.beforeProviderStart?.();
+        await options?.onAccepted?.();
+        if (armed && (phase.endsWith('acceptance') || phase === 'retry continuation')) paused = true;
+        options?.onDispatching?.();
+        provider(message);
+        return { accepted: true };
+      });
+      try {
+        await runDefaultTurn(vi.fn(), { text: 'pause boundary' });
+        if (retry) {
+          expect(provider).toHaveBeenCalledOnce();
+          armed = true;
+          paused = phase === 'retry delay';
+          if (phase === 'retry continuation') {
+            harness.emit({ type: 'thinking', data: { blockId: 'b1', text: 'working', stage: 'delta' } });
+          }
+          harness.emit({ type: 'error', data: {
+            message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true,
+          } });
+        }
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(paused).toBe(true);
+        expect(provider).toHaveBeenCalledTimes(retry ? 1 : 0);
+        expect(abandon).toHaveBeenCalledTimes(phase === 'retry delay' || phase === 'stop' ? 0 : 1);
+        if (phase === 'stop') {
+          expect(await getRunner().stopActiveTurn({ botContextId: 'cli_test_bot', userId: 'ou_user' }))
+            .toMatchObject({ droppedQueued: 1 });
+        }
+        armed = false;
+        paused = false;
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(provider).toHaveBeenCalledTimes(phase === 'stop' ? 0 : retry ? 2 : 1);
+        expect(mocks.persistUserMessage.mock.calls.filter(([input]) => !input.existingClientId && !input.autoResume))
+          .toHaveLength(phase === 'stop' ? 0 : 1);
+        expect(mocks.persistUserMessage.mock.calls.filter(([input]) => input.autoResume))
+          .toHaveLength(phase === 'retry continuation' ? 1 : 0);
+      } finally {
+        runtime.isExecutionPaused = originalPause;
+        delete runtime.prepareDirectTurn;
+        await getRunner().disposeAllSessions();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('writes a durable marker before dispatching a claimed IM retry', async () => {
     vi.useFakeTimers();
     const runtime = readImRuntimePorts();

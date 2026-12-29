@@ -1445,6 +1445,7 @@ export function createInputQueue(deps) {
         cancelAutoResume: autoResume.cancelSchedulerAutoResume,
       }),
       isTurnRunning: executor.isRunning,
+      isExecutionPaused: id => coordinator.isExecutionPaused(id),
       isTurnSettling: executor.isSettling,
       isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
       drainHistory: id => executor.drainHistory(id),

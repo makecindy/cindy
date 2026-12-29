@@ -268,6 +268,7 @@ function askMultiExtras(req: InteractionRequest) {
 
 const PRE_DISPATCH_ACK_CLEANUP_TIMEOUT_MS = 1500;
 class DeferredImQueueClaim extends Error {}
+class ImExecutionPaused extends Error {}
 
 const DISPATCH_RETRY_MS = 500;
 
@@ -673,20 +674,38 @@ export function createTurnRunner(
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
 
-  async function sendWithDirectTurn<T extends { accepted: boolean }>(
+  function checkExecutionActive(sessionId: string): void {
+    if (runtime.isExecutionPaused(sessionId)) throw new ImExecutionPaused();
+  }
+
+  async function sendWithDirectTurn(
     item: QueuedSend,
     session: MakerSession,
-    send: (prepare: () => Promise<void>) => Promise<T>,
+    message: UserMessage,
+    options: NonNullable<Parameters<MakerSession['send']>[1]>,
     failOnWriterLock?: boolean,
-  ): Promise<T> {
+  ) {
     const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
     try {
-      const dispatch = () => send(async () => {
-        const claim = item.claim;
-        prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
-          claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
-      });
+      const dispatch = () => {
+        checkExecutionActive(item.rowId);
+        return session.send(message, {
+          ...options,
+          beforeProviderStart: async () => {
+            await options.beforeProviderStart?.();
+            checkExecutionActive(item.rowId);
+            const claim = item.claim;
+            prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
+              claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
+            checkExecutionActive(item.rowId);
+          },
+          onDispatching: () => {
+            checkExecutionActive(item.rowId);
+            options.onDispatching?.();
+          },
+        });
+      };
       const result = await (item.companionGroup || channel === 'dingtalk'
         ? withImPermissionAttempt(session, dispatch)
         : dispatch());
@@ -1506,7 +1525,7 @@ export function createTurnRunner(
     const ackReactionIdPromise: Promise<string | null> | null =
       args.ackReactionIdPromise !== undefined
         ? args.ackReactionIdPromise
-        : userMessageId
+        : userMessageId && !runtime.isExecutionPaused(row.id)
           ? ackProcessing(userMessageId)
           : null;
 
@@ -1681,7 +1700,7 @@ export function createTurnRunner(
       ((operation: () => Promise<void>): void => {
         void operation();
       });
-    const titleFromText = args.protectedContent !== true;
+    const titleFromText = args.protectedContent !== true && !runtime.isExecutionPaused(row.id);
     if (target.botOwned?.lane === 'channel' && (target.created || row.sdkSessionId == null) && titleFromText) {
       const initial = adapter.sessions.defaultTitle(userId);
       const label = imChannelDisplayName(adapter.messageSourceIm?.() ?? channel) ?? channel;
@@ -1801,7 +1820,8 @@ export function createTurnRunner(
       state.sendQueue.length > 0 ||
       state.scheduledTranspond !== null ||
       state.pendingTranspondFinals > 0 ||
-      state.makerSession.isTurnRunning()
+      state.makerSession.isTurnRunning() ||
+      runtime.isExecutionPaused(row.id)
     ) {
       if (args.queueMode === 'external') {
         try {
@@ -1850,7 +1870,8 @@ export function createTurnRunner(
       || scope?.channel !== 'imessage' || scope.im !== incoming.im || scope.chatId !== incoming.chatId
       || scope.botId !== incoming.botId || scope.requesterIsOwner !== incoming.requesterIsOwner
       || !session.capabilities.sameTurnSteer.supported) return null;
-    const current = () => isInputCurrent() && sessionStates.get(item.rowId) === state && state.makerSession === session
+    const current = () => isInputCurrent() && !runtime.isExecutionPaused(item.rowId)
+      && sessionStates.get(item.rowId) === state && state.makerSession === session
       && !state.disposalIntent && state.queue[0] === active && !active.done && !active.stopRequested
       && !active.notificationReply && active.scopeKey === item.turn.scopeKey && active.userId === item.turn.userId
       && active.imInputGeneration === session.getTurnGeneration() && session.isTurnRunning()
@@ -1869,6 +1890,9 @@ export function createTurnRunner(
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
           await item.beforeProviderStart?.();
           item.checkNew?.();
+          if (!current()) throw new Error('[NO_ACTIVE_TURN]');
+        },
+        onProviderDispatch: () => {
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
         },
       });
@@ -2469,7 +2493,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(item, state.makerSession, outgoingMessage as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
@@ -2611,7 +2635,6 @@ export function createTurnRunner(
                     ),
                 });
           await item.beforeProviderStart?.();
-          await prepare();
         },
         onDispatching: () => {
           if (item.claim) item.checkNew?.();
@@ -2635,7 +2658,7 @@ export function createTurnRunner(
             liveUnpersistedMakerSessions.add(state.makerSession);
           }
         },
-      }));
+      });
       if (sendResult.accepted) {
         flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
@@ -2779,9 +2802,15 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: turnPolicyFailureReason };
       }
       const normalized = normalizeSendError(err, failureSource);
-      if (err instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
-        const deferredByMaintenance = err instanceof DeferredImQueueClaim;
-        releaseTurnInteractionRoute(item.turn, deferredByMaintenance ? 'maintenance_claim_expired' : 'session_running_race');
+      if (err instanceof ImExecutionPaused || err instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
+        const reason = err instanceof ImExecutionPaused ? 'execution_paused'
+          : err instanceof DeferredImQueueClaim ? 'maintenance_claim_expired' : 'session_running_race';
+        releaseTurnInteractionRoute(item.turn, reason);
+        if (err instanceof ImExecutionPaused) {
+          item.turn.releaseHeadlessSetupTurn?.();
+          item.turn.releaseHeadlessSetupTurn = null;
+          endOutboundTurnFor(item.turn);
+        }
         const i = state.queue.indexOf(item.turn);
         if (i >= 0) state.queue.splice(i, 1);
         if (state.detachDrainPromise) {
@@ -2816,7 +2845,7 @@ export function createTurnRunner(
         claimedInputs.delete(item);
         state.sendQueue.unshift(item);
         log.info(
-          `${deferredByMaintenance ? 'maintenance claim expired' : 'SESSION_RUNNING race'} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
+          `${reason} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
         );
         await notifyQueuedPosition(userId, item, 1);
         armDispatchRetry(state, userId);
@@ -3228,7 +3257,7 @@ export function createTurnRunner(
     if (state.waitingForAuthRetry || state.sendQueue.length === 0) return;
     if (state.queue.length > 0) return;
     if (state.scheduledTranspond || state.pendingTranspondFinals > 0) return;
-    if (state.makerSession.isTurnRunning()) {
+    if (state.makerSession.isTurnRunning() || runtime.isExecutionPaused(state.makerSession.id)) {
       armDispatchRetry(state, userId);
       return;
     }
@@ -5452,7 +5481,7 @@ export function createTurnRunner(
     turn.releaseHeadlessSetupTurn?.();
     turn.releaseHeadlessSetupTurn = null;
     turn.overloadRetryCount += 1;
-    showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
+    if (!runtime.isExecutionPaused(rowId)) showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
     if (decision.action === 'switch-model-group') {
       log.warn(
         `[${channel}/turn] switching Smart Routing/companion source (session=...${rowId.slice(-8)}, cause=${decision.cause}, totalAttempt=${turn.overloadRetryCount}/${decision.maxTotalAttempts}, hasOutput=${turn.hadOutput})`,
@@ -5510,6 +5539,11 @@ export function createTurnRunner(
       requireAccountSwitch?: boolean;
       acpTransientRebuild?: boolean;
       failingSession?: MakerSession;
+      resumed?: {
+        handoff?: string;
+        sourceSwitch?: { from: string; to: string };
+        continuationClientId?: string;
+      };
     },
   ): Promise<void> {
     const rowId = state.makerSession.id;
@@ -5526,11 +5560,21 @@ export function createTurnRunner(
       await handleTurnErrorAsync(state, userId, errData);
       return;
     }
+    const defer = (next: typeof plan) => {
+      turn.overloadRetryPending = true;
+      turn.overloadRetryTimer = setTimeout(() => {
+        turn.overloadRetryTimer = null;
+        void executeOverloadRetryAsync(state, userId, turn, errData, generation, next);
+      }, DISPATCH_RETRY_MS);
+      turn.overloadRetryTimer.unref?.();
+    };
+    if (runtime.isExecutionPaused(rowId)) return defer(plan);
     let releaseAgentSwitchLock = (): void => {};
     let retryTurnChangeSetStarted = false;
+    let retryHandoff = plan.resumed?.handoff;
+    let sourceSwitch = plan.resumed?.sourceSwitch;
+    let continuationClientId = plan.resumed?.continuationClientId;
     try {
-      let retryHandoff: string | undefined;
-      let sourceSwitch: { from: string; to: string } | undefined;
       const useContinuationPrompt = !plan.excludeCurrentModel && (turn.hadOutput || turn.forceContinuationOnRetry);
       if (plan.mode === 'switch-model-group') {
         const hasImages =
@@ -5575,7 +5619,7 @@ export function createTurnRunner(
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
+        if (!runtime.isExecutionPaused(rowId)) showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
           plan.turnPolicyUnsupported ? undefined : sourceSwitch, plan.cause,
         ));
         if (deps.acquirePendingAgentSwitch) {
@@ -5668,7 +5712,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(item, state.makerSession, retryOutgoing as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
@@ -5795,13 +5839,12 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
-          await prepare();
         },
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;
           const replyTargetClientId = item.prePersistedUserMessage?.clientId;
           if (useContinuationPrompt) {
-            const persisted = await persistUserMessage({
+            const persisted = continuationClientId ? { clientId: continuationClientId } : await persistUserMessage({
               sessionId: rowId,
               text: CONTINUE_AFTER_ERROR_PROMPT,
               autoResume: true,
@@ -5821,7 +5864,8 @@ export function createTurnRunner(
                   }
                 : {}),
             });
-            const inputClientId = replyTargetClientId ?? persisted?.clientId;
+            continuationClientId = persisted?.clientId;
+            const inputClientId = replyTargetClientId ?? continuationClientId;
             if (item.channelToolScope && inputClientId) {
               item.channelToolScope.inputClientId = inputClientId;
             }
@@ -5836,7 +5880,7 @@ export function createTurnRunner(
             retryTurnChangeSetStarted = true;
           }
         },
-      }), plan.mode === 'retry-same-source' || undefined);
+      }, plan.mode === 'retry-same-source' || undefined);
       if (sendResult.accepted) {
         retryAutoReviewSend.markSeededIfAccepted?.();
       }
@@ -5867,6 +5911,16 @@ export function createTurnRunner(
       }
     } catch (err) {
       if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
+      if (err instanceof ImExecutionPaused && isStillCurrent() && !state.disposalIntent) {
+        releaseTurnInteractionRoute(turn, 'execution_paused');
+        turn.releaseHeadlessSetupTurn?.();
+        turn.releaseHeadlessSetupTurn = null;
+        return defer({
+          mode: 'retry-same-source', maxAttempts: plan.maxAttempts, cause: plan.cause,
+          excludeCurrentModel: plan.excludeCurrentModel,
+          resumed: { handoff: retryHandoff, sourceSwitch, continuationClientId },
+        });
+      }
       log.warn(
         `[${channel}/turn] overload retry dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );
