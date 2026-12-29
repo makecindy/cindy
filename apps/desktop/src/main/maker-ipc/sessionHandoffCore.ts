@@ -141,6 +141,7 @@ export async function attemptHandoffSteer(params: {
   if (outcome === 'rejected') {
     return { kind: 'rejected', message: 'Message was blocked by input screening.' };
   }
+  if (item.expiresAtMs !== undefined && Date.now() >= item.expiresAtMs) return { kind: 'fallback' };
   return params.getLiveSession()?.isTurnRunning?.() === true
     ? { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
     : { kind: 'fallback' };

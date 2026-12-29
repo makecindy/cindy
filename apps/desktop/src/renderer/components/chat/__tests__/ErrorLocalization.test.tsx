@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { classifyCodexError } from '../../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { PiAgent } from '../../../../../../../packages/maker-core/src/agents/pi/index.js';
+import { loadRejectedRequestHooks } from '../../../../../../../packages/maker-core/src/agents/pi/__tests__/cindyBridgeHooks.fixture.js';
+import type { Logger } from '../../../../../../../packages/maker-core/src/interfaces/logger.js';
 import { createPiTranslateContext, translatePiEvent } from '../../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import { createAsyncQueue } from '../../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { createConsoleLogger } from '../../../../../../../packages/maker-core/src/interfaces/logger.js';
@@ -52,6 +58,153 @@ import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/err
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { getDraft as getNewMakerDraft, patchDraft } from '@/state/newMakerDraft';
+
+const piTransport = vi.hoisted(() => ({
+  onLine: undefined as ((line: string) => void) | undefined,
+  token: '',
+  model: { id: 'm', provider: 'cindy', api: 'openai-responses', contextWindow: 272_000 },
+}));
+
+vi.mock('../../../../../../../packages/maker-core/src/agents/pi/transport.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../../../../packages/maker-core/src/agents/pi/transport.js')>(),
+  createPiStdioTransport: (opts: { cwd: string; env: Record<string, string | undefined> }) => {
+    piTransport.token = opts.env.CINDY_PI_TURN_TOOL_POLICY ?? '';
+    return {
+      pid: 1234,
+      onLine: (callback: (line: string) => void) => { piTransport.onLine = callback; return () => {}; },
+      onClose: () => () => {},
+      isClosed: () => false,
+      close: async () => {},
+      writeLine: async (line: string) => {
+        const { type, id } = JSON.parse(line);
+        if (!id) return;
+        const data = type === 'get_state'
+          ? { model: piTransport.model, sessionFile: path.join(opts.cwd, 'session.jsonl') }
+          : { entries: [], commands: [] };
+        piTransport.onLine?.(JSON.stringify({ id, type: 'response', command: type, success: true, data }));
+      },
+    };
+  },
+}));
+
+const piLogger: Logger = {
+  trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {},
+  child: () => piLogger,
+};
+
+async function showPiContextOverflow(maxOutputTokens?: number, nextAttempt?: 'compaction' | 'auto_retry') {
+  const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-context-overflow-'));
+  const { model } = piTransport;
+  const testPreflight = maxOutputTokens !== undefined;
+  const agent = new PiAgent({
+    auth: {
+      getState: async () => ({ authenticated: true, identity: 'test', authSource: 'api-key' }),
+      triggerLogin: async () => ({ authenticated: true }),
+      logout: async () => {},
+      getAuthEnv: async () => ({}),
+    },
+    runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+    binaryPath: path.join(workingDir, 'pi'),
+    logger: piLogger,
+    capabilityAdditions: {
+      availableModels: [{ id: model.id, displayName: 'Fixture', contextWindow: model.contextWindow, efforts: [], defaultEffort: null }],
+    },
+    resolvePiGatewayModelApi: () => 'openai-responses',
+    resolvePiAgentHome: () => path.join(workingDir, 'agent-home'),
+  });
+  const send = (event: Record<string, unknown>) => piTransport.onLine!(JSON.stringify(event));
+  try {
+    const handle = await agent.startSession({ sessionId: 'pi-window', workingDir, model: model.id });
+    try {
+      await handle.send({ type: 'user', content: 'Read the file.' });
+      send({ type: 'agent_start' });
+      if (testPreflight) {
+        const abort = vi.fn();
+        const { fire } = await loadRejectedRequestHooks({ CINDY_PI_TURN_TOOL_POLICY: piTransport.token });
+        const privateValues = {
+          input: 'fixture private input', path: 'fixture-private-path', result: 'fixture private result',
+          reasoning: 'fixtureOpaqueReasoning', description: 'fixture private tool description',
+        };
+        const input = [
+          { role: 'user', content: [{ type: 'input_text', text: privateValues.input + '界'.repeat(150_000) }] },
+          { type: 'reasoning', id: 'rs_read', summary: [], encrypted_content: privateValues.reasoning },
+          { type: 'function_call', call_id: 'call_read', name: 'read', arguments: JSON.stringify({ path: privateValues.path }) },
+          { type: 'function_call_output', call_id: 'call_read', output: privateValues.result },
+        ];
+        const report = vi.fn(send);
+        await fire('before_provider_request', {
+          type: 'before_provider_request', payload: {
+            model: model.id, input, max_output_tokens: maxOutputTokens,
+            tools: [{ type: 'function', name: 'read', description: privateValues.description }],
+          },
+        }, {
+          model, abort, getContextUsage: () => ({ tokens: null, contextWindow: model.contextWindow }),
+          ui: {
+            setStatus: (statusKey: string, statusText: string) =>
+              report({ type: 'extension_ui_request', method: 'setStatus', statusKey, statusText }),
+            notify: (message: string, notifyType: string) =>
+              report({ type: 'extension_ui_request', method: 'notify', message, notifyType }),
+          },
+        });
+        expect(abort).toHaveBeenCalledOnce();
+        const reports = JSON.stringify(report.mock.calls);
+        for (const value of Object.values(privateValues)) expect(reports).not.toContain(value);
+      }
+      if (nextAttempt === 'compaction') {
+        send({ type: 'compaction_start', reason: 'overflow' });
+        send({ type: 'compaction_end', result: { tokensBefore: 300_000, estimatedTokensAfter: 45_000 } });
+      } else if (nextAttempt === 'auto_retry') {
+        send({ type: 'auto_retry_start', attempt: 1, maxAttempts: 1 });
+      }
+      const locallyBlocked = testPreflight && !nextAttempt;
+      send({ type: 'message_end', message: {
+        role: 'assistant', content: [], stopReason: locallyBlocked ? 'aborted' : 'error',
+        errorMessage: locallyBlocked
+          ? 'Request aborted'
+          : 'API Error: 400 context_length_exceeded: maximum context length exceeded',
+      } });
+      send({ type: 'agent_end', messages: [] });
+      send({ type: 'agent_settled' });
+      let state = { ...EMPTY_SESSION_STATE, isStreaming: true };
+      for await (const event of handle.events()) {
+        state = handleStreamEvent(state, {
+          sessionId: 'pi-window', source: 'pi', type: event.type, data: event.data,
+        } as Parameters<typeof handleStreamEvent>[1]);
+        if (event.type === 'done') break;
+      }
+      expect(state.errorReason).toBe('context-overflow');
+      const i18n = createInstance();
+      await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+      const { container, rerender } = render(<I18nextProvider i18n={i18n}>
+        <ErrorBanner {...state} error={state.error!} agentKind="pi"
+          remoteHostId={state.remoteHostId ?? undefined} onRetry={vi.fn()} />
+      </I18nextProvider>);
+      const liveText = container.textContent ?? '';
+      if (locallyBlocked) {
+        const estimate = screen.getByText(/本地预估.*未向模型发送/).textContent!;
+        const [saved] = mapServerMessages([{
+          id: 'pi-error', clientId: 'pi-error', sessionId: 'pi-window', role: 'error',
+          createdAt: '2026-01-01T00:00:00Z', content: { message: state.error, reason: state.errorReason },
+        }] as Message[]);
+        rerender(<I18nextProvider i18n={i18n}>
+          <ErrorTailErrorBanner errorText={saved!.content} errorReason={saved!.errorReason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        </I18nextProvider>);
+        expect(screen.getByText(estimate)).toBeTruthy();
+        expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+        rerender(<I18nextProvider i18n={i18n}>
+          <ErrorMessageCard message={saved!.content} reason={saved!.errorReason} />
+        </I18nextProvider>);
+        expect(screen.getByText(estimate)).toBeTruthy();
+      }
+      return liveText;
+    } finally {
+      await handle.close();
+    }
+  } finally {
+    rmSync(workingDir, { recursive: true, force: true });
+  }
+}
+
 
 const locales = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, fr, de, 'pt-PT': ptPT, 'pt-BR': ptBR, id, 'zh-Hant-x-lzh': lzh, 'zh-Hans-x-lzh': lzhHans };
 const raw = JSON.stringify({ error: {
@@ -203,6 +356,36 @@ it('distinguishes a Pi preflight estimate from a provider rejection live and aft
     <ErrorMessageCard message={message} reason="context_length_exceeded" />
   </I18nextProvider>);
   expect(screen.getByText(zhCN.chat.errorBanner.contextOverflow)).toBeTruthy();
+});
+
+it.each([
+  { maxOutputTokens: 16_384, availableInput: 267_904 },
+  { maxOutputTokens: 1_024, availableInput: 270_976 },
+])('shows the current input estimate and $availableInput available tokens after a Pi preflight block', async ({
+  maxOutputTokens, availableInput,
+}) => {
+  const text = await showPiContextOverflow(maxOutputTokens);
+  expect(text).toMatch(/本地预估.*未向模型发送/);
+  const numbers = (text.match(/\d+(?:[,\u00a0\u202f]\d{3})*/g) ?? [])
+    .map(value => Number(value.replace(/\D/g, '')));
+  expect.soft(numbers, `用户看到的提示：${text}`).toContain(availableInput);
+  expect(numbers).toContain(piTransport.model.contextWindow);
+  expect(numbers).toContain(piTransport.model.contextWindow - availableInput);
+  expect.soft(numbers.filter(value => value > availableInput && value !== piTransport.model.contextWindow),
+    `用户看到的提示：${text}`).not.toHaveLength(0);
+  expect(text).not.toContain('fixture private');
+});
+
+it('keeps ordinary context overflow guidance when Pi reports a provider rejection', async () => {
+  const text = await showPiContextOverflow();
+  expect(text).toContain(zhCN.chat.errorBanner.contextOverflow);
+  expect(text).not.toMatch(/本地预估|未向模型发送/);
+});
+
+it.each(['compaction', 'auto_retry'] as const)('does not reuse Pi preflight counts after %s', async nextAttempt => {
+  const text = await showPiContextOverflow(16_384, nextAttempt);
+  expect(text).toContain(zhCN.chat.errorBanner.contextOverflow);
+  expect(text).not.toMatch(/本地预估|267,?904/);
 });
 
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {

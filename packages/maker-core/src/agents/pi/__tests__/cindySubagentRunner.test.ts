@@ -173,6 +173,7 @@ async function makeFixture(options: {
   approvalTitle?: string;
   modelError?: boolean;
   windowOverflow?: boolean;
+  windowOverflowBudget?: boolean;
   retryThenSucceed?: boolean;
   retryThenHang?: boolean;
   outputThenHang?: boolean;
@@ -299,6 +300,7 @@ setTimeout(() => process.exit(0), 60000).unref();
       ? ''
     : options.windowOverflow
       ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'overflow' }) + '\\n');
+      ${options.windowOverflowBudget ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'budget:300000:272000:4096' }) + '\\n');` : ''}
       process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'partial' }] } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`
@@ -809,8 +811,8 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
-  it('reports preflight overflow as a failed child after an aborted message and clean exit', async () => {
-    const fixture = await makeFixture({ windowOverflow: true });
+  it.each([false, true])('reports preflight overflow as a failed child after an aborted message and clean exit (budget included: %s)', async windowOverflowBudget => {
+    const fixture = await makeFixture({ windowOverflow: true, windowOverflowBudget });
     await waitForClose(fixture.child, fixture.stderr);
     const [run] = await listPiSubagentRuns(fixture.root);
     expect(run?.state).toBe('failed');
