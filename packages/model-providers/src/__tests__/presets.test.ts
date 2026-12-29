@@ -68,6 +68,18 @@ it('keeps the TrustedRouter discovery preset when the server directory omits it'
   });
 });
 
+it('uses the Voight bundled preset when the server directory omits it', () => {
+  const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
+  const origin = 'https://gateway.voight.xyz';
+  const modelsUrl = `${origin}/v1/models`;
+  const preset = merged.presets?.find(candidate => candidate.id === 'voight');
+  expect(preset?.runtimes).toEqual({
+    'claude-code': { baseUrl: origin, modelsUrl, wireProtocol: 'anthropic-messages', models: [] },
+    codex: { baseUrl: `${origin}/v1`, modelsUrl, wireProtocol: 'openai-responses', models: [] },
+    pi: { baseUrl: `${origin}/v1`, modelsUrl, wireProtocol: 'openai-chat', models: [] },
+  });
+});
+
 it('uses the MartLLM bundled preset when the server directory omits it', () => {
   const merged = mergeWithBundled(minimalCatalog({ presets: [VALID_PRESET] }));
   const origin = 'https://api.martllm.com';
