@@ -99,10 +99,10 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
         throw new Error('Missing terminal event');
       };
       await handle.send({ type: 'user', content: [
-        { type: 'text', text: '界'.repeat(mode === 'no-history' ? 136000 : 128000) }, { type: 'image', path: image }, { type: 'image', path: image },
+        { type: 'text', text: '界'.repeat(mode === 'no-history' ? 272000 : 256000) }, { type: 'image', path: image }, { type: 'image', path: image },
       ] });
       expect(await finish()).toMatchObject({ type: 'done', data: { status: 'completed' } });
-      const recent = mode === 'no-history' ? '' : mode === 'still-large' ? '界'.repeat(136000) : 'B'.repeat(81000);
+      const recent = mode === 'no-history' ? '' : mode === 'still-large' ? '界'.repeat(272000) : 'B'.repeat(81000);
       await handle.send(
         { type: 'user', content: 'List machines exactly once' + recent },
         {
