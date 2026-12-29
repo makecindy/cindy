@@ -207,6 +207,39 @@ it('does not launch a Claude login check on every idle overview rebuild while th
   }
 });
 
+it.each(['locked', 'empty', 'failed'])('limits idle Claude login checks across quota intervals when usage is %s', async scenario => {
+  native.claudeCli = true;
+  const presence = vi.spyOn(await import('../../sleepAware.js'), 'getSystemPresence');
+  if (scenario === 'empty') native.usage.mockResolvedValue({ claudeUsage: null });
+  if (scenario === 'failed') native.usage.mockRejectedValue(new Error('usage unavailable'));
+  const overview = new QuotaOverviewService();
+  const release = await acquireOverviewWithAccount(overview, 'anthropic', 'claude@example.test');
+  try {
+    if (scenario === 'locked') presence.mockReturnValue('locked');
+    const initialReads = native.usage.mock.calls.length;
+    for (let interval = 0; interval < 6; interval++) {
+      const before = native.claudeStatus.mock.calls.length;
+      for (let minute = 0; minute < 30; minute++) await vi.advanceTimersByTimeAsync(MINUTE_MS);
+      const checks = native.claudeStatus.mock.calls.length - before;
+      expect(checks).toBeGreaterThan(0);
+      expect(checks).toBeLessThan(5);
+      expect(overview.latest()?.input.sources).toContainEqual(expect.objectContaining({
+        id: 'anthropic', account: 'claude@example.test',
+      }));
+    }
+    if (scenario === 'locked') {
+      expect(native.usage).toHaveBeenCalledTimes(initialReads);
+      presence.mockReturnValue('active');
+      await vi.advanceTimersByTimeAsync(5 * MINUTE_MS);
+      expect(native.usage).toHaveBeenCalledTimes(initialReads + 1);
+    } else {
+      expect(native.usage.mock.calls.length).toBeGreaterThan(initialReads);
+    }
+  } finally {
+    release();
+  }
+});
+
 it('shows the changed Claude identity after the user explicitly refreshes the overview', async () => {
   native.claudeCli = true;
   const overview = new QuotaOverviewService();

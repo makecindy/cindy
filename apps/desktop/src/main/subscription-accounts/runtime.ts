@@ -1490,9 +1490,10 @@ async function snapshot(
     && now - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
   const throttle = state.claudeUsageThrottle.get(key);
   const passiveLogin = (passiveUsage === 'background' || staleWhileRevalidate)
-    && cached?.stableLogin && cached.auth.authenticated && !cached.quotaPending && cached.usageAt !== undefined
-    && (provider === 'openai' ? now - cached.usageAt < PASSIVE_ACCOUNT_TTL_MS
-      : throttle && !claudeQuotaDue(cached, throttle));
+    && cached?.stableLogin && cached.auth.authenticated && !cached.quotaPending
+    && (provider === 'openai'
+      ? cached.usageAt !== undefined && now - cached.usageAt < PASSIVE_ACCOUNT_TTL_MS
+      : throttle && (!claudeQuotaDue(cached, throttle) || claudeUsageRefreshHeld(throttle, passiveUsage ?? 'attended')));
   const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS
     : passiveLogin ? PASSIVE_ACCOUNT_TTL_MS
     : passiveOpenAiUsageFresh ? SUBSCRIPTION_USAGE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
@@ -1825,7 +1826,7 @@ async function snapshot(
           ...(codexImageAuth ? { codexImageAuth } : {}),
           ...(codexErrorReason ? { codexErrorReason } : {}),
           stableLogin: !!auth.identity && !!cached?.auth.authenticated && sameAccount(cached)
-            && (readSucceeded || reuseUsage) && !codexErrorReason,
+            && (provider === 'anthropic' || ((readSucceeded || reuseUsage) && !codexErrorReason)),
           auth: earlySnapshot?.auth ?? { ...auth, plan, ...(provider === 'openai' ? { planType } : {}) },
           usage: provider === 'openai' && usage ? { ...usage, codexPlan: planType } : usage,
           ...(storedLoginResets ? { storedLoginResets } : {}),
