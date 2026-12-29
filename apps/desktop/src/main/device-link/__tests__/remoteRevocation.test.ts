@@ -323,10 +323,13 @@ it('does not reopen for other refusals, unknown operations, missing handshakes o
   expect(h.invoke).toHaveBeenCalledTimes(6);
 });
 
-const changedCompanion = {
+const changedCompanion = (daemon: boolean) => ({
   ok: false,
-  error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' },
-} as const;
+  error: {
+    code: 'ACCESS_REVOKED',
+    message: daemon ? '[ACCESS_REVOKED] Companion controller changed' : 'Companion controller changed',
+  },
+}) as const;
 
 it.each([false, true])('renews the control link once and retries a companion read after Companion controller changed (daemon=%s)', async daemon => {
   const h = setup(daemon);
@@ -334,12 +337,26 @@ it.each([false, true])('renews the control link once and retries a companion rea
   h.open.mockClear();
   h.deps.client.isLinkReady = () => true;
   const fresh = { ok: true, result: { companions: [] } } as const;
-  h.invoke.mockResolvedValueOnce(changedCompanion).mockResolvedValueOnce(fresh);
+  h.invoke.mockResolvedValueOnce(changedCompanion(daemon)).mockResolvedValueOnce(fresh);
   const read = () => h.api.remoteBackgroundInvoke('host', deviceLink.COMPANION_LIVE_CHANNEL, companionList);
 
   await expect(read()).resolves.toEqual(fresh);
   expect(h.open).toHaveBeenCalledOnce();
   expect(h.invoke).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])('accepts both bridged and direct Companion controller changed replies regardless of daemon mode (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  await h.api.openRemoteLink('host');
+  h.open.mockClear();
+  h.deps.client.isLinkReady = () => true;
+  const fresh = { ok: true, result: { companions: [] } } as const;
+  const read = () => h.api.remoteBackgroundInvoke('host', deviceLink.COMPANION_LIVE_CHANNEL, companionList);
+  h.invoke.mockResolvedValueOnce(changedCompanion(true)).mockResolvedValueOnce(fresh);
+  await expect(read()).resolves.toEqual(fresh);
+  h.invoke.mockResolvedValueOnce(changedCompanion(false)).mockResolvedValueOnce(fresh);
+  await expect(read()).resolves.toEqual(fresh);
+  expect(h.open).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])('does not retry companion reads refused for real revocation or disabled remote control (daemon=%s)', async daemon => {
@@ -348,9 +365,10 @@ it.each([false, true])('does not retry companion reads refused for real revocati
   h.open.mockClear();
   h.deps.client.isLinkReady = () => true;
   const read = () => h.api.remoteBackgroundInvoke('host', deviceLink.COMPANION_LIVE_CHANNEL, companionList);
+  const prefix = (code: string, message: string) => daemon ? `[${code}] ${message}` : message;
   const refusals = [
-    { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } },
-    { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } },
+    { ok: false, error: { code: 'ACCESS_REVOKED', message: prefix('ACCESS_REVOKED', 'access revoked by target device') } },
+    { ok: false, error: { code: 'REMOTE_DISABLED', message: prefix('REMOTE_DISABLED', 'remote control disabled') } },
   ] as const;
   for (const refusal of refusals) {
     h.invoke.mockResolvedValueOnce(refusal);
@@ -365,7 +383,7 @@ it.each([false, true])('does not loop or deliver a companion read when renewing 
   await h.api.openRemoteLink('host');
   h.open.mockClear();
   h.deps.client.isLinkReady = () => true;
-  h.invoke.mockResolvedValueOnce(changedCompanion);
+  h.invoke.mockResolvedValueOnce(changedCompanion(daemon));
   h.open.mockRejectedValueOnce(new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device'));
   const read = () => h.api.remoteBackgroundInvoke('host', deviceLink.COMPANION_LIVE_CHANNEL, companionList);
 

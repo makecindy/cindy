@@ -986,6 +986,72 @@ describe('daemon business dispatch', () => {
     await expect(dispatchDaemonBusinessInvoke('phone', 'maker:mark-orca-role', ['member', 'worker'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
   }, 30000);
 
+  it('returns the bridged companion controller refusal after the inbound control session is lost and keeps real refusals distinct', async () => {
+    vi.useRealTimers();
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'daemon-companion-owner');
+    attachDaemonInboundBridge({
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    });
+    const accept = () => noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'phone',
+      connectionEpoch: 1,
+      linkGeneration: 1,
+      controllerName: 'phone',
+      capabilities: [],
+    });
+    accept();
+    const localView = vi.fn(async (guard: () => void) => {
+      guard();
+      return { companions: [{
+        id: 'bot', name: 'Bot', description: '', status: 'idle' as const,
+        home: { isSelf: true, online: true, deviceName: null }, interactions: [], lastReplyAt: null,
+        activity: { phase: 'idle', workingPhase: null, summary: null, startedAt: null, lastActivityAt: null },
+      }], sessions: {}, conversations: {} };
+    });
+    invokeRegistry.register(COMPANION_LIVE_CHANNEL, desktopCompanionReceiver(createCompanionLiveReadCore({
+      localView,
+      async localHistory() { throw new Error('Unexpected history'); },
+      async localReply() { throw new Error('Unexpected reply'); },
+      invalid() { throw new Error('Unexpected request'); },
+    }))!);
+    const list = { version: COMPANION_LIVE_VERSION, kind: 'list' };
+    const read = () => dispatchDaemonBusinessInvoke('phone', COMPANION_LIVE_CHANNEL, [list]);
+    try {
+      await expect(read()).resolves.toMatchObject({ companions: [{ id: 'bot', home: { online: true } }] });
+      deactivateAllControllers('relay-disconnected', 'all');
+      await expect(read()).rejects.toMatchObject({
+        code: 'ACCESS_REVOKED',
+        message: '[ACCESS_REVOKED] Companion controller changed',
+      });
+      accept();
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      await expect(read()).rejects.toMatchObject({
+        code: 'ACCESS_REVOKED',
+        message: '[ACCESS_REVOKED] access revoked by target device',
+      });
+      deviceLinkSettings.value.revokedControllers = [];
+      deviceLinkSettings.value.remoteControlEnabled = false;
+      await expect(read()).rejects.toMatchObject({
+        code: 'REMOTE_DISABLED',
+        message: '[REMOTE_DISABLED] remote control disabled',
+      });
+      expect(localView).toHaveBeenCalledOnce();
+    } finally {
+      deviceLinkSettings.value = {
+        remoteControlEnabled: true,
+        revokedControllers: [],
+        remoteControlRevocationVersion: 0,
+      };
+      attachDaemonInboundBridge(null);
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+    }
+  });
+
   it('admits daemon project-context reads without a write fence and enforces read reply guards', async () => {
     const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
     setCurrentDbClient(ownerDb, 'daemon-read-user');
