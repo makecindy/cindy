@@ -26,12 +26,14 @@ export type ExternalLinkInfo =
 const NAME = /^[A-Za-z0-9_.-]+$/;
 const LABEL_MAX = 48;
 export const GITHUB_RESERVED_OWNERS: ReadonlySet<string> = new Set([
-  'about', 'account', 'advisories', 'apps', 'codespaces', 'collections', 'contact',
-  'customer-stories', 'dashboard', 'discussions', 'enterprise', 'enterprises', 'events',
-  'explore', 'features', 'issues', 'join', 'login', 'logout', 'marketplace', 'new',
-  'notifications', 'organizations', 'orgs', 'pricing', 'pulls', 'resources', 'search',
-  'security', 'sessions', 'settings', 'signup', 'site', 'solutions', 'sponsors', 'stars',
-  'topics', 'trending', 'user-attachments', 'users', 'watching',
+  'about', 'account', 'advisories', 'apps', 'billing', 'codespaces', 'collections', 'contact',
+  'copilot', 'customer-stories', 'customer-terms', 'dashboard', 'discussions', 'edu', 'enterprise',
+  'enterprises', 'events', 'explore', 'features', 'gists', 'git-guides', 'integrations', 'issues',
+  'join', 'login', 'logout', 'marketplace', 'mobile', 'models', 'new', 'notifications',
+  'open-source', 'organizations', 'orgs', 'password_reset', 'pricing', 'projects', 'pulls',
+  'readme', 'repositories', 'resources', 'search', 'security', 'session', 'sessions', 'settings',
+  'signup', 'site', 'solutions', 'sponsors', 'stars', 'team', 'topics', 'trending',
+  'user-attachments', 'users', 'watching', 'why-github',
 ]);
 
 function decodeSegment(segment: string): string {

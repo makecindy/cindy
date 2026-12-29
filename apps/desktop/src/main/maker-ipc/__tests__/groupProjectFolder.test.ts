@@ -114,6 +114,9 @@ describe('group execution project', () => {
       '活动 https://github.com/events/universe 和 https://docs.google.com/document/d/abc/edit',
       '附件 https://github.com/user-attachments/assets/11111111-2222-4333-8444-555555555555',
       '附件 https://github.com/user-attachments/assets/11111111-2222-4333-8444-555555555555 和 https://docs.google.com/document/d/abc/edit',
+      '对话 https://github.com/copilot/c/12345678-1234-4123-8123-1234567890ab',
+      '对话 https://github.com/copilot/c/12345678-1234-4123-8123-1234567890ab 和 https://docs.google.com/document/d/abc/edit',
+      '模型 https://github.com/models/catalog 和 https://docs.google.com/document/d/abc/edit',
       '继续',
     ]) {
       const next = await follow(text);
@@ -171,6 +174,7 @@ describe('group execution project', () => {
     expect(requestRepository('https://github.com/settings/tokens')).toBeNull();
     expect(requestRepository('https://github.com/events/universe')).toBeNull();
     expect(requestRepository('https://github.com/user-attachments/assets/11111111-2222-4333-8444-555555555555')).toBeNull();
+    expect(requestRepository('https://github.com/copilot/c/12345678-1234-4123-8123-1234567890ab')).toBeNull();
     expect(requestRepository('https://github.com/makecindy/cindy/pull/42 https://github.com/settings/tokens')).toEqual(cindyRepo);
   });
 
