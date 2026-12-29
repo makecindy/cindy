@@ -49,6 +49,7 @@ vi.mock('@/device-link/remoteStatus', async () => ({ formatRemoteError: (await i
 
 import { useBotGroupChat } from '@/session/useBotGroupChat';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
+import { createDeviceUnresponsiveError, unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { readConversationDisk } from '@/session/remoteHistoryDiskCache';
 import { botGroupViewTopic } from '@cindy/device-link';
@@ -74,7 +75,7 @@ function RecoveryProbe() {
   return null;
 }
 function readyGeneration(deviceId: string) {
-  return deviceId === 'mac' && h.link.getPresenceAvailability() ? `${h.accountGeneration}:${h.link.connectionEpoch}` : undefined;
+  return deviceId === 'mac' && !unresponsiveDevicesStore.has(deviceId) && h.link.getPresenceAvailability() ? `${h.accountGeneration}:${h.link.connectionEpoch}` : undefined;
 }
 async function renderRecovery() {
   root ??= createRoot(document.createElement('div'));
@@ -316,6 +317,29 @@ it.each(['receipt', 'local'])('replays a %s read after leaving the group without
   h.link.connectionEpoch++;
   await renderRecovery();
   expect(readWrites()).toHaveLength(2);
+});
+
+it.each(['receipt', 'local'])('recovers a %s read rejected by the circuit breaker after leaving the group', async kind => {
+  const snapshot = resource('Room');
+  Object.assign(snapshot.blocks[0]!.data, {
+    supportsReadReceipts: kind === 'receipt', supportsLocalReadSync: kind === 'local',
+    messages: [{ id: 'seen', sequence: 1, kind: 'message', authorKind: 'user', content: 'seen', createdAt: 10 }],
+  });
+  h.link.invoke.mockResolvedValueOnce(snapshot);
+  await render();
+  unresponsiveDevicesStore.markUnresponsive('mac');
+  try {
+    h.link.openLink.mockRejectedValueOnce(createDeviceUnresponsiveError('mac'));
+    await act(async () => { await result.markRead!(['seen']); });
+    act(() => root!.unmount()); root = undefined;
+    await renderRecovery();
+    expect(readWrites()).toHaveLength(0);
+  } finally {
+    await act(async () => { unresponsiveDevicesStore.clearUnresponsive('mac'); });
+  }
+  expect(readWrites()).toHaveLength(1);
+  expect(readWrites()[0]![2][0]).toMatchObject({ resourceRef: { id: 'g1' },
+    input: kind === 'local' ? { at: 10 } : { messageId: 'seen' } });
 });
 
 it('reopens a restarted host link before replaying a read after leaving the group', async () => {

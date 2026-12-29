@@ -43,6 +43,7 @@ type Ports = ImRegionalReadPorts & Pick<HostDomesticSources, 'providers' | 'fetc
   isCompatibilityDisabled(): boolean;
   config: Turn['config'];
   publishExpiry: Turn['publishExpiry'];
+  connectionSignal?: AbortSignal;
   captureDocument?: ReturnType<typeof createRequestDocumentRegistry>['capture'];
   sendToDocument?: SendToDocument;
   canSendToDocument?(registration: DocumentRegistration, channel: string): boolean;
@@ -312,7 +313,7 @@ export function createImRegionalWechat(ports: Ports) {
     const failure = stopped.find(r => r.status === 'rejected');
     if (failure) throw failure.reason;
     for (const transport of running) {
-      if (grant.signal.aborted && !unconfirmed.has(transport)) continue;
+      if ((grant.signal.aborted || ports.connectionSignal?.aborted) && !unconfirmed.has(transport)) continue;
       await transport.notifyStop(grant.signal);
     }
     if (unconfirmed.size) throw Error('WeChat stop unconfirmed');
@@ -322,6 +323,7 @@ export function createImRegionalWechat(ports: Ports) {
     disposed = true;
     for (const claim of claims.values()) claim.releaseAfterClose();
     claims.clear();
+    running.clear();
     phase = 'closed';
   }
 

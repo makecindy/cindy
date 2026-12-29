@@ -13,7 +13,7 @@ import {
 } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
-import { GHOST_HARNESS_MODELS_MAX, parseGhostHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { GHOST_HARNESS_MODELS_MAX, parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -168,6 +168,7 @@ interface RuntimeState {
     complete: Promise<GhostHarnessUsage | null>;
     firstReading: Promise<GhostHarnessUsage | null>;
     preview?: GhostHarnessUsage;
+    failed?: boolean;
   }>;
   running: Map<string, Map<string, QuotaDispatch | undefined>>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
@@ -580,6 +581,11 @@ export async function checkLocalPluginEngineCandidateAvailable(
   return (await probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options)).available;
 }
 
+export function pluginEngineAccountOffered(providerId: string, accountId: string): boolean {
+  const ref = parsePluginEngineProviderId(providerId);
+  return !!ref && providerAccounts(effectivePluginEnginePool(ref.engineKey), ref.suffix).some(account => account.id === accountId);
+}
+
 export async function bindSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,
@@ -792,15 +798,20 @@ async function rememberIdentity(engineKey: string, accountId: string, identity: 
   }
 }
 
-async function readUsage(
+interface UsageReadOutcome {
+  usage: GhostHarnessUsage | null;
+  failed: boolean;
+}
+
+async function readUsageOutcome(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
   force: boolean | 'usage-only' = false,
   firstReading = force === 'usage-only',
   treatAsActive = false,
-): Promise<GhostHarnessUsage | null> {
-  if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
+): Promise<UsageReadOutcome> {
+  if (!liveEngine(ref.engineKey)?.reportsUsage) return { usage: null, failed: false };
   const key = accountKey(ref.engineKey, accountId);
   const persistKey = usagePersistenceKey('plugin-pool-usage', [ref.engineKey, accountId]);
   let cached = state.usage.get(key);
@@ -808,18 +819,22 @@ async function readUsage(
     const persisted = await readPersistedUsageSnapshot<GhostHarnessUsage>(persistKey, {
       validate: (value) => parseGhostHarnessUsage(value) ?? null,
     });
-    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
+    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return { usage: null, failed: false };
     cached = state.usage.get(key);
     if (!cached && persisted && !blocksUsage(state.status.get(key))) {
       cached = { usage: persisted.data, at: persisted.savedAt, timedOut: false };
       state.usage.set(key, cached);
     }
   }
-  if (!force && cached && Date.now() - cached.at < USAGE_FRESH_MS) return cached.usage;
+  if (!force && cached && Date.now() - cached.at < USAGE_FRESH_MS) return { usage: cached.usage, failed: false };
   const flight = state.usageFlights.get(key);
-  if (flight) return firstReading ? flight.firstReading : flight.complete;
+  if (flight) {
+    const usage = await (firstReading ? flight.firstReading : flight.complete);
+    return { usage, failed: flight.failed === true };
+  }
   const firstPreview = Promise.withResolvers<GhostHarnessUsage>();
   const planAtRequest = state.status.get(key)?.capacityPlan;
+  let pendingFlight: { failed?: boolean } | undefined;
   const read = (async () => {
     let timedOut = false;
     let failed = false;
@@ -872,11 +887,12 @@ async function readUsage(
       timedOut = false;
       failed = false;
     }
+    if (failed && usage === null) usage = cached?.usage ?? null;
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
     if (!failed) {
-      void writePersistedUsageSnapshot(persistKey, usage, {
+      void writePersistedUsageSnapshot(persistKey, routableHarnessUsage(usage) ?? null, {
         isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
       });
     }
@@ -886,13 +902,26 @@ async function readUsage(
     }
     if (!!cached?.timedOut !== timedOut || JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
+    if (pendingFlight) pendingFlight.failed = failed;
     return usage;
   })();
-  const pending = { complete: read, firstReading: Promise.race([read, firstPreview.promise]) };
+  const pending = { complete: read, firstReading: Promise.race([read, firstPreview.promise]), failed: false };
+  pendingFlight = pending;
   state.usageFlights.set(key, pending);
   void pending.firstReading.catch(() => {});
   void read.finally(() => { if (state.usageFlights.get(key) === pending) state.usageFlights.delete(key); }).catch(() => {});
-  return firstReading ? pending.firstReading : read;
+  return (firstReading ? pending.firstReading : read).then(usage => ({ usage, failed: pending.failed === true }));
+}
+
+async function readUsage(
+  state: RuntimeState,
+  ref: { engineKey: string; ghostId: string; harnessId: string },
+  accountId: string,
+  force: boolean | 'usage-only' = false,
+  firstReading = force === 'usage-only',
+  treatAsActive = false,
+): Promise<GhostHarnessUsage | null> {
+  return (await readUsageOutcome(state, ref, accountId, force, firstReading, treatAsActive)).usage;
 }
 
 function modelQuotaUsage(
@@ -913,7 +942,8 @@ export function pluginUsageState(
   now: number,
   engineKey?: string,
 ) {
-  const allWindows = (engineKey ? modelQuotaUsage(usage, model, engineKey) : usage)?.windows ?? [];
+  const routable = routableHarnessUsage(usage);
+  const allWindows = (engineKey ? modelQuotaUsage(routable, model, engineKey) : routable)?.windows ?? [];
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
   const windows = allWindows.filter(window => !window.models
     || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
@@ -946,7 +976,7 @@ function sharedGeminiCoolingScopes(
   resetAt: number | null,
   now: number,
 ): string[] {
-  if (!scope.startsWith('model:gemini-') || resetAt === null || resetAt <= now
+  if (usage?.windowsTruncated || !scope.startsWith('model:gemini-') || resetAt === null || resetAt <= now
     || !isAntigravityProviderId(pluginEngineProviderId(engineKey))) return [];
   const model = scope.slice('model:'.length);
   const matches = usage?.windows?.filter(window => window.resetsAt === resetAt && window.models?.includes(model));
@@ -1013,6 +1043,7 @@ function reconcileCoolingWithUsage(
   usage: GhostHarnessUsage,
   now: number,
 ): void {
+  if (usage.windowsTruncated) return;
   const key = accountKey(engineKey, accountId);
   const scopes = currentCooling(state.cooling.get(key), now);
   const entries = Object.entries(scopes);
@@ -1269,6 +1300,7 @@ export async function acquirePluginEngineAccount(
   const { engineKey } = ref;
   const bindings = keys.map(key => readPluginEngineBinding(engineKey, key)).filter(Boolean);
   let binding = bindings[0];
+  let inferredDefault = false;
   if (routedAccountId) {
     const nativeKey = options.resuming && keys.find(key => key.startsWith('native:'));
     if (nativeKey && (readPluginEngineBinding(engineKey, nativeKey)?.accountId ?? 'default') !== routedAccountId)
@@ -1276,6 +1308,9 @@ export async function acquirePluginEngineAccount(
     binding = undefined;
   } else if (bindings.some(entry => entry?.accountId !== binding?.accountId)) {
     throw new Error('The task subscription account changed');
+  } else if (!binding && options.resuming && keys.some(key => key.startsWith('native:'))) {
+    inferredDefault = true;
+    binding = { accountId: 'default', via: providerId };
   }
   const pool = effectivePluginEnginePool(engineKey);
   if (binding && (binding.via ?? pluginEngineProviderId(engineKey)) !== providerId
@@ -1598,7 +1633,7 @@ export async function acquirePluginEngineAccount(
     },
     async bind(ids, via = providerId) {
       assertCurrent();
-      await writePluginEngineBindings(engineKey, ids, selected, via);
+      await writePluginEngineBindings(engineKey, ids, inferredDefault ? { inferredAccountId: selected } : selected, via);
       assertCurrent();
     },
     reserveForTask(taskId) {
@@ -1946,9 +1981,11 @@ export async function readPluginEngineTaskUsage(
       return cached.usage;
     }
   }
-  const usage = await readUsage(state, ref, binding.accountId, options.forceRefresh === true, false, treatAsActive);
+  const outcome = await readUsageOutcome(state, ref, binding.accountId, options.forceRefresh === true, false, treatAsActive);
   assertOwner(state);
-  return usage;
+  return options.fallbackToOriginal !== true && outcome.failed && outcome.usage
+    ? { ...outcome.usage, readFailed: true }
+    : outcome.usage;
 }
 
 interface PluginEnginePoolAccountUsage {

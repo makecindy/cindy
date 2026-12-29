@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
-import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { makerChatStore } from '../../../renderer/lib/makerChatStore.js';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,6 +107,7 @@ const {
   refreshPluginEngineAccountForSend,
   checkLocalPluginEngineCandidateAvailable,
   bindSessionPluginEngineAccount,
+  pluginEngineAccountOffered,
   clearSessionPluginEngineAccount,
   listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
@@ -1948,6 +1949,82 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
   });
 
+  it('marks a failed local task quota read without dropping the cached snapshot', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 73 }] };
+    h.usage.set(A, snapshot);
+    await writePluginEngineBindings(ENGINE, ['task:worker-failure'], A, PROVIDER);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    try {
+      expect(await readPluginEngineTaskUsage(ENGINE, 'worker-failure', { fallbackToOriginal: false })).toEqual(snapshot);
+      vi.setSystemTime(start + 60_001);
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return null;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'worker-failure', { fallbackToOriginal: false }))
+        .toEqual({ ...snapshot, readFailed: true });
+    } finally {
+      vi.useRealTimers();
+      probe.mockRestore();
+    }
+  });
+
+  it('keeps a persisted snapshot when the quota worker fails after restart', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: 1000, windows: [{ label: 'Quota', remainingPercent: 51 }] };
+    await writePluginEngineBindings(ENGINE, ['task:persisted-failure'], A, PROVIDER);
+    const persistence = await import('../../usage/usageSnapshotPersistenceCore.js');
+    const canRead = vi.spyOn(persistence, 'canReadPersistedUsageSnapshots').mockReturnValue(true);
+    const readPersisted = vi.spyOn(persistence, 'readPersistedUsageSnapshot').mockResolvedValue({ data: snapshot, savedAt: Date.now() - 120_000 });
+    const writePersisted = vi.spyOn(persistence, 'writePersistedUsageSnapshot').mockResolvedValue(undefined);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    try {
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return null;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'persisted-failure', { fallbackToOriginal: false }))
+        .toEqual({ ...snapshot, readFailed: true });
+      expect(readPersisted).toHaveBeenCalled();
+      expect(writePersisted).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+      writePersisted.mockRestore();
+      readPersisted.mockRestore();
+      canRead.mockRestore();
+    }
+  });
+
+  it('clears a failed forced refresh inside the fresh window', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const snapshot = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 64 }] };
+    h.usage.set(A, snapshot);
+    await writePluginEngineBindings(ENGINE, ['task:fresh-window'], A, PROVIDER);
+    const probe = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = Date.now();
+    try {
+      expect(await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false })).toEqual(snapshot);
+      vi.setSystemTime(start + 10_000);
+      probe.mockImplementationOnce(async (_key, _dir, options) => {
+        options?.onWorkerFailure?.();
+        return snapshot;
+      });
+      expect(await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false, forceRefresh: true }))
+        .toEqual({ ...snapshot, readFailed: true });
+      vi.setSystemTime(start + 15_000);
+      const recovered = await readPluginEngineTaskUsage(ENGINE, 'fresh-window', { fallbackToOriginal: false });
+      expect(recovered).toEqual(snapshot);
+      expect(recovered).not.toHaveProperty('readFailed');
+    } finally {
+      vi.useRealTimers();
+      probe.mockRestore();
+    }
+  });
+
   it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {
     h.harnesses[0]!.reportsUsage = true;
     h.status.set(A, { state: 'signed-out' });
@@ -2689,6 +2766,72 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it.each(['task:orphan', 'native:old-native', 'native:resumed'])(
+    'preserves a concurrent binding on %s instead of committing an inferred default during resume',
+    async (key) => {
+      h.status.set('default', { state: 'signed-in' });
+      const close = vi.fn(async () => {});
+      const start = vi.fn(async (_options: StartSessionOptions) => {
+        if (key === 'task:orphan') {
+          expect(await bindSessionPluginEngineAccount('orphan', PROVIDER, A)).toBe(true);
+        } else {
+          await writePluginEngineBindings(ENGINE, [key], A, PROVIDER);
+        }
+        return { id: 'resumed', close };
+      });
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      await expect(agent.startSession({
+        providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+      })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(start).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+      for (const id of ['task:orphan', 'native:old-native', 'native:resumed']) {
+        expect(readPluginEngineBinding(ENGINE, id)?.accountId).toBe(id === key ? A : undefined);
+      }
+    },
+  );
+
+  it('accepts the same default profile bound during an unassigned legacy resume', async () => {
+    h.status.set('default', { state: 'signed-in' });
+    const start = vi.fn(async (_options: StartSessionOptions) => {
+      expect(await bindSessionPluginEngineAccount('orphan', PROVIDER, 'default')).toBe(true);
+      return { id: 'resumed', close: vi.fn(async () => {}) };
+    });
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const handle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+    });
+    await handle.close();
+    for (const id of ['task:orphan', 'native:old-native', 'native:resumed']) {
+      expect(readPluginEngineBinding(ENGINE, id)?.accountId).toBe('default');
+    }
+  });
+
+  it('does not persist a guessed default account when an unbound resume is rejected', async () => {
+    h.status.set('default', { state: 'signed-in' });
+    const error = new AgentStartupStoppedError(new Error('[PLUGIN_ENGINE_RESUME_UNAVAILABLE]'));
+    const start = vi.fn(async (_options: StartSessionOptions) => { throw error; });
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+    })).rejects.toBe(error);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]?.defaultProfile).toBe(true);
+    expect(readPluginEngineBinding(ENGINE, 'task:orphan')).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:old-native')).toBeUndefined();
+  });
+
+  it('keeps an unbound resume unassigned when the original profile requires login', async () => {
+    const start = vi.fn();
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'orphan', resumeSessionId: 'old-native', model: 'default', workingDir: '/w',
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    expect(start).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:orphan')).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:old-native')).toBeUndefined();
+  });
+
   it('resumes an unbound legacy native session in the original CLI profile after adding the first account', async () => {
     h.files.clear();
     h.login.mockImplementationOnce(async (_key: string, dir: string) => {
@@ -2713,6 +2856,8 @@ describe('plugin engine account pool', () => {
       providerId: PROVIDER, sessionId: 'legacy-task', resumeSessionId: 'legacy-native', model: 'default', workingDir: '/w',
     });
     expect(resumed.id).toBe('legacy-native');
+    expect(readPluginEngineBinding(ENGINE, 'task:legacy-task')?.accountId).toBe('default');
+    expect(readPluginEngineBinding(ENGINE, 'native:legacy-native')?.accountId).toBe('default');
     expect(start.mock.calls[0]?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]).toMatchObject({
       id: 'plugin-engine:default', defaultProfile: true,
     });
@@ -3323,6 +3468,26 @@ describe('plugin engine account pool', () => {
     ]));
   });
 
+  it('shows a truncated quota report but does not let it clear a cooldown', async () => {
+    const now = Date.now();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.cooling = { [ENGINE]: { [A]: { 'model:gemini-4-neon': now + 86_400_000 } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    const complete = {
+      updatedAt: now + 1_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] }],
+    };
+    const truncated = { ...complete, windowsTruncated: true as const };
+    h.usage.set(A, truncated);
+    const view = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(view.accounts.find(account => account.id === A)?.usage?.plugin).toEqual(truncated);
+    expect(h.clearCooling).not.toHaveBeenCalled();
+
+    h.usage.set(A, complete);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
+  });
+
   it('invalidates cached quota on sign-out without resetting backoff on repeated signed-out reads', async () => {
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
     h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] });
@@ -3773,6 +3938,15 @@ it.each([A, B, undefined])('checks the native account before reusing a task pin 
   expect(readPluginEngineBinding(ENGINE, 'native:old')?.accountId).toBe(native);
 });
 
+it('tells a removed account from one the task can use', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: id === B, limit: 4, weight: 1 })),
+  }));
+  expect([A, B].map(id => pluginEngineAccountOffered(PROVIDER, id))).toEqual([true, true]);
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(item => item.id !== B) }));
+  expect(pluginEngineAccountOffered(PROVIDER, B)).toBe(false);
+});
+
 it('keeps the previous pin if the selected account is removed during recovery', async () => {
   await updatePluginEnginePool(ENGINE, pool => ({
     ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
@@ -3820,6 +3994,25 @@ it('clears a session plugin-engine account binding without affecting other tasks
   expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBeUndefined();
   expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(false);
   expect(readSessionBoundPluginEngineAccount('sched-keep-2', PROVIDER)).toBe(B);
+});
+
+it.each([
+  { name: 'an empty model list', kept: { label: 'Gemini · 5h', models: [] as string[] }, dropped: { label: 'Gemini · 7d', models: ['gemini-4-neon'] } },
+  { name: 'only a group label', kept: { label: 'Claude and GPT models · weekly' }, dropped: { label: 'Gemini Models · weekly' } },
+])('never blocks an account on a shortened report whose exhausted windows have $name', ({ kept, dropped }) => {
+  const now = Date.now();
+  const report = (exhausted: number) => parseGhostHarnessUsage({
+    updatedAt: now,
+    windows: [
+      ...Array.from({ length: exhausted }, () => ({ ...kept, remainingPercent: 0 })),
+      { ...dropped, remainingPercent: 80 },
+    ],
+  });
+  const engine = 'antigravity:agy';
+  expect(pluginUsageState(report(23), 'gemini-4-neon', now, engine)).toMatchObject({ limited: false, minWindowLeft: 80 });
+  const shortened = pluginUsageState(report(24), 'gemini-4-neon', now, engine);
+  expect(shortened.limited).toBe(false);
+  expect(shortened).not.toHaveProperty('minWindowLeft');
 });
 
 it('falls back to group labels in pluginUsageState only when all window model lists are empty', () => {
@@ -4065,7 +4258,7 @@ describe('Antigravity shared Gemini cooldowns', () => {
     expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(false);
   });
 
-  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'oversized pool'])(
+  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'truncated windows', 'oversized pool'])(
     'preserves per-model cooling for %s', async scenario => {
       const now = Date.now();
       const resetsAt = now + 3_600_000;
@@ -4075,7 +4268,7 @@ describe('Antigravity shared Gemini cooldowns', () => {
       const windows = [{ label: 'Gemini · 5h', models, resetsAt, remainingPercent: 10 }];
       if (scenario === 'ambiguous windows') windows.push({ ...windows[0]!, models: [first, other] });
       const reset = scenario === 'no reset' ? undefined : scenario === 'different reset' ? resetsAt + 60_000 : resetsAt;
-      await hitLimit({ updatedAt: now, windows }, reset, key);
+      await hitLimit({ updatedAt: now, windows, ...(scenario === 'truncated windows' ? { windowsTruncated: true as const } : {}) }, reset, key);
       expect(readPluginEngineAccountBlocked(key, A, sibling)).toBe(false);
       expect(readPluginEngineAccountBlocked(key, A, other)).toBe(false);
     },

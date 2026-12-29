@@ -12,6 +12,7 @@ import { setModelVisibilityMirror } from '../../../maker-host/model-visibility-m
 import { setMainLocale } from '../../../i18n.desktop';
 import Database from 'better-sqlite3';
 import { createMessage } from '../messages';
+import { projectStoredMessageContent, serializeMessageContent } from '../../mapper';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { restoreArchivedTaskForSend } from '../../archivedTaskRestore';
 import type { ProviderView } from '@cindy/model-providers';
@@ -24,13 +25,18 @@ import { fakeApi, memoryState } from '../../../companion-cloud/__tests__/fakes';
 import { COMPANION_MEMORY_PREFIX, createCompanionUploader } from '../../../companion-cloud/uploader';
 import { directoryIdentity } from '../../../workspace-migration/tree';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../../workspace-migration/service';
-import { clearSessionPersistState, noteSessionAgentKind, getAssistantSamplingRuntimeId } from '../../../messagePersistBroadcaster.desktop';
+import {
+  clearSessionPersistState, consumeLastAssistantPersistId, consumeLastTopLevelAssistantPersistId, drainPersistQueue, flushOrphanToolResults,
+  getAssistantSamplingRuntimeId, markAssistantTurnCompleted, markAssistantTurnFailed, noteSessionAgentKind, onAssistantSamplingAccepted,
+  onAssistantTextEvent, resetTurnPersistState, sealAssistantBlockForLateFinal,
+} from '../../../messagePersistBroadcaster.desktop';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_TEMPLATE_PRESET_IDENTITIES } from '../../../../shared/botTemplatePreset';
+import * as previews from '../../../../shared/markdownPreviewText.js';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
@@ -3347,6 +3353,38 @@ describe('Bot canonical Session lifecycle', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
   });
 
+  it.each([
+    ['acp', { harness: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini' }],
+    ['remote', { harness: 'codex', model: 'gpt-5-primary', providerId: 'openai', agentDeviceId: 'device-2' }],
+  ])('refuses an existing local read-only guest lane when the buddy default switches to %s without a per-group override', async (_label, nextCapabilities) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'pi', model: 'glm-5', providerId: 'xd' }));
+    const input = {
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', projectDir: '/development',
+      chatAccess: { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const },
+    };
+    const roLane = await ensureBotGroupLaneSession(input);
+    if (!roLane.ok) throw new Error(roLane.message);
+    expect(roLane.created).toBe(true);
+
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify(nextCapabilities));
+
+    await expect(ensureBotGroupLaneSession(input)).resolves.toMatchObject({
+      ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED',
+    });
+    expect(h.sqlite!.prepare('SELECT status, agent_kind, agent_device_id FROM sessions WHERE id = ?').get(roLane.sessionId))
+      .toMatchObject({ status: 'active', agent_kind: 'pi', agent_device_id: null });
+
+    await expect(ensureBotGroupLaneSession({ ...input, modelRoute: null })).resolves.toMatchObject({
+      ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED',
+    });
+    await expect(ensureBotGroupLaneSession({
+      ...input, modelRoute: { agentKind: 'pi', model: 'glm-5', providerId: 'xd' },
+    })).resolves.toMatchObject({ ok: true, created: false, sessionId: roLane.sessionId, permissionSynced: true });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
@@ -3525,7 +3563,8 @@ describe('Bot canonical Session lifecycle', () => {
     const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
       () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
     expect(remoteProfile).toMatchObject({ dmThreadsSupported: true, sessions: expect.arrayContaining([
-      { id: first.sessionId, role: 'thread', status: 'active', threadRoot: { rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' } },
+      { id: first.sessionId, role: 'thread', status: 'active', threadRoot: { rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' },
+        unreadCount: 0, lastMessagePreview: null, lastMessageAt: null },
     ]) });
 
     await expect(topicInvoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId })).resolves.toEqual([]);
@@ -6035,6 +6074,150 @@ describe('Bots list unread projection', () => {
     expect(existsSync(record.file)).toBe(false);
   });
 
+  async function topicsFor(ownerKey: string, count: number) {
+    h.ownerScopeKey = `${ownerKey}:1`;
+    const main = await canonicalFor('bot-1');
+    const topics: string[] = [];
+    for (let index = 0; index < count; index += 1) {
+      insertMessage(main, { id: `root-${index}`, role: 'user', content: { text: `Root ${index}` }, createdAt: 10 + index });
+      topics.push((await invoke('local-db:bots:dm-thread:ensure', { botId: 'bot-1', rootSessionId: main, rootClientId: `root-${index}` })).sessionId);
+    }
+    const { registerBotRemoteResourceProvider } = await import('../botRemoteResourceProvider');
+    const { remoteResourceRegistry } = await import('../../../device-link/remoteResourceRegistry');
+    registerBotRemoteResourceProvider();
+    const client = { protocolVersion: 1, primitives: ['markdown'] } as const;
+    const phone = { controllerDeviceId: 'phone' };
+    return {
+      main, topics,
+      row: async () => (await remoteResourceRegistry.list(phone, { client: { ...client, primitives: [...client.primitives] }, collectionId: 'teammates' }))
+        .items.find(item => item.ref.id === 'bot-1')!.display as unknown as Record<string, unknown>,
+      read: (threadSessionId: string, at: number) => remoteResourceRegistry.invoke(phone, {
+        client: { ...client, primitives: [...client.primitives] }, collectionId: 'teammates', actionId: 'read',
+        resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, input: { at, threadSessionId },
+      }) as Promise<unknown>,
+      unread: async () => {
+        const [profile] = await invoke('local-db:bots:list', undefined);
+        const byId = new Map(profile.sessions.map((session: { id: string; unreadCount?: number }) => [session.id, session.unreadCount]));
+        return topics.map(id => byId.get(id));
+      },
+    };
+  }
+
+  it('clears exactly the topic a phone has read, even behind 2000 newer read records and after a reopen', async () => {
+    const { main, topics: [first, second], row, read, unread } = await topicsFor('phone-reads-topic', 2);
+    markBotReadPositions({ 'bot-1': 1000, ...Object.fromEntries(Array.from({ length: 2000 }, (_, index) => [`thread:other-${index}`, 9_000_000 + index])) });
+    insertMessage(main, { id: 'main-reply', role: 'assistant', content: 'Main reply', createdAt: 2000, agentMeta: { turnCompleted: true } });
+    for (const [index, id] of [first!, first!, second!].entries()) {
+      insertMessage(id, { id: `topic-reply-${index}`, role: 'assistant', content: `Topic reply ${index}`, createdAt: 3000 + index, agentMeta: { turnCompleted: true } });
+    }
+    expect(await row()).toMatchObject({ unreadCount: 1, topicUnreadCount: 3, topicPreview: 'Topic reply 2', topicTimestamp: 3002 });
+    expect(await unread()).toEqual([2, 1]);
+    await expect(read(first!, Date.now())).resolves.toEqual({ effects: [], lastReadAt: 3001 });
+    expect(await row()).toMatchObject({ unreadCount: 1, topicUnreadCount: 1 });
+    expect(await unread()).toEqual([0, 1]);
+    const file = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+    expect(file.positions[`thread:${first}`]).toBe(3001);
+    expect(Object.keys(file.positions)).toHaveLength(2002);
+  });
+
+  it('offers a topic line only while it is newer than the latest private-chat message', async () => {
+    const { main, topics: [topic], row } = await topicsFor('newest-line', 1);
+    insertMessage(main, { id: 'main-100', role: 'assistant', content: 'Main at 100', createdAt: 100, agentMeta: { turnCompleted: true } });
+    insertMessage(topic!, { id: 'topic-110', role: 'assistant', content: 'Topic at 110', createdAt: 110, agentMeta: { turnCompleted: true } });
+    h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = 105, last_turn_ended_at = 120 WHERE id = ?').run(main);
+    expect(await row()).toMatchObject({ preview: 'Main at 100', topicPreview: 'Topic at 110', topicTimestamp: 110 });
+    insertMessage(main, { id: 'main-130', role: 'user', content: { text: 'Main at 130' }, createdAt: 130 });
+    const later = await row();
+    expect(later).toMatchObject({ preview: 'Main at 130', topicUnreadCount: 1 });
+    expect(later).not.toHaveProperty('topicPreview');
+    expect(later).not.toHaveProperty('topicTimestamp');
+  });
+
+  it('holds a topic read until a written reply has settled, and moves on once it has', async () => {
+    const { topics: [topic], read, unread } = await topicsFor('late-reply', 1);
+    insertMessage(topic!, { id: 'slow', role: 'assistant', content: 'Slow', createdAt: 2000,
+      agentMeta: { samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    insertMessage(topic!, { id: 'quick', role: 'assistant', content: 'Quick', createdAt: 3000, agentMeta: { turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    assistantSamplingSettlements.put({ sessionId: topic!, persistId: 'slow', patch: { samplingAttemptPending: false } });
+    const messageApi = await import('../messages.js');
+    const patch = vi.spyOn(messageApi, 'patchMessageAgentMetaWithResult').mockRejectedValue(new Error('transient SQLite failure'));
+    try {
+      await expect(read(topic!, 9000)).resolves.toEqual({ effects: [], lastReadAt: 0 });
+    } finally { patch.mockRestore(); }
+    expect(await unread()).toEqual([2]);
+    await expect(read(topic!, 9000)).resolves.toEqual({ effects: [], lastReadAt: 3000 });
+    expect(await unread()).toEqual([0]);
+  });
+
+  it.each(['while a later turn runs', 'after the next turn ended'])('holds a topic read at a reply still being confirmed, but not after its lost ending is sealed (%s)', async stage => {
+    const { topics: [topic], read, unread } = await topicsFor(`lost-ending-${stage.length}`, 1);
+    const id = topic!;
+    const write = async (itemId: string, createdAt: number) => {
+      const persistId = onAssistantTextEvent(id, { agentMessageId: itemId, text: itemId, isFinal: true, isFullText: true }, null, 'turn')!;
+      await drainPersistQueue();
+      h.sqlite!.prepare('UPDATE messages SET created_at = ? WHERE client_id = ?').run(createdAt, persistId);
+      return persistId;
+    };
+    const finish = async (persistId: string) => {
+      onAssistantSamplingAccepted(id);
+      await markAssistantTurnCompleted(id, persistId);
+      resetTurnPersistState(id);
+      await drainPersistQueue();
+    };
+    const running = (value: boolean) => h.getSession.mockReturnValue(value ? { isTurnRunning: () => true, compactSession: vi.fn() } : null);
+    try {
+      noteSessionAgentKind(id, 'codex');
+      await finish(await write('first', 2000));
+      await write('lost', 3000);
+      insertMessage(id, { id: 'notice', role: 'assistant', content: 'Notice', createdAt: 4000, agentMeta: { turnCompleted: true } });
+      await expect(read(id, 9000)).resolves.toEqual({ effects: [], lastReadAt: 2999 });
+
+      sealAssistantBlockForLateFinal(id, null);
+      consumeLastAssistantPersistId(id);
+      const boundary = consumeLastTopLevelAssistantPersistId(id);
+      flushOrphanToolResults(id, null);
+      await markAssistantTurnFailed(id, boundary);
+      resetTurnPersistState(id);
+
+      await finish(await write('answer', 5000));
+      expect(await unread()).toEqual([2]);
+      if (stage === 'while a later turn runs') {
+        running(true);
+        await write('unfinished', 6000);
+      }
+      await expect(read(id, 9000)).resolves.toEqual({ effects: [], lastReadAt: 5000 });
+      expect(await unread()).toEqual([0]);
+      expect(h.sqlite!.prepare("SELECT json_type(agent_meta, '$.samplingAttemptPending') AS pending FROM messages WHERE session_id = ? AND content LIKE '%lost%'").get(id))
+        .toEqual({ pending: 'object' });
+    } finally {
+      h.getSession.mockReturnValue(null);
+      clearSessionPersistState(id);
+    }
+  });
+
+  it('reads the ledger and the settlement folder for topics once per roster', async () => {
+    const { topics } = await topicsFor('one-roster-read', 1);
+    insertMessage(topics[0]!, { id: 'reply', role: 'assistant', content: 'Reply', createdAt: 2000, agentMeta: { turnCompleted: true } });
+    const store = await import('../../../maker-ipc/botReadStateStore');
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    const load = vi.spyOn(store, 'loadBotReadState');
+    const list = vi.spyOn(assistantSamplingSettlements, 'list');
+    const reads = async () => {
+      load.mockClear(); list.mockClear();
+      await invoke('local-db:bots:list', undefined);
+      return [load.mock.calls.length, list.mock.calls.filter(([sessionId]) => sessionId === undefined).length];
+    };
+    try {
+      expect(await reads()).toEqual([1, 1]);
+      await invoke('local-db:bots:create', { id: 'bot-2', name: 'Second', avatar: '🌱', capabilities: { harness: 'pi', model: 'grok-4.5', permissions: 'trusted' } });
+      const other = (await invoke('local-db:bots:create-canonical-session', { botId: 'bot-2', expectedCanonicalSessionId: null, expectedProfileVersion: 1 })).canonicalSessionId;
+      insertMessage(other, { id: 'other-root', role: 'user', content: { text: 'Root' }, createdAt: 10 });
+      await invoke('local-db:bots:dm-thread:ensure', { botId: 'bot-2', rootSessionId: other, rootClientId: 'other-root' });
+      expect(await reads()).toEqual([1, 1]);
+    } finally { load.mockRestore(); list.mockRestore(); }
+  });
+
   it('does not let a host automatic seed hide replies past a complete window read position', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'host-seed-reply', role: 'assistant', content: 'Unread reply', createdAt: 2000 });
@@ -6406,6 +6589,45 @@ describe('Bots list unread projection', () => {
     expect(await unreadFor('bot-2', { 'bot-1': 9_000 })).toBe(0);
   });
 
+  it.each(['thread', 'unread', 'latest'])('lets queued callbacks run during a bot preview scan (%s)', async mode => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId };
+    let sessionId = rootSessionId;
+    if (mode === 'thread') {
+      insertMessage(rootSessionId, { id: 'root', role: 'user', content: 'Root', createdAt: 1 });
+      sessionId = (await invoke('local-db:bots:dm-thread:ensure', { ...body, rootClientId: 'root' })).sessionId;
+    }
+    const size = mode === 'thread' ? 500 : 100;
+    for (let i = 0; i < size; i++) {
+      insertMessage(sessionId, {
+        id: `m${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: mode === 'latest' && i > 0 ? `<!-- hidden ${i} -->` : `**${mode} reply ${i}**`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let atCallback = 0;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) setImmediate(() => { atCallback = formatted; });
+      return render(text, options);
+    });
+    try {
+      if (mode === 'thread') {
+        expect(await invoke('local-db:bots:dm-thread:list', body))
+          .toMatchObject([{ sessionId, replyCount: 500, lastReplyAt: 2499, lastAssistantAt: 2499 }]);
+      } else if (mode === 'unread') {
+        expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(100);
+      } else {
+        expect(await invoke('local-db:bots:list', undefined))
+          .toMatchObject([{ lastMessagePreview: 'latest reply 0', lastMessageAt: 2000 }]);
+      }
+      expect(atCallback).toBeGreaterThan(0);
+      expect(atCallback).toBeLessThan(formatted);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('stops counting at the badge cap instead of scanning the whole task', async () => {
     const sessionId = await canonicalFor('bot-1');
     for (let index = 0; index < 150; index += 1) {
@@ -6638,11 +6860,48 @@ describe('Teammate task delivery and group lane messages', () => {
       const first = await service.sendToUser(input);
       expect(first).toMatchObject({ ok: true, delivered: true });
       if (!first.ok) throw new Error(first.message);
-      expect(h.sqlite!.prepare('SELECT content FROM messages WHERE id=?').pluck().get(first.messageId)).toBe(message);
+      const storedContent = h.sqlite!.prepare('SELECT content FROM messages WHERE id=?').pluck().get(first.messageId) as string;
+      expect(storedContent).toBe(serializeMessageContent('assistant', message));
+      expect(projectStoredMessageContent('assistant', storedContent)).toBe(message);
       expect(await service.sendToUser(input)).toEqual(first);
       expect(await service.sendToUser({ ...input, message: message + ' changed' }))
         .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      if (message === '123') {
+        expect(await service.sendToUser({ ...input, message: '"123"' }))
+          .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      }
+      if (message === '"Private reply"') {
+        expect(await service.sendToUser({ ...input, message: 'Private reply' }))
+          .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      }
       expect(h.sqlite!.prepare("SELECT count(*) FROM messages WHERE client_id LIKE 'bot-group-private:%'").pluck().get()).toBe(1);
+    } finally { release(); }
+  });
+
+  it.each([
+    { message: '"hello"', conflicting: 'hello' },
+    { message: '"123"', conflicting: '123' },
+    { message: '[{"type":"text","text":"hi"}]', conflicting: 'hi' },
+    { message: '123', conflicting: '"123"' },
+  ])('preserves raw equality when retrying legacy persisted private text: $message', async ({ message, conflicting }) => {
+    await seedPair(); seedGroupLane();
+    const release = registerGroupToolAuthority('group-lane', { botId: 'bot-a', mode: 'owner',
+      sourceGroup: { groupId: 'fixture' }, isCurrent: () => true, validate: async () => {} });
+    const idempotencyKey = 'legacy-exact-text-fixture';
+    const clientId = `bot-group-private:group-lane:${idempotencyKey}`;
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run('legacy-msg-1', clientId, 'session-1', 'assistant', message, 100);
+    const service = createBotDirectMessageService({});
+    try {
+      expect(await service.sendToUser({ callerSessionId: 'group-lane', message, idempotencyKey })).toEqual({
+        ok: true,
+        messageId: 'legacy-msg-1',
+        targetSessionId: 'session-1',
+        delivered: true,
+      });
+      expect(await service.sendToUser({ callerSessionId: 'group-lane', message: conflicting, idempotencyKey }))
+        .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
     } finally { release(); }
   });
 

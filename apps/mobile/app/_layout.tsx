@@ -11,12 +11,15 @@ import { readComposerEntry } from '@/session/composerMorph';
 import { RecentMessageHistoriesProvider } from '@/session/RecentMessageHistories';
 import { McpAppViewsProvider } from '@/session/McpAppViews';
 import { ResidentHomeListProvider } from '@/session/ResidentHomeList';
+import { SessionPaneMotionProvider } from '@/session/sessionPaneMotion';
+import { sessionPanesCanSlide } from '@/session/NativeResidentHistory';
 import { HomeRosterStoreProvider } from '@/session/HomeRosterContext';
 import { PluginPromptReadsProvider } from '@/plugins/PluginPromptReadsContext';
 import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { FileDownloadBridge } from '@/session/FileDownloadBridge';
 import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
@@ -187,6 +190,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
       <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="settings/wallpaper" options={{ fullScreenGestureEnabled: false }} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
         animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
       })} />
@@ -355,7 +359,8 @@ function NavigationGate() {
       ) : null}
       <RemoteDesktopHost>
         <McpAppViewsProvider>
-        <RecentMessageHistoriesProvider key={auth.accountGeneration}>
+        <SessionPaneMotionProvider key={auth.accountGeneration} enabled={sessionPanesCanSlide}>
+        <RecentMessageHistoriesProvider>
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
@@ -366,6 +371,7 @@ function NavigationGate() {
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
         </RecentMessageHistoriesProvider>
+        </SessionPaneMotionProvider>
         </McpAppViewsProvider>
       </RemoteDesktopHost>
       <TaskArchiveUndoHost />
@@ -528,6 +534,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
         <NotificationActionBridge />
         <TaskBadgeBridge />
         <PeerFileTransport />
+        <FileDownloadBridge />
         <PrecreatedWorktreeRecoveryBridge />
         <MobileOutboxBridge />
         <StructuredDiagnosticsBridge />

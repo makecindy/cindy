@@ -15,6 +15,9 @@ import type { BotGroupIdentityLookup } from './BotGroupPlan';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { useTriggerMessageLongPress } from './botGroupMessageGestureContext';
 import { BotGroupMarkdownText } from './BotGroupMessageText';
+import { GroupPluginCard } from './GroupPluginShare';
+import { useGroupPluginPreview, useGroupPluginSummary } from './useGroupPluginPreview';
+import { groupPluginSummary } from '@cindy/maker-shared/botGroupChat';
 import type { BotGroupMentionContext } from './botGroupMentions';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 
@@ -28,18 +31,19 @@ export function BotGroupThreadEntry({ message, summary, topicExcerpt, identityFo
   const triggerMessageLongPress = useTriggerMessageLongPress();
   const replyCount = summary?.replyCount ?? message.replyCount ?? (message.threadShare ? 1 : 0);
   const threadPreview = summary?.threadPreview ?? message.threadPreview ?? message.threadShare?.threadPreview;
+  const topicLabel = useGroupPluginSummary(topicExcerpt ?? '');
   const responders = threadPreview?.responders ?? threadPreview?.replies ?? [];
   const fromTopic = !!message.threadShare;
   return <ChatThreadSummary compact pill={fromTopic}
     leadingIcon={fromTopic ? <CornerDownRight size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} /> : undefined}
     leadingLabel={fromTopic ? t('groupChat.thread.repliedToTopic') : undefined}
     leadingTestID={fromTopic ? 'botGroup.thread.shareOrigin' : undefined}
-    topicExcerpt={fromTopic ? topicExcerpt : undefined}
+    topicExcerpt={fromTopic ? topicLabel || undefined : undefined}
     replyCount={replyCount}
     trailing={<ChevronRight size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
     avatars={fromTopic ? [] : responders.slice(0, 3).map(reply => <BotGroupAvatar key={reply.id} deviceId="" online identity={identityFor(reply.authorBotId ?? '', reply.authorName)} size={iconSize.md} />)}
     onPress={onPress} onLongPress={fromTopic ? (triggerMessageLongPress ?? undefined) : undefined} testID={`botGroup.thread.${message.id}`}
-    accessibilityHint={threadPreview?.replies.map(reply => `${reply.authorName}: ${reply.text}`).join(' · ')} />;
+    accessibilityHint={threadPreview?.replies.map(reply => `${reply.authorName}: ${groupPluginSummary(reply.text, t('plugins.title'))}`).join(' · ')} />;
 }
 
 export function BotGroupThreadFollow({ nativeHeader = false, following: saved, online, onChange, onError, onRenameTopic, onToggleLockTopic, topicLocked = false }: {
@@ -163,7 +167,8 @@ export function BotGroupThreadFollow({ nativeHeader = false, following: saved, o
   );
 }
 
-export function BotGroupThreadShare({ groupId, historyRevision, share, mentionContext, resolveMedia, resolveServerMedia, onRetry, messageKey, messageId, onOpenDiagram, interactive = true, active = true, selectable = false }: {
+export function BotGroupThreadShare({ groupId, historyRevision, share, mentionContext, resolveMedia, resolveServerMedia, onRetry, messageKey, messageId, onOpenDiagram, interactive = true, active = true, selectable = false, pluginShares }: {
+  pluginShares?: boolean;
   groupId?: string;
   historyRevision?: string;
   messageKey?: string; messageId?: string;
@@ -174,6 +179,9 @@ export function BotGroupThreadShare({ groupId, historyRevision, share, mentionCo
 }) {
   const { t } = useTranslation(); const styles = useThemedStyles(makeStyles); const { colors } = useTheme();
   const [attachmentOpenRequest, setAttachmentOpenRequest] = useState<{ id: string; nonce: number } | null>(null);
+  const preview = useGroupPluginPreview(share.content, !!pluginShares && share.status === 'available'
+    && (share.authorKind === 'user' || share.authorKind === 'bot'), active);
+  const content = preview?.caption ?? share.content;
   const inlineAttachmentIds = useMemo(
     () => (share.status === 'available' && share.attachments.length ? new Set(share.attachments.map(item => item.id)) : undefined),
     [share],
@@ -190,7 +198,8 @@ export function BotGroupThreadShare({ groupId, historyRevision, share, mentionCo
             {share.authorName}{share.edited ? ` · ${t('groupChat.thread.edited')}` : ''}
           </Text>
           {share.attachments.length ? <BotGroupMessageAttachments messageId={share.messageId} roomId={groupId} historyRevision={historyRevision} attachments={share.attachments} align="left" onResolveRemoteMedia={resolveMedia} resolveServerMedia={resolveServerMedia} openRequest={attachmentOpenRequest} /> : null}
-          <BotGroupMarkdownText readOnly selectable={selectable} messageKey={messageKey} messageId={messageId} richContent active={active} interactive={interactive} inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={inlineAttachmentIds ? openInlineAttachment : undefined} onOpenDiagram={onOpenDiagram} content={share.content} authorKind={share.authorKind} mentionContext={mentionContext} />
+          {content ? <BotGroupMarkdownText readOnly selectable={selectable} messageKey={messageKey} messageId={messageId} richContent active={active} interactive={interactive} inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={inlineAttachmentIds ? openInlineAttachment : undefined} onOpenDiagram={onOpenDiagram} content={content} authorKind={share.authorKind} mentionContext={mentionContext} /> : null}
+          {preview ? <GroupPluginCard {...preview} active={active} interactive={interactive} /> : null}
         </>}
     </View>
   );

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
 import { ServerApiError } from '../serverApiClient';
 import { isIpcError } from '../../shared/ipc-errors';
 import { publishErrorDetail, serverPublishErrorCode, type SkillhubPublishErrorCode } from '../../shared/skillhubPublishErrors';
@@ -114,10 +114,10 @@ interface InitResponse {
 async function updateSkillMdVersion(absolutePath: string, version: string): Promise<void> {
   const skillMdPath = path.join(absolutePath, 'SKILL.md');
   const content = await fs.promises.readFile(skillMdPath, 'utf-8');
-  const parsed = matter(content);
+  const parsed = parseFrontmatterDocument(content);
   if (parsed.data.version === version) return;
   parsed.data.version = version;
-  const updated = matter.stringify(parsed.content, parsed.data);
+  const updated = stringifyFrontmatterDocument(parsed.content, parsed.data);
   await fs.promises.writeFile(skillMdPath, updated, 'utf-8');
 }
 

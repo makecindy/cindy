@@ -84,7 +84,7 @@ vi.mock('react-native', async () => {
     }),
   };
 });
-vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, default: { View: ({ children, pointerEvents, style }: any) =>
+vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, useSharedValue: (value: unknown) => ({ value }), default: { View: ({ children, pointerEvents, style }: any) =>
   <div data-host data-pointer={pointerEvents} data-opacity={Object.assign({}, ...[style].flat()).opacity}>{children}</div> } }));
 const roots: ReturnType<typeof createRoot>[] = [];
 it('carries current task, search, companion and group selection into the resident host', async () => {

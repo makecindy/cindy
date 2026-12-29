@@ -102,7 +102,7 @@ export function createCrashDiagnosisService(deps: {
   };
 }
 
-export function initCrashDiagnosisService(): void {
+export function initCrashDiagnosisService(hostClientMode = false): void {
   const service = createCrashDiagnosisService({
     reports: getPreviousRunReports,
     collect: collectLogsFromDisk,
@@ -122,6 +122,6 @@ export function initCrashDiagnosisService(): void {
   });
   ipcMain.handle('startup:consume-resume-interrupted-tasks', (event) => {
     assertTrustedAppRendererEvent(event);
-    return consumeLatchedStartupInterruptedResumeMarkerForRenderer(app.getPath('userData'));
+    return !hostClientMode && consumeLatchedStartupInterruptedResumeMarkerForRenderer(app.getPath('userData'));
   });
 }

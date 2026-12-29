@@ -1,5 +1,5 @@
 import {
-  formatQuoteForSend,
+  locateChatQuoteTextSegmentStarts,
   type ChatQuote,
   type ChatQuoteSegment,
 } from '@cindy/maker-shared/chat-quotes';
@@ -101,25 +101,6 @@ export function buildSentInlineTokens(
   }
   if (cursor < content.length) pushTextToken(tokens, content.slice(cursor));
   return tokens;
-}
-
-export function locateChatQuoteTextSegmentStarts(
-  content: string,
-  segments: readonly ChatQuoteSegment[],
-): Array<number | null> {
-  let cursor = 0;
-  return segments.map((segment) => {
-    if (segment.kind === 'quote') {
-      const encoded = formatQuoteForSend(segment.quote);
-      const start = content.indexOf(encoded, cursor);
-      if (start >= 0) cursor = start + encoded.length;
-      return null;
-    }
-    const start = content.indexOf(segment.text, cursor);
-    if (start < 0) return null;
-    cursor = start + segment.text.length;
-    return start;
-  });
 }
 
 export function projectSentRanges<T extends { start: number; end: number }>(

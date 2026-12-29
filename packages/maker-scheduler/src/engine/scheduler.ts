@@ -151,7 +151,7 @@ export interface RunNowOptions {
   webhook?: FireContext['webhook'];
   trigger?: ScheduleRunTrigger;
   mrObservation?: ScheduleRun['mrObservation'];
-  onRunCreated?: () => Promise<void>;
+  onRunCreated?: (runId: string) => Promise<void>;
 }
 
 export type ScheduleDispatchEvent =
@@ -381,6 +381,7 @@ export interface SchedulerOptions {
     runId: string;
     errorMsg: string;
     autoPaused?: boolean;
+    permissionBlocks?: { count: number; tools: string[] };
   }) => Promise<void> | void;
   instanceId?: string;
   processId?: number;
@@ -2427,7 +2428,7 @@ export class Scheduler extends EventEmitter {
     }
     if (!recovery && options?.onRunCreated) {
       try {
-        await options.onRunCreated();
+        await options.onRunCreated(runId);
       } catch (error) {
         await this.storage.deleteRun(runId).catch(() => undefined);
         throw error;
@@ -2476,6 +2477,11 @@ export class Scheduler extends EventEmitter {
     if ((await this.storage.get(scheduleId))?.source === 'bot')
       throw new Error(`Schedule not found: ${scheduleId}`);
     return this.storage.listRuns(scheduleId, limit);
+  }
+
+  async findRun(scheduleId: string, runId: string): Promise<ScheduleRun | null> {
+    if (this.storage.getRun) return this.storage.getRun(runId);
+    return (await this.listRuns(scheduleId, Number.MAX_SAFE_INTEGER)).find(run => run.id === runId) ?? null;
   }
 
   async deleteRun(runId: string): Promise<void> {
@@ -4754,7 +4760,7 @@ export class Scheduler extends EventEmitter {
       consecutivePermissionBlocks: count,
       tools,
     });
-    void this.notifyForcedFailure(schedule.id, runId, reason, { autoPaused: true });
+    void this.notifyForcedFailure(schedule.id, runId, reason, { autoPaused: true, permissionBlocks: { count, tools } });
     return true;
   }
 
@@ -4766,7 +4772,7 @@ export class Scheduler extends EventEmitter {
     scheduleId: string,
     runId: string,
     errorMsg: string,
-    extra?: { autoPaused?: boolean },
+    extra?: { autoPaused: true; permissionBlocks: { count: number; tools: string[] } },
   ): Promise<void> {
     if (!this.notifyForcedFailureHook) return;
     try {
@@ -4774,7 +4780,7 @@ export class Scheduler extends EventEmitter {
         scheduleId,
         runId,
         errorMsg,
-        ...(extra?.autoPaused ? { autoPaused: true } : {}),
+        ...extra,
       }));
     } catch (err) {
       this.logger?.warn?.('scheduler: notifyForcedFailure hook threw', {

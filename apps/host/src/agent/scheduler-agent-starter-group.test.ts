@@ -71,7 +71,7 @@ function hostedAgent(input: HostedStartInput): AgentSessionHandle {
 function fixture(t: TestContext) {
   const workDir = fs.mkdtempSync(path.join(dir, 'work-'));
   const peerStore = createGroupFastPolicyStore({ filePath: () => path.join(workDir, 'peer-fast-policy.json'), scopeKey: () => 'peer' });
-  const state = { dropPolicy: false };
+  const state = { dropPolicy: false, starting: null as null | (() => Promise<void>) };
   const opens: Record<string, unknown>[] = [];
   const starts: { required: boolean; fastAllowed: boolean }[] = [];
   const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
@@ -79,6 +79,7 @@ function fixture(t: TestContext) {
     async startHosted(input) {
       const required = input.requireGroupFastPolicy === true;
       starts.push({ required, fastAllowed: peerStore.allows(input.hostSessionId, required) });
+      await state.starting?.();
       return hostedAgent(input);
     },
     fastPolicy: (controller, command) => peerStore.receive(controller, command, PEER, () => {}),
@@ -118,10 +119,11 @@ function fixture(t: TestContext) {
   };
   const starter = createHostScheduleAgentStarter({ ...base, isGroupAssigned: id => isHostGroupAssigned(readProviderGroupBinding(id)) });
   const unwired = createHostScheduleAgentStarter(base);
-  async function run(sessionId: string, options: { resumeSessionId?: string; use?: typeof starter } = {}) {
+  async function run(sessionId: string, options: { resumeSessionId?: string; use?: typeof starter; startupSignal?: AbortSignal } = {}) {
     const session = await (options.use ?? starter)({ deviceId: PEER, agentKind: 'claude-code', options: {
       sessionId, workingDir: workDir, model: 'claude-fable-5-2', providerId: 'anthropic-lab',
       ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
+      ...(options.startupSignal ? { startupSignal: options.startupSignal } : {}),
     } });
     try {
       await session.send({ type: 'user', content: 'hello' });
@@ -183,4 +185,21 @@ test('a task without a group binding opens exactly as before the group rule was 
   const [before, after] = f.opens.map(open => JSON.parse(JSON.stringify(open)) as Record<string, unknown>);
   assert.deepEqual(Object.keys(after!).sort(), Object.keys(before!).sort());
   assert.deepEqual(after, before);
+});
+
+test('stopping a task while the other computer is still starting returns at once and can be sent again', async t => {
+  const f = fixture(t);
+  const stop = new AbortController();
+  let finish = () => {};
+  const starting = new Promise<void>(entered => {
+    f.state.starting = () => new Promise<void>(resolve => { finish = resolve; entered(); });
+  });
+  const running = f.run('plain', { startupSignal: stop.signal });
+  await starting;
+  stop.abort(new Error('stopped by the user'));
+  await assert.rejects(running, /stopped by the user/);
+  f.state.starting = null;
+  finish();
+  await f.run('plain', { startupSignal: new AbortController().signal });
+  assert.equal(f.starts.length, 2);
 });

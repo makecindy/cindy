@@ -770,11 +770,22 @@ test('WeCom group notification 5 channels validate webhook, atomic save/test/tog
   assert.deepEqual(await win.ok('wecomGroupNotification:test', ['Ping check']), { ok: true });
   assert.equal(f.fetchCalls.length, 2);
 
+  await f.customRuntime!.publishWecom('**Daily report**', () => {});
+  assert.deepEqual(f.fetchCalls.slice(2), [{ url: WEBHOOK_URL,
+    body: JSON.stringify({ msgtype: 'markdown', markdown: { content: '**Daily report**' } }) }]);
+  await assert.rejects(f.customRuntime!.publishWecom('stale', () => { throw new Error('caller retired'); }), /caller retired/);
+  f.hold(true);
+  await assert.rejects(f.customRuntime!.publishWecom('held', () => {}));
+  f.hold(false);
+  assert.equal(f.fetchCalls.length, 3);
+
   const disabled = await win.ok<{ configured: boolean; enabled: boolean; maskedKey?: string }>(
     'wecomGroupNotification:set-enabled',
     [false],
   );
   assert.deepEqual(disabled, { configured: true, enabled: false, maskedKey: '••••9876' });
+  await assert.rejects(f.customRuntime!.publishWecom('off', () => {}), /WECOM_GROUP_NOTIFICATIONS_DISABLED/);
+  assert.equal(f.fetchCalls.length, 3);
 
   f.hold(true);
   assert.deepEqual(await win.ok('wecomGroupNotification:get-state'), {

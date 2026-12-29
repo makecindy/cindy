@@ -19,6 +19,8 @@ export default {
     'team-added': { about: 'Marketplace plugins the organization added keep their publisher and gain the team shared mark, in market and installed cards.' },
     'byok-unbound': { about: 'An installed bridge explains that it needs an enterprise BYOK binding before use.' },
     'byok-managed': { about: 'An enterprise-managed BYOK engine and a team tool in the installed list, then the managed engine detail.' },
+    'reconnect-suggested': { about: 'Two usable plugins suggest reconnecting an account, one of them in the plugin that provides it, then that plugin detail.', viewport: { width: 900, height: 620 } },
+    'reconnect-suggested-narrow': { about: 'The reconnect suggestions stay readable at 320px.', viewport: { width: 320, height: 760 } },
     'team-added-detail': { about: 'The detail header of an organization-added marketplace plugin keeps its publisher next to the team shared mark.' },
   },
   async check(page, ui) {
@@ -45,6 +47,20 @@ export default {
         assert.equal(await header.getByText(managed, { exact: true }).isVisible(), true);
         assert.equal(await header.getByText(team, { exact: true }).count(), 0);
         assert.equal(await page.getByText(await ui.t('newChat.pluginEngines.byokManaged', { name: 'Acme AI' }), { exact: true }).isVisible(), true);
+      }
+      await ui.capture('installed-detail');
+    } else if (ui.case.startsWith('reconnect-suggested')) {
+      const inSource = ui.role === 'before' ? '' : await ui.t('settings.ghosts.page.oauthReconnectSuggestedInSource', { name: 'Jira' });
+      const row = page.getByRole('button', { name: '周报助手', exact: true });
+      await row.waitFor();
+      if (ui.role !== 'before') {
+        assert.equal(await page.getByText(await ui.t('settings.ghosts.page.oauthReconnectSuggested'), { exact: true }).isVisible(), true);
+        assert.equal(await row.getByText(inSource, { exact: true }).isVisible(), true);
+      }
+      await row.click();
+      await page.getByRole('heading', { level: 1, name: '周报助手' }).waitFor();
+      if (ui.role !== 'before') {
+        assert.equal(await page.getByText(inSource, { exact: true }).isVisible(), true);
       }
       await ui.capture('installed-detail');
     } else if (ui.case.startsWith('detail-loading')) {

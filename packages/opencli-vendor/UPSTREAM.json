@@ -300,6 +300,12 @@
     },
     "src/pipeline/template.ts": {
       "upstreamSha256": "d40d5c10552395ddf8763fa938566cb40488100e13da3602acee6751e287b28b"
+    },
+    "clis/twitter/reply-dm.js": {
+      "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "src/pipeline/steps/transform.ts": {
+      "upstreamSha256": "2991a5aab8ab6f55369a6f1ad5c8a65c62eca421382fee294d8655e75980da5c"
     }
   },
   "files": {
@@ -1372,7 +1378,7 @@
     "clis/twitter/post.js": "2e3e0a2c572d622e52ea0b380118b86cb9a0cc67ddc5da3dfd6bb9a300e0a8f8",
     "clis/twitter/profile.js": "a92e986946b35c58c8b7bc0b43ab991709eaf668034abc7f98a040d4712f6f49",
     "clis/twitter/quote.js": "0d4a034d0a6413b9097df752ca1b4edee1cbc66f4030811ba4a72e5a1da2bdf7",
-    "clis/twitter/reply-dm.js": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302",
+    "clis/twitter/reply-dm.js": "d158d22359492069b4d5300f886d36a1e87290a665d684aadf35f95e09f75997",
     "clis/twitter/reply.js": "fde66524f411fe431cb0582cd7fdec7aa9b8bdd972393760017e5018c403bb3d",
     "clis/twitter/retweet.js": "ba2b5924d3a847e2865c1ba5b3ba1e90b7e30561e5b6d6531ad4bb1ce9f68042",
     "clis/twitter/search.js": "4934ccd483c965cb6849b2cf8f97785dc2d6a564beb231919ebc7973f4b78193",
@@ -1708,7 +1714,7 @@
     "src/pipeline/steps/fetch.ts": "a9bdfe540cb8e61c2ed19aa13d393e286d07be6157406c8945d3135bba41dd5d",
     "src/pipeline/steps/intercept.ts": "c45a26c974489f621fd932b513ea742efea1a7bb3746d4c10d8a110613068aa7",
     "src/pipeline/steps/tap.ts": "7e4a5f80656931feb358b3d9a655f32c257ab2aaf749b532f5751e6fba48b964",
-    "src/pipeline/steps/transform.ts": "2991a5aab8ab6f55369a6f1ad5c8a65c62eca421382fee294d8655e75980da5c",
+    "src/pipeline/steps/transform.ts": "bbaf05d9683e1236e60a56f79b7b63273565dd421df40697a8c4e34f6ab48658",
     "src/pipeline/template.ts": "8146e6af60333dadd5e3defd1b6c30d3b2c09903e2a47ac2c4642e33423ae13d",
     "src/plugin-manifest.ts": "84338fa7029f75a764722e83511d1b2edcfc09c5653c1aebafe84e2ad0076626",
     "src/plugin-path.ts": "8081c7e5f6f1e13de0018ad10306a3daf0fdc78f4d2856cd18c3b17f80d192fd",
