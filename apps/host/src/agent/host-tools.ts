@@ -257,7 +257,6 @@ export function createHostToolService(options: Options) {
       getLocalDeviceId: options.deviceId,
       async listDevices() {
         const { devices } = await historyLink().listAccountDevices(historyGuard());
-        // Delegation can stop the local client before its first hello-ack.
         const selfId = options.deviceId?.();
         if (!selfId || selfId === 'local') return { devices };
         return { devices: devices.map(device => ({ ...device, isSelf: device.deviceId === selfId })) };
