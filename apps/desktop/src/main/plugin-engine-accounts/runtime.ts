@@ -82,6 +82,7 @@ import {
   MAX_SUBSCRIPTION_ACCOUNTS,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   isPluginEngineProviderIdShape,
+  isSwitchableAccountIdentity,
   parsePluginEngineSessionAccountView,
   type PluginEngineSessionAccountView,
   type SubscriptionAccountCommand,
@@ -2496,7 +2497,11 @@ export async function runPluginEngineAccountCommand(
         assertOwner(state);
         const current = before.status?.state === 'signed-in' ? displayIdentity(before.status) : undefined;
         if (!current || current.toLowerCase() === original.toLowerCase()) return;
-        if (account.id === 'default' && isAntigravityProviderId(command.providerId)) return false;
+        const email = before.status?.identity?.email;
+        if (account.id === 'default' && isAntigravityProviderId(command.providerId)
+          && command.canConfirmSignIn !== false
+          && isSwitchableAccountIdentity(original)
+          && isSwitchableAccountIdentity(email) && email === current) return false;
         throw new Error('account_signed_in_elsewhere');
       });
       if (!started) return readPluginEnginePoolView(command.providerId);

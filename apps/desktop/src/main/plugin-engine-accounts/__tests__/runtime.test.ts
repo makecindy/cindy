@@ -28,7 +28,7 @@ const h = vi.hoisted(() => ({
   lifetime: 0,
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string; name?: string; detail?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, GhostHarnessUsage | null>(),
   usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
@@ -1332,6 +1332,58 @@ describe('plugin engine account pool', () => {
             previousIdentity, signedInIdentity: currentIdentity });
         }
         expectReadyDefault(await read(), currentIdentity);
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ['the current CLI identity has no email', { email: previousIdentity }, { name: 'New Google user' }],
+      ['the previous identity has no email', { name: 'Old Google user' }, { email: currentIdentity }],
+      ['the current CLI identity is not a switchable email', { email: previousIdentity }, { email: 'not-an-email' }],
+    ])('keeps the sign-in error when %s', async (_name, beforeIdentity, afterIdentity) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        h.status.set('default', { state: 'signed-in', identity: beforeIdentity });
+        await read();
+        h.status.set('default', { state: 'signed-in', identity: afterIdentity });
+        h.login.mockResolvedValue({ ok: true });
+        await expect(runPluginEngineAccountCommand({ action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }))
+          .rejects.toThrow('account_signed_in_elsewhere');
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('hands local settings login commands to the account-switch confirmation', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        const command = parseSubscriptionAccountCommand(
+          { action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }, true);
+        const view = await runPluginEngineAccountCommand(command);
+        expect(view.accounts[0]).toMatchObject({
+          identity: previousIdentity, signedInIdentity: currentIdentity, authIssue: 'account-mismatch',
+        });
+        expect(h.login).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the sign-in error for device-link callers that cannot confirm a sign-in', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        expectReadyDefault(await read(), previousIdentity);
+        signInThroughAgy(currentIdentity);
+        h.login.mockResolvedValue({ ok: true });
+        const command = parseSubscriptionAccountCommand(
+          { action: 'login', providerId, accountId: 'default', loginKey: 'renew', methodId }, false);
+        await expect(runPluginEngineAccountCommand(command)).rejects.toThrow('account_signed_in_elsewhere');
         expect(h.login).not.toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
