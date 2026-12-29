@@ -3308,13 +3308,15 @@ export function createTurnRunner(
       && a.im === b.im && a.laneUserId === b.laneUserId && a.triggerMessageId !== b.triggerMessageId;
   }
 
-  function supplyQuotedGroupReply(turn: TurnState, text: string): void {
+  function supplyQuotedGroupReply(turn: TurnState, text: string, progressMessageId?: string): void {
     const source = turn.overloadRetryItem;
     const parent = source?.groupParent;
     if (!parent || parent.disposalIntent || parent.memberDispatch !== source || !turn.groupTrigger
       || turn.streamingOutputInvalidated || turn.terminalKind !== 'done' || !text.trim()) return;
+    const messageIds = [turn.groupTrigger, progressMessageId, turn.streamingHandle?.messageId];
     for (const item of parent.sendQueue) {
-      if (item.claim || !item.turn.groupTrigger || item.groupQuote?.messageId !== turn.groupTrigger
+      const quoted = item.groupQuote?.messageId;
+      if (item.claim || !item.turn.groupTrigger || !quoted || !messageIds.includes(quoted)
         || !sameGroupRoute(source.channelToolScope, item.channelToolScope)) continue;
       item.userMessage = prependNoteToWireUserMessage(
         item.userMessage as Parameters<typeof prependNoteToWireUserMessage>[0],
@@ -6209,13 +6211,14 @@ export function createTurnRunner(
       planMarkdownFallback
         ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')
         : rawFinalView;
+    const progressMessageId = turn.streamingHandle?.messageId;
     let delivered = false;
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {
       turn.streamingHandle?.close();
       try {
         await output.commitFinal({ userId, text: finalView, terminal: turn.terminalKind,
-          inputMessageId: turn.userMessageId, progressMessageId: turn.streamingHandle?.messageId,
+          inputMessageId: turn.userMessageId, progressMessageId,
           mediaAbsPaths: turn.mediaAbsPaths, allowedFileRoots: turn.allowedFileRoots, threadTs: turn.scopeKey });
         delivered = true;
       } catch (error) {
@@ -6292,7 +6295,7 @@ export function createTurnRunner(
         );
       }
     }
-    if (delivered && !aborted) supplyQuotedGroupReply(turn, finalView);
+    if (delivered && !aborted) supplyQuotedGroupReply(turn, finalView, progressMessageId);
     settleTurnTerminal(turn);
     log.info(
       `turn done for session=...${(state.makerSession.id ?? '').slice(-8)}, queueDepth=${state.queue.length}`,

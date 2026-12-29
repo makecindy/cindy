@@ -10489,6 +10489,41 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(mocks.feishuIm.sendText.mock.calls.map(call => call[2]?.replyToMessageId)).toEqual(['om_b', 'om_a']);
     });
 
+    it.each(['same', 'replaced', 'final', 'failed', 'unrelated'])('refreshes the context of a quoted member card only after delivery (%s)', async mode => {
+      const { primary, member, send, permission, decisions, scope, groupIm } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const a = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const stream = makeStreamHandle('om_progress');
+      const receipt = deferred<boolean>();
+      const finalizeDelivered = vi.fn(() => {
+        if (mode !== 'same') stream.messageId = 'om_final';
+        return receipt.promise;
+      });
+      vi.mocked(groupIm.startStreamingText).mockResolvedValueOnce(Object.assign(stream, { finalizeDelivered }));
+      member.emit({ type: 'text', data: { text: 'partial', isFinal: false } });
+      await waitForAssertion(() => expect(stream.replace).toHaveBeenCalled());
+      const quote = () => send('ou_c', 'om_c', { replyContext: {
+        messageId: mode === 'unrelated' ? 'om_other' : stream.messageId, author: 'bot', text: 'partial', isBot: true,
+      } });
+      if (mode !== 'final') await quote();
+      decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      await a;
+      primary.emit({ type: 'done', data: {} });
+      member.emit({ type: 'text', data: { text: 'answer-42', isFinal: true } });
+      member.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(finalizeDelivered).toHaveBeenCalledOnce());
+      if (mode === 'final') await quote();
+      expect(primary.send).toHaveBeenCalledOnce();
+      receipt.resolve(mode !== 'failed');
+      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+      const wire = JSON.stringify(primary.send.mock.calls[1]![0]);
+      expect(wire.match(/answer-42/g) ?? []).toHaveLength(mode === 'failed' || mode === 'unrelated' ? 0 : 1);
+      primary.emit({ type: 'done', data: {} });
+    });
+
     it.each(['follow', 'quote', 'fallback', 'unrelated', 'unidentified', 'undelivered', 'rejected', 'no-receipt', 'cancelled'])('drains the parent with just the delivered group context (%s)', async mode => {
       const { primary, member, send, permission, decisions, scope, groupIm } = groupQueueHarness();
       await send('ou_a', 'om_a');
