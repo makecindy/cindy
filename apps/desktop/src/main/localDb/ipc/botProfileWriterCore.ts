@@ -1,4 +1,5 @@
 
+import { dmThreadRoot } from '../botDmThreadModelCore.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { botInvitationProgress } from '../../../shared/botInvitation.js';
@@ -489,12 +490,14 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     owner.assertCurrent();
     const changesPermissions = body.capabilities != null && typeof body.capabilities === 'object'
       && Object.prototype.hasOwnProperty.call(body.capabilities, 'permissions');
-    const modelFollowers = acceptsModelSelection ? await db.select({ sessionId: botSessionLinks.sessionId })
+    const modelFollowers = acceptsModelSelection ? await db.select({
+      sessionId: botSessionLinks.sessionId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
+    })
       .from(botSessionLinks).where(and(eq(botSessionLinks.botId, id),
         inArray(botSessionLinks.role, ['canonical', 'group', 'channel', 'thread', 'routine']),
         isNull(botSessionLinks.archivedAt))) : [];
     const commitProfile = async () => {
-      await ports.coordinateBotModelSelection(modelFollowers.map((link) => link.sessionId), async () => {
+      await ports.coordinateBotModelSelection(modelFollowers.filter(link => !dmThreadRoot(link)).map((link) => link.sessionId), async () => {
         owner.assertCurrent();
         await client.tx('bots.updateProfile', {
           id,

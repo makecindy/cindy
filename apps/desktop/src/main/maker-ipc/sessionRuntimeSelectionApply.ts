@@ -664,7 +664,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (userSelection) {
           await updateScheduledPreference(sessionId, null);
-          await reconcileBotModelRoute.acceptTaskChoice(sessionId);
+          await reconcileBotModelRoute.acceptTaskChoice(sessionId, routeExplicit && !sameAcpModelOnly ? 'user' : undefined);
           if (sameAcpModelOnly) {
             if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
           } else if (!internalOptions.preserveModelGroupBinding) {
@@ -1980,7 +1980,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               effort: atomicSelection ? atomicSelection.effort : currentEffort ?? runtimeStatus.effort,
               fastMode: atomicSelection?.fastMode ?? runtimeStatus.fastMode ?? false,
               clearScheduledBaseline: true,
-              onCommitted: () => reconcileBotModelRoute.acceptTaskChoice(sessionId),
+              onCommitted: () => reconcileBotModelRoute.acceptTaskChoice(sessionId,
+                routeExplicit && !internalOptions.runtimeSource && !internalOptions.configStaged ? 'user' : undefined),
             }
           : undefined;
         const result: Awaited<ReturnType<typeof applyRuntimeSetModelChange>> = routeExplicit
@@ -2326,7 +2327,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (internalOptions.source === 'user') {
           if (!internalOptions.configStaged) {
             await updateScheduledPreference(sessionId, null);
-            await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+            await reconcileBotModelRoute.acceptTaskChoice(sessionId,
+              routeExplicit && !response.deferred && !internalOptions.runtimeSource ? 'user' : undefined);
             if (!internalOptions.preserveModelGroupBinding) {
               unbindModelGroupSession(sessionId);
               await agentSwitchPending.clearDeferredRoute?.(sessionId);

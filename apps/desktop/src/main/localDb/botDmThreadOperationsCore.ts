@@ -1,3 +1,4 @@
+import { readDmRootModel } from './botDmThreadModelCore.js';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
@@ -107,13 +108,10 @@ export async function ensureDmThread(owner: CreatePorts, input: {
     .limit(1);
   if (!profileVersion) return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴资料版本不存在' };
   const config = parseJson(profileVersion.capabilitiesJson);
-  const primaryRoute = await owner.readPrimaryRoute(config);
-  if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
-  const [canonical] = await db
-    .select({ permissionMode: sessions.permissionMode })
-    .from(sessions)
-    .where(eq(sessions.id, input.rootSessionId))
-    .limit(1);
+  const canonical = await readDmRootModel(client, input.botId, input.rootSessionId);
+  if (!canonical) return rootUnavailable;
+  const primaryRoute = canonical.pendingProfile ? await owner.readPrimaryRoute(config) : canonical.route;
+  if (!primaryRoute?.model) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
   owner.assertCurrent();
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
   const now = Date.now();
@@ -130,7 +128,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
       id: sessionId, now, source: 'bot',
       assertCurrent: () => committed ? owner.assertDeliveryCurrent() : owner.assertCurrent(),
       assertWritable: guard,
-      body: { title, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
+      body: { title, ...workspace, ...botSessionRouteFields(config, primaryRoute), providerId: primaryRoute.providerId },
     }, async row => {
       const saved = await client.tx<typeof result>('bots.createThreadLane', {
         botId: input.botId,
@@ -139,7 +137,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
         rootClientId: input.rootClientId,
         ...(input.caller ? { caller: input.caller } : {}),
         ...(anchor ? { anchor } : {}),
-        session: { ...botSessionPayload(row), permissionMode: canonical?.permissionMode ?? row.permissionMode },
+        session: { ...botSessionPayload(row), permissionMode: canonical.permissionMode },
       }, undefined, guard);
       committed = true;
       if (input.caller && saved.created) {

@@ -466,7 +466,8 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     }
     if (internalOptions.source === 'user' && !internalOptions.configStaged) {
       await updateScheduledPreference(sessionId, null);
-      await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId,
+        internalOptions.routeExplicit !== false && !internalOptions.runtimeSource ? 'user' : undefined);
       if (!internalOptions.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
         await agentSwitchPending.clearDeferredRoute?.(sessionId);

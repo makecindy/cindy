@@ -1,3 +1,4 @@
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { syncNewMakerDraftCache, getSelectedAppDefaultRoute, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute } from '../../maker-host/newMakerDefaultsCache.js';
 import { admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
@@ -2545,6 +2546,30 @@ describe('companion internal delivery after automation', () => {
     expect(h.sentTo).toEqual([]);
     expect(h.sendOptions).toHaveLength(1);
     expect(h.bootstrapped).toHaveLength(path === 'resumed' ? 1 : 0);
+  });
+
+  it.each(['live', 'resumed'] as const)('dispatches the %s private topic on the inherited source', async path => {
+    const current = { agentKind: 'codex' as const, model: 'old', providerId: 'old-source', effort: 'high', fastMode: false };
+    const inherited = { harness: 'codex' as const, model: 'new', providerId: 'main-source', effort: 'low', fastMode: true };
+    const live: Record<string, object> = {};
+    const dispatch = vi.fn(async (_route: object) => ({ accepted: true }));
+    const makeLive = () => ({ id: 'child', ...current, isTurnRunning: () => false, getStatus: () => 'active',
+      hasRecyclableProjectResourceDrift: () => false, send: () => dispatch({ ...current }) });
+    if (path === 'live') live.child = makeLive();
+    const reconcileBotModelRoute = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner', read: async () => ({ current, chain: [inherited], hasRuntimeOverride: false,
+        dmThread: { isIdle: () => true, groupBound: false } }),
+      apply: async (_id, route) => { Object.assign(current, route); if (path === 'live') live.child = makeLive(); },
+    });
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, live, {
+      reconcileBotModelRoute,
+      maker: { getSession: (id: string) => live[id], getSessionMeta: async () => ({ id: 'child', ...current, workDir: '/tmp/fixture/child' }) },
+      bootstrapSession: async (opts: Record<string, unknown>) => ({ session: { id: 'child', model: opts.model,
+        send: () => dispatch({ ...current, model: opts.model }) } }),
+    });
+    const result = await h.dispatchBotSessionMessage({ targetSessionId: 'child', message: 'Next message', clientId: 'cloud-room:next' });
+    expect(result.ok).toBe(true);
+    expect(dispatch).toHaveBeenCalledWith({ agentKind: 'codex', model: 'new', providerId: 'main-source', effort: 'low', fastMode: true });
   });
 
   it.each(['live', 'resumed'] as const)('restores before %s dispatch reads its model', async (path) => {

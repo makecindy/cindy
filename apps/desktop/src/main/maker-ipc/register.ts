@@ -1,3 +1,4 @@
+import { dmThreadRoot, followingDmThreads, readDmRootModel, recordDmThreadModelChoice, configureDmThreadModels } from '../localDb/botDmThreadModelCore.js';
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import {
@@ -14244,11 +14245,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const settleAppliedModelChoice = async (sessionId: string, knownChoice?: StoredSessionModelChoice, assertCurrent?: () => void) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
+    const receipt = knownChoice ?? await modelChoiceStore.read(sessionId);
+    if (receipt?.choice.kind !== 'applied') return;
+    if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+    assertCurrent?.();
+    await recordDmThreadModelChoice(getDbClient(), sessionId);
     await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
       assertCurrent?.();
       persistAppliedModelGroupBinding(sessionId, binding);
-    }, knownChoice);
+    }, receipt);
   };
   readPendingModelGroupTarget = (sessionId) => projectPendingModelGroupTarget(agentSwitchPending.get(sessionId));
   registerModelGroupPendingSelection({
@@ -14497,7 +14503,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onUserRouteSelectionLanded: async (sessionId) => {
       await updateScheduledPreference(sessionId, null);
-      await reconcileBotModelRoute.acceptTaskChoice(sessionId);
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId, 'user');
       await markImSessionManualRouteOverride(sessionId);
     },
     log,
@@ -22618,6 +22624,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   const reconcileBotModelRoute = createBotModelRouteReconciler({
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    recordUserChoice: sessionId => recordDmThreadModelChoice(getDbClient(), sessionId),
     applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
       ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     }),
@@ -22700,14 +22707,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(sessions.status, 'active'),
         )).limit(1);
       if (!row || (purpose === 'apply' && isShadowedCompanionSession(row, isCompanionShadowed))) return null;
+      const rootId = dmThreadRoot(row);
+      const intent = agentSwitchPending.get(sessionId);
+      let inherited: BotModelRoute | undefined;
+      if (rootId) {
+        if (row.pendingModelChoice || isUserPendingAgentSwitchIntent(intent) || getPendingCredentialSwitchTarget(sessionId)) return null;
+        const client = getDbClient();
+        const following = (await followingDmThreads(client, [sessionId])).get(sessionId);
+        if (!following || following.rootSessionId !== rootId || following.botId !== row.botId) return null;
+        const root = await readDmRootModel(client, row.botId, rootId);
+        if (!root) return null;
+        if (!root.pendingProfile) {
+          inherited = root.route;
+          if (!root.pendingModelChoice && !inherited.modelGroup && !(await isModelGroupSessionDetachedForDispatch(rootId))) {
+            const [primary] = await readEffectiveBotModelChain(JSON.parse(row.capabilitiesJson));
+            if (primary?.modelGroup) inherited.modelGroup = primary.modelGroup;
+          }
+        }
+      }
       const groupRoute = groupModelOverrideForLane(row);
-      const laneRoute = (options?.ignorePluginImOverride ? null : readPluginImLaneModelOverride(row.botId, sessionId, row.routeKey))
+      const laneRoute = inherited ?? (options?.ignorePluginImOverride ? null : readPluginImLaneModelOverride(row.botId, sessionId, row.routeKey))
         ?? (groupRoute ? groupBotModelRoute(groupRoute) : null);
       const selection = laneRoute
         ? { chain: [laneRoute], followsCindyDefault: false }
         : await readEffectiveBotModelSelection(JSON.parse(row.capabilitiesJson));
       const control = getSessionRuntimeControlSnapshot(sessionId);
-      const intent = agentSwitchPending.get(sessionId);
+      const threadBinding = rootId ? peekModelGroupSessionBinding(sessionId) : null;
       const live = maker.getSession(sessionId);
       const groups = readModelGroupsConfigForSelected();
       const modelGroupsSignature = botModelGroupsSignature(selection.chain, groups);
@@ -22716,6 +22741,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const readOnlyProjectLane = row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey);
       return {
         chain: selection.chain,
+        ...(rootId ? { dmThread: {
+          isIdle: () => isSessionIdleForRouteApply(sessionId),
+          groupBound: !!threadBinding && threadBinding.selection.id === selection.chain[0]?.modelGroup,
+          ...(threadBinding && !selection.chain[0]?.modelGroup
+            ? { detachGroup: () => unbindModelGroupSession(sessionId, undefined, { throwOnFailure: true }) } : {}),
+        } } : {}),
         acceptsTaskEffort: botRouteAcceptsTaskEffort(selection.chain, row.pendingModelChoice),
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
@@ -22761,6 +22792,38 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       hasPendingSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
       onApplied: async (sessionId) => { await updateScheduledPreference(sessionId, null); },
     }),
+  });
+
+  configureDmThreadModels(async (id, rootId) => {
+    if (!isSessionIdleForRouteApply(id)) return null;
+    const generation = getSessionRuntimeControlSnapshot(id).generation;
+    const route = await reconcileBotModelRoute.preview(id);
+    if (!route || !isSessionIdleForRouteApply(id) || generation !== getSessionRuntimeControlSnapshot(id).generation) return null;
+    const target = { ...route, agentKind: makerToDbEngineKind(route.agentKind), agentDeviceId: route.agentDeviceId ?? null };
+    const effective = route.agentKind === 'acp' ? undefined : { ...route, agentDeviceId: target.agentDeviceId };
+    return {
+      ...target, effort: route.effort ?? '', runtimeBaseline: effective, runtimeEffective: effective,
+      ...projectTaskModelGroupBinding(rootId, target),
+    };
+  }, (id, route, pending) => {
+    const saved = parseSessionModelChoice(pending)?.choice;
+    const binding = saved?.kind === 'applied' ? saved.binding : peekModelGroupSessionBinding(id);
+    const group = readProviderGroupBinding(id);
+    const live = maker.getSession(id);
+    const control = getSessionRuntimeControlSnapshot(id);
+    if (live && !pending && !control.fallbackHop && live.agentKind !== 'acp') {
+      route.harness = live.agentKind === 'claude-code' ? 'claude' : live.agentKind;
+      route.model = live.model ?? route.model;
+      if (hasSessionProvider(id)) route.providerId = getSessionProvider(id) ?? null;
+      route.effort = getSessionEffort(id) ?? route.effort;
+      route.fastMode = getSessionFastMode(id);
+    }
+    if (binding) route.modelGroup = binding.selection.id;
+    if (group) {
+      route.providerId = group.providerId;
+      route.agentDeviceId = group.groupDeviceId ?? null;
+    }
+    return route;
   });
 
   configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
@@ -22960,7 +23023,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ),
       )
       .limit(1);
-    if (!row) return null;
+    if (!row || dmThreadRoot(row)) return null;
     const override = groupModelOverrideForLane(row);
     if (override) return override.modelGroup ? { type: 'route', id: override.modelGroup } : null;
     try {

@@ -9943,6 +9943,25 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
+  it('routes an ordinary private topic input using the main selection without waiting for a preview', async () => {
+    const current = { agentKind: 'codex' as const, model: 'old', providerId: 'old-source', effort: 'high', fastMode: false };
+    const parent = { harness: 'codex' as const, model: 'old', providerId: 'source', effort: 'low', fastMode: true };
+    const received: object[] = [];
+    const session = createSession({ send: async message => {
+      received.push({ message: JSON.stringify(message), ...current });
+      return { accepted: true };
+    } });
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ chain: [parent], current, hasRuntimeOverride: false, dmThread: { isIdle: () => true, groupBound: false } }),
+      apply: async (_id, route) => { Object.assign(current, route); },
+    });
+    const { deps } = createDeps({ applyPendingAgentSwitch: id => reconcile(id, true) }, session);
+    parent.model = 'new';
+    await createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'original input');
+    expect(received).toEqual([{ message: expect.stringContaining('original input'), agentKind: 'codex', model: 'new', providerId: 'source', effort: 'low', fastMode: true }]);
+  });
+
   it.each([
     ['pi', 128_000, 0],
     ['pi', 24_000, 1],
@@ -9971,7 +9990,8 @@ describe('session-agent-switch handoff injection', () => {
     const botState = () => ({ chain: [], current: { agentKind, model: row.model,
       providerId: row.providerId, effort: row.effort, fastMode: false },
       hasRuntimeOverride: !!pending.get(id), hasTaskChoice: !!pending.get(id), followsCindyDefault: true });
-    const botDeps = { ownerEpoch: () => 'fixture-owner', read: async () => botState(),
+    const recordUserChoice = vi.fn(async (_id: string) => {});
+    const botDeps = { ownerEpoch: () => 'fixture-owner', recordUserChoice, read: async () => botState(),
       apply: vi.fn(async () => { throw new Error('must not change companion defaults'); }),
       applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
     const reconcile = createBotModelRouteReconciler(botDeps);
@@ -10034,6 +10054,7 @@ describe('session-agent-switch handoff injection', () => {
       await expect(send()).rejects.toThrow('unavailable');
       expect(pending.get(id)).toBeDefined();
       expect(saved.size).toBe(0);
+      expect(recordUserChoice).not.toHaveBeenCalled();
       expect(runtime.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();
       target.connected = true;
@@ -10047,6 +10068,7 @@ describe('session-agent-switch handoff injection', () => {
       if (agentKind === 'claude-code') expect(row.contextTokens).toBe(320_000);
       expect(deps.createDbMessage).toHaveBeenCalledOnce();
       expect(botDeps.apply).not.toHaveBeenCalled();
+      expect(recordUserChoice).toHaveBeenCalledWith(id);
       await createBotModelRouteReconciler(botDeps)(id, true);
     } finally {
       clearSessionProvider(id);

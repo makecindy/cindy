@@ -1,3 +1,4 @@
+import { projectDmThreadModels } from '../botDmThreadModelCore.js';
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { SESSION_RECAP_CHANNEL, parseSessionRecapRequest, type SessionRecapResult } from '../../../shared/sessionRecap.js';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
@@ -1354,8 +1355,9 @@ export function registerSessionIpc(
     const ids = [...new Set(value.map((id) => requireString(id, 'sessionId')))];
     if (!ids.length) return [];
     const ownerScope = captureSessionReadOwner();
-    const batch = await settleSessionRead(ownerScope, readSessionBatch(getDbClient().drizzle, ids));
-    return projectSessionBatch(batch, opts.resolveContextWindow);
+    const client = getDbClient();
+    const batch = await settleSessionRead(ownerScope, readSessionBatch(client.drizzle, ids));
+    return settleSessionRead(ownerScope, projectDmThreadModels(client, projectSessionBatch(batch, opts.resolveContextWindow)));
   });
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
@@ -1373,7 +1375,9 @@ export function registerSessionIpc(
       ]));
       if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
       const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
-      const projected = projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt);
+      const [projected] = await projectDmThreadModels(dbClient, [
+        projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt),
+      ]);
       const candidateRouteChange = projected.runtimeLastRouteChange ??
         (row.messageCount > 0
           ? await readLatestAgentSwitchAttribution(sid, { clearedAt: row.clearedAt }).catch(() => null)

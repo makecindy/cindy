@@ -26,6 +26,60 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('uses the main selection again after fallback, cache eviction and a failed private topic switch', async () => {
+    const h = harness();
+    let idle = false;
+    let following = true;
+    const save = vi.fn(async () => {});
+    const deps: Parameters<typeof createBotModelRouteReconciler>[0] = {
+      ownerEpoch: () => 'owner',
+      read: async () => following ? { ...h.state, dmThread: { isIdle: () => idle, groupBound: false } } : null,
+      applied: { get: async () => undefined, set: save },
+      apply: h.apply,
+      recordUserChoice: async () => { following = false; },
+    };
+    const first = createBotModelRouteReconciler(deps);
+    await expect(first('thread')).rejects.toThrow('pending');
+    expect(h.apply).not.toHaveBeenCalled();
+    idle = true;
+    h.apply.mockRejectedValueOnce(new Error('offline'));
+    await expect(first('thread')).rejects.toThrow('offline');
+    expect(save).not.toHaveBeenCalled();
+    await first.acceptTaskChoice('thread');
+    const resumed = createBotModelRouteReconciler(deps);
+    h.state.chain[0] = { ...h.state.chain[0]!, agentDeviceId: 'mac', fastMode: 'ultrafast' };
+    const target = { agentKind: 'codex', agentDeviceId: 'mac', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: 'ultrafast' };
+    expect(await resumed.preview('thread')).toEqual(target);
+    await resumed('thread');
+    expect(h.apply).toHaveBeenLastCalledWith('thread', target, h.state.current);
+    await resumed.acceptTaskChoice('thread', 'user');
+    h.apply.mockClear();
+    h.state.chain[0] = { ...h.state.chain[0]!, model: 'new-main-model' };
+    await createBotModelRouteReconciler(deps).profileChanged('thread');
+    expect(h.apply).not.toHaveBeenCalled();
+  });
+
+  it('binds the inherited group once and never pins its saved member if the group is unavailable', async () => {
+    const h = harness();
+    h.state.chain[0] = { ...h.state.chain[0]!, modelGroup: 'main-group' };
+    const bind = vi.fn();
+    const commit = vi.fn();
+    let available = false;
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ ...h.state, dmThread: { isIdle: () => true, groupBound: bind.mock.calls.length > 0 } }),
+      apply: h.apply,
+      pickModelGroup: async () => available ? { route: h.state.current, bind, commit } : null,
+    });
+    await expect(reconcile('topic')).rejects.toHaveProperty('code', 'MODEL_SELECTION_UNAVAILABLE');
+    available = true;
+    await reconcile('topic');
+    await reconcile('topic');
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(bind).toHaveBeenCalledExactlyOnceWith('topic');
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
   it('reapplies the persisted lane override if saving the companion default fails', async () => {
     const h = harness();
     const override = { ...h.state.chain[0]!, model: 'plugin-override' };

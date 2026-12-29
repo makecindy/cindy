@@ -69,6 +69,7 @@ export interface ModelGroupHandlersPorts {
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readTaskAccount(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
+  onGroupSelected?(sessionId: string): Promise<void>;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
   readSessionModelChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
@@ -506,6 +507,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
         if (pending && ports.readPendingSessionTarget?.(sessionId)?.pickedKey !== pickedKey) return;
         const entry = readModelGroupSessionBinding(sessionId, { repair: false });
         if (!entry || entry.pickedKey !== pickedKey || entry.manualChoiceRevision !== pending?.manualChoiceRevision) return;
+        if (!pending && ports.onGroupSelected) {
+          await ports.onGroupSelected(sessionId);
+          assertCurrent();
+        }
         return {
           deferred: false as const, sessionId, selection: entry.selection, pickedKey: entry.pickedKey,
           ...(entry.taskEffort ? { taskEffort: entry.taskEffort } : {}),

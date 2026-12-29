@@ -1,3 +1,4 @@
+import { recordDmThreadModelChoice } from '../localDb/botDmThreadModelCore.js';
 import { applyModelGroupSwitchOffer, type SwitchOfferApplier } from './switchOfferCore.js';
 import { and, asc, eq } from 'drizzle-orm';
 import { ipcMain } from 'electron';
@@ -64,6 +65,7 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   readTaskAccount: (sessionId, providerId, nativeSessionId) =>
     readDesktopModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
+  onGroupSelected: sessionId => recordDmThreadModelChoice(getDbClient(), sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
   withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),
   readSessionModelChoice: async (sessionId) => pendingSelectionPorts.readSessionModelChoice?.(sessionId) ?? null,

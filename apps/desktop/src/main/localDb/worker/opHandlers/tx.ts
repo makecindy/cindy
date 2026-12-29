@@ -541,7 +541,8 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
           agent_kind AS agentKind, model, provider_id AS providerId, effort, fast_mode AS fastMode
           FROM sessions WHERE id IN
           (SELECT session_id FROM bot_session_links WHERE bot_id = ?
-            AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL)`)
+            AND role IN ('canonical', 'group', 'channel', 'thread', 'routine') AND archived_at IS NULL
+            AND NOT (role = 'thread' AND COALESCE(route_key, '') GLOB 'dm-thread:*'))`)
           .all(id) as Array<{ id: string; baseline: string | null; agentKind: string; model: string;
             providerId: string | null; effort: string; fastMode: number | string }>;
 
@@ -1792,6 +1793,9 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
       (id, bot_id, session_id, profile_version, role, route_key, created_at, archived_at)
       VALUES (?, ?, ?, ?, 'thread', ?, ?, NULL)`)
       .run(`${botId}:${sessionId}`, botId, sessionId, profile.version, routeKey, createdAt);
+    db.prepare(`INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+      VALUES (?, ?, ?, 'dm-thread-model-following', '{}', ?)`)
+      .run(`dm-thread-follow:${sessionId}`, botId, sessionId, createdAt);
     const permission = botsReconcileLanePermission(db, { sessionId });
     if (args.caller) assertCommit?.();
     return { sessionId, created: true, ...(anchorCreated ? { anchorCreated } : {}),

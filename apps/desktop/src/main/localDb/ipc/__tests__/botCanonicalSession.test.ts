@@ -1,3 +1,4 @@
+import { followingDmThreads, projectDmThreadModels, readDmRootModel, recordDmThreadModelChoice, configureDmThreadModels } from '../../botDmThreadModelCore.js';
 import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
 import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
@@ -6071,6 +6072,48 @@ describe('Bots list unread projection', () => {
     )) as Array<{ id: string; unreadCount: number }>;
     return rows.find((row) => row.id === botId)!.unreadCount;
   }
+
+  it('keeps private topic model choices separate from the main chat, profile edits and legacy topics', async () => {
+    const botId = 'bot-1';
+    const rootSessionId = await canonicalFor(botId);
+    const db = h.sqlite!;
+    const client = currentDb.getDbClient();
+    db.prepare(`UPDATE sessions SET agent_kind = 'codex', model = 'main-model', provider_id = 'remote-source',
+      agent_device_id = 'remote-mac', effort = 'medium', fast_mode = 1 WHERE id = ?`).run(rootSessionId);
+    const open = (rootClientId: string) => invoke('local-db:bots:dm-thread:ensure', { botId, rootSessionId, rootClientId });
+    for (const id of ['first', 'second', 'legacy']) insertMessage(rootSessionId, { id, role: 'user', content: id, createdAt: 1 });
+    const { sessionId: first } = await open('first');
+    const { sessionId: second } = await open('second');
+    const { sessionId: legacy } = await open('legacy');
+    db.prepare('DELETE FROM bot_lifecycle_events WHERE session_id = ?').run(legacy);
+    const ids: string[] = [first, second, legacy];
+    expect(db.prepare(`SELECT agent_kind, model, provider_id, agent_device_id, effort, fast_mode FROM sessions WHERE id = ?`)
+      .get(first)).toEqual({ agent_kind: 'codex', model: 'main-model', provider_id: 'remote-source',
+        agent_device_id: 'remote-mac', effort: 'medium', fast_mode: 1 });
+    expect([...(await followingDmThreads(client, ids)).keys()].sort()).toEqual([first, second].sort());
+    await recordDmThreadModelChoice(client, second);
+    await recordDmThreadModelChoice(client, second);
+    db.prepare("UPDATE sessions SET model = 'next-model' WHERE id = ?").run(rootSessionId);
+    expect(await open('second')).toMatchObject({ created: false, sessionId: second });
+    expect([...(await followingDmThreads(currentDb.getDbClient(), ids)).keys()]).toEqual([first]);
+    configureDmThreadModels(async (_id, root) => {
+      const saved = await readDmRootModel(client, botId, root);
+      return saved ? { ...saved.route, agentKind: 'codex', agentDeviceId: saved.route.agentDeviceId ?? null } : null;
+    });
+    try {
+      const rows = ids.map(id => ({ id, source: 'bot', status: 'active', model: 'main-model' }));
+      expect((await projectDmThreadModels(client, rows)).map(row => row.model))
+        .toEqual(['next-model', 'main-model', 'main-model']);
+    } finally {
+      configureDmThreadModels(undefined);
+    }
+    await invoke('local-db:bots:update', { id: botId, capabilities: {
+      modelChainOverride: [{ harness: 'codex', model: 'new-profile', providerId: 'openai', effort: 'high', fastMode: false }],
+    } });
+    const baseline = db.prepare('SELECT scheduled_model_baseline FROM sessions WHERE id = ?').pluck();
+    expect(baseline.get(rootSessionId)).toBeTruthy();
+    for (const id of ids) expect(baseline.get(id)).toBeNull();
+  });
 
   it('refuses local Host topic creation and reuse before permission or workspace writes', async () => {
     const rootSessionId = await canonicalFor('bot-1');

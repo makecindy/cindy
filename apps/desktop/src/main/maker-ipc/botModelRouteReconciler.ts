@@ -25,6 +25,11 @@ interface BotModelGroupPick {
 
 interface BotRouteState {
   chain: BotModelRoute[];
+  dmThread?: {
+    isIdle(): boolean;
+    groupBound: boolean;
+    detachGroup?(): void;
+  };
   current: RuntimeRoute;
   hasRuntimeOverride: boolean;
   isReadOnlyCopy?: () => boolean;
@@ -89,10 +94,15 @@ function configuredRoute(
 ): RuntimeRoute | null {
   const key = configuredKey(state, chain);
   const isDraftChange = JSON.stringify(chain) !== JSON.stringify(state.chain);
-  if (!isDraftChange && parseScheduledModelBaseline(state.scheduledModelBaseline) && (previous === undefined || previous === key)) return null;
-  if (!isDraftChange && state.hasRuntimeOverride && (previous === undefined || previous === key)) return null;
-  if (!isDraftChange && previous === configuredKey(state, [])) return null;
-  if (!isDraftChange && previous === key) return null;
+  if (state.dmThread) {
+    if (state.dmThread.groupBound && previous === key) return null;
+    if (!chain[0]?.modelGroup && state.hasRuntimeOverride && previous === key) return null;
+  } else {
+    if (!isDraftChange && (previous === undefined || previous === key)
+      && (parseScheduledModelBaseline(state.scheduledModelBaseline) || state.hasRuntimeOverride)) return null;
+    if (!isDraftChange && previous === configuredKey(state, [])) return null;
+    if (!isDraftChange && previous === key) return null;
+  }
   const primary = chain[0];
   if (!primary) return null;
   return {
@@ -149,6 +159,7 @@ export function createBotModelRouteApplier(deps: {
 
 export function createBotModelRouteReconciler(deps: {
   ownerEpoch(): string;
+  recordUserChoice?(sessionId: string): Promise<void>;
   withSessionLock?<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
   read(sessionId: string, purpose: 'apply' | 'preview', options?: { ignorePluginImOverride: true }): Promise<BotRouteState | null>;
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
@@ -183,6 +194,7 @@ export function createBotModelRouteReconciler(deps: {
       ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } }
         : sessionEffort ? { context: { effort: sessionEffort } } : {}),
     });
+    if (!pick && state.dmThread) throwIpcError('MODEL_SELECTION_UNAVAILABLE', '主会话的模型组当前不可用');
     if (!pick) return keepTaskEffort(route);
     picked?.(pick);
     return pick.route;
@@ -271,7 +283,7 @@ export function createBotModelRouteReconciler(deps: {
           if (state.hasTaskChoice || previousKey === key) return;
           throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
         }
-        if (appliedRouteUnavailable) return;
+        if (appliedRouteUnavailable && !state.dmThread) return;
         let modelGroupPick: BotModelGroupPick | undefined;
         const resolved = await resolveConfiguredRoute(sessionId, state, previous, undefined, (pick) => { modelGroupPick = pick; });
         const route = resolved.route;
@@ -283,6 +295,7 @@ export function createBotModelRouteReconciler(deps: {
           throwIpcError('UNSUPPORTED_CAPABILITY', `READ_ONLY_ENGINE_UNSUPPORTED: ${READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE}`);
         }
         if (!route) {
+          if (state.dmThread && previous === persistKey) return;
           configured.set(sessionId, persistKey);
           await deps.applied?.set(sessionId, persistKey).catch(() => {});
           return;
@@ -290,6 +303,9 @@ export function createBotModelRouteReconciler(deps: {
         const current = state.current;
         const needsApply = !sameRoute(route, current) || !!(state.next && !sameRoute(route, state.next));
         try {
+          if (state.dmThread && (needsApply || modelGroupPick || state.dmThread.detachGroup) && !state.dmThread.isIdle()) {
+            throw new BotRouteWaitingForIdleError(state.dmThread.isIdle);
+          }
           if (needsApply) await deps.apply(sessionId, route, current);
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
@@ -304,9 +320,11 @@ export function createBotModelRouteReconciler(deps: {
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        state.dmThread?.detachGroup?.();
         modelGroupPick?.bind?.(sessionId);
         modelGroupPick?.commit();
         configured.set(sessionId, persistKey);
+        if (state.dmThread && previous === persistKey) return;
         await deps.applied?.set(sessionId, persistKey).catch(() => {});
         if (previousKey && !previousKey.startsWith(pendingEffortPrefix) && previousKey !== key && !sameRoute(route, current)
           && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
@@ -385,10 +403,14 @@ export function createBotModelRouteReconciler(deps: {
       configured.set(sessionId, key);
       await deps.applied?.set(sessionId, key);
     },
-    async acceptTaskChoice(sessionId: string): Promise<void> {
+    async acceptTaskChoice(sessionId: string, source?: 'user'): Promise<void> {
       const epoch = syncOwner();
+      if (source === 'user' && deps.recordUserChoice) {
+        await deps.recordUserChoice(sessionId);
+        if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
+      }
       const state = await deps.read(sessionId, 'apply');
-      if (!state || deps.ownerEpoch() !== epoch) return;
+      if (!state || state.dmThread || deps.ownerEpoch() !== epoch) return;
       if (!state.chain.length && state.hasTaskChoice && state.next && !sameRoute(state.next, state.current)) return;
       const key = configuredKey(state);
       configured.set(sessionId, key);
@@ -479,7 +501,7 @@ export function createBotModelRouteReconciler(deps: {
       const { route } = await resolveConfiguredRoute(
         sessionId, state,
         previous,
-        draftChain ? normalizeBotModelChain(draftChain) : undefined,
+        draftChain && !state.dmThread ? normalizeBotModelChain(draftChain) : undefined,
       );
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
       return (
