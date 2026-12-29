@@ -147,6 +147,36 @@ export class SettingsService {
     return new ComputerSettings(this);
   }
 
+  async defaultPermission() {
+    const app = this.app, owner = app.session;
+    if (!owner || !app.cache?.read) return '';
+    const value = await app.cache.read(app.key('new-task-permission','',''));
+    if (owner !== app.session) throw feedbackError('action_unavailable');
+    if (value && !['auto','bypassPermissions'].includes(value)) throw feedbackError('action_unavailable');
+    return value || '';
+  }
+  async setDefaultPermission(mode) {
+    const app = this.app, owner = app.session;
+    if (!owner || !['','auto','bypassPermissions'].includes(mode)) throw feedbackError('action_unavailable');
+    await app.cache.write(app.key('new-task-permission','',''),mode || null);
+    if (owner !== app.session) throw feedbackError('action_unavailable');
+  }
+  async rememberPermission(mode) {
+    if (!this.app.session || !['ask','auto','bypassPermissions','acceptEdits'].includes(mode)) return;
+    return this.app.cache.write(this.app.key('last-task-permission','',''),mode);
+  }
+  async startingPermission(fallback) {
+    const app = this.app, owner = app.session;
+    try {
+      const fixed = await this.defaultPermission();
+      if (owner !== app.session) throw feedbackError('action_unavailable');
+      if (fixed || !owner || !app.cache?.read) return fixed;
+      const last = await app.cache.read(app.key('last-task-permission','',''));
+      if (owner !== app.session) throw feedbackError('action_unavailable');
+      return ['ask','auto','bypassPermissions'].includes(last) ? last : '';
+    } catch { return fallback === 'bypassPermissions' ? 'auto' : 'ask'; }
+  }
+
   onlineHosts() {
     const app = this.app;
     return (app.state.devices || []).filter(d => d && !d.offline).map(d => ({

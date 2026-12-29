@@ -1469,6 +1469,20 @@ struct Index {
             IconAction({ icon: $r('sys.symbol.xmark'), label: $r('app.string.task_prompt_dismiss'), controlId: 'task-prompt-dismiss', onTap: () => this.workspace.dismissPrompt() })
           }.width('100%').borderRadius(24).backgroundColor($r('app.color.chip')).margin({ bottom: 6 })
         }
+        if (this.view.draftConflict && !this.view.editingMessage && !this.sharingRows) {
+          Column({space:4}) {
+            if (this.view.remotePreview) {
+              Text(this.view.remotePreview).width('100%').maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+                .fontSize(14*this.uiScale).fontColor($r('app.color.muted'))
+            }
+            Flex({wrap:FlexWrap.Wrap}) {
+              PillAction({ label:$r('app.string.keep_phone_draft'),available:!this.busy && this.view.linked,
+                onTap:()=>this.run(()=>this.workspace.resolveDraft(false)) })
+              PillAction({ label:$r('app.string.use_host_draft'),available:!this.busy && this.view.linked,
+                onTap:()=>this.run(()=>this.workspace.resolveDraft(true)) })
+            }
+          }.width('100%')
+        }
         if (!this.sharingRows && this.view.taskTools && this.view.queue?.length) {
           OptionRow({label:$r('app.string.queue_count',this.view.queue.length),value:'',control:'task-queue',action:() => this.openAction('queue')})
         }

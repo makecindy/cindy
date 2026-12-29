@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "新しいタスクのデフォルト権限"
+    },
+    {
+      "name": "permission_last",
+      "value": "前回の選択を使う"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "スマホの下書きを残す"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "PC の下書きを使う"
+    }
+  ]
+}

@@ -35,13 +35,15 @@ import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
+import { ComposerSync } from './composerSync';
+import { COMPOSER_DRAFT_CHANGED_CHANNEL } from './protocol.generated';
 import { TaskTextStream } from './taskTextStream';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerAgentKind, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, taskItem: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { draftConflict:false, remotePreview:'', goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, taskItem: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const sortHomeDevices = rows => rows.slice().sort((a, b) =>
   (!!a.offline !== !!b.offline ? (a.offline ? 1 : -1) : compareDevicesByName({ name: a.title || '', deviceId: a.id }, { name: b.title || '', deviceId: b.id })));
@@ -810,6 +812,7 @@ export class Workspace {
       if(channel===DL_VOICE_CALL_EVENT_CHANNEL)this.callPush?.(env.src,payload);
       this.home?.push(env.src, channel, payload);
       if (env.src !== this.state.device) return;
+      if (channel === COMPOSER_DRAFT_CHANGED_CHANNEL) { this.composerSync?.receive(payload); return; }
       if (this.state.task && this.state.linked && payload?.sessionId === this.state.task) this.push(channel, payload);
     });
     if (this.home) {
@@ -1248,6 +1251,7 @@ export class Workspace {
   }
   muteCompanionCall() {return this.callController?.toggleMute();}
   resetTask() {
+    this.composerSync = undefined;
     this.taskWatch = undefined;
     this.endCompanionCall().catch(()=>{});
     this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
@@ -1700,6 +1704,7 @@ export class Workspace {
       await this.reconcile(version);
       this.guard(version);
       this.ready = true;
+      if (tools && !this.botSession && !this.editing) this.syncComposer(id);
       if (!this.taskWatch || this.taskWatch.subscribed !== undefined) this.show({ error: '' });
     } catch (error) {
       if (version === this.version && this.companion && ['COMPANION_CHANGED','NOT_FOUND','FORBIDDEN','PERMISSION_DENIED'].includes(error.code)) {
@@ -1999,12 +2004,21 @@ export class Workspace {
     return true;
   }
   cancelDraftTimer() { clearTimeout(this.draftTimer); this.draftTimer = null; this.dirtyDraft = null; }
+  syncComposer(id) {
+    const sync = this.composerSync = new ComposerSync(this,id);
+    return sync.start().catch(() => {});
+  }
+  async resolveDraft(useRemote) {
+    if (!this.composerSync?.active() || !this.state.draftConflict) throw feedbackError('action_unavailable');
+    await this.composerSync.resolve(useRemote);
+  }
   editDraft(text) {
     if (!this.session || (!this.state.task && !this.newDraft)) return;
     if (this.state.editSubmitting || text === this.state.draft) return;
     if (this.editing) this.editing.metadata = updateEditRanges(this.editing.metadata, this.state.draft, text);
     this.show({ draft: text });
     if (this.newDraft || this.editing) return;
+    this.composerSync?.changed();
     this.dirtyDraft = { key: this.key('draft'), text };
     clearTimeout(this.draftTimer);
     this.draftTimer = setTimeout(() => this.flushDraft().catch(e => this.report(e)), 150);
@@ -2015,6 +2029,7 @@ export class Workspace {
     if (draft) {
       await this.cache.write(draft.key, draft.text || null);
       this.markComposerDraft(draft.key);
+      this.composerSync?.save();
     }
   }
   markComposerDraft([owner, host, id]) {
@@ -2099,7 +2114,10 @@ export class Workspace {
     this.accountProvider = directory?.providers?.find(provider => provider.id === selected.providerId);
     this.modelOptions = directory && this.catalogOptions(directory, agent, selected.providerId, selected.model);
     this.modelQuery = undefined;
-    this.show({ agent, model: selected.model || '', permission: selected.permissionMode || 'ask',
+    const permission = await this.settings.startingPermission(selected.permissionMode || 'ask');
+    if (!current()) return;
+    if (permission) draft.permission = permission;
+    this.show({ agent, model: selected.model || '', permission: permission || selected.permissionMode || 'ask',
       provider: selected.providerId || '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: selected.effort || '', fastMode: selected.fastMode || false, legacyPicker });
   }
   async rename(title) {
@@ -3181,6 +3199,10 @@ export class Workspace {
     this.show({ tasks });
     await this.cache.write(this.key('tasks-v2'), this.cacheableTasks(this.state.device, tasks));
     this.guard(version);
+    if (intent.options?.permission) {
+      await this.settings.rememberPermission(intent.options.permission).catch(() => {});
+      this.guard(version);
+    }
     await this.openTask(intent.id);
     const opened = this.version;
     if (this.state.task !== intent.id || this.session?.id !== key[0] || this.state.device !== key[1]) return;
@@ -3736,8 +3758,11 @@ export class Workspace {
     const key = this.key('attachments');
     this.show({ ...patch, attachments });
     if (!this.newDraft && !this.editing) {
+      const sync = this.composerSync;
+      sync?.changed();
       await this.cache.write(key, attachments.length ? attachments : null);
       this.markComposerDraft(key);
+      sync?.save();
     }
   }
   localPreview(id) {

@@ -644,6 +644,9 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
                 rows.push({id:args[1].clientId,sessionId:'task',content:args[1].persistedContent});
                 socket.close();
                 return;
+              case 'maker:composer-draft:get':
+                assert.deepEqual(args,[host.id]);
+                return reply('invoke-result',{ok:false,error:{code:'CHANNEL_NOT_ALLOWED',message:'unsupported'}});
               default: assert.fail('Unexpected invoke ' + channel);
             }
             reply('invoke-result',{ok:true,result:result ?? null});
@@ -4924,6 +4927,83 @@ test('preserve queued attachments and the composer draft while respecting host l
   resolveRead(projection());await refreshing;
   assert.equal(ws.state.queue[0].synthetic,true);assert.equal(ws.state.queue[0].title,'');
   await assert.rejects(actions.editQueue('q'));
+});
+
+test('same-owner drafts import clean changes, reject stale pushes and keep local edits on conflict', async t => {
+  globalThis.harmonyPorts={}; t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#composerSync');
+  const app=new Workspace(()=>{});
+  const store=new Map(), mutations=[];
+  app.cache={read:async key=>store.get(JSON.stringify(key)),write:async(key,value)=>store.set(JSON.stringify(key),value)};
+  app.session={id:'account'};app.id='phone';
+  app.show({account:'account',device:'desk',task:'task',linked:true});
+  const record=(text,revision)=>({sessionKey:'task',revision,op:'setText',updatedAt:1,draft:{sessionKey:'task',text,revision,updatedAt:1,attachments:[]}});
+  let remote=record('from computer',1);
+  app.invoke=async(channel,[request])=>{
+    if(channel==='maker:composer-draft:get')return remote;
+    assert.equal(channel,'maker:composer-draft:mutate');
+    mutations.push(request);
+    if(request.baseRevision!==remote.revision)return {...remote,applied:false};
+    remote=record(request.text || '',remote.revision+1);
+    return {...remote,applied:true};
+  };
+  await app.syncComposer('task');
+  assert.equal(app.state.draft,'from computer');
+  const sync=app.composerSync;
+  sync.receive(remote=record('more',2));
+  sync.receive(record('stale',1));
+  sync.receive({...record('other task',5),sessionKey:'elsewhere'});
+  await sync.chain;
+  assert.equal(app.state.draft,'more');
+  app.editDraft('edited here');
+  await app.flushDraft();await sync.chain;
+  assert.equal(mutations[0].baseRevision,2);
+  assert.equal(remote.draft.text,'edited here');
+  app.editDraft('pending');
+  remote=record('competing',5);
+  await app.flushDraft();await sync.chain;
+  assert.equal(app.state.draft,'pending');
+  assert.equal(app.state.draftConflict,true);
+  await app.resolveDraft(true);
+  assert.equal(app.state.draft,'competing');
+  app.editDraft('keep local');
+  sync.receive(remote=record('remote',6));
+  await sync.chain;
+  assert.equal(app.state.draftConflict,true);
+  await app.resolveDraft(false);
+  assert.equal(remote.draft.text,'keep local');
+  assert.equal(app.state.draftConflict,false);
+  await app.flushDraft(); await sync.chain;
+  sync.receive(record('wrong login',20));
+  app.session={id:'another'};
+  await sync.chain;
+  assert.equal(app.state.draft,'keep local');
+  assert.equal(store.get(JSON.stringify(['account','desk','task','draft'])),'keep local');
+});
+
+test('new task permission is explicit, follows last selection per account and fails closed on unreadable state',async t=>{
+  globalThis.harmonyPorts={}; t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#permissionDefault');
+  const app=new Workspace(()=>{});
+  const store=new Map();
+  app.cache={read:async key=>store.get(JSON.stringify(key)),write:async(key,value)=>store.set(JSON.stringify(key),value)};
+  app.session={id:'a'};
+  app.show({device:'desk',linked:true});
+  app.invoke=async()=>({selectedAgentKind:'codex',permissionMode:'ask',model:'sample'});
+  app.readProviderCatalog=async()=>({providers:[]});
+  await app.settings.setDefaultPermission('auto');
+  app.beginNew(); await app.configureNew();
+  assert.equal(app.newDraft.permission,'auto');
+  assert.equal(app.state.permission,'auto');
+  await app.settings.rememberPermission('bypassPermissions');
+  assert.equal(await app.settings.startingPermission('ask'),'auto');
+  await app.settings.setDefaultPermission('');
+  assert.equal(await app.settings.startingPermission('ask'),'bypassPermissions');
+  await assert.rejects(app.settings.setDefaultPermission('unknown'));
+  app.session={id:'b'};
+  assert.equal(await app.settings.startingPermission('ask'),'');
+  app.cache.read=async()=>{throw Error('disk');};
+  assert.equal(await app.settings.startingPermission('bypassPermissions'),'auto');
 });
 
 test('freeze the shared task identity and the Codex offer before confirming changes',async t=>{

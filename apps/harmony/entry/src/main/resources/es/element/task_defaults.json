@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "Permiso predeterminado para nuevas tareas"
+    },
+    {
+      "name": "permission_last",
+      "value": "Usar la última selección"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "Conservar el borrador del móvil"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "Usar el borrador del ordenador"
+    }
+  ]
+}

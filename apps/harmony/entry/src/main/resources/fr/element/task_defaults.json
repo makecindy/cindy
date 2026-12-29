@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "Autorisation par défaut des nouvelles tâches"
+    },
+    {
+      "name": "permission_last",
+      "value": "Reprendre le dernier choix"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "Garder le brouillon du téléphone"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "Utiliser le brouillon de l’ordinateur"
+    }
+  ]
+}

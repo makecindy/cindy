@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "permission_default",
+      "value": "Permissão predefinida para novas tarefas"
+    },
+    {
+      "name": "permission_last",
+      "value": "Usar a última seleção"
+    },
+    {
+      "name": "keep_phone_draft",
+      "value": "Manter rascunho do telemóvel"
+    },
+    {
+      "name": "use_host_draft",
+      "value": "Usar rascunho do computador"
+    }
+  ]
+}

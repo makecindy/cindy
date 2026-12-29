@@ -212,6 +212,9 @@ const bundle = await build({
       export { readChatReplyQuote } from './packages/maker-shared/src/chatReplyQuote.ts';
       export { isSyntheticTriggerText } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { buildTaskDeepLink } from './packages/maker-shared/src/brandIdentity.ts';
+      export { COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL, COMPOSER_DRAFT_CHANGED_CHANNEL,
+        parseComposerDraftGetResult, parseComposerDraftChangedEvent, parseComposerDraftMutateResult, isValidComposerDraftRemoteRef }
+        from './packages/device-link/src/composerDraft.ts';
       export { isSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
       export { hasBotGroupCollection, botGroupMemberLinks, botGroupResourceRef, botGroupChatDataFromResource, BOT_GROUP_CLIENT_PRIMITIVES } from './apps/mobile/src/session/botGroupRemote.ts';
       export { createConversationListState } from './packages/maker-shared/src/chatConversationList.ts';
