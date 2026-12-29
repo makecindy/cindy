@@ -25,7 +25,13 @@ export interface ImportReceipt {
   creationRejected?: 'IMPORT_NAME_EXISTS';
   handoverMarkers?: true;
   cancelled?: boolean;
-  routines: Record<string, { id: string; restoreAttempts?: number; phase: 'created' | 'verified' | 'pausing-source' | 'source-paused' | 'complete'; sourceRestored?: boolean }>;
+  routines: Record<string, {
+    id: string;
+    restoreAttempts?: number;
+    phase: 'created' | 'verified' | 'pausing-source' | 'source-paused' | 'complete';
+    sourceRestored?: boolean;
+    sourceRestoreSkipped?: { code: string; name: string };
+  }>;
   bots?: Record<string, ImportBotRecord>;
   awaitingChat?: string[];
 }

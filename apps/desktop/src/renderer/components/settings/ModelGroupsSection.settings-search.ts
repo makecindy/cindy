@@ -36,6 +36,8 @@ export const modelGroupsSettings = defineSettings({
       'modelGroups.settings.tierOptions.secondary',
       'modelGroups.settings.tierOptions.fallback',
       'modelGroups.settings.exceptions.title',
+      'modelGroups.settings.exceptions.kindHours',
+      'modelGroups.settings.exceptions.needOtherRoute',
       'modelGroups.settings.exceptions.days',
       'modelGroups.settings.exceptions.daysHint',
       'modelGroups.settings.sources',
@@ -45,7 +47,7 @@ export const modelGroupsSettings = defineSettings({
       'modelGroups.settings.autoSwitch.title',
       'settings.providers.order.hint',
     ],
-    aliases: ['智能模型', '智能供应商', 'smart model', 'smart provider', '自定义路由', '合并的供应商', '路由', '额度', '订阅', '多账号', '自动选模型', '优先级', '层级', '主力', '备用', '兜底', 'routing', 'quota', 'priority', 'tier', 'primary', 'backup', 'fallback', 'failover', 'load balance', 'thinking', 'weight', '权重', '星期', '自动换', '接替', '故障转移', 'auto switch'],
+    aliases: ['智能模型', '智能供应商', 'smart model', 'smart provider', '自定义路由', '合并的供应商', '路由', '额度', '订阅', '多账号', '自动选模型', '优先级', '层级', '主力', '备用', '兜底', 'routing', 'quota', 'priority', 'tier', 'primary', 'backup', 'fallback', 'failover', 'load balance', 'thinking', 'weight', '权重', '星期', '按时间段选择模型', '按时段', '分时定价', 'time-based routing', 'off-peak pricing', '自动换', '接替', '故障转移', 'auto switch'],
   },
   buddies: {
     id: 'modelGroups.buddies',

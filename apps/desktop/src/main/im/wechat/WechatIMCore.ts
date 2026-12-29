@@ -6,6 +6,7 @@ import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
 import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatStopAll, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
+import { isDbTransportOutcomeUnknown } from '../../localDb/client/DbTransport.js';
 import { findImQuestionReply } from '../shared/questionPresentation';
 import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -187,6 +188,15 @@ function mayContinue(scope?: DomesticImScope, committed?: () => void) {
   catch (error) {
     if (!committed) throw error;
     committed();
+    return false;
+  }
+}
+
+function isScopeCurrent(scope?: DomesticImScope): boolean {
+  try {
+    scope?.assertCurrent();
+    return true;
+  } catch {
     return false;
   }
 }
@@ -1258,19 +1268,26 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         let committed;
         try {
           scope?.assertCurrent();
-          committed = await this.#requireStore().commitPollBatch({
-            bindingEpoch: binding.bindingEpoch,
-            expectedCursor: cursor,
-            nextCursor: result.cursor,
-            expiryNotice: result.messages.length ? imText('imBot.text.wechat.reply.queueExpired') : undefined,
-            now,
-            messages: inputs,
-            mediaBlobs,
-            mediaRefs,
-            fileAttachments,
-          }, scope && !this.#instance
-            ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
-            : undefined);
+          try {
+            committed = await this.#requireStore().commitPollBatch({
+              bindingEpoch: binding.bindingEpoch,
+              expectedCursor: cursor,
+              nextCursor: result.cursor,
+              expiryNotice: result.messages.length ? imText('imBot.text.wechat.reply.queueExpired') : undefined,
+              now,
+              messages: inputs,
+              mediaBlobs,
+              mediaRefs,
+              fileAttachments,
+            }, scope && !this.#instance
+              ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
+              : undefined);
+          } catch (error) {
+            if (allFileAttachments.length > 0 && !isDbTransportOutcomeUnknown(error) && isScopeCurrent(scope)) {
+              await this.media.removeUncommittedWechatFiles(allFileAttachments, new Set()).catch(() => undefined);
+            }
+            throw error;
+          }
           scope?.assertCurrent();
           if (committed.committed) this.#publishExpiryHistory(committed.history, generation);
           await this.media.removeUncommittedWechatFiles(

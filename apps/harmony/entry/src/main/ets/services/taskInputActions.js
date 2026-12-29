@@ -1,4 +1,4 @@
-import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
+import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, queueMoveTargetIndex, queueMoveAnchor, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
   insertSlashCommand, insertAtResource, composerSlashInvocationName, filterMobileDesktopCommands, parseMobileDesktopCommand,
   buildLearnStartRequest, parseGoalCommand, prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer, composerDocumentFromSerializedMessage, composerDocumentProjectedText,
   reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange,
@@ -225,11 +225,17 @@ export class TaskInputActions {
   }
   async moveQueue(id,action) {
     this.queueAllowed(id,action);
-    const row = this.queued(id), order = this.ws.queuedItems.map(r => r.clientId);
+    const row = this.queued(id);
     if (action === 'up' || action === 'down') {
-      const target = order.indexOf(id)+(action === 'up' ? -1 : 1);
-      if (target<0 || target>=order.length) throw unavailable();
-      await this.call('maker:input:move',[this.task,id,target]);
+      const queue = this.ws.queuedItems;
+      const target = queueMoveTargetIndex(queue.indexOf(row),queue.length,action);
+      if (target === null) throw unavailable();
+      const anchor = queueMoveAnchor(queue,id,target);
+      try {
+        await this.call('maker:input:move',[this.task,id,target,...(anchor ? [anchor] : [])]);
+      } catch (error) {
+        if (!error.queueMoveAnchorStale) throw error;
+      }
     } else if (action === 'remove') await this.call('maker:input:remove',[this.task,id]);
     else if (action === 'steer') {
       if (!this.ws.state.running) throw unavailable();
