@@ -2357,7 +2357,7 @@ test('search scopes content to paired hosts, drops late results and focuses olde
   assert.equal(app.state.focusRevision,1);
 });
 
-test('opens historical Harmony Worker search results and hidden Worker notifications without injecting them into the task list', async t => {
+async function workerNavigationFixture(t) {
   const directory = [
     { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
     { deviceId: 'b', name: 'B', platform: 'darwin', online: true, remoteControlEnabled: true },
@@ -2373,7 +2373,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   const sessionsB = [
     { id: 'lead-b', title: 'Lead B', status: 'active', updatedAt: '2026-12-21T10:05:00.000Z', orcaRole: 'lead' },
   ];
-  let activeSnapshotA = [];
+  const activeSnapshotA = [];
   const pendingBySession = new Map();
   let socket;
   function receive(kind, payload, src, id) {
@@ -2382,7 +2382,11 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   globalThis.harmonyPorts = {
     directoryUrl: '/devices',
     relayUrl: 'ws://fixture.invalid',
-    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    request: async url => {
+      if (url === '/devices') return { devices: directory.map(row => ({ ...row })) };
+      if (url.endsWith('/api/device-link/shared-tasks')) return { sharedTasks: [] };
+      return [];
+    },
     homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
     createSocket() {
       socket = new EventEmitter();
@@ -2391,7 +2395,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
         const frame = JSON.parse(raw);
         queueMicrotask(() => {
           const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
-          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner', capabilities: ['shared-task-v2'] });
           if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
           if (frame.kind !== 'invoke') return;
           const { channel, args } = frame.payload;
@@ -2421,7 +2425,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
       return socket;
     },
   };
-  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open');
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#harmony-worker-open-' + encodeURIComponent(t.name));
   const app = new Workspace(() => {}, true);
   const saved = new Map();
   app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
@@ -2439,7 +2443,11 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   await app.openDevice('b');
   await app.openDevice('a');
   assert.equal(app.state.tasks.some(row => row.id === 'archived-worker' || row.id === 'released-worker'), false);
+  return { app, saved, sessionsA, activeSnapshotA, pendingBySession, receive };
+}
 
+test('opens historical Harmony Worker search results without injecting them into the task list', async t => {
+  const { app } = await workerNavigationFixture(t);
   await app.openTask('archived-worker');
   assert.equal(app.state.task, 'archived-worker');
   assert.equal(app.state.taskItem?.title, 'Archived Worker');
@@ -2458,17 +2466,23 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
 
   await assert.rejects(app.openTask('unknown-id'), /请选择当前电脑上的任务/);
   await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
+});
 
-  await pause(50);
-  await assert.rejects(app.routeNotification({fromLink:true,task:'unknown-id'}));
-  await app.routeNotification({fromLink:true,task:'archived-worker'});
-  assert.equal(app.state.task,'archived-worker');
-  assert.equal(app.state.device,'a');
+test('Harmony Worker links resolve archived tasks across devices and focus the requested message', async t => {
+  const { app } = await workerNavigationFixture(t);
+  await assert.rejects(app.routeNotification({ fromLink: true, task: 'unknown-id' }), { feedbackKey: 'guest_closed' });
+  await app.routeNotification({ fromLink: true, task: 'archived-worker' });
+  assert.equal(app.state.task, 'archived-worker');
+  assert.equal(app.state.device, 'a');
   await app.back();
-  app.external({taskLink:{host:'a', task:'local-worker', message:'example-message'}});
+  app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
   await app.openNotification();
-  assert.equal(app.state.focusClientId,'example-message');
+  assert.equal(app.state.focusClientId, 'example-message');
   await app.back();
+});
+
+test('Harmony Worker notifications keep hidden tasks out of the task list and surface pending permissions', async t => {
+  const { app, saved, sessionsA, activeSnapshotA, pendingBySession, receive } = await workerNavigationFixture(t);
   await app.routeNotification({ owner: 'owner', host: 'a', task: 'local-worker' });
   assert.equal(app.state.task, 'local-worker');
   assert.equal(app.state.taskItem?.title, 'Local Active Worker');
@@ -2487,7 +2501,7 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: workerId, phase: 'needs-interaction', attention: true, interactionKind: 'permission' } }, 'a');
   await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === workerId));
 
-  activeSnapshotA = [{ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }];
+  activeSnapshotA.push({ sessionId: workerId, isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true });
   app.home.readActivity(peerA, (ch, args) => peerA.call(ch, args), () => {});
   await until(() => peerA.activityFlight === null);
   assert.equal(peerA.signals.get(workerId)?.interactionKind, 'permission');
