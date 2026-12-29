@@ -3630,16 +3630,17 @@ export function getGhostCardService(): GhostCardService {
       sanitize: sanitizeGhostCardHtml,
       persist: async (row) => {
         const tracker = getCardActionPendingTracker();
+        const settle = tracker.captureUpdate(row.callId);
         await persistGhostCardWithRemoteChange(row);
         if (cardActionPendingSingleton?.tracker === tracker && isSameGhostMutationOwner(cardActionPendingSingleton.owner)) {
-          tracker.cardUpdated(row.callId, row.html);
+          settle(row.html);
         }
       },
       broadcast: (payload) => {
         broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, payload);
       },
       onActivity: ({ callId, ghostId, sessionId, state }) =>
-        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId),
+        getGhostSessionActivityTracker().noteCardUpdate(callId, sessionId, state, ghostId, getCardActionPendingTracker().activityOf(callId)),
       log,
     });
   }
@@ -3675,7 +3676,8 @@ export function getCardActionPendingTracker(): CardActionPendingTracker {
     newClickId: () => randomUUID().replaceAll('-', ''),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-    onChange: ({ callId, sessionId, pending }) => {
+    onChange: ({ callId, sessionId, pending }, endedActivity) => {
+      if (endedActivity) getGhostSessionActivityTracker().endClick(endedActivity, callId);
       if (cardActionPendingSingleton?.tracker !== tracker || !isSameGhostMutationOwner(owner)) return;
       if (!pending) cardReplies.forget(callId);
       broadcastGhostWindowPush(GHOST_CARD_PENDING_CHANNEL, { callId, pending }, stamp);

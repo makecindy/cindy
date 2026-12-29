@@ -252,6 +252,35 @@ test('submitting a form on a card that is still working leaves it busy until the
   assert.deepEqual(busy(), [false, false]);
 });
 
+test('a click made on a working card is released by its next answer and leaves only the card busy', { timeout: 30_000 }, async t => {
+  const { runtime, id, pages, sent } = await fixture(t);
+  const { receiver: { dispatch, pending } } = connect(runtime);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const busy = () => [runtime.anySessionBusy(), runtime.isPluginBusy(id)];
+  const offer = '<button data-ghost-action="go" data-ghost-pending-label="Working">Go</button>';
+  const report = async (state: 'working' | 'done', html: string) => {
+    t.mock.timers.tick(1000);
+    assert.deepEqual(await pages[0].send({ ...update(call), html, state }), { ok: true });
+    await runtime.cards.flushWrites();
+  };
+  for (const answer of ['working', 'done'] as const) {
+    assert.ok((await dispatch()).ok);
+    assert.deepEqual(await pages[0].send(ack(sent.at(-1)!.clickId)), { ok: true });
+    await report('working', offer);
+    assert.deepEqual(busy(), [true, true]);
+
+    t.mock.timers.tick(1000);
+    assert.ok((await dispatch()).ok);
+    assert.ok(pending.isLocked(call));
+    await report(answer, '<p>Result</p>');
+    assert.deepEqual(pending.snapshot(), {});
+    assert.deepEqual(busy(), answer === 'working' ? [true, true] : [false, false]);
+    if (answer === 'working') await report('done', offer);
+    assert.deepEqual(busy(), [false, false]);
+    t.mock.timers.tick(1000);
+  }
+});
+
 test('a plugin stop without a call origin never exempts a task whose card is busy', async t => {
   const { runtime, id, ghost, pages, sent, toolCalls } = await fixture(t);
   const { receiver: { dispatch } } = connect(runtime);

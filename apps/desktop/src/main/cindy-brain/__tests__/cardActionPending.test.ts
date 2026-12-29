@@ -4,6 +4,7 @@ import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../cardA
 import { CardActionPendingTracker, type CardActionPendingChange } from '../cardActionPending';
 import { GhostCardService } from '../cardService';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
+import { GhostSessionActivityTracker } from '../ghostSessionActivity';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime';
 import { ghostRequiresCindyAccount, type InstalledGhost } from '../../../shared/ghost';
@@ -310,6 +311,7 @@ describe('card click lifecycle', () => {
     const pendingPush = vi.fn();
     const remoteChange = vi.fn();
     const nodeStop = vi.fn();
+    const endClick = vi.fn();
     const owner = { mode: 'cloud' as const, dataOwnerId: 'owner', generation: 1 };
     const api = load({
       GhostRuntime,
@@ -358,6 +360,7 @@ describe('card click lifecycle', () => {
       broadcastGhostWindowPush: pendingPush,
       notifyGhostCardRemoteChanged: remoteChange,
       cardReplies: { clear: noop, forget: noop },
+      getGhostSessionActivityTracker: () => ({ endClick }),
     });
     const runtime = api.getGhostRuntime();
     expect(await runtime.spawn(account)).toEqual({ ok: true, state: 'running' });
@@ -365,7 +368,8 @@ describe('card click lifecycle', () => {
     const tracker = api.getCardActionPendingTracker();
     const accountKey = installedGhostStoragePart(account);
     const otherKey = installedGhostStoragePart(other);
-    tracker.begin({ callId: 'account-call', spawnCallId: 'account-call', ghostId: accountKey, sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    const clickId = tracker.begin({ callId: 'account-call', spawnCallId: 'account-call', ghostId: accountKey, sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.markDelivered('account-call', clickId, 'account-activity');
     tracker.begin({ callId: 'other-call', spawnCallId: 'other-call', ghostId: otherKey, sessionId: 's2', actionId: 'issue:create', label: 'Creating…' });
     expect(tracker.isLocked('account-call')).toBe(true);
     pendingPush.mockClear();
@@ -377,6 +381,7 @@ describe('card click lifecycle', () => {
     await Promise.resolve();
 
     expect(tracker.view('account-call')).toBeNull();
+    expect(endClick).toHaveBeenCalledExactlyOnceWith('account-activity', 'account-call');
     expect(tracker.isLocked('account-call')).toBe(false);
     expect(tracker.view('other-call')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
     expect(tracker.isLocked('other-call')).toBe(true);
@@ -516,5 +521,191 @@ describe('buttons that need the task workspace', () => {
     expect(clean(PLAY)).toContain('data-ghost-restore-workspace=""');
     expect(clean('<div data-ghost-action="open" data-ghost-restore-workspace>x</div>')).not.toContain('restore-workspace');
     expect(clean('<button data-ghost-restore-workspace>x</button>')).not.toContain('restore-workspace');
+  });
+});
+
+describe('task activity started by a card click', () => {
+  const OPEN = '<button data-ghost-action="open">Open</button>';
+  const loadCards = createGhostProductionCallbacks<{
+    getCardActionPendingTracker(): CardActionPendingTracker;
+    getGhostCardService(): GhostCardService;
+    getGhostSessionActivityTracker(): GhostSessionActivityTracker;
+    getGhostCardActionDispatcher(): GhostCardActionDispatcher;
+    cancelCardActionPendingForGhost(ghostId: string): void;
+    clearCardActionPending(): void;
+  }>({
+    functions: ['getCardActionPendingTracker', 'clearCardActionPending', 'cancelCardActionPendingForGhost',
+      'getGhostCardService', 'getGhostSessionActivityTracker', 'getGhostCardActionDispatcher'],
+    initialize: 'let cardActionPendingSingleton = null, cardServiceSingleton = null, sessionActivityTrackerSingleton = null, cardActionDispatcherSingleton = null;',
+  });
+
+  function production(html = PUBLISH) {
+    const stored = new Map([['call', (sanitizeGhostCardHtml(html) as { html: string }).html]]);
+    const owner = { dataOwnerId: 'owner', generation: 1 };
+    const sent: Array<{ clickId: string; spawnCallId: string }> = [];
+    const state = { running: true, wake: async () => {}, save: async () => {} };
+    let ids = 0;
+    const api = loadCards({
+      CardActionPendingTracker, GhostCardService, GhostSessionActivityTracker, GhostCardActionDispatcher, sanitizeGhostCardHtml,
+      getActiveAppSession: () => owner, isSameAppSession: () => true, isSameGhostMutationOwner: () => true,
+      getGhostOwnerPushStamp: () => ({}), randomUUID: () => 'click-id-0000000' + ++ids, log: undefined,
+      GHOST_CARD_PENDING_CHANNEL: 'pending', GHOST_CARD_UPDATED_CHANNEL: 'updated', GHOST_SESSION_ACTIVITY_CHANNEL: 'activity',
+      broadcastGhostWindowPush: vi.fn(), notifyGhostCardRemoteChanged: vi.fn(),
+      ghostOwnerScope: { capture: () => 'owner', isCurrent: () => true, isStable: () => true },
+      findGhostForPhysicalStoragePart: ghost,
+      getGhostRuntime: () => ({ stateOf: () => state.running ? 'running' : 'off', spawnForTool: async () => { await state.wake(); return { ok: true }; } }),
+      sendToGhostLogic: (_id: string, event: (typeof sent)[number]) => { sent.push(event); return true; },
+      getGhostCard: async (callId: string) => stored.has(callId) ? { ghostId: 'github', sessionId: 's', html: stored.get(callId) } : null,
+      persistGhostCardWithRemoteChange: async (row: { callId: string; html: string }) => { await state.save(); stored.set(row.callId, row.html); },
+      prepareMissingWorkspaceRestore: async () => null, t: (key: string) => key,
+      getGhostAgentSlot: () => ({ issueUserActionToken: () => null }), recordAcceptedPluginUsage: vi.fn(),
+      prepareMailAttachmentUpload: vi.fn(), isPluginModelRouteAvailableNow: vi.fn(),
+    });
+    const pending = api.getCardActionPendingTracker();
+    const activity = api.getGhostSessionActivityTracker();
+    const cards = api.getGhostCardService();
+    return {
+      api, pending, activity, cards, sent, state,
+      click: (action = 'pr:publish', fields?: Record<string, string>) =>
+        api.getGhostCardActionDispatcher().dispatch('call', action, undefined, undefined, fields),
+      async update(callId: string, next: string, phase?: 'working' | 'done') {
+        vi.advanceTimersByTime(1_000);
+        expect(cards.handleCardUpdate('github', { type: 'card-update', callId, html: next, v: 2, ...(phase ? { state: phase } : {}) })).toEqual({ accepted: true });
+        await cards.flushWrites();
+      },
+      reply: (index: number, status: string) => pending.acknowledge('github', { type: 'card-action-ack', clickId: sent[index]!.clickId, status }),
+    };
+  }
+
+  it.each([
+    ['an in-place refresh without a state', card => card.update('call', PUBLISHING)],
+    ['a done reply', async card => { card.reply(0, 'done'); }],
+    ['a refusal', async card => { card.reply(0, 'rejected'); }],
+    ['no answer within the time limit', async () => { vi.advanceTimersByTime(45_000); }],
+    ['the plugin stopping', async card => { card.api.cancelCardActionPendingForGhost('github'); }],
+    ['the account changing', async card => { card.api.clearCardActionPending(); }],
+  ] as [string, (card: ReturnType<typeof production>) => Promise<void>][])('ends with %s', async (_name, answer) => {
+    for (const fields of [undefined, { note: 'hi' }]) {
+      const card = production();
+      expect(await card.click('pr:publish', fields)).toEqual({ ok: true });
+      expect(card.activity.isSessionBusy('s')).toBe(true);
+      await answer(card);
+      expect(card.pending.isLocked('call')).toBe(false);
+      expect(card.activity.activeCount()).toBe(0);
+    }
+  });
+
+  it('counts a working refresh without the clicked button as the answer and leaves only the card busy', async () => {
+    const card = production();
+    await card.click();
+    await card.update('call', PUBLISHING, 'working');
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.isActive('call')).toBe(true);
+    expect(card.activity.activeCount()).toBe(1);
+    await card.update('call', PUBLISHING, 'done');
+    expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it.each([undefined, 'accepted'])('releases a click made on a working card as soon as that card is done (reply: %s)', async reply => {
+    const card = production();
+    card.cards.reopenForAction('call', { ghostId: 'github', sessionId: 's' });
+    await card.update('call', PUBLISH, 'working');
+    await card.click();
+    if (reply) card.reply(0, reply);
+    expect(card.pending.isLocked('call')).toBe(true);
+    await card.update('call', reply ? PUBLISH : PUBLISHING, 'done');
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it('gives an in-place answer to the current click, not to an older one that is still unanswered', async () => {
+    const card = production(OPEN + PUBLISH);
+    await card.click('open');
+    vi.advanceTimersByTime(8_000);
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.activeCount()).toBe(1);
+    await card.click();
+    const [older, newer] = card.sent;
+    await card.update('call', PUBLISHING, 'done');
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.isActive(newer!.spawnCallId)).toBe(false);
+    expect(card.activity.isActive(older!.spawnCallId)).toBe(true);
+    await card.update(older!.spawnCallId, PUBLISHING, 'done');
+    expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it('keeps an older click busy until its own card is done after a newer click is answered', async () => {
+    const card = production();
+    await card.click();
+    await card.update(card.sent[0]!.spawnCallId, PUBLISHING, 'working');
+    vi.advanceTimersByTime(1);
+    await card.click();
+    card.reply(1, 'done');
+    expect(card.activity.isActive(card.sent[1]!.spawnCallId)).toBe(false);
+    expect(card.activity.isActive(card.sent[0]!.spawnCallId)).toBe(true);
+    await card.update(card.sent[0]!.spawnCallId, PUBLISHING, 'done');
+    expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it('does not take a card refresh as the answer to a click the plugin has not received yet', async () => {
+    const card = production();
+    const ready = Promise.withResolvers<void>();
+    card.state.running = false;
+    card.state.wake = () => ready.promise;
+    const clicked = card.click();
+    await vi.waitFor(() => expect(card.pending.isLocked('call')).toBe(true));
+    await card.update('call', PUBLISHING);
+    expect(card.pending.isLocked('call')).toBe(true);
+    expect(await card.click()).toEqual({ ok: false, reason: 'action-pending' });
+    expect(card.sent).toHaveLength(0);
+    ready.resolve();
+    expect(await clicked).toEqual({ ok: true });
+    expect(card.sent).toHaveLength(1);
+    expect(card.activity.activeCount()).toBe(1);
+    await card.update('call', PUBLISHING);
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it('does not take a card saved before the click as its answer', async () => {
+    const card = production();
+    const saved = Promise.withResolvers<void>();
+    card.cards.reopenForAction('call', { ghostId: 'github', sessionId: 's' });
+    card.state.save = () => saved.promise;
+    expect(card.cards.handleCardUpdate('github', { type: 'card-update', callId: 'call', html: PUBLISHING, v: 2 }).accepted).toBe(true);
+    await card.click();
+    saved.resolve();
+    await card.cards.flushWrites();
+    expect(card.pending.isLocked('call')).toBe(true);
+    expect(card.activity.activeCount()).toBe(1);
+    card.reply(0, 'done');
+    expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it('ends a click delivered after its time limit when the plugin refuses it', async () => {
+    const card = production();
+    const ready = Promise.withResolvers<void>();
+    card.state.running = false;
+    card.state.wake = () => ready.promise;
+    const clicked = card.click();
+    await vi.waitFor(() => expect(card.pending.isLocked('call')).toBe(true));
+    vi.advanceTimersByTime(45_000);
+    ready.resolve();
+    expect(await clicked).toEqual({ ok: true });
+    expect(card.activity.activeCount()).toBe(1);
+    expect(card.reply(0, 'rejected')).toBe(true);
+    expect(card.activity.activeCount()).toBe(0);
+  });
+
+  it('leaves a click without processing text busy after its short lock, up to the activity limit', async () => {
+    const card = production(OPEN);
+    await card.click('open');
+    vi.advanceTimersByTime(8_000);
+    expect(card.pending.view('call')).toBeNull();
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    await card.update('call', OPEN);
+    expect(card.activity.isSessionBusy('s')).toBe(true);
+    vi.advanceTimersByTime(171_000);
+    expect(card.activity.activeCount()).toBe(0);
   });
 });

@@ -335,6 +335,37 @@ for (const scenario of ['timeout', 'stale', 'hold', 'in-place hold']) test('a ca
   assert.equal(f.timers.size, 0);
 });
 
+test('a card refresh while the plugin wakes up neither answers nor loses the click', { timeout: 30_000 }, async t => {
+  const f = await fixture(t), win = await f.window();
+  f.state.wake = () => f.api.updated(id, f.state.run, 'call', '<p>Refreshed</p>');
+  const action = win.call(), { clickId } = await f.wait(action);
+  assert.equal(f.sent.length, 1);
+  assert.ok(f.api.isPendingLocked('call'));
+  assert.equal(f.state.activities, 1);
+  f.api.updated(id, f.state.run, 'call', '<p>Done</p>');
+  assert.deepEqual((await action).result, { ok: true });
+  assert.equal(f.ack(clickId), false);
+  assert.equal(f.state.activities, 0);
+  assert.equal(f.timers.size, 0);
+});
+
+test('an answer goes to the current click after an older one was released without a reply', { timeout: 30_000 }, async t => {
+  const f = await fixture(t), win = await f.window();
+  await f.save('<button data-ghost-action="open">Open</button><button data-ghost-action="go" data-ghost-pending-label="Working">Go</button>');
+  const older = win.call('open'), first = await f.wait(older);
+  f.tick(8000);
+  assert.deepEqual((await older).result, { ok: false });
+  const newer = win.call(), second = await f.wait(newer);
+  assert.equal(f.ack(first.clickId), false);
+  assert.ok(f.api.isPendingLocked('call'));
+  f.api.updated(id, f.state.run, 'call', '<p>Done</p>');
+  assert.deepEqual((await newer).result, { ok: true });
+  assert.notEqual(second.clickId, first.clickId);
+  assert.deepEqual((await win.snapshot()).result, {});
+  assert.equal(f.state.activities, 0);
+  assert.equal(f.timers.size, 0);
+});
+
 test('lost ACK times out, old click cannot release a new action', async t => {
   const f = await fixture(t), a = await f.window();
   const first = a.call(), old = await f.wait(first);

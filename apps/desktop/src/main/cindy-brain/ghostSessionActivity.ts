@@ -17,6 +17,7 @@ interface ActivityEntry {
   runtimeId?: string;
   timer: unknown;
   updated?: boolean;
+  working?: boolean;
 }
 
 export class GhostSessionActivityTracker {
@@ -80,15 +81,17 @@ export class GhostSessionActivityTracker {
     }
   }
 
-  noteCardUpdate(key: string, sessionId: string | null, state: 'working' | 'done' | null, runtimeId?: string): void {
+  noteCardUpdate(key: string, sessionId: string | null, state: 'working' | 'done' | null, runtimeId?: string, clickKey?: string): void {
     if (state === 'done') {
       this.end(key);
-      this.endClicksAnsweredInPlace(key);
+      if (clickKey !== undefined) this.endClick(clickKey, key);
+      else this.endClicksAnsweredInPlace(key);
       return;
     }
     const existing = this.entries.get(key);
     if (existing) {
       existing.updated = true;
+      if (state === 'working') existing.working = true;
       this.cancel(existing.timer);
       existing.timer = this.armTtl(key);
       return;
@@ -96,7 +99,7 @@ export class GhostSessionActivityTracker {
     if (state === 'working' && sessionId) {
       this.begin(key, sessionId, runtimeId);
       const entry = this.entries.get(key);
-      if (entry) entry.updated = true;
+      if (entry) entry.updated = entry.working = true;
     }
   }
 
@@ -109,6 +112,12 @@ export class GhostSessionActivityTracker {
         return;
       }
     }
+  }
+
+  endClick(key: string, callId: string): void {
+    const entry = this.entries.get(key);
+    if (!entry || entry.working || (entry.updated && key !== callId)) return;
+    this.end(key);
   }
 
   end(key: string): void {
