@@ -155,7 +155,7 @@ import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type Orca
 import { createOrcaLeadReviewContext } from './orcaLeadReviewContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
-import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
+import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, pluginTaskPermissionCeilingError, type PluginTaskService } from './pluginTaskService.js';
 import { readPluginTaskMessages } from './pluginTaskMessagesCore.js';
 import { getPluginTaskTeam, openPluginTask } from './pluginTaskCore.js';
 import { getGatewayModelPricing, getGatewayModelPricingForModel } from '../usage/modelPricing.js';
@@ -19652,7 +19652,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const cfg = getPluginTaskDefaults(pluginId);
         const configuredPermission = clampPluginTaskPermissionMode(cfg?.permissionMode);
         if (cfg && permissionMode !== undefined && !isPluginTaskPermissionAllowed(permissionMode, configuredPermission))
-          throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+          throw pluginTaskPermissionCeilingError(permissionMode);
         const configurationIsCurrent = () => {
           targetContext?.assertCurrent();
           const current = getPluginTaskDefaults(pluginId);
@@ -20293,7 +20293,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           project.assertCurrent();
           const cfg = getPluginTaskDefaults(pluginId);
           if (cfg && !isPluginTaskPermissionAllowed(request.permissionMode, cfg.permissionMode))
-            throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+            throw pluginTaskPermissionCeilingError(request.permissionMode);
         };
         assertRequestCurrent();
         if (isPluginTaskPermissionAllowed(request.permissionMode, project.permissionMode)) return { granted: true };
@@ -20506,7 +20506,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!isPluginTaskPermissionMode(permissionMode)) throw new PluginTaskError('INVALID_REQUEST', 'Unsupported task creation permission');
       const config = getPluginTaskDefaults(pluginId);
       if (config && !isPluginTaskPermissionAllowed(permissionMode, clampPluginTaskPermissionMode(config.permissionMode)))
-        throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+        throw pluginTaskPermissionCeilingError(permissionMode);
     },
     assertProjectDispatch: async (pluginId, taskId) => {
       await pluginTaskServiceForCurrentOwner!().assertDispatch(pluginId, taskId);

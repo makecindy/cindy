@@ -1,4 +1,5 @@
 import type { PluginModelPickerOptions, PluginModelPickerResult } from './pluginModelPicker';
+import { pluginTaskErrorDetails } from './pluginTasks';
 import type { GhostContextUsageResult, GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
@@ -159,7 +160,8 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     async (req: Record<string, unknown> = {}): Promise<unknown> => {
       const result = await ports.send({ ...req, type: 'targets-request', kind });
       if (result?.ok === true) return result.data;
-      throw Object.assign(new Error(result?.error?.message ?? 'Target request failed'), { code: result?.error?.code ?? 'HOST_NOT_READY' });
+      throw Object.assign(new Error(result?.error?.message ?? 'Target request failed'),
+        { code: result?.error?.code ?? 'HOST_NOT_READY', ...pluginTaskErrorDetails(result?.error) });
     },
   ])),
   observe: Object.fromEntries([['projectTasks', 'project-tasks'], ['openTask', 'open-task'], ['openSession', 'open-session'], ['sessionStatus', 'session-status']].map(([name, kind]) => [name,
@@ -181,7 +183,10 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
       kind, async (req: Record<string, unknown> = {}): Promise<unknown> => {
         const result = await ports.send({ ...req, type: 'tasks-request', kind });
         if (result?.ok === true) return result.data;
-        throw Object.assign(new Error(result?.error?.message ?? 'Task request failed'), { code: result?.error?.code ?? 'HOST_NOT_READY', retryable: result?.error?.retryable === true });
+        throw Object.assign(new Error(result?.error?.message ?? 'Task request failed'), {
+          code: result?.error?.code ?? 'HOST_NOT_READY', retryable: result?.error?.retryable === true,
+          ...pluginTaskErrorDetails(result?.error),
+        });
       },
     ]),
   ),

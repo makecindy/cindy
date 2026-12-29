@@ -421,6 +421,12 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
 本插件声明 `showTaskPreferences:false` 时，其卡片配置完全无效，不作为上限；插件自行传参，未传为 ask。
 包括完全访问在内均按插件参数执行，不增加独立权限上限或逐次宿主确认。
 此选择不影响其它插件或全局设置。两类都须 Host 批准任务能力，并在创建、投递及排队接受时复核归属和 Session/Plan。
+`tasks.capabilities().createPermissionModes` 列出当前可显式请求的档位（例如 `['ask']`、`['ask', 'auto']`），
+与创建校验同一规则：启用默认卡时随该插件的任务设置变化，隐藏卡片时为三档全开。用户改设置后重新查询即可得到新值；
+查询结果只反映当前设置，不代替创建和投递时的重新校验。
+超出上限时 `code` 仍为 `PERMISSION_DENIED`，另带机器可读的 `reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY'`
+和 `requiredPermissionMode`（至少需要放宽到的档位）；其它原因的 `PERMISSION_DENIED` 不带该 `reason`。
+`tasks.create` 与 project 的 `targets.send` 共用这份上限和错误字段。
 requestWriteAccess 支持 acceptEdits/auto；`capabilities().fullAccessWriteRequest === true` 时还支持 `bypassPermissions`，宿主弹出独立的完全访问确认，不沿用 Auto 文案。启用卡片保留原写回规则，隐藏时只改目标 Session。
 不接受自报 confirmed。权限参与幂等摘要，同键修改返回冲突；缺省旧请求可重放，旧 Host 未声明支持时不发新参数。
 

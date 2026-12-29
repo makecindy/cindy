@@ -31,7 +31,7 @@ import {
 } from '../pluginTaskService.js';
 import type { PluginTaskRoute, PluginTaskView } from '../../../shared/pluginTasks.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, withdrawOwnedSessionInputs } from '../sessionExecutionOwnership.js';
-import { PLUGIN_TEAM_PLAN_MAX_JSON_CHARS, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
+import { PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_PERMISSION_EXCEEDED_REASON, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS, PLUGIN_TEAM_PLAN_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
 import { resolveRemotePluginTaskRoute, savedPluginTaskRemoteRoute } from '../pluginTaskModelRoute.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
@@ -1145,6 +1145,21 @@ it('rejects an unauthorized creation permission before reserving a task', async 
   expect(f.rows.size).toBe(0);
   configured.permissionMode = 'auto';
   expect((await f.service.create('p', request)).permissionMode).toBe('auto');
+});
+
+it('names the required permission mode when plugin settings cap creation', async () => {
+  const f = fixture(), configured = { permissionMode: 'ask' };
+  useProductionPermissionCreator(f, configured);
+  const denied = await f.service.create('p', { requestKey: 'capped', title: 'Work', permissionMode: 'auto' })
+    .catch((error: unknown) => error);
+  expect(denied).toMatchObject({
+    code: 'PERMISSION_DENIED',
+    reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON,
+    requiredPermissionMode: 'auto',
+  });
+  configured.permissionMode = 'auto';
+  expect((await f.service.create('p', { requestKey: 'allowed', title: 'Work', permissionMode: 'auto' })).permissionMode)
+    .toBe('auto');
 });
 
 it.each(['route', 'persistence'] as const)('rechecks creation permission after %s preparation', async phase => {

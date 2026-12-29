@@ -12,7 +12,7 @@ import { openSession } from '../../../desktop/src/main/localDb/sessionOpening.js
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { resolvePluginWorkerDirectory } from '../../../desktop/src/main/maker-ipc/pluginWorkerDirectory.js';
 import {
-  createPluginTaskService, isPluginTaskPermissionAllowed, PluginTaskError, type PluginTaskReceipt,
+  createPluginTaskService, isPluginTaskPermissionAllowed, PluginTaskError, pluginTaskPermissionCeilingError, type PluginTaskReceipt,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createPluginTaskStore, insertPluginTaskAndSession } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -162,7 +162,7 @@ export function preparePluginTaskCreation(input: {
         const assertPermission = () => {
           assertCurrent();
           if (policy() && !isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
-            throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+            throw pluginTaskPermissionCeilingError(permissionMode);
           }
         };
         assertPermission();

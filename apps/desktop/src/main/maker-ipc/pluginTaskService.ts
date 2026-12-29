@@ -8,8 +8,8 @@ import {
 import type { UpdatePluginPageTask } from '@cindy/plugin-protocol';
 import { normalizeWorkingDirForComparison } from '../../shared/workingDir.js';
 import { GHOST_ERRAND_PERMISSION_MODES, type GhostErrandPermissionMode } from '../../shared/ghost.js';
-import type { PluginPageTaskView, PluginImProjectOverride, PluginTaskMessageRelay, PluginTaskPermissionMode, PluginTaskRoute, PluginTaskRun, PluginTaskView, PluginTeamPlan } from '../../shared/pluginTasks.js';
-import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS, PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS } from '../../shared/pluginTasks.js';
+import type { PluginPageTaskView, PluginImProjectOverride, PluginTaskErrorDetails, PluginTaskMessageRelay, PluginTaskPermissionMode, PluginTaskRoute, PluginTaskRun, PluginTaskView, PluginTeamPlan } from '../../shared/pluginTasks.js';
+import { isPluginTaskPermissionAllowed, isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS, PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS } from '../../shared/pluginTasks.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { readMessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import type { PluginMessageAttachment } from '../../shared/pluginAttachments.js';
@@ -22,9 +22,10 @@ import {
   type SessionExecutionIdentity,
 } from './sessionExecutionOwnership.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
-import { PluginTaskError } from './pluginTaskError.js';
+import { PluginTaskError, pluginTaskPermissionCeilingDetails, pluginTaskPermissionCeilingError } from './pluginTaskError.js';
 
-export { PluginTaskError } from './pluginTaskError.js';
+export { PluginTaskError, pluginTaskPermissionCeilingError } from './pluginTaskError.js';
+export { isPluginTaskPermissionAllowed };
 
 export interface PluginTaskReceipt {
   id: string;
@@ -95,13 +96,8 @@ export function readPluginTaskPlanReceipt(payload: string): { teamPlan?: PluginT
 export function assertPluginTaskResult(result: { ok: boolean; errorCode?: string }, message: string): void {
   if (!result.ok) throw new PluginTaskError(result.errorCode || 'HOST_NOT_READY', message);
 }
-export function isPluginTaskPermissionAllowed(taskMode: unknown, configuredMode: unknown, planModeEnabled = false): boolean {
-  const rank = (mode: unknown) => mode === 'plan' ? 0 : (mode === 'ask' || mode === 'default') ? 1 : mode === 'acceptEdits' ? 2 : mode === 'auto' ? 3 : mode === 'bypassPermissions' ? 4 : -1;
-  const task = rank(taskMode);
-  return !planModeEnabled && task >= 0 && task <= Math.max(0, rank(configuredMode));
-}
-const fail = (code: string, message: string): never => {
-  throw new PluginTaskError(code, message);
+const fail = (code: string, message: string, details?: PluginTaskErrorDetails): never => {
+  throw new PluginTaskError(code, message, false, details);
 };
 const terminal = (run: PluginTaskRun) =>
   ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status);
@@ -353,8 +349,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     assertPlanCurrent();
     if (view.status !== 'active') return fail('TASK_BUSY', 'Archived tasks cannot accept input');
     if (updatingImProjects.has(taskId)) return fail('TASK_BUSY', 'Task settings are updating');
-    if (view.planModeEnabled || (!imAdmission && !isTaskPermissionAllowed(pluginId, view)))
-      return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
+    if (view.planModeEnabled) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
+    if (!imAdmission && !isTaskPermissionAllowed(pluginId, view))
+      return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy',
+        pluginTaskPermissionCeilingDetails(view.permissionMode));
     if (imAdmission) return view;
     const receipt = await deps.store.get(taskId);
     deps.assertCurrent();
@@ -648,7 +646,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           deps.assertAuthorized(pluginId);
           const configuredMode = deps.readPermissionMode(pluginId);
           if (configuredMode !== undefined && !isPluginTaskPermissionAllowed(permission, configuredMode))
-            fail('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+            throw pluginTaskPermissionCeilingError(permission);
         };
         const title = request.autoTitle ? DEFAULT_DRAFT_SESSION_TITLE : request.title!;
         const hidden = request.hidden === true;
@@ -836,7 +834,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         await override.assertPermission();
         const ceiling = deps.readPermissionMode(pluginId);
         if (ceiling !== undefined && !isPluginTaskPermissionAllowed(override.permissionMode, ceiling))
-          return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy');
+          return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy',
+            pluginTaskPermissionCeilingDetails(override.permissionMode));
         return task;
       };
       let task = await exclusive(() => assertUnchanged(initial.status === 'archived'));
@@ -871,7 +870,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             await override.assertPermission();
             const ceiling = deps.readPermissionMode(pluginId);
             if (ceiling !== undefined && !isPluginTaskPermissionAllowed(override.permissionMode, ceiling))
-              return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy');
+              return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy',
+                pluginTaskPermissionCeilingDetails(override.permissionMode));
           }, () => {
             deps.assertCurrent();
             deps.assertAuthorized(pluginId);
@@ -887,7 +887,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             await override.assertPermission();
             const ceiling = deps.readPermissionMode(pluginId);
             if (ceiling !== undefined && !isPluginTaskPermissionAllowed(override.permissionMode, ceiling))
-              return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy');
+              return fail('PERMISSION_DENIED', 'Project permission exceeds plugin dispatch policy',
+                pluginTaskPermissionCeilingDetails(override.permissionMode));
             return current;
           });
           expectedRevision = task.revision;
@@ -1067,7 +1068,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (previous)
           return { run: publicRun(JSON.parse(previous.payload) as StoredPluginTaskRun), dispatch: false as const };
         const assertPlanCurrent = capturePlanGuard(view.taskId);
-        if (!imAdmission && !isTaskPermissionAllowed(pluginId, view)) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
+        if (!imAdmission && !isTaskPermissionAllowed(pluginId, view)) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy', pluginTaskPermissionCeilingDetails(view.permissionMode));
         if (view.status !== 'active')
           return fail('TASK_BUSY', 'Archived tasks cannot accept input');
         if ((captured ? captured.lane.revision : view.revision) !== request.expectedRevision)
@@ -1344,7 +1345,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             assertPlanCurrent();
             if (view.status !== 'active') return fail('TASK_BUSY', 'Archived tasks cannot accept input');
             if (!run.imAdmission && !isTaskPermissionAllowed(row.pluginId, view))
-              return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
+              return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy',
+                pluginTaskPermissionCeilingDetails(view.permissionMode));
             const routeChanged = hash(view.resolvedConfig) !== hash(run.acceptedConfig);
             let effectiveConfig = run.acceptedConfig;
             let smartRouteSwitched = false;

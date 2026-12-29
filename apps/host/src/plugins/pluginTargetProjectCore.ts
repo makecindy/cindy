@@ -5,7 +5,7 @@ import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-bra
 import { hasPluginTaskApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import {
-  createPluginTaskService, isPluginTaskPermissionAllowed, PluginTaskError,
+  createPluginTaskService, isPluginTaskPermissionAllowed, PluginTaskError, pluginTaskPermissionCeilingError,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createPluginTaskStore } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -65,9 +65,9 @@ export function createHostPluginTargetProjects(deps: {
       if (!isPluginTaskPermissionMode(permissionMode)) {
         throw new PluginTaskError('INVALID_REQUEST', 'Unsupported task creation permission');
       }
-      const configured = clampPluginTaskPermissionMode(taskDefaults(pluginId)?.permissionMode);
-      if (!isPluginTaskPermissionAllowed(permissionMode, configured)) {
-        throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+      const defaults = taskDefaults(pluginId);
+      if (defaults && !isPluginTaskPermissionAllowed(permissionMode, clampPluginTaskPermissionMode(defaults.permissionMode))) {
+        throw pluginTaskPermissionCeilingError(permissionMode);
       }
     },
     async create(input, guard) {
@@ -115,7 +115,7 @@ export function createHostPluginTargetProjects(deps: {
           current();
           if (id !== pluginId) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin changed');
         },
-        readPermissionMode: () => clampPluginTaskPermissionMode(projected?.permissionMode),
+        readPermissionMode: () => (projected ? clampPluginTaskPermissionMode(projected.permissionMode) : undefined),
         readModelPreference: () => projected ?? {},
         async readSession(id) {
           const view = await deps.readSession(client, id, current);

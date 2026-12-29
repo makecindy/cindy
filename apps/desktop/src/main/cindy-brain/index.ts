@@ -171,6 +171,7 @@ import { localRouteCandidatesInPickOrder } from '../utility-model/auxiliaryRoute
 import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
 import { handlePluginTaskRequest, type PluginTaskHandler } from './taskSlot.js';
+import { pluginTaskCreatePermissionModes, pluginTaskErrorDetails } from '../../shared/pluginTasks.js';
 import { PluginTargetSlot, type PluginTargetAdapter } from './pluginTargetSlot.js';
 import { notePluginTargetFailure, pluginTargetRequestStage } from './pluginTargetDiagnostics.js';
 import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginObserveSlot.js';
@@ -10846,6 +10847,10 @@ export function registerGhostIpc(
         getGhost: findGhostForInstanceId, handler: pluginTaskHandler, isCurrent,
         ensureAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability),
         ensureTargetsAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'targets'),
+        createPermissionModes: pluginId => pluginTaskCreatePermissionModes(
+          findGhostForInstanceId(pluginId)?.manifest.showTaskPreferences,
+          getPluginTaskDefaults(pluginId)?.permissionMode,
+        ),
       });
       if (type !== 'targets-request') return result;
       if (!result.ok) {
@@ -10886,7 +10891,7 @@ export function registerGhostIpc(
           ? rawMessage
           : code;
         notePluginTargetFailure(pluginTargetRequestStage((payload as { kind?: unknown })?.kind), code, log);
-        return { ok: false, error: { code, message, retryable: code === 'TASK_BUSY' } };
+        return { ok: false, error: { code, message, retryable: code === 'TASK_BUSY', ...pluginTaskErrorDetails(error) } };
       }
     }
     if (type === 'agent-errand-request') {

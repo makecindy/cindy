@@ -1,8 +1,8 @@
 import { ghostDeclaresHiddenTasks, type InstalledGhost } from '../../shared/ghost.js';
-import type { PluginTaskRequest, PluginTaskResult } from '../../shared/pluginTasks.js';
+import type { PluginTaskErrorDetails, PluginTaskPermissionMode, PluginTaskRequest, PluginTaskResult } from '../../shared/pluginTasks.js';
 import { BOT_IM_PLUGIN_STATUSES, isPluginImExternalId, normalizePluginImPairingCandidates, PLUGIN_IM_GROUP_TOOLS_SUPPORTED } from '../../shared/botImConnection.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS } from '../../shared/pluginTasks.js';
+import { isPluginTaskPermissionMode, isPluginTeamPlanWithinBudget, isPluginTeamWorkerPermissionMode, PLUGIN_IM_CONVERSATION_LABEL_MAX_CHARS, pluginTaskCreatePermissionModes, pluginTaskErrorDetails } from '../../shared/pluginTasks.js';
 import { hasPluginTaskApproval, hasPluginTargetApproval } from './taskCapability.js';
 import {
   PLUGIN_ATTACHMENT_KINDS,
@@ -249,14 +249,15 @@ export async function handlePluginTaskRequest(
     isCurrent: () => boolean;
     ensureAuthorized?: () => Promise<boolean>;
     ensureTargetsAuthorized?: () => Promise<boolean>;
+    createPermissionModes?: (pluginId: string) => readonly PluginTaskPermissionMode[];
   },
 ): Promise<PluginTaskResult> {
   const permitted = () =>
     deps.isCurrent() &&
     hasPluginTaskApproval(deps.getGhost(pluginId));
-  const error = (code: string, message: string, retryable = false): PluginTaskResult => ({
+  const error = (code: string, message: string, retryable = false, details: PluginTaskErrorDetails = {}): PluginTaskResult => ({
     ok: false,
-    error: { code, message, retryable },
+    error: { code, message, retryable, ...details },
   });
   if (!validPluginTaskRequest(value)) return error('INVALID_REQUEST', 'Invalid task request');
   if (!permitted() && deps.ensureAuthorized) {
@@ -293,6 +294,8 @@ export async function handlePluginTaskRequest(
         messageRelay: true,
         autoTitle: true,
         createPermissionMode: true,
+        createPermissionModes: [...(deps.createPermissionModes?.(pluginId)
+          ?? pluginTaskCreatePermissionModes(deps.getGhost(pluginId)?.manifest.showTaskPreferences, undefined))],
         teamWorkerPermissions: true,
         teamArchivedWorkers: true,
         fullAccessWriteRequest: true,
@@ -325,7 +328,7 @@ export async function handlePluginTaskRequest(
       typeof err.code === 'string' &&
       typeof err.message === 'string'
     ) {
-      return error(err.code, err.message, err.retryable === true);
+      return error(err.code, err.message, err.retryable === true, pluginTaskErrorDetails(err));
     }
     if ((['listBindings', 'setPairingCandidates', 'reportStatus', 'ensureLane', 'listLanes', 'resetLane', 'archiveLane', 'setLaneModel'].includes(value.kind) || 'lane' in value) && isIpcError(err)) {
       const code = err.code === 'NOT_FOUND' ? 'TASK_NOT_FOUND' : err.code === 'INVALID_PARAMS' ? 'INVALID_REQUEST' : err.code;

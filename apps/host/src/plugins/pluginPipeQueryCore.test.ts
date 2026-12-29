@@ -4279,3 +4279,47 @@ test('device-sync-request serves approved deviceSync plugins through the Host cr
   const resumed = await replacement!.send('send', { type: 'device-sync-request', op: 'status' }) as { online: boolean };
   assert.equal(resumed.online, true, 'resuming the plugin runtime must bring device sync back online');
 });
+
+test('targets.send project delivery ignores hidden task preferences and names the exceeded permission ceiling', async t => {
+  const f = await boundTargetQueue(t, {
+    extraPlugins: [{
+      id: 'hidden-prefs',
+      manifest: {
+        schemaVersion: 3, minCindyVersion: '0.1.61', id: 'hidden-prefs', name: 'Hidden Prefs',
+        kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
+        showTaskPreferences: false, agent: { tasks: true, targets: true },
+      },
+      approve: { tasks: true, targets: true },
+    }],
+  });
+  const projectDir = path.join(f.profile, 'target-hidden-prefs');
+  await fs.mkdir(projectDir);
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(projectDir, 9000);
+  const hiddenId = installedGhostStoragePart(f.installed.get('hidden-prefs')!);
+  writePluginTaskConfig(hiddenId, { permissionMode: 'plan' });
+  const hiddenPage = f.pages.get('hidden-prefs')!;
+  const hiddenCaps = await hiddenPage.send('send', { type: 'tasks-request', kind: 'capabilities' }) as {
+    ok: boolean; data: { createPermissionModes: string[] };
+  };
+  assert.deepEqual(hiddenCaps.data.createPermissionModes, ['ask', 'auto', 'bypassPermissions']);
+  const hiddenSend = await hiddenPage.send('send', {
+    type: 'targets-request', kind: 'send', requestKey: 'hidden-target-auto',
+    target: { kind: 'project', id: projectDir }, text: 'Run', route: f.route, permissionMode: 'auto',
+  }) as { ok: boolean; data?: { taskId: string }; error?: Record<string, unknown> };
+  assert.equal(hiddenSend.ok, true, JSON.stringify(hiddenSend));
+  const created = f.db.prepare('SELECT permission_mode AS permissionMode FROM sessions WHERE id = ?')
+    .get(hiddenSend.data!.taskId) as { permissionMode: string };
+  assert.equal(created.permissionMode, 'auto');
+
+  const queryFullId = installedGhostStoragePart(f.installed.get('query-full')!);
+  writePluginTaskConfig(queryFullId, { permissionMode: 'ask' });
+  const refused = await f.call({
+    kind: 'send', requestKey: 'visible-target-bypass', target: { kind: 'project', id: projectDir },
+    text: 'Run', route: f.route, permissionMode: 'bypassPermissions',
+  });
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.deepEqual(refused.error, {
+    code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false,
+    reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY', requiredPermissionMode: 'bypassPermissions',
+  });
+});

@@ -24,7 +24,8 @@ import type {
   PluginTargetRequest,
   PluginTargetView,
 } from '../../../desktop/src/shared/pluginTargets.js';
-import type { PluginPageTaskView, PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import type { PluginPageTaskView, PluginTaskErrorDetails, PluginTaskPermissionMode, PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import { pluginTaskCreatePermissionModes, pluginTaskErrorDetails } from '../../../desktop/src/shared/pluginTasks.js';
 import { getGhostControlPointInfo } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   orgImProviderOf,
@@ -119,6 +120,7 @@ export interface HostPluginPipeTasksPorts {
   dispatch?(pluginId: string, request: Extract<PluginTaskRequest, { kind: 'send' | 'cancel' }>,
     check: () => void): Promise<PluginTaskRun>;
   canCreate?(): boolean;
+  createPermissionModes?(pluginId: string): readonly PluginTaskPermissionMode[];
   create?(
     pluginId: string,
     request: Extract<PluginTaskRequest, { kind: 'create' }>,
@@ -251,7 +253,7 @@ const TARGET_ERROR_CODES = new Set([
 function targetFailure(error: unknown) {
   const rawCode = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.message : '');
   const code = TARGET_ERROR_CODES.has(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
-  return structuredFailure(code, code, code === 'TASK_BUSY');
+  return structuredFailure(code, code, code === 'TASK_BUSY', pluginTaskErrorDetails(error));
 }
 
 const TARGET_KINDS: readonly PluginTargetKind[] = ['project', 'task', 'bot'];
@@ -276,8 +278,8 @@ function codedError(code: string): Error & { code: string } {
   return Object.assign(new Error(code), { code });
 }
 
-function structuredFailure(code: string, message = code, retryable = false) {
-  return { ok: false as const, error: { code, message, retryable } };
+function structuredFailure(code: string, message = code, retryable = false, details: PluginTaskErrorDetails = {}) {
+  return { ok: false as const, error: { code, message, retryable, ...details } };
 }
 
 export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): HostPluginPipeQueries {
@@ -702,6 +704,9 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable'); }
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
+      const createPermissionModes = canCreate
+        ? [...(ports.tasks.createPermissionModes?.(id) ?? pluginTaskCreatePermissionModes(
+          ports.getGhost(id)?.manifest.showTaskPreferences, undefined))] : [];
       const writable = (port: unknown, ready?: () => boolean) => Boolean(port && ready?.() && ctx.canWrite());
       const canFullAccessWriteRequest = writable(ports.tasks.requestWriteAccess, ports.tasks.canFullAccessWriteRequest);
       const canWriteAccess = canFullAccessWriteRequest || writable(ports.tasks.requestWriteAccess, ports.tasks.canWriteAccess);
@@ -742,6 +747,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           messageRelay: canDispatch,
           autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
           createPermissionMode: canCreate,
+          createPermissionModes,
           teamWorkerPermissions: canTeam,
           teamArchivedWorkers: canReadTeam,
           fullAccessWriteRequest: canFullAccessWriteRequest,
@@ -869,11 +875,11 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       return { ok: true, data };
     } catch (error) {
       if (error instanceof PluginTaskError) {
-        return structuredFailure(error.code, error.message, error.retryable === true);
+        return structuredFailure(error.code, error.message, error.retryable === true, pluginTaskErrorDetails(error));
       }
       const record = error as { name?: unknown; code?: unknown; message?: unknown; retryable?: unknown } | null;
       if (record && record.name === 'PluginTaskError' && typeof record.code === 'string' && typeof record.message === 'string') {
-        return structuredFailure(record.code, record.message, record.retryable === true);
+        return structuredFailure(record.code, record.message, record.retryable === true, pluginTaskErrorDetails(record));
       }
       if (payload.kind === 'requestWriteAccess') {
         return structuredFailure('PERMISSION_DENIED', 'Task write permission was not confirmed');
