@@ -210,6 +210,30 @@ it('updates mounted project groups without hiding recent, running or attention r
   expect(visible(beta)).toEqual(compactBeta);
 });
 
+it('applies the project limit separately to direct tasks and nested worktrees', () => {
+  localStorage.setItem('sidebar.collapse.projectSessionLimit', '2');
+  const p = props(false);
+  p.filter.groupBy = 'worktree';
+  p.filter.sortBy = 'created';
+  const project = { projectDir: '/repo', workspaceKind: 'project', _count: { messages: 1 } } as const;
+  const worktree = '/repo/.cindy-worktrees/feature';
+  p.allProjectSessions = [
+    ...oldSessions(['direct-1', 'direct-2', 'direct-3'], { ...project, workingDir: '/repo' }),
+    ...oldSessions(['tree-1', 'tree-2', 'tree-3'], { ...project, workingDir: worktree, worktreePath: worktree }),
+  ];
+  p.projects = groupSessions(p.allProjectSessions).projects;
+  p.allKnownProjects = p.projects;
+  p.allProjectKeysForOrder = p.projects.map((entry) => entry.projectKey);
+  render(<ProjectsSection {...p} />);
+
+  const group = screen.getByTestId('row-tree-1').closest<HTMLElement>('[data-worktree-group]')!;
+  expect(screen.getAllByTestId(/^row-/).map((row) => row.textContent))
+    .toEqual(['direct-1', 'direct-2', 'tree-1', 'tree-2']);
+  fireEvent.click(within(group).getByRole('button', { name: 'ccAgent.sidebar.showAllSessions' }));
+  expect(within(group).getByTestId('row-tree-3')).toBeTruthy();
+  expect(screen.queryByTestId('row-direct-3')).toBeNull();
+});
+
 it('lights only the located project header, restarts on a repeat locate and clears after 1.2s', () => {
   vi.useFakeTimers();
   const p = props(false);
@@ -253,6 +277,22 @@ describe('Sidebar group context menus', () => {
     expect(header.getAttribute('aria-expanded')).toBe('false');
     fireEvent.keyDown(document.activeElement!, { key: ' ' });
     expect(header.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('leaves the inline search edit menu to the system without opening the sidebar menu', () => {
+    const onSidebarContextMenu = vi.fn();
+    function SidebarWithSearch() {
+      const search = useConversationSearch({ enabled: true, navigate: vi.fn(), allKnownProjects: [] });
+      return <div onContextMenu={onSidebarContextMenu}>
+        <SidebarInlineSearch search={search} allKnownProjects={[]} openSignal={1} />
+      </div>;
+    }
+    render(<SidebarWithSearch />);
+    const input = screen.getByRole('textbox', { name: 'ccAgent.search.placeholder' });
+    expect(fireEvent.contextMenu(input)).toBe(true);
+    expect(onSidebarContextMenu).not.toHaveBeenCalled();
+    fireEvent.contextMenu(input.parentElement!);
+    expect(onSidebarContextMenu).toHaveBeenCalledOnce();
   });
 
   it('keeps focus in the search field opened by a dialogue menu action', async () => {

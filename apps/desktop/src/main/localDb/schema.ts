@@ -101,6 +101,7 @@ const SESSION_SOURCES = [
   'dingtalk',
   'wecom',
   'wecom-hook',
+  'dingtalk-hook',
   'imessage',
   'scheduler',
   'learn',
@@ -201,6 +202,7 @@ export const sessions = sqliteTable(
     activeTurnStartedAt: integer('active_turn_started_at'),
     activeTurnPid: integer('active_turn_pid'),
     lastTurnEndedAt: integer('last_turn_ended_at'),
+    lastTurnInboxPolicy: text('last_turn_inbox_policy', { enum: ['silent', 'notify'] }),
     listPreview: text('list_preview'),
     listPreviewRole: text('list_preview_role'),
     listMessageCount: integer('list_message_count'),
@@ -714,6 +716,15 @@ export const messages = sqliteTable(
     idxActiveErrorTail: index('idx_messages_active_error_tail')
       .on(t.sessionId, t.createdAt)
       .where(sql`${t.role} = 'error' AND ${t.rewindAt} IS NULL`),
+    idxSessionBoundary: index('idx_messages_session_boundary')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('context_rebuild', 'agent_switch')`),
+    idxSessionVisible: index('idx_messages_session_visible')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'assistant') AND ${t.rewindAt} IS NULL`),
+    idxSessionAuthority: index('idx_messages_session_authority')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'ask_user', 'plan_review') AND ${t.rewindAt} IS NULL`),
   }),
 );
 
@@ -1492,7 +1503,7 @@ export const skillUsageSources = sqliteTable(
   {
     rawFilePath: text('raw_file_path').primaryKey(),
     analyzerVersion: text('analyzer_version').notNull().default('6'),
-    agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi'] }).notNull(),
+    agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),
     sessionId: text('session_id').notNull(),
     sdkSessionId: text('sdk_session_id').notNull(),
     mtimeMs: integer('mtime_ms').notNull().default(0),
@@ -1520,7 +1531,7 @@ export const skillUsageExposures = sqliteTable(
     rawLineNo: integer('raw_line_no').notNull(),
     sessionId: text('session_id').notNull(),
     sdkSessionId: text('sdk_session_id').notNull(),
-    agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi'] }).notNull(),
+    agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),
     skillName: text('skill_name').notNull(),
     skillPath: text('skill_path'),
     skillDocumentHash: text('skill_document_hash'),
@@ -1536,6 +1547,11 @@ export const skillUsageExposures = sqliteTable(
         'claude_skill_file_read',
         'codex_skill_injection',
         'codex_skill_file_read',
+        'pi_skill_injection',
+        'pi_skill_file_read',
+        'acp_skill_invocation',
+        'acp_skill_tool',
+        'acp_skill_file_read',
       ],
     }).notNull(),
     toolUseId: text('tool_use_id'),

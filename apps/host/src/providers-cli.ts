@@ -1,4 +1,5 @@
 import { requestHostProviders } from './control.mjs';
+import { type HostIpcSession, openHostIpcSession } from './host-ipc-client.ts';
 
 type EngineKind = 'claude-code' | 'codex' | 'pi';
 
@@ -6,6 +7,7 @@ interface CliModel {
   readonly id?: unknown;
   readonly name?: unknown;
   readonly contextWindow?: unknown;
+  readonly contextWindowOverride?: unknown;
   readonly disabled?: unknown;
 }
 
@@ -26,6 +28,7 @@ interface CliProvider {
   readonly embeddingModels?: readonly CliModel[] | null;
   readonly remoteInvocationEnabled?: unknown;
   readonly remoteModelIds?: unknown;
+  readonly subscriptionPoolAlias?: unknown;
   readonly subscriptionAccount?: { readonly reconnectRequired?: unknown } | null;
   readonly openAiAccount?: { readonly reconnectRequired?: unknown } | null;
   readonly modelDiscoveryFailure?: { readonly kind?: unknown } | null;
@@ -69,7 +72,10 @@ export interface ProvidersCliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly request?: (profile: string) => Promise<unknown>;
+  readonly openSession?: (profile: string) => Promise<HostIpcSession>;
 }
+
+export const PROVIDER_REMOTE_ACCESS_SET_CHANNEL = 'maker:provider:remote-access:set';
 
 const ENGINES: readonly EngineKind[] = ['claude-code', 'codex', 'pi'];
 const ENGINE_NAMES: Record<EngineKind, string> = { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi' };
@@ -81,7 +87,11 @@ const STATUS_TEXT: Record<ProviderStatus, string> = {
 };
 const SOURCE_TEXT: Record<string, string> = { builtin: 'built-in', user: 'custom', organization: 'organization' };
 const SIGN_IN_TEXT: Record<string, string> = { oauth: 'account sign-in', apiKey: 'API key', managed: 'managed by Cindy', none: 'none' };
-const USAGE = "Usage: cindy-host providers list [--all] [--json] | providers show <provider-id> [--json]. Run 'cindy-host help providers' for details.";
+const USAGE = 'Usage: cindy-host providers list [--all] [--json] | providers show <provider-id> [--json]'
+  + " | providers remote <provider-id> on|off [--json]. Run 'cindy-host help providers' for details.";
+const ACTION_FLAGS: Record<string, readonly string[]> = { list: ['--all', '--json'], show: ['--json'], remote: ['--json'] };
+const ACTION_ARITY: Record<string, number> = { list: 0, show: 1, remote: 2 };
+const SWITCH_VALUES: Record<string, boolean> = { on: true, off: false };
 
 export class ProvidersCliUsageError extends Error {}
 
@@ -108,8 +118,10 @@ function collectModels(provider: CliProvider): ProviderModelDetail[] {
       if (!id) continue;
       const entry = byId.get(id) ?? { name: text(model.name) || id, engines: new Set<EngineKind>(), contextWindow: null, disabled: true };
       entry.engines.add(engine);
-      if (typeof model.contextWindow === 'number' && model.contextWindow > 0)
-        entry.contextWindow = Math.max(entry.contextWindow ?? 0, model.contextWindow);
+      const override = model.contextWindowOverride;
+      const limit = typeof override === 'number' && Number.isFinite(override) && override > 0 ? override : model.contextWindow;
+      if (typeof limit === 'number' && limit > 0)
+        entry.contextWindow = Math.max(entry.contextWindow ?? 0, limit);
       if (model.disabled !== true) entry.disabled = false;
       byId.set(id, entry);
     }
@@ -239,7 +251,10 @@ function parseFlags(args: readonly string[], allowed: readonly string[]): { flag
   return { flags, positional };
 }
 
-export function describeProvidersRequestFailure(error: unknown): string {
+const VERSION_MISMATCH_CODES = new Set(['channel_unknown', 'channel_unsupported', 'contract_mismatch']);
+const RETRY_CODES = new Set(['owner_scope_changed', 'host_instance_changed']);
+
+export function describeProvidersRequestFailure(error: unknown, task = 'list providers'): string {
   const message = error instanceof Error ? error.message : '';
   if (message.startsWith('Start Cindy Host first')) return 'Cindy Host is not running. Start it with cindy-host serve, using the same data directory.';
   const status = /\((\d{3})\)(?::\s*([A-Za-z0-9_]+))?/.exec(message);
@@ -248,27 +263,76 @@ export function describeProvidersRequestFailure(error: unknown): string {
   if (status?.[1] === '409' && status[2] === 'owner_runtime_unavailable' && !desktopHeld)
     return "Cindy Host is not signed in or is still starting. Run 'cindy-host status' to check.";
   if (status?.[1] === '409') return 'Cindy Host is busy (the desktop app may be using this profile). Try again shortly.';
-  if (status) return `Cindy Host could not list providers (HTTP ${status[1]}${status[2] ? `, ${status[2]}` : ''}).`;
+  if (status) return `Cindy Host could not ${task} (HTTP ${status[1]}${status[2] ? `, ${status[2]}` : ''}).`;
   return "Cannot reach Cindy Host. Run 'cindy-host status' to check that it is running.";
+}
+
+export function describeRemoteCallsFailure(error: unknown): string {
+  const code = /\(\d{3}\):\s*([A-Za-z0-9_]+)/.exec(error instanceof Error ? error.message : '')?.[1];
+  if (code && VERSION_MISMATCH_CODES.has(code))
+    return 'The running Cindy Host is a different version from this command. Restart the Host and try again.';
+  if (code && RETRY_CODES.has(code)) return 'The Host account or process changed during the request. Run the command again.';
+  return describeProvidersRequestFailure(error, 'change remote calls');
+}
+
+function findProvider(providers: readonly CliProvider[], wanted: string): CliProvider | undefined {
+  return providers.find(provider => provider.id === wanted)
+    ?? providers.find(provider => text(provider.id).toLowerCase() === wanted.toLowerCase());
+}
+
+export function formatRemoteCallsChange(summary: ProviderSummary, enabled: boolean): string {
+  const label = `${summary.name} (${summary.id})`;
+  if (!enabled) return `Remote calls are now off for ${label}. Your other computers can no longer start tasks with it.`;
+  const lines = [`Remote calls are now on for ${label}. Your other computers signed in to this account can run tasks with it.`];
+  if (summary.status !== 'connected')
+    lines.push(`Note: this provider is ${STATUS_TEXT[summary.status]}, so other computers cannot use it until that is fixed.`);
+  if (!summary.engines.length) lines.push('Note: this provider has no engine that can run tasks, so other computers cannot use it.');
+  lines.push("Other computers also need remote access to this one. Check it with 'cindy-host remote status'.");
+  return lines.join('\n');
+}
+
+async function changeRemoteCalls(session: HostIpcSession, provider: CliProvider, enabled: boolean, json: boolean, io: ProvidersCliIo): Promise<number> {
+  const summary = summarizeProvider(provider);
+  if (provider.subscriptionPoolAlias === true) {
+    io.stderr(`${summary.name} (${summary.id}) is part of an account pool. Change remote calls on the pool provider instead.`);
+    return 1;
+  }
+  let reply: unknown;
+  try {
+    reply = await session.invoke(PROVIDER_REMOTE_ACCESS_SET_CHANNEL, [{ providerId: summary.id, enabled }]);
+  } catch (error) {
+    io.stderr(describeRemoteCallsFailure(error));
+    return 1;
+  }
+  const saved = reply && typeof reply === 'object' && typeof (reply as { enabled?: unknown }).enabled === 'boolean'
+    ? (reply as { enabled: boolean }).enabled : enabled;
+  io.stdout(json
+    ? JSON.stringify({ id: summary.id, name: summary.name, remoteCalls: saved }, null, 2)
+    : formatRemoteCallsChange(summary, saved));
+  return 0;
 }
 
 export async function runProvidersCommand(profile: string, args: readonly string[], io: ProvidersCliIo): Promise<number> {
   const [action = 'list', ...rest] = args;
   let parsed: { flags: Set<string>; positional: string[] };
   try {
-    if (action !== 'list' && action !== 'show') throw new ProvidersCliUsageError(`Unknown providers action: ${action}. ${USAGE}`);
-    parsed = parseFlags(rest, action === 'list' ? ['--all', '--json'] : ['--json']);
-    if (action === 'list' ? parsed.positional.length > 0 : parsed.positional.length !== 1) throw new ProvidersCliUsageError(USAGE);
+    if (!Object.hasOwn(ACTION_FLAGS, action)) throw new ProvidersCliUsageError(`Unknown providers action: ${action}. ${USAGE}`);
+    parsed = parseFlags(rest, ACTION_FLAGS[action]);
+    if (parsed.positional.length !== ACTION_ARITY[action]) throw new ProvidersCliUsageError(USAGE);
+    if (action === 'remote' && !Object.hasOwn(SWITCH_VALUES, parsed.positional[1]))
+      throw new ProvidersCliUsageError(`Remote calls must be 'on' or 'off'. ${USAGE}`);
   } catch (error) {
     io.stderr(error instanceof Error ? error.message : USAGE);
     return 2;
   }
   let response: ProviderListResponse;
+  let session: HostIpcSession | null = null;
   try {
-    const raw = await (io.request ?? requestHostProviders)(profile);
+    if (action === 'remote') session = await (io.openSession ?? openHostIpcSession)(profile);
+    const raw = session ? await session.request('/api/providers', {}, 30_000) : await (io.request ?? requestHostProviders)(profile);
     response = raw && typeof raw === 'object' ? raw as ProviderListResponse : {};
   } catch (error) {
-    io.stderr(describeProvidersRequestFailure(error));
+    io.stderr(action === 'remote' ? describeRemoteCallsFailure(error) : describeProvidersRequestFailure(error));
     return 1;
   }
   const json = parsed.flags.has('--json');
@@ -282,12 +346,12 @@ export async function runProvidersCommand(profile: string, args: readonly string
     return 0;
   }
   const wanted = parsed.positional[0];
-  const match = providers.find(provider => provider.id === wanted)
-    ?? providers.find(provider => text(provider.id).toLowerCase() === wanted.toLowerCase());
+  const match = findProvider(providers, wanted);
   if (!match) {
     io.stderr(`No provider with ID '${wanted}'. Run 'cindy-host providers list --all' to see provider IDs.`);
     return 1;
   }
+  if (session) return changeRemoteCalls(session, match, SWITCH_VALUES[parsed.positional[1]], json, io);
   const detail = describeProvider(match);
   io.stdout(json ? JSON.stringify(detail, null, 2) : formatProviderDetail(detail));
   return 0;

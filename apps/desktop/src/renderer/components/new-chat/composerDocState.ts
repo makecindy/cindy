@@ -25,11 +25,13 @@ export function docContainsStructuredList(doc: ProseMirrorNode): boolean {
 }
 
 export function composerDocIsEmpty(doc: ProseMirrorNode): boolean {
-  return (
-    !docContainsAtomChip(doc) &&
-    !docContainsStructuredList(doc) &&
-    doc.textContent.trim().length === 0
-  );
+  const name = doc.type.name;
+  if (ATOM_CHIP_TYPES.has(name) || name === 'bulletList' || name === 'orderedList') return false;
+  if (doc.isLeaf) return doc.textContent.trim().length === 0;
+  for (let i = 0; i < doc.childCount; i += 1) {
+    if (!composerDocIsEmpty(doc.child(i))) return false;
+  }
+  return true;
 }
 
 function startsUnclosedCodeFence(text: string): boolean {

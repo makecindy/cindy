@@ -1,3 +1,4 @@
+import { assertStandardSpeedHonored } from './pluginEngineSessionAdmission.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { effectiveSourceIdForModel, findCatalogModel, supportsSubscriptionFastPolicy } from '@cindy/model-providers';
 import type { Maker } from '@cindy/maker-core';
@@ -51,15 +52,19 @@ export type ReadUsableAgentDeviceProviders = (
 type ProviderListing = () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService.js').getDesktopProviderService>, 'listProviders'>;
 type PersistSessionFields = typeof import('../localDb/ipc/sessions.js').persistSessionFields;
 
+type PluginEngineAxisTarget = {
+  providerId: string | null | undefined; model: string; effort?: unknown; fastMode?: unknown; carriedFastMode?: unknown;
+};
+type AdmittedPluginEngineAxes = { effort: string; fastMode: boolean | 'ultrafast' };
+type AdmitPluginEngineAxes = (target: PluginEngineAxisTarget) => AdmittedPluginEngineAxes | Promise<AdmittedPluginEngineAxes>;
+type AdmitRemotePluginEngineAxes = (deviceId: string, target: PluginEngineAxisTarget) => Promise<AdmittedPluginEngineAxes>;
+
 export function createUpdateSavedScheduledAxis(ports: {
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   updateScheduledPreference: ReturnType<typeof createUpdateScheduledPreference>;
   getDesktopProviderService: ProviderListing;
-  admitPluginEngineTarget?: (target: { providerId: string | null | undefined; model: string; effort?: unknown }) => { effort: string };
-  admitRemotePluginEngineTarget?: (
-    deviceId: string,
-    target: { providerId: string | null | undefined; model: string; effort?: unknown },
-  ) => Promise<{ effort: string }>;
+  admitPluginEngineTarget?: AdmitPluginEngineAxes;
+  admitRemotePluginEngineTarget?: AdmitRemotePluginEngineAxes;
 }) {
   const {
     readUsableAgentDeviceProviders,
@@ -78,24 +83,26 @@ export function createUpdateSavedScheduledAxis(ports: {
     const baseline = parseScheduledModelBaseline(row?.baseline);
     if (!baseline) return false;
     if (baseline.agentKind === 'acp') {
-      if (patch.fastMode !== undefined && patch.fastMode !== false) {
-        throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-      }
-      if (patch.effort !== undefined) {
+      if (patch.effort !== undefined || patch.fastMode !== undefined) {
         const target = {
           providerId: baseline.providerId,
           model: baseline.model,
-          effort: patch.effort,
+          effort: patch.effort ?? baseline.effort,
+          fastMode: patch.fastMode,
         };
         const admitted = baseline.agentDeviceId
           ? admitRemotePluginEngineTarget
             ? await admitRemotePluginEngineTarget(baseline.agentDeviceId, target)
             : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
           : admitPluginEngineTarget
-            ? admitPluginEngineTarget(target)
+            ? await admitPluginEngineTarget(target)
             : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
+        assertStandardSpeedHonored(patch.fastMode, admitted.fastMode);
         assertCurrent();
-        await updateScheduledPreference(sessionId, { effort: (admitted.effort || null) as ScheduledModelSelection['effort'] });
+        await updateScheduledPreference(sessionId, {
+          ...(patch.effort !== undefined ? { effort: (admitted.effort || null) as ScheduledModelSelection['effort'] } : {}),
+          ...(patch.fastMode !== undefined ? { fastMode: admitted.fastMode } : {}),
+        });
         return true;
       }
       assertCurrent();
@@ -198,13 +205,11 @@ export function createStagePendingUserRuntimeAxis(ports: {
       if (!intent.providerId) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
       }
-      if (patch.fastMode !== undefined && patch.fastMode !== false) {
-        throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-      }
       const target = {
         providerId: intent.providerId,
         model: intent.model,
         effort: updated.effort,
+        ...(patch.fastMode !== undefined ? { fastMode: patch.fastMode } : { carriedFastMode: intent.fastMode }),
         permissionMode: row.permissionMode ?? null,
       };
       const admitted = targetDeviceId
@@ -212,12 +217,13 @@ export function createStagePendingUserRuntimeAxis(ports: {
           ? await agentSwitchDeps.admitRemotePluginEngineTarget(targetDeviceId, target)
           : throwIpcError('PRECONDITION_FAILED', 'switching to a plugin engine on another computer is not available here')
         : agentSwitchDeps.admitPluginEngineTarget
-          ? agentSwitchDeps.admitPluginEngineTarget(target)
+          ? await agentSwitchDeps.admitPluginEngineTarget(target)
           : throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
+      assertStandardSpeedHonored(patch.fastMode, admitted.fastMode);
       if (patch.effort !== undefined && admitted.effort !== patch.effort) {
         throwIpcError('INVALID_PARAMS', `effort "${patch.effort}" is unavailable for model "${intent.model}"`);
       }
-      updated = { ...updated, effort: admitted.effort || undefined, fastMode: false };
+      updated = { ...updated, effort: admitted.effort || undefined, fastMode: admitted.fastMode };
     } else if (!intent.sameAgentSelection || targetDeviceId) {
       const providers = targetDeviceId
         ? await readUsableAgentDeviceProviders(targetDeviceId, intent.targetAgentKind, intent.model, intent.providerId ?? null)
@@ -283,7 +289,7 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
-  rememberTaskEffort?: (sessionId: string, effort: string) => void;
+  rememberTaskEffort?: (sessionId: string, effort: string) => void | Promise<void>;
   log: Logger;
 }) {
   const {
@@ -363,17 +369,17 @@ export function createSetSessionEffort(ports: {
       if (runtimeStatus.status === 'archived') {
         await persistEffort();
         assertOwnerCurrent();
-        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
+        if (taskChoice) await rememberTaskEffort?.(sessionId, effort);
         return remoteResponse;
       }
       const livePatch: SessionRuntimeAxisPatch = {
         effort: effort as SessionRuntimeProfile['effort'],
       };
       const pendingPatch = await resolvePendingRuntimeAxisPatch(sessionId, livePatch);
-      const commitEffort = () => {
+      const commitEffort = async () => {
         recordUserSessionRuntimeAxisMutation(sessionId, livePatch, pendingPatch);
         setSessionEffort(sessionId, effort);
-        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
+        if (taskChoice) await rememberTaskEffort?.(sessionId, effort);
       };
       const sess = maker.getSession(sessionId);
       if (!sess) {
@@ -485,6 +491,8 @@ export function createSetSessionFastMode(ports: {
   updateScheduledPreference: ReturnType<typeof createUpdateScheduledPreference>;
   agentSwitchPending: PendingAgentSwitchRegistry;
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
+  admitPluginEngineTarget?: AdmitPluginEngineAxes;
+  admitRemotePluginEngineTarget?: AdmitRemotePluginEngineAxes;
   stagePendingUserRuntimeAxis: ReturnType<typeof createStagePendingUserRuntimeAxis>;
   updateSavedScheduledAxis: ReturnType<typeof createUpdateSavedScheduledAxis>;
   resolvePendingRuntimeAxisPatch: ReturnType<typeof createResolvePendingRuntimeAxisPatch>;
@@ -512,7 +520,8 @@ export function createSetSessionFastMode(ports: {
     stagePendingUserRuntimeAxis, updateSavedScheduledAxis, resolvePendingRuntimeAxisPatch, maker,
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
-    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, updateDeferredRouteFastMode, log,
+    getDesktopProviderService, createSubscriptionFastPolicy, getPendingCredentialSwitchHolder, updateDeferredRouteFastMode,
+    admitPluginEngineTarget, admitRemotePluginEngineTarget, log,
   } = ports;
   return async (sessionId: unknown, requestedSpeed: unknown) => {
     if (typeof sessionId !== 'string' || (typeof requestedSpeed !== 'boolean' && requestedSpeed !== 'ultrafast')) {
@@ -543,7 +552,10 @@ export function createSetSessionFastMode(ports: {
     };
     const applyFastMode = async () => {
       const [runtimeStatus] = await getDbClient()
-        .drizzle.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
+        .drizzle.select({
+          status: sessions.status, remoteHostId: sessions.remoteHostId, agentKind: sessions.agentKind, model: sessions.model,
+          providerId: sessions.providerId, agentDeviceId: sessions.agentDeviceId, baseline: sessions.scheduledModelBaseline,
+        })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
@@ -573,12 +585,11 @@ export function createSetSessionFastMode(ports: {
       assertOwnerCurrent();
       if (!isFastAllowed({ agentDeviceId: fastProfile?.agentDeviceId,
         providerId: fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
-      if (enabled === 'ultrafast') {
-        const pendingSelection = isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
-        const targetAgentKind = pendingSelection?.targetAgentKind;
-        if (targetAgentKind === 'acp') {
-          throwIpcError('PRECONDITION_FAILED', 'Ultrafast is unavailable for the selected account and model');
-        }
+      const pendingSelection = isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
+      const targetAgentKind = pendingSelection?.targetAgentKind;
+      const targetsPluginEngine = (targetAgentKind ?? parseScheduledModelBaseline(runtimeStatus.baseline)?.agentKind
+        ?? runtimeStatus.agentKind) === 'acp';
+      if (enabled === 'ultrafast' && !targetsPluginEngine) {
         const profiles = await readSessionRuntimeProfiles(sessionId);
         const profile = pendingSelection && targetAgentKind
           ? { ...pendingSelection, agentKind: targetAgentKind,
@@ -616,6 +627,16 @@ export function createSetSessionFastMode(ports: {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
+      if (runtimeStatus.agentKind === 'acp' && (runtimeStatus.status === 'archived' || !maker.getSession(sessionId))) {
+        const target = { providerId: runtimeStatus.providerId, model: runtimeStatus.model, fastMode: enabled };
+        const admitted = runtimeStatus.agentDeviceId
+          ? await admitRemotePluginEngineTarget?.(runtimeStatus.agentDeviceId, target)
+          : await admitPluginEngineTarget?.(target);
+        if (!admitted) throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
+        assertStandardSpeedHonored(enabled, admitted.fastMode);
+        enabled = admitted.fastMode;
+        assertOwnerCurrent();
+      }
       if (runtimeStatus.status === 'archived') {
         await persistFastMode();
         return remoteResponse;
@@ -640,7 +661,7 @@ export function createSetSessionFastMode(ports: {
         supportsSubscriptionFastPolicy(getActiveCatalog().providers.find(
           provider => provider.id === (fastProfile?.providerId ?? getSessionProvider(sessionId)),
         ));
-      if (sess.agentKind !== 'codex' && sess.agentKind !== 'pi' && !claudeSubscription) {
+      if (sess.agentKind !== 'codex' && sess.agentKind !== 'pi' && sess.agentKind !== 'acp' && !claudeSubscription) {
         await commitRuntimeAxisAfterPersistence({
           persist: persistFastMode,
           commit: commitFastMode,
@@ -664,10 +685,11 @@ export function createSetSessionFastMode(ports: {
       const previousProfile = (await readSessionRuntimeProfiles(sessionId))?.effective;
       assertOwnerCurrent();
       assertSharedTaskCurrent.admit();
+      const previousPluginSpeed = sess.agentKind === 'acp' ? sess.getFastMode() ?? false : undefined;
       await sess.setFastMode(enabled);
       enabled = sess.getFastMode() ?? enabled;
       livePatch.fastMode = enabled;
-      pendingPatch.fastMode = enabled;
+      if ('fastMode' in pendingPatch) pendingPatch.fastMode = enabled;
       await commitRuntimeAxisAfterPersistence({
         persist: persistFastMode,
         commit: commitFastMode,
@@ -682,7 +704,9 @@ export function createSetSessionFastMode(ports: {
                   runtimeOwnerEpoch,
                 ),
             }
-          : {}),
+          : previousPluginSpeed !== undefined
+            ? { recoverAfterPersistenceFailure: () => sess.setFastMode(previousPluginSpeed) }
+            : {}),
       });
       return remoteResponse;
     };

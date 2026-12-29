@@ -24,6 +24,7 @@ interface Ports {
   access(runtime: Runtime, signal: AbortSignal): Pick<MarketInstallAccess, 'api' | 'endpoint' | 'fetch' | 'urlOptions'>;
   prompt(scope: RequestDocumentScope): GhostInstallConsentPrompt;
   progress(scope: RequestDocumentScope, event: PluginMarketInstallProgress): void;
+  deferredProgress?(scope: RequestDocumentScope, event: PluginMarketInstallProgress): void;
   markInstalled(owner: HostIpcOwnerStamp, instanceId: string): void;
 }
 
@@ -74,6 +75,12 @@ export function createMarketTicketRuntime(ports: Ports) {
       if (scope.registration !== registration || registration.document !== callerDocument ||
           scope.signal.aborted || registration.signal.aborted || !matchesHostIpcOwnerStamp(owner, registration.owner)) expired();
     }
+    function deferredDocument() {
+      current();
+      lease.assertDeliveryCurrent();
+      if (scope.registration !== registration || registration.document !== callerDocument ||
+          registration.signal.aborted || !matchesHostIpcOwnerStamp(owner, registration.owner)) expired();
+    }
     function write() {
       original();
       writable();
@@ -90,6 +97,7 @@ export function createMarketTicketRuntime(ports: Ports) {
       effects: {
         assertDocumentCurrent: original,
         progress(event) { original(); ports.progress(scope, event); },
+        deferredFailure(event) { deferredDocument(); (ports.deferredProgress ?? ports.progress)(scope, event); },
         markInstalled(instanceId) { write(); ports.markInstalled(owner, instanceId); },
       },
     });

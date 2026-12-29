@@ -67,12 +67,12 @@ export function chatLocalHistory(endpoint: string, current: () => boolean, onFor
     listRooms(): string[] {
       return active() ? [...new Set([...recent.keys(), ...pending.keys()])] : [];
     },
-    read(roomId: string): BotGroupDetail | null {
+    read(roomId: string, { repair = true }: { repair?: boolean } = {}): BotGroupDetail | null {
       if (!canDisplay(roomId)) return null;
       const cached = pending.get(roomId)?.group ?? recent.get(roomId);
       if (cached) return remember(roomId, cached);
       try {
-        const raw = readAtomicFileSync(file(roomId));
+        const raw = readAtomicFileSync(file(roomId), { repair });
         if (!raw || Buffer.byteLength(raw) > MAX_BYTES) return null;
         const value = JSON.parse(raw);
         if (value.version !== 1 || value.group?.id !== roomId || !Array.isArray(value.group.messages)

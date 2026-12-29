@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, type ReactNode } from "react";
 import type { ButtonProps } from "@expo/ui/swift-ui";
 
 export type PreviewSystemImage = NonNullable<ButtonProps["systemImage"]>;
@@ -23,6 +23,8 @@ export interface NativePreviewMenuAction {
 }
 
 export interface NativePreviewHeaderProps {
+  accessory?: ReactNode;
+  pageTitle?: ReactNode;
   standalone?: boolean;
   name?: string;
   onClose: () => void;
@@ -30,5 +32,7 @@ export interface NativePreviewHeaderProps {
   closeDisabled: boolean;
   closeTestID: string;
   moreLabel: string;
+  onMenuTouch?: () => void;
+  onRailMenu?: (active: boolean) => void;
   actions: readonly NativePreviewMenuAction[];
 }

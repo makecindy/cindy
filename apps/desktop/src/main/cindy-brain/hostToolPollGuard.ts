@@ -9,6 +9,7 @@ export const READONLY_HISTORY_HELPER_TOOLS: ReadonlySet<string> = new Set([
   'get_task_digest',
   'list_dispatched_tasks',
   'list_history_devices',
+  'host_devices',
   'list_teammates',
 ]);
 

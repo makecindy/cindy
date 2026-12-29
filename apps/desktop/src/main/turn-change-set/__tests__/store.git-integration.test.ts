@@ -111,10 +111,11 @@ describe('turn change-set sidecar store', () => {
         ].join('\n'),
       },
     });
-    finalizeTurnChangeSet('session-1', 'turn-1', 'complete');
+    await finalizeTurnChangeSet('session-1', 'turn-1', 'complete');
 
-    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
-    const [summary] = await listTurnChangeSets('session-1');
+    const summaries = await listTurnChangeSets('session-1');
+    expect(summaries).toHaveLength(1);
+    const [summary] = summaries;
     expect(mocks.send).toHaveBeenCalledWith(
       'maker:turn-change-set:updated',
       expect.objectContaining({ sessionId: 'session-1', summary }),
@@ -189,10 +190,11 @@ describe('turn change-set sidecar store', () => {
         ].join('\n'),
       },
     });
-    finalizeTurnChangeSet('session-1', 'turn-partial-compose', 'complete');
+    await finalizeTurnChangeSet('session-1', 'turn-partial-compose', 'complete');
 
-    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
-    const [summary] = await listTurnChangeSets('session-1');
+    const summaries = await listTurnChangeSets('session-1');
+    expect(summaries).toHaveLength(1);
+    const [summary] = summaries;
     expect(summary).toMatchObject({
       state: 'partial',
       incompleteReasons: ['provider-diff-conflict'],
@@ -222,10 +224,11 @@ describe('turn change-set sidecar store', () => {
       source: 'codex',
       data: { turnId: 'turn-oversized', cwd: workdir, diff: '', omitted: 'oversized' },
     });
-    finalizeTurnChangeSet('session-1', 'turn-oversized', 'complete');
+    await finalizeTurnChangeSet('session-1', 'turn-oversized', 'complete');
 
-    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
-    const [summary] = await listTurnChangeSets('session-1');
+    const summaries = await listTurnChangeSets('session-1');
+    expect(summaries).toHaveLength(1);
+    const [summary] = summaries;
     expect(summary).toMatchObject({
       state: 'partial',
       incompleteReasons: ['diff-too-large'],
@@ -943,6 +946,51 @@ describe('turn change-set sidecar store', () => {
     expect(mocks.rendererSend).not.toHaveBeenCalled();
   });
 
+  it('keeps the parent of a sole file replaced by separate Codex delete and add patches', async () => {
+    const git = (...args: string[]) => runGit(args, { cwd: workdir });
+    const plain = path.join(workdir, 'plain.txt');
+    const folder = path.join(workdir, 'only file');
+    const oldTarget = path.join(folder, 'old.txt');
+    const newTarget = path.join(folder, 'new.txt');
+    await git('init', '-q');
+    await fs.mkdir(folder);
+    await fs.writeFile(plain, 'before\n');
+    await fs.writeFile(oldTarget, 'same\n');
+    await git('add', '.');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: workdir,
+    });
+    await fs.writeFile(plain, 'after\n');
+    await fs.rename(oldTarget, newTarget);
+    await git('add', '-A');
+    const { stdout: diff } = await git('diff', '--cached', '--no-renames');
+    expect(diff).toContain('deleted file mode');
+    expect(diff).toContain('new file mode');
+    expect(diff).not.toContain('rename from');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-replace', cwd: workdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-replace', 'complete');
+    const [recorded] = await listTurnChangeSets('session-1');
+    for (const [action, workspaceState, content, filename] of [
+      ['undo', 'undone', 'before\n', 'old.txt'],
+      ['reapply', 'applied', 'after\n', 'new.txt'],
+    ] as const) {
+      const result = await applyTurnChangeSetAction('session-1', recorded!.id, action);
+      expect(result).toMatchObject({ changed: true, summary: { workspaceState } });
+      expect(await fs.readFile(plain, 'utf8')).toBe(content);
+      expect(await fs.readdir(folder)).toEqual([filename]);
+      expect(await fs.readFile(path.join(folder, filename), 'utf8')).toBe('same\n');
+      expect(await listTurnChangeSets('session-1')).toMatchObject([{ id: recorded!.id, workspaceState }]);
+    }
+  });
+
   it('reverses and reapplies a pure Codex rename through Git apply', async () => {
     await runGit(['init', '-q'], { cwd: workdir });
     const oldTarget = path.join(workdir, 'old.txt');
@@ -1034,10 +1082,11 @@ describe('turn change-set sidecar store', () => {
       targetPath: 'a.ts',
     });
     await fs.writeFile(target, 'new\n', 'utf8');
-    finalizeTurnChangeSet('session-1', null, 'complete');
+    await finalizeTurnChangeSet('session-1', null, 'complete');
 
-    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
-    const [summary] = await listTurnChangeSets('session-1');
+    const summaries = await listTurnChangeSets('session-1');
+    expect(summaries).toHaveLength(1);
+    const [summary] = summaries;
     expect(summary).toMatchObject({ provider: 'claude-code', state: 'complete' });
     expect(summary?.files[0]).toMatchObject({ path: 'a.ts', additions: 1, deletions: 1 });
   });
@@ -1109,10 +1158,11 @@ describe('turn change-set sidecar store', () => {
         ].join('\n'),
       },
     });
-    finalizeTurnChangeSet('session-1', 'turn-1', 'complete');
+    await finalizeTurnChangeSet('session-1', 'turn-1', 'complete');
 
-    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
-    const [summary] = await listTurnChangeSets('session-1');
+    const summaries = await listTurnChangeSets('session-1');
+    expect(summaries).toHaveLength(1);
+    const [summary] = summaries;
     expect(summary).toMatchObject({ state: 'partial', incompleteReasons: ['sensitive-file'] });
     expect(summary?.files.map((file) => file.path)).toEqual(['a.ts']);
     const detailRaw = await fs.readFile(
@@ -1139,10 +1189,11 @@ describe('turn change-set sidecar store', () => {
     });
     await fs.writeFile(target, 'new\n', 'utf8');
     noteOpaqueTurnChange({ sessionId: 'session-1', provider: 'pi', cwd: workdir });
-    finalizeTurnChangeSet('session-1', null, 'complete');
+    await finalizeTurnChangeSet('session-1', null, 'complete');
 
-    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
-    const [summary] = await listTurnChangeSets('session-1');
+    const summaries = await listTurnChangeSets('session-1');
+    expect(summaries).toHaveLength(1);
+    const [summary] = summaries;
     expect(summary).toMatchObject({
       state: 'partial',
       incompleteReasons: ['opaque-tool'],
@@ -1781,10 +1832,11 @@ describe('turn change-set sidecar store', () => {
     });
     await fs.writeFile(safeTarget, 'new\n', 'utf8');
     await fs.writeFile(secretTarget, 'TOKEN=new\n', 'utf8');
-    finalizeTurnChangeSet('session-1', null, 'complete');
+    await finalizeTurnChangeSet('session-1', null, 'complete');
 
-    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
-    const [summary] = await listTurnChangeSets('session-1');
+    const summaries = await listTurnChangeSets('session-1');
+    expect(summaries).toHaveLength(1);
+    const [summary] = summaries;
     expect(summary).toMatchObject({ state: 'partial', incompleteReasons: ['sensitive-file'] });
     expect(summary?.files.map((file) => file.path)).toEqual(['a.ts']);
     const detailRaw = await fs.readFile(

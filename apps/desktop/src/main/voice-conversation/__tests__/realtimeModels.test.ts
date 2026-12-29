@@ -124,6 +124,23 @@ it('requires known native protocols or an explicit audio-in/audio-out compatible
 });
 
 it.each([
+  ['https://gateway.example/v1', 'wss://gateway.example/v1/realtime?model=custom-voice'],
+  ['http://127.0.0.1:8080/v1', 'ws://127.0.0.1:8080/v1/realtime?model=custom-voice'],
+  ['http://gateway.example/v1', null],
+])('catalogs and connects a custom realtime audio model according to the URL policy for %s', (base, expectedUrl) => {
+  const modelId = 'custom-voice';
+  const { deps } = fixture(base, { id: modelId, modalities: { input: ['audio'], output: ['audio'] } });
+  const selection = { ...selected, modelId, protocol: 'openai-realtime' } as const;
+  if (expectedUrl === null) {
+    expect(realtimeModels(deps)).toEqual([]);
+    expect(() => resolveRealtimeConnection(deps, selection)).toThrow('realtime_model_unavailable');
+  } else {
+    expect(realtimeModels(deps).map(model => model.id)).toEqual([modelId]);
+    expect(resolveRealtimeConnection(deps, selection).url).toBe(expectedUrl);
+  }
+});
+
+it.each([
   'https://coding.dashscope.aliyuncs.com/v1',
   'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
   'https://dashscope-us.aliyuncs.com/compatible-mode/v1',

@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import type { MobileModelPickerListProps } from "./MobileModelPickerList";
 import { ComposerNativeRow } from "./ComposerNativeRow";
 import { useDraftModelMemoryVersion } from "./draftModelMemory";
-import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import {
   budgetDisabledHint,
   budgetRowDisabled,
@@ -18,7 +17,6 @@ import type { ProviderModelRow } from "./providerModelSections";
 export function MobileModelPickerList(p: MobileModelPickerListProps) {
   const { t } = useTranslation();
   useDraftModelMemoryVersion();
-  useSessionModelMirrorVersion();
   const groups = new Map<string, ProviderModelRow[]>();
   for (const row of p.providerRows) {
     const rows = groups.get(row.provider.id) ?? [];

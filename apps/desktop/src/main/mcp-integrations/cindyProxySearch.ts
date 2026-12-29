@@ -1,11 +1,9 @@
 import { withAuxiliaryUsage } from '../usage/auxiliaryUsage.js';
-import { parseAuxiliaryResponse } from '../../shared/auxiliaryUsage.js';
-import { getAppCapabilities } from '../appCapabilities.js';
-import { createLogger } from '../logger.js';
-import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
-import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
-import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
-import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
+import {
+  parseAuxiliaryResponse,
+  type AuxiliaryAttribution,
+  type AuxiliaryUsageRecorder,
+} from '../../shared/auxiliaryUsage.js';
 import {
   matchesDeterministicUsageExhaustionText,
   redactSensitiveText,
@@ -90,6 +88,7 @@ export interface CindyProxySearchDeps {
   getApiKey(): string | null;
   fetchImpl: typeof fetch;
   onKeyRejected?(apiKey: string): void;
+  withUsage?<T>(attribution: AuxiliaryAttribution, run: (record: AuxiliaryUsageRecorder) => Promise<T>): Promise<T>;
   timeoutMs?: number;
   log?: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -430,9 +429,10 @@ function webSearchRequestsOf(raw: unknown): number | undefined {
 }
 
 export function createCindyProxySearchService(deps: CindyProxySearchDeps): CindyProxySearchService {
+  const withUsage = deps.withUsage ?? withAuxiliaryUsage;
   return {
     async search({ query, limit }): Promise<CindyProxySearchOutcome> {
-      return withAuxiliaryUsage({ source: 'web-search', providerId: 'xd', model: CINDY_SEARCH_MODEL_NAME, transport: 'anthropic-messages' }, async record => {
+      return withUsage({ source: 'web-search', providerId: 'xd', model: CINDY_SEARCH_MODEL_NAME, transport: 'anthropic-messages' }, async record => {
       const baseUrl = deps.getBaseUrl().trim().replace(/\/+$/, '');
       const apiKey = deps.getApiKey();
       if (!baseUrl || !apiKey) {
@@ -587,19 +587,4 @@ export function createCindyProxySearchService(deps: CindyProxySearchDeps): Cindy
       });
     },
   };
-}
-
-const log = createLogger('search');
-let service: CindyProxySearchService | null = null;
-
-export function getCindyProxySearchService(): CindyProxySearchService {
-  service ??= createCindyProxySearchService({
-    getBaseUrl: () => effectiveXdGatewayBaseUrl(),
-    getApiKey: () =>
-      getAppCapabilities().canUseCindyGateway ? getProviderSecretStore().get('xd') : null,
-    fetchImpl: outboundFetch,
-    onKeyRejected: reportCindyGatewayKeyRejected,
-    log,
-  });
-  return service;
 }

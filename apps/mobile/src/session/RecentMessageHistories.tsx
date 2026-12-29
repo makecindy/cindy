@@ -1,6 +1,7 @@
 import type { ViewInstance } from 'react-native';
 import { createContext, memo, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppState, Platform, StyleSheet, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { PaneViewportProvider, usePaneViewport } from '@/platform/AdaptiveWindowContext';
@@ -11,13 +12,22 @@ import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTas
 import { releaseDetachedRemoteHistoryViews, subscribeHistoryEvictions } from './remoteHistoryViews';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
-import { useResidentHomeListContextBridge } from './ResidentHomeList';
-import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
+import { useResidentHomeListContextBridge, useSessionPaneLayout } from './ResidentHomeList';
+import {
+  HistoryPaneProvider, PaneHistoryClip, PaneHistoryContent, SettledPaneEdgeProvider, useSessionPaneMotion, useSettledPaneWidth,
+} from './sessionPaneMotion';
+import { SidebarToggleEcho, SidebarToggleTouches } from './SidebarToggleEcho';
+import { isPaneDetailRoute } from './taskListNavigationPolicy';
+import { createHistoryPressureMonitor } from './historyMemoryPressure';
+import { observeAndroidHistoryPressure } from './androidHistoryPressure';
+import { runMemoryPressureReleasers } from './memoryPressureRegistry';
+import { remoteSessionStore, RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
+import { clearWebViewRuntimeCache } from './webviewRuntimeAssets';
 
 import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistoryActivity';
 export { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 type Frame = { left: number; top: number; width: number; height: number };
-type Entry = { key: string; owner: string; children: ReactNode; frame: Frame;
+type Entry = { key: string; owner: string; children: ReactNode; frame: Frame; paneRight?: number; collapsible: boolean; viewportHeight: number;
   focused: boolean; ready: boolean; topInset: number; bottomInset: number; interactive: boolean;
   navigation: React.ContextType<typeof NavigationContext>;
   route: React.ContextType<typeof NavigationRouteContext> };
@@ -36,6 +46,9 @@ function sameHistoryEntry(previous: Entry | undefined, next: Entry): boolean {
   return previous.owner === next.owner
     && previous.children === next.children
     && previous.frame === next.frame
+    && previous.paneRight === next.paneRight
+    && previous.collapsible === next.collapsible
+    && previous.viewportHeight === next.viewportHeight
     && previous.focused === next.focused
     && previous.ready === next.ready
     && previous.topInset === next.topInset
@@ -67,33 +80,79 @@ const ResidentHistoryItem = memo(function ResidentHistoryItem({
   showWallpaper: boolean;
   surfaceColor: string;
 }) {
+  const motion = useSessionPaneMotion();
+  const { paneRight, collapsible, viewportHeight } = entry;
+  const width = useSettledPaneWidth(paneRight ?? 0, entry.frame.width, active && paneRight !== undefined);
+  const historyPane = useMemo(
+    () => motion && paneRight !== undefined ? { motion, right: paneRight, width } : null, [motion, paneRight, width]);
+  const viewport = useMemo(() => ({ width, height: viewportHeight }), [width, viewportHeight]);
+  const children = historyPane ? <PaneViewportProvider value={viewport}>
+    <SettledPaneEdgeProvider value={collapsible ? historyPane.right - width : undefined}>
+      <HistoryPaneProvider value={historyPane}>{entry.children}</HistoryPaneProvider>
+    </SettledPaneEdgeProvider>
+  </PaneViewportProvider> : entry.children;
   const content = <NavigationContext.Provider value={entry.navigation}>
     <NavigationRouteContext.Provider value={entry.route}>
       <HomePresentationFocus active={active}>
         <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
           <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
-            <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
+            <MessageHistoryActive.Provider value={active && entry.ready}>{children}</MessageHistoryActive.Provider>
           </MessageHistoryPositioning.Provider>
         </RemoteSessionStoreSubscriptionGate>
       </HomePresentationFocus>
     </NavigationRouteContext.Provider>
   </NavigationContext.Provider>;
   if (NativeHistoryHost) return <NativeHistoryHost surfaceId={namespace + entryKey}
-    pointerEvents="none" style={{ position: 'absolute', width: entry.frame.width, height: entry.frame.height }}>
-    {content}
+    pointerEvents="none" style={{ position: 'absolute', width: historyPane ? width : entry.frame.width, height: entry.frame.height }}>
+    {historyPane ? <PaneHistoryContent {...historyPane} height={entry.frame.height}>{content}</PaneHistoryContent> : content}
   </NativeHistoryHost>;
   const top = Math.min(entry.frame.height, Math.max(0, entry.topInset));
   const bottom = Math.min(entry.frame.height - top, Math.max(0, entry.bottomInset));
-  return <View collapsable={false} pointerEvents={active && entry.interactive ? 'auto' : 'none'}
-    accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+  const clipProps = {
+    pointerEvents: active && entry.interactive ? 'auto' : 'none',
+    accessibilityElementsHidden: !active,
+    importantForAccessibility: active ? 'auto' : 'no-hide-descendants',
+  } as const;
+  const backgroundColor = showWallpaper && active ? 'transparent' : surfaceColor;
+  const opacity = active || covered ? 1 : 0;
+  if (historyPane) return <PaneHistoryClip {...clipProps} {...historyPane}
+    height={entry.frame.height - top - bottom}
+    contentTop={-top} contentHeight={entry.frame.height} style={[styles.clip, { top: entry.frame.top + top, backgroundColor, opacity }]}>
+    {content}
+  </PaneHistoryClip>;
+  return <View collapsable={false} {...clipProps}
     style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
-      width: entry.frame.width, height: entry.frame.height - top - bottom,
-      backgroundColor: showWallpaper && active ? 'transparent' : surfaceColor, opacity: active || covered ? 1 : 0 }]}>
+      width: entry.frame.width, height: entry.frame.height - top - bottom, backgroundColor, opacity }]}>
     <View collapsable={false} style={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
       {content}
     </View>
   </View>;
 });
+
+function clearExpoImageMemoryCache(): void {
+  try {
+    const clear = ExpoImage?.clearMemoryCache;
+    if (typeof clear !== 'function') return;
+    void Promise.resolve(clear.call(ExpoImage)).catch((error: unknown) => {
+      mobileDebugLog('warn', 'recovery', 'image memory cache clear failed', {
+        code: 'EXPO_IMAGE_CLEAR_MEMORY_CACHE_FAILED',
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+    });
+  } catch (error) {
+    mobileDebugLog('warn', 'recovery', 'image memory cache clear failed', {
+      code: 'EXPO_IMAGE_CLEAR_MEMORY_CACHE_FAILED',
+      reason: error instanceof Error ? error.name : 'unknown',
+    });
+  }
+}
+
+export function releaseAndroidIdleMemoryCaches(): void {
+  if (Platform.OS !== 'android') return;
+  clearExpoImageMemoryCache();
+  clearWebViewRuntimeCache();
+  runMemoryPressureReleasers();
+}
 
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
@@ -103,9 +162,33 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const namespace = useId();
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    const warning = AppState.addEventListener('memoryWarning', releaseDetachedRemoteHistoryViews);
-    return () => { subscription.remove(); warning.remove(); };
+    const release = () => {
+      releaseDetachedRemoteHistoryViews();
+      releaseAndroidIdleMemoryCaches();
+      return remoteSessionStore.releaseIdleMessageCaches();
+    };
+    const monitor = createHistoryPressureMonitor(release);
+    const unsubscribeTasks = subscribeRecentTasks(() => {
+      const task = getRecentTasks().at(-1);
+      if (task) monitor.taskOpened(recentTaskKey(task.params));
+    });
+    const pressure = observeAndroidHistoryPressure(monitor.trim);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const sync = (state: string | null | undefined) => {
+      pressure?.sync(state);
+      setForeground(state === 'active');
+      if (state !== 'active') {
+        clearInterval(timer);
+        timer = undefined;
+      } else if (timer === undefined) {
+        monitor.resume();
+        timer = setInterval(monitor.sample, 30_000);
+      }
+    };
+    const subscription = AppState.addEventListener('change', sync);
+    const warning = AppState.addEventListener('memoryWarning', release);
+    sync(AppState.currentState);
+    return () => { clearInterval(timer); unsubscribeTasks(); subscription.remove(); warning.remove(); pressure?.remove(); };
   }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {
@@ -177,6 +260,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   }, [allowed]);
   const context = useMemo(() => ({ host, namespace, foreground, publish, release, setOverlay }), [namespace, foreground, publish, release, setOverlay]);
   return <Context.Provider value={context}>
+    <SidebarToggleTouches active={isPaneDetailRoute(segments)}>
     <View ref={host} collapsable={false} style={styles.container}>
       {children}
       {[...entries].filter(([key]) => allowed.has(key)).map(([key, entry]) => (
@@ -194,12 +278,15 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
       ))}
       {onTaskRoute ? [...overlays].map(([owner, content]) => <View key={owner}
         pointerEvents="box-none" style={styles.overlay}>{content}</View>) : null}
+      {isPaneDetailRoute(segments) ? <SidebarToggleEcho /> : null}
     </View>
+    </SidebarToggleTouches>
   </Context.Provider>;
 }
 
-export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true }: {
+export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true, syncPaneWidth = false }: {
   activeKey: string; children: ReactNode; topInset?: number; bottomInset?: number; interactive?: boolean; ready?: boolean;
+  syncPaneWidth?: boolean;
 }) {
   const context = useContext(Context);
   if (!context) throw new Error('RecentMessageHistoriesProvider is missing');
@@ -210,18 +297,21 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   const route = useContext(NavigationRouteContext);
   const viewport = usePaneViewport();
   const anchor = useRef<ViewInstance>(null);
-  const [frame, setFrame] = useState<Frame | null>(null);
+  const [frame, setFrame] = useState<(Frame & { paneWidth: number; paneHeight: number }) | null>(null);
   const revision = useRef(0);
+  const motion = useSessionPaneMotion();
   const measure = useCallback(() => {
+    if (motion?.isSliding()) return;
     const version = ++revision.current;
     anchor.current?.measureInWindow((x, y, width, height) => {
       host.current?.measureInWindow((hostX, hostY) => {
         if (version !== revision.current || width <= 0 || height <= 0) return;
-        const next = { left: x - hostX, top: y - hostY, width, height };
-        setFrame(previous => previous && Object.keys(next).every(k => previous[k as keyof Frame] === next[k as keyof Frame]) ? previous : next);
+        const next = { left: x - hostX, top: y - hostY, width, height, paneWidth: viewport.width, paneHeight: viewport.height };
+        setFrame(previous => previous && Object.keys(next).every(k => previous[k as keyof typeof next] === next[k as keyof typeof next]) ? previous : next);
       });
     });
-  }, [host]);
+  }, [host, motion, viewport.width, viewport.height]);
+  useLayoutEffect(() => motion?.onSettle(measure), [motion, measure]);
   useLayoutEffect(() => { measure(); return () => { ++revision.current; }; }, [measure, focused, viewport.width, viewport.height]);
   useLayoutEffect(() => {
     const task = getRecentTasks().find(task => recentTaskKey(task.params) === activeKey);
@@ -234,19 +324,29 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
     });
   }, [activeKey, owner, focused, ready, interactive, frame, topInset, bottomInset]);
   useLayoutEffect(() => () => release(owner), [release, owner]);
+  const { detail } = useSessionPaneLayout();
+  const paneRight = motion ? detail.x + detail.width : undefined;
+  const measuredTop = frame?.top;
+  const measuredHeight = frame && frame.paneHeight === viewport.height ? frame.height : undefined;
+  const paneFrame = useMemo(
+    () => paneRight !== undefined && measuredTop !== undefined && measuredHeight !== undefined
+      ? { left: 0, top: measuredTop, width: viewport.width, height: measuredHeight } : null,
+    [paneRight, viewport.width, measuredTop, measuredHeight],
+  );
   const viewportValue = useMemo(
     () => ({ width: viewport.width, height: viewport.height }),
     [viewport.width, viewport.height],
   );
   const wrappedChildren = useMemo(
-    () => <PaneViewportProvider value={viewportValue}>{children}</PaneViewportProvider>,
-    [viewportValue, children],
+    () => paneRight === undefined ? <PaneViewportProvider value={viewportValue}>{children}</PaneViewportProvider> : children,
+    [viewportValue, paneRight, children],
   );
   useLayoutEffect(() => {
-    if (!frame || needsResidentHistoryUpgrade) return;
-    publish({ key: activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route,
+    if (!frame || needsResidentHistoryUpgrade || (paneRight !== undefined && !paneFrame)) return;
+    if (paneRight === undefined && Platform.OS === 'android' && syncPaneWidth && focused && ready && interactive && frame.paneWidth !== viewport.width) return;
+    publish({ key: activeKey, owner, frame: paneFrame ?? frame, paneRight, collapsible: syncPaneWidth, viewportHeight: viewport.height, focused, ready, topInset, bottomInset, interactive, navigation, route,
       children: wrappedChildren });
-  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren]);
+  }, [publish, activeKey, owner, frame, paneFrame, paneRight, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren, syncPaneWidth, viewport.width, viewport.height]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
       <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>
@@ -263,6 +363,8 @@ const styles = StyleSheet.create({
   overlay: { ...StyleSheet.absoluteFill, zIndex: 40 },
 });
 
+export const messageHistoryOverlayStaysMounted = !!NativeHistorySlot || needsResidentHistoryUpgrade;
+
 export function MessageHistoryOverlay({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
   const context = useContext(Context);
   const residentChildren = useResidentHomeListContextBridge(children);
@@ -278,7 +380,7 @@ export function MessageHistoryOverlay({ children, enabled = true }: { children: 
       deviceId: sheetParams.deviceId, sessionId: sheetParams.sideChatParentId,
     });
   useLayoutEffect(() => {
-    if (NativeHistorySlot || needsResidentHistoryUpgrade) return;
+    if (messageHistoryOverlayStaysMounted) return;
     setOverlay(owner, enabled && (focused || covered) ? <NavigationContext.Provider value={navigation}>
       <NavigationRouteContext.Provider value={route}>
         <HomePresentationFocus active={focused}>
@@ -291,5 +393,5 @@ export function MessageHistoryOverlay({ children, enabled = true }: { children: 
     </NavigationContext.Provider> : null);
   }, [setOverlay, owner, enabled, focused, covered, navigation, route, residentChildren]);
   useLayoutEffect(() => () => setOverlay(owner, null), [setOverlay, owner]);
-  return !enabled || NativeHistorySlot || needsResidentHistoryUpgrade ? children : null;
+  return !enabled || messageHistoryOverlayStaysMounted ? children : null;
 }

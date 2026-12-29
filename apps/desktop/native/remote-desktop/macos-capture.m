@@ -7,6 +7,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <CoreAudio/CoreAudio.h>
 #import <dlfcn.h>
 #import <errno.h>
 #import <pthread.h>
@@ -20,17 +21,21 @@ static atomic_bool awaitingFrame;
 static _Atomic(int) activePhotos;
 static pthread_mutex_t stdoutLock = PTHREAD_MUTEX_INITIALIZER;
 
-static BOOL writeStdoutData(NSData *data) {
-  pthread_mutex_lock(&stdoutLock);
+static BOOL writeFrameData(NSData *data) {
   const uint8_t *bytes = data.bytes;
   size_t remaining = data.length;
-  BOOL ok = YES;
   while (remaining) {
     ssize_t count = write(STDOUT_FILENO, bytes, remaining);
-    if (count <= 0) { ok = NO; break; }
+    if (count <= 0) return NO;
     bytes += count;
     remaining -= count;
   }
+  return YES;
+}
+
+static BOOL writeStdoutData(NSData *header, NSData *payload) {
+  pthread_mutex_lock(&stdoutLock);
+  BOOL ok = writeFrameData(header) && (!payload || writeFrameData(payload));
   pthread_mutex_unlock(&stdoutLock);
   return ok;
 }
@@ -225,6 +230,21 @@ static double changedShare(const ChangeGrid *grid) {
 - (void)requestExit:(int)code; // May be called from any queue.
 @end
 
+static BOOL isUserStoppedStreamError(NSError *error) {
+  if (@available(macOS 12.3, *)) {
+    NSError *current = error;
+    for (int depth = 0; current && depth < 4; depth++) {
+      if ([current.domain isEqualToString:SCStreamErrorDomain] &&
+          current.code == SCStreamErrorUserStopped) {
+        return YES;
+      }
+      id underlying = current.userInfo[NSUnderlyingErrorKey];
+      current = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
+    }
+  }
+  return NO;
+}
+
 @implementation CaptureLifetime
 - (instancetype)initWithShutdownTimeout:(int64_t)timeout exitHandler:(void (^)(int))exitHandler {
   if ((self = [super init])) {
@@ -267,7 +287,7 @@ static double changedShare(const ChangeGrid *grid) {
     dispatch_async(self->_queue, ^{
       if (self->_finished) return;
       self->_starting = NO;
-      if (error) [self requestExit:5];
+      if (error) [self requestExit:isUserStoppedStreamError(error) ? 6 : 5];
       else if (self.stopping) [self stopStream];
     });
   }];
@@ -282,6 +302,8 @@ static double changedShare(const ChangeGrid *grid) {
         dispatch_time(DISPATCH_TIME_NOW, self->_shutdownTimeout), DISPATCH_TIME_FOREVER, 0);
       dispatch_source_set_event_handler(self->_deadline, ^{ [self finishExit]; });
       dispatch_resume(self->_deadline);
+    } else if (code == 6 && self->_exitCode == 5) {
+      self->_exitCode = 6;
     }
     // stopCapture must follow start's completion; stopping a not-yet-started
     // stream cannot prevent a late successful start in the system service.
@@ -330,7 +352,10 @@ API_AVAILABLE(macos(12.3))
       return;
     }
     if (status && status.integerValue == SCFrameStatusStopped) {
-      [self.lifetime requestExit:5];
+      CaptureLifetime *lifetime = self.lifetime;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), lifetime.queue, ^{
+        if (!lifetime.stopping) [lifetime requestExit:5];
+      });
       return;
     }
     CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sample);
@@ -364,7 +389,9 @@ API_AVAILABLE(macos(12.3))
     free(rects);
   }
 }
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error { [self.lifetime requestExit:5]; }
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+  [self.lifetime requestExit:isUserStoppedStreamError(error) ? 6 : 5];
+}
 @end
 
 static NSString *standardCursorShape(NSCursor *cursor) {
@@ -644,6 +671,26 @@ API_AVAILABLE(macos(12.3))
 }
 @end
 
+static int serveCursor(CGDirectDisplayID display) {
+  signal(SIGPIPE, SIG_IGN);
+  CursorImageCache *cache = [CursorImageCache new];
+  NSDictionary *previous = nil;
+  char byte;
+  while (read(STDIN_FILENO, &byte, 1) == 1) {
+    @autoreleasepool {
+      if (byte != 'c') return 2;
+      NSDictionary *value = readCursor(CGDisplayBounds(display), cache);
+      if (![previous isEqual:value]) {
+        NSData *data = value ? [NSJSONSerialization dataWithJSONObject:value options:0 error:NULL] : nil;
+        if (data ? !writeFrameData(data) : write(STDOUT_FILENO, "null", 4) != 4) return 5;
+        previous = value;
+      }
+      if (write(STDOUT_FILENO, "\n", 1) != 1) return 5;
+    }
+  }
+  return 0;
+}
+
 // SCShareableContent can fail while macOS switches login state (unlock, fast
 // user switching). Retry briefly inside this helper before failing the capture.
 static const int contentAttempts = 6;
@@ -702,6 +749,14 @@ static BOOL parseCaptureMode(
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "--check-coreaudio") == 0) {
+      AudioObjectPropertyAddress devices = {
+        kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+      };
+      UInt32 size = 0;
+      OSStatus status = AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices, 0, NULL, &size);
+      return status == noErr ? 0 : 6;
+    }
     // SkyLight can deadlock in initDisplayState() on some macOS 13 systems
     // (seen on dual-GPU MacBookPro14,3) when a display-status query is the
     // first display API call in a process: CGDisplayIsOnline() below resolves
@@ -709,6 +764,13 @@ int main(int argc, const char *argv[]) {
     // Any plain CG display call completes the connection setup first and
     // avoids it, so warm up before validating the display id.
     CGMainDisplayID();
+    if (argc == 3 && strcmp(argv[1], "--cursor-only") == 0) {
+      char *end = NULL;
+      unsigned long display = strtoul(argv[2], &end, 10);
+      if (!*argv[2] || *end || display > UINT32_MAX || !CGDisplayIsOnline((uint32_t)display)) return 2;
+      if (!CGPreflightScreenCaptureAccess()) return 3;
+      return serveCursor((CGDirectDisplayID)display);
+    }
     // Desktop sessions and local recordings opt into deferred encoding.
     // Configured: <display> (cursor-overlay|video)[-demand] <fps> <quality> <physical max edge, 0 = logical> <max JPEG bytes> [excluded | window:<id>]
     BOOL configured = NO;
@@ -790,6 +852,8 @@ int main(int argc, const char *argv[]) {
       return encodeCaptureSurface(context, color, surface, quality, frameLimit, configured);
     }];
     __block BOOL requested = NO;
+    __block BOOL binaryReply = NO;
+    __block uint64_t requestNumber = 0;
     // The picture version the parent last received in full.
     __block uint64_t sentVersion = 0;
     atomic_store(&lastRequest, time(NULL));
@@ -829,13 +893,20 @@ int main(int argc, const char *argv[]) {
         NSMutableData *data;
         if (configured) {
           if (separateCursor) refreshCursor();
-          data = [NSMutableData dataWithCapacity:(latest.length + 2) / 3 * 4 + cursorJSON.length + 64];
+          NSUInteger encodedSize = binaryReply ? 0 : (latest.length + 2) / 3 * 4;
+          data = [NSMutableData dataWithCapacity:encodedSize + cursorJSON.length + 128];
           if (same) appendText(data, "{\"same\":true");
           else {
-            // Base64 needs no JSON escaping; append it without an intermediate string.
-            appendText(data, "{\"jpeg\":\"");
-            [data appendData:[latest base64EncodedDataWithOptions:0]];
-            appendText(data, "\"");
+            if (binaryReply) {
+              char header[64];
+              snprintf(header, sizeof(header), "{\"bytes\":%zu,\"pacedFps\":%d", (size_t)latest.length, fps);
+              appendText(data, header);
+            } else {
+              appendText(data, "{\"jpeg\":\"");
+              [data appendData:[latest base64EncodedDataWithOptions:0]];
+              appendText(data, "\"");
+              if (onRequest) appendText(data, ",\"binary\":true");
+            }
             double change = [frames takeChange];
             if (change >= 0) {
               char number[32];
@@ -855,7 +926,7 @@ int main(int argc, const char *argv[]) {
           data = [[latest base64EncodedDataWithOptions:0] mutableCopy];
           appendText(data, "\n");
         }
-        if (!writeStdoutData(data)) { quit(0); return; }
+        if (!writeStdoutData(data, binaryReply && !same ? latest : nil)) { quit(0); return; }
         atomic_store(&awaitingFrame, false);
       }
     };
@@ -871,7 +942,7 @@ int main(int argc, const char *argv[]) {
         atomic_fetch_sub(&activePhotos, 1);
         if (lifetime.stopping) return;
         NSData *replyData = formatWindowPhotoReply(reqId, jpeg);
-        if (!writeStdoutData(replyData)) quit(0);
+        if (!writeStdoutData(replyData, nil)) quit(0);
       };
       if (@available(macOS 12.3, *)) {
         [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
@@ -999,7 +1070,7 @@ int main(int argc, const char *argv[]) {
         CGSize spaces[] = { CGSizeMake(IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface)), pixelSpace, pointSpace };
         [frames acceptSurface:surface dirty:rects count:count spaces:spaces spaceCount:sizeof(spaces) / sizeof(spaces[0])];
       }
-      reply();
+      if (!binaryReply || frames.version != sentVersion) reply();
     };
     typedef const CGRect *(*UpdateRects)(CFTypeRef, int32_t, size_t *);
     UpdateRects updateRects = (UpdateRects)dlsym(RTLD_DEFAULT, "CGDisplayStreamUpdateGetRects");
@@ -1103,10 +1174,21 @@ int main(int argc, const char *argv[]) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       char byte;
       while (read(STDIN_FILENO, &byte, 1) == 1) {
-        if (byte == 'f') {
+        if (byte == 'f' || (onRequest && byte == 'b')) {
           atomic_store(&lastRequest, time(NULL));
           atomic_store(&awaitingFrame, true);
-          dispatch_async(queue, ^{ requested = YES; reply(); });
+          dispatch_async(queue, ^{
+            requested = YES;
+            binaryReply = byte == 'b';
+            uint64_t number = ++requestNumber;
+            if (!binaryReply || !sentVersion || frames.version != sentVersion) {
+              reply();
+              return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / fps), queue, ^{
+              if (requested && requestNumber == number) reply();
+            });
+          });
         } else if (byte == 'w') {
           char line[64];
           size_t len = 0;

@@ -59,7 +59,7 @@
   "tabOwned": "吾所发",
   "startIntro": "邀同僚尽览此差事，与同一 Agent 同舟共济。",
   "runsOnThisDevice": "行于此机",
-  "inviteNotice": "持邀请者登门后即可加入，拥与房主相同之 Agent 使用权柄。",
+  "inviteNotice": "持邀请者登门后即可加入。客之讯沿用东道为此事所定之权柄，含完全访问。客之言不能令 Agent 派工于 Worker，须东道发言。",
   "offlineAutoClose": "房主脱机时，共享自阖。",
   "inviteBoxHint": "将链接遣与同僚，对方点之即可加入，亦可于 Cindy 中点「入共事」粘贴链接。",
   "invitationMessage": "邀君共赴「{{title}}」\n{{link}}\n点链接即可加入；若 Cindy 未能打开，可于 Cindy 中点「入共事」并粘贴此链接。",

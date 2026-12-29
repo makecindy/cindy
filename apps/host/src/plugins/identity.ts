@@ -1,14 +1,18 @@
 import { GhostManager } from '../../../desktop/src/main/cindy-brain/GhostManager.js';
 import { loadGhostFirstPartyFactsLoader } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyFacts.js';
 import { authorizeGhostTokenBroker, isTrustedPublicMarketPackage } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyPrivilege.js';
-import { loadConnectionAudienceResolver } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
-import { createDebugIdentityConfirmationStore, DEBUG_IDENTITY_CONFIRMATIONS_FILE } from '../../../desktop/src/main/cindy-brain/debugIdentityConfirmations.js';
+import { loadConnectionAudienceResolver, declaredOidcTokenHosts } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
+import {
+  createDebugIdentityConfirmationStore,
+  DEBUG_IDENTITY_CONFIRMATIONS_FILE,
+  debugIdentityConfirmationFor,
+} from '../../../desktop/src/main/cindy-brain/debugIdentityConfirmations.js';
 import { PluginMarketLedger, type PluginMarketAuthorizationTarget } from '../../../desktop/src/main/plugin-market/ledger.js';
 import { assertMemberMayRemoveMarketPlugin } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { createOrganizationPrefixStore } from '../../../desktop/src/main/plugin-market/organizationPrefixStore.js';
 import { installedMarketManifestIdentity, verifyInstalledMarketManifest } from '../../../desktop/src/main/plugin-market/installedManifestIdentity.js';
 import { readInstalledGhostManifestSnapshot } from '../../../desktop/src/main/installedGhostManifest.js';
-import { deliveryNamespaceFields, installedGhostPhysicalRelId, installedGhostStoragePart, isValidPluginInstallRelId, parsePluginInstanceId, pluginInstallStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { deliveryNamespaceFields, installedGhostPhysicalRelId, installedGhostStoragePart, isValidPluginInstallRelId, LOCAL_PLUGIN_NAMESPACE, parsePluginInstanceId, pluginInstallStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { GHOST_INSTALL_MANIFEST_MAX_BYTES, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { User as AuthUser } from '../../../desktop/src/shared/authUser.js';
 import type { GhostFirstPartyFactsPurpose } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyFacts.js';
@@ -84,6 +88,26 @@ export function createHostPluginIdentity(options: {
     return { membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null };
   };
   return {
+    membership,
+    syncDebugIdentityConfirmation(ghost: InstalledGhost, namespace: string | null, confirmed: boolean): void {
+      assertCurrent();
+      if (namespace !== LOCAL_PLUGIN_NAMESPACE) return;
+      const instanceKey = installedGhostStoragePart(ghost);
+      if (!confirmed) {
+        debugConfirmations.clear(instanceKey);
+        return;
+      }
+      const snapshot = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      const manifestIdentity = snapshot.ok ? installedMarketManifestIdentity(snapshot.snapshot) : null;
+      const confirmation = manifestIdentity ? debugIdentityConfirmationFor({
+        approval: (manager.findInstalledInstance(instanceKey) ?? ghost).approval,
+        packageSha256: manager.approvedInstallEvidence(instanceKey)?.packageSha256,
+        rawManifestSha256: manifestIdentity.rawManifestSha256,
+        hosts: declaredOidcTokenHosts(manifestIdentity.manifest),
+      }) : null;
+      if (confirmation) debugConfirmations.record(instanceKey, confirmation);
+      else debugConfirmations.clear(instanceKey);
+    },
     loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose, overrides?: Parameters<typeof firstParty.load>[3]) {
       assertCurrent();
       return firstParty.load(id, purpose, membership(), overrides);

@@ -149,7 +149,7 @@ export const COMPANION_CLOUD_RESULT_FIELDS = {
       demotedBotIds: 'required' } satisfies ResultFields<Omit<CompanionCloudSnapshot, 'localOnly'>>,
     'result.actors[]': { id: 'required', externalId: 'required', name: 'required', avatar: 'required',
       homeDeviceId: 'required', homeDevice: 'optional', arrivalNotices: 'optional',
-      profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<CompanionCloudActor>,
+      profileFailure: 'optional', needsModelSetup: 'optional' } satisfies ResultFields<Omit<CompanionCloudActor, 'localPrunedBefore'>>,
     'result.actors[].homeDevice': { deviceId: 'required', name: 'required', online: 'required',
       remoteControlEnabled: 'optional', isSelf: 'required' } satisfies ResultFields<CompanionCloudHomeDevice>,
   },

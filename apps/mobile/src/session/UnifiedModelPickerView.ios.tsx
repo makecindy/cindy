@@ -82,6 +82,7 @@ import type {
   UnifiedMobilePluginEngineRow,
   UnifiedMobileQuota,
   UnifiedMobileRow,
+  UnifiedMobileRowFavorite,
   UnifiedMobileSubTab,
 } from "./UnifiedModelPickerSheet";
 import { MODEL_GROUPS_FILTER_ID } from "./sourceRouteProviders";
@@ -230,6 +231,23 @@ const ProviderSourceMark = memo(function ProviderSourceMark({ filter, color }: {
 });
 
 const ROW_INSETS = listRowInsets({ top: 0, bottom: 0, leading: 16, trailing: 6 });
+
+function favoriteMenuItem<Row>(
+  favorite: UnifiedMobileRowFavorite<Row> | undefined,
+  row: Row,
+  testID: string,
+  t: TFunction,
+) {
+  const saved = favorite?.savedOf(row) ?? null;
+  if (!favorite || saved === null) return null;
+  return (
+    <Button
+      label={t(saved ? "models.unified.removeFavorite" : "models.unified.addFavorite")}
+      onPress={() => favorite.onToggle(row)}
+      testID={`${testID}.quick.favorite`}
+    />
+  );
+}
 
 const IosModelRow = memo(function IosModelRow({
   groupKey,
@@ -467,6 +485,7 @@ const IosModelRow = memo(function IosModelRow({
             </MenuSection>
           ) : null}
           <MenuSection>
+            {favoriteMenuItem(rowQuick?.favorite, row, testID, t)}
             <Button
               label={t("models.unified.moreSettings")}
               onPress={() => onOptions(row)}
@@ -699,13 +718,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const displayedFast = config ? (pendingFast ?? config.fast) : false;
   const searching = !!p.query.trim();
   const rootActive = !options && !pluginOptions && !page;
-  const wasVisibleRef = useRef(p.visible);
+  const wasVisibleRef = useRef(false);
   useEffect(() => {
-    const wasVisible = wasVisibleRef.current;
+    const opensOrCloses = p.visible !== wasVisibleRef.current;
     wasVisibleRef.current = p.visible;
-    if ((p.visible && !rootActive) || (wasVisible && !p.visible)) {
-      Keyboard.dismiss();
-    }
+    if (opensOrCloses || (p.visible && !rootActive)) Keyboard.dismiss();
   }, [rootActive, p.visible]);
   const favoritesGroup = useMemo(
     () => p.groups.find((group) => group.key === "favorites"),
@@ -1145,7 +1162,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             </Picker>
           </MenuSection>
           {onPluginOptions ? (
-            <MenuSection>{moreSettingsItem(() => onPluginOptions(row), `${testID}.optionsButton`)}</MenuSection>
+            <MenuSection>
+              {favoriteMenuItem(p.pluginEngines?.favorite, row, testID, t)}
+              {moreSettingsItem(() => onPluginOptions(row), `${testID}.optionsButton`)}
+            </MenuSection>
           ) : null}
         </Menu>
       ) : onPluginOptions ? (
@@ -1455,13 +1475,19 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     );
   };
   const plainRow = [listRowBackground("transparent"), listRowSeparator("hidden"), listRowInsets({ top: 0, bottom: 0, leading: 4, trailing: 4 })];
+  const failureNotice = p.error ? (
+    <Section>
+      <NativeErrorNotice message={p.error} />
+      {p.errorDisclosure ? (
+        <Button onPress={p.errorDisclosure.onPress} testID="picker.errorDetails">
+          <Text>{p.errorDisclosure.label}</Text>
+        </Button>
+      ) : null}
+    </Section>
+  ) : null;
   const listContent = (
     <>
-      {p.error ? (
-        <Section>
-          <NativeErrorNotice message={p.error} />
-        </Section>
-      ) : null}
+      {failureNotice}
       {p.warningNotice ? (
         <Section>
           <Text
@@ -1703,6 +1729,9 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     Platform.OS === "ios" &&
     Number.parseInt(String(Platform.Version ?? ""), 10) >= 18;
   const [formResetEpoch, setFormResetEpoch] = useState(0);
+  useEffect(() => {
+    if (p.visible && p.error && !p.errorDisclosure?.expanded) setFormResetEpoch(value => value + 1);
+  }, [p.visible, p.error, p.errorDisclosure?.expanded]);
   const scrolledAwayRef = useRef(Boolean(initialScrollTargetId));
   const baselineOffsetYRef = useRef<number | null>(null);
   const scrollViewKey = searching ? "search" : `${p.filter}/${p.subTabs?.active ?? ""}`;
@@ -1786,11 +1815,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         scrollModifiers,
       }}
     >
-      {p.error ? (
-        <Section>
-          <NativeErrorNotice message={p.error} />
-        </Section>
-      ) : null}
+      {failureNotice}
       {page === "harness" && options && config ? (
         <>
           <Section>

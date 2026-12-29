@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 
 import { PI_SUBAGENT_RUNTIME_TOOL_NAME } from '@cindy/maker-shared/agent-task';
@@ -384,6 +384,32 @@ describe('cindy-subagent extension source', () => {
       expect(artifact).toBeGreaterThan(stateAssigned);
       expect(publish).toBeGreaterThan(artifact);
     }
+  });
+
+  it('bounds Windows taskkill and falls back to the child signal when it fails', () => {
+    const start = CINDY_SUBAGENT_RUNNER_SOURCE.indexOf('function terminateOwnedTree(child, signal) {');
+    const end = CINDY_SUBAGENT_RUNNER_SOURCE.indexOf('\n}\n', start) + 3;
+    const spawnSync = vi.fn(() => ({
+      error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+      status: null,
+    }));
+    const terminateOwnedTree = new Function(
+      'spawnSync',
+      'process',
+      CINDY_SUBAGENT_RUNNER_SOURCE.slice(start, end) + '\nreturn terminateOwnedTree;',
+    )(spawnSync, { platform: 'win32' }) as (
+      child: { exitCode: number | null; signalCode: string | null; pid: number; kill: (signal: string) => void },
+      signal: string,
+    ) => void;
+    const child = { exitCode: null, signalCode: null, pid: 123, kill: vi.fn() };
+
+    expect(() => terminateOwnedTree(child, 'SIGTERM')).not.toThrow();
+    expect(spawnSync).toHaveBeenCalledWith('taskkill', ['/PID', '123', '/T'], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 5_000,
+    });
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
   });
 
   it('keeps Windows taskkill fallback inside the durable runner and delegates runner termination to the host', () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EditorState, type Text as CodeMirrorText } from '@codemirror/state';
 import { EditorView, type DecorationSet, type WidgetType } from '@codemirror/view';
 import { SearchCursor } from '@codemirror/search';
@@ -7,6 +7,7 @@ import { SearchCursor } from '@codemirror/search';
 import {
   collectMarkdownTableBlocks,
   collectMarkdownTableHiddenRanges,
+  findMarkdownTableAtLine,
   markdownTableDecorationField,
 } from '@/components/markdown/markdownTableLivePreview';
 import {
@@ -108,6 +109,16 @@ function dispatchRanges(view: EditorView, ranges: DocSearchRange[]): void {
 }
 
 describe('markdown table hidden ranges (search visibility)', () => {
+  it('renders single-dash delimiters and keeps dashes in data cells searchable', ({ onTestFinished }) => {
+    const view = mountView('| **名词** | **说明** | **备注** |\n|-|-|-|\n| demo | demo | demo |\n| - | - | - |');
+    onTestFinished(() => view.destroy());
+    const { dom } = readTableWidget(view);
+    expect(Array.from(dom.querySelectorAll('th strong'), (cell) => cell.textContent))
+      .toEqual(['名词', '说明', '备注']);
+    const doc = view.state.doc;
+    expect(visibleMatches('-', doc).map((match) => doc.lineAt(match.from).number)).toEqual([4, 4, 4]);
+  });
+
   it('excludes structural characters but keeps every cell text', () => {
     const doc = docOf();
     const hidden = collectMarkdownTableHiddenRanges(doc);
@@ -143,6 +154,43 @@ describe('markdown table hidden ranges (search visibility)', () => {
 });
 
 describe('search only matches text the user can see', () => {
+  it('does not pair a literal closing marker with a later strong opening', ({ onTestFinished }) => {
+    const rows = [
+      '\\**literal** and **real**',
+      '\\**foo ** and **real**',
+      '\\**foo\t** and **real**',
+      '\\**literal and **real**',
+      '\\**字面**和**real**',
+      '\\**字面\\**和**real**',
+    ];
+    const view = mountView(['| h1 | h2 |', '| --- | --- |', ...rows.map((s) => '| ' + s + ' | tail |')].join('\n'));
+    onTestFinished(() => view.destroy());
+
+    const { dom } = readTableWidget(view);
+    const cells = Array.from(dom.querySelectorAll('tbody td:first-child'));
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      '\\**literal** and real', '\\**foo ** and real', '\\**foo\t** and real',
+      '\\**literal and real', '\\**字面**和real', '\\**字面\\**和real',
+    ]);
+    expect(cells.map((cell) => cell.querySelector('strong')?.textContent)).toEqual(Array(rows.length).fill('real'));
+  });
+
+  it('renders escaped backticks literally without claiming a later code span', ({ onTestFinished }) => {
+    const source = '\\`literal\\` and `real code`';
+    const sourceWithOneEscapedTick = '\\`literal and `real code`';
+    const view = mountView(`| h1 | h2 |\n| --- | --- |\n| ${source} | tail |\n| ${sourceWithOneEscapedTick} | tail |`);
+    onTestFinished(() => view.destroy());
+
+    const { dom } = readTableWidget(view);
+    const cells = Array.from(dom.querySelectorAll('tbody td:first-child'));
+    expect(cells[0].textContent).toBe('\\`literal\\` and real code');
+    expect(cells[1].textContent).toBe('\\`literal and real code');
+    for (const cell of cells) {
+      expect(cell.querySelectorAll('code')).toHaveLength(1);
+      expect(cell.querySelector('code')?.textContent).toBe('real code');
+    }
+  });
+
   it('drops mermaid block matches because the figure cannot be highlighted', () => {
     const doc = docOf(DOC_WITH_MERMAID);
     expect(findMatches('alpha', doc)).toHaveLength(3);
@@ -198,11 +246,31 @@ describe('search only matches text the user can see', () => {
     expect(visibleMatches('b', doc)).toHaveLength(1);
   });
 
-  it('stays linear on documents full of pipes that are not tables', () => {
+  it.each(['```', '~~~'])('keeps table examples inside %s fences literal and searchable', (fence) => {
+    const example = '| A | B |\n| --- | --- |\n| x | y |';
+    const view = mountView([fence + 'markdown', example, fence, example].join('\n'));
+    onTestFinished(() => view.destroy());
+    const doc = view.state.doc;
+    expect(view.dom.querySelectorAll('.cm-md-table-widget')).toHaveLength(1);
+    expect(findMarkdownTableAtLine(view, 3)).toBeNull();
+    expect(findMarkdownTableAtLine(view, 8)?.from).toBe(doc.line(6).from);
+    expect(visibleMatches('---', doc).map(hit => doc.lineAt(hit.from).number)).toEqual([3, 3]);
+    view.dispatch({ changes: [
+      { from: 0, to: doc.line(2).from },
+      { from: doc.line(5).from, to: doc.line(5).to },
+    ] });
+    expect(findMarkdownTableAtLine(view, 1)?.from).toBe(0);
+    expect(view.dom.querySelectorAll('.cm-md-table-widget')).toHaveLength(2);
+  });
+
+  it('stays linear on documents full of pipes that are not tables', ({ onTestFinished }) => {
     const lines: string[] = [];
     for (let index = 0; index < 200; index++) lines.push(`| pipe line ${index} | tail`);
     const doc = docOf(lines.join('\n'));
+    const readLine = vi.spyOn(doc, 'line');
+    onTestFinished(() => readLine.mockRestore());
     expect(collectMarkdownTableBlocks(doc)).toEqual([]);
+    expect(readLine.mock.calls.length).toBeLessThan(6 * doc.lines);
     expect(visibleMatches('pipe', doc)).toHaveLength(200);
   });
 
@@ -211,6 +279,29 @@ describe('search only matches text the user can see', () => {
     expect(collectDocSearchHiddenRanges(doc, false)).toEqual([]);
     expect(visibleMatches('alpha', doc)).toHaveLength(2);
   });
+});
+
+it('inserts a row directly below the table header and places the caret in the same column', () => {
+  const view = mountView();
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    callback(0);
+    return 0;
+  });
+  try {
+    const header = view.dom.querySelector<HTMLTableCellElement>('thead th:nth-child(2)')!;
+    header.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    view.dom.querySelector<HTMLButtonElement>('button[data-action="add-row-below"]')!.click();
+
+    const [table] = collectMarkdownTableBlocks(view.state.doc);
+    expect(table.model.rows.map((row) => row.map((cell) => cell.text))).toEqual([
+      ['', ''], ['alpha', 'ready'], ['beta', 'blocked'],
+    ]);
+    const newCell = view.dom.querySelector<HTMLTableCellElement>('tbody tr:first-child td:nth-child(2)')!;
+    expect(newCell.contains(window.getSelection()?.focusNode ?? null)).toBe(true);
+  } finally {
+    frame.mockRestore();
+    view.destroy();
+  }
 });
 
 describe('markdown table widget search highlight', () => {

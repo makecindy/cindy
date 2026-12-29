@@ -6,7 +6,6 @@ import type { LearnEventPayload, LearnFileChange, LearnProposalDiff, LearnRunPub
 import type { ToolLoopErrorDetails } from '@cindy/maker-shared/tool-loop-error';
 import type { ApplyProposalResult } from '../../../desktop/src/main/learn-host/apply.js';
 import { createLogger, maskPath } from '../../../desktop/src/main/logger.js';
-import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import type { getNewTaskDraftSelection } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import type { createInputQueue } from '../agent/input-queue.mjs';
 import { createHostLearnRuntime, type HostLearnRuntimeDeps } from '../agent/learn-runtime.js';
@@ -22,14 +21,12 @@ type ProviderCatalog = ReturnType<typeof createProviderCatalog>;
 export type HostLearnAssemblyPorts = Pick<HostLearnRuntimeDeps,
   'getDatabase' | 'readOwnerStamp' | 'isOwnerBoundaryPending' | 'profileHoldGeneration' |
   'maker' | 'isReady' | 'isEnabled'> & Pick<LearnPorts,
-  'market' | 'pendingHandoff' | 'insertMessage' | 'recoverInstalls'> & {
+  'market' | 'pendingHandoff' | 'insertMessage' | 'recoverInstalls' | 'admitPluginEngine'> & {
   inputQueue: ReturnType<typeof createInputQueue> | HostLearnRuntimeDeps['input'];
   listProviders(options: Parameters<ProviderCatalog>[0]): Promise<Pick<Awaited<ReturnType<ProviderCatalog>>, 'providers'>>;
   readGateway(): NonNullable<Parameters<ProviderCatalog>[0]>['gateway'];
   readOwnerScopeKey(): string;
   readDraft: typeof getNewTaskDraftSelection;
-  listPluginEngines(): Parameters<typeof admitPluginEngineSwitchTarget>[1];
-  readModelDisableOverrides(): Parameters<typeof admitPluginEngineSwitchTarget>[2];
   sessions: {
     emitSessionCreated(id: string): void;
     notifyPluginSessionCreated(input: { sessionId: string; workdir: string }): void;
@@ -59,7 +56,7 @@ export function learnRuntimeFor(ctx: HostAssemblyContext) {
     ports: {
       listProviders: async () => (await ports.listProviders({ gateway: ports.readGateway(), ownerId: ctx.ownerId() })).providers,
       draft: agent => ports.readDraft(ports.readOwnerScopeKey(), agent),
-      admitPluginEngine: target => admitPluginEngineSwitchTarget(target, ports.listPluginEngines(), ports.readModelDisableOverrides()),
+      admitPluginEngine: ports.admitPluginEngine,
       market: ports.market,
       pendingHandoff: ports.pendingHandoff,
       insertMessage: ports.insertMessage,
@@ -102,7 +99,7 @@ export const learnAssembly = {
         error: 'optional', errorReason: 'optional', toolLoop: 'optional', assistantText: 'optional',
         redactionWarnings: 'optional', createdAt: 'required', updatedAt: 'required',
       } satisfies ResultFields<LearnRunPublic>,
-      'result.runs[].toolLoop': { kind: 'required', count: 'required' } satisfies ResultFields<ToolLoopErrorDetails>,
+      'result.runs[].toolLoop': { kind: 'required', count: 'required' } satisfies ResultFields<Pick<ToolLoopErrorDetails, 'kind' | 'count'>>,
     },
     'learn:get-proposal-diff': {
       result: {
@@ -124,7 +121,13 @@ export const learnAssembly = {
     const runId = (input: unknown) => input as { runId: string };
     return {
       'learn:start': ([input], call) => learn().operations(call).start(input as LearnStartRequest),
-      'learn:list-runs': (_, call) => learn().operations(call).listRuns(),
+      'learn:list-runs': async (_, call) => {
+        const result = await learn().operations(call).listRuns();
+        const runs = result.runs.map(run => run.toolLoop
+          ? { ...run, toolLoop: { kind: run.toolLoop.kind, count: run.toolLoop.count } }
+          : run);
+        return { ...result, runs };
+      },
       'learn:get-proposal-diff': ([input], call) => learn().operations(call).getProposalDiff(runId(input)),
       'learn:apply': ([input], call) => learn().operations(call).apply(runId(input)),
       'learn:discard': ([input], call) => learn().operations(call).discard(runId(input)),

@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "Recommencer";
 "watch.dispatch.sent" = "Envoyé";
 "watch.dispatch.sentDetail" = "Vous pouvez baisser le poignet.";
+"watch.dispatch.unconfirmed" = "Envoi non confirmé. Vérifiez vos tâches ou réessayez.";
 "watch.dispatch.failed" = "Non envoyé. Réessayez.";
 "watch.dispatch.messageFailed" = "Tâche créée, message non envoyé.";
 "watch.dispatch.needsPhone" = "Non connecté. Rapprochez-vous de l’iPhone ou vérifiez le réseau.";

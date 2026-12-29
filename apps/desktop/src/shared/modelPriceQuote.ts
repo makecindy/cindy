@@ -284,7 +284,7 @@ interface ReferencePriceOptions {
 
 export function modelCostQuote(
   providerId: string,
-  model: CatalogModel,
+  model: Pick<CatalogModel, 'id' | 'cost'>,
 ): ModelPriceQuote | undefined {
   const cost = model.cost;
   if (cost?.input === undefined || cost.output === undefined) return undefined;
@@ -589,14 +589,36 @@ export function catalogReferenceModelKey(modelId: string, registry: ModelRegistr
   return findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
 }
 
+export function catalogModelReferencePriceQuote(
+  providerId: string,
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: { at?: string | Date } = {},
+): ModelPriceQuote | undefined {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  if (!normalized || normalized === 'unknown') return undefined;
+  const resolvedModelId = findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
+  const match =
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at: options.at, priceGroup: 'global' }) ??
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at: options.at, currency: 'USD' }) ??
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at: options.at });
+  if (!match) return undefined;
+  return quoteFromResolvedReferencePrice(providerId, normalized, match, options);
+}
+
 export function resolveCatalogModelReferencePrice(
   modelId: string,
   registry: ModelRegistry | null | undefined,
-  options: { at: Date; aggregateInputTokens: number; requireNoInteractiveVariants?: boolean },
+  options: {
+    at: Date;
+    aggregateInputTokens: number;
+    requireNoInteractiveVariants?: boolean;
+    requireStandardOnly?: boolean;
+  },
 ): ModelReferencePrice | undefined {
   const normalized = normalizeCatalogReferenceModelId(modelId);
   if (!normalized || normalized === 'unknown') return undefined;
-  const { at, aggregateInputTokens, requireNoInteractiveVariants } = options;
+  const { at, aggregateInputTokens, requireNoInteractiveVariants, requireStandardOnly } = options;
   if (!Number.isFinite(at.getTime())) return undefined;
   const resolvedModelId = findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
   const match =
@@ -607,16 +629,18 @@ export function resolveCatalogModelReferencePrice(
   if (!price || (price.maxInputTokens !== undefined && aggregateInputTokens >= price.maxInputTokens)) {
     return undefined;
   }
-  if (requireNoInteractiveVariants) {
+  if (requireNoInteractiveVariants || requireStandardOnly) {
     const day = referencePriceCalendarDate(at);
-    const hasInteractiveVariant = match.model.referencePriceGroups?.some((group) =>
+    const hasDisallowedVariant = match.model.referencePriceGroups?.some((group) =>
       group.prices.some((candidate) =>
-        (candidate.variant === 'fast' || candidate.variant === 'priority') &&
+        (requireStandardOnly
+          ? candidate.variant !== 'standard'
+          : candidate.variant === 'fast' || candidate.variant === 'priority') &&
         day >= candidate.effectiveFrom &&
         (candidate.effectiveUntil === undefined || day < candidate.effectiveUntil),
       ),
     );
-    if (hasInteractiveVariant) return undefined;
+    if (hasDisallowedVariant) return undefined;
   }
   return price;
 }

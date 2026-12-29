@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   HOOK_FEATURE_PROVIDER_BIND,
+  HOOK_FEATURE_PROVIDER_DINGTALK,
   HOOK_FEATURE_PROVIDER_DISCORD,
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
@@ -127,10 +128,11 @@ describe('provider feature negotiation constants', () => {
     expect(HOOK_FEATURE_PROVIDER_FEISHU).toBe('provider:feishu');
     expect(HOOK_FEATURE_PROVIDER_DISCORD).toBe('provider:discord');
     expect(HOOK_FEATURE_PROVIDER_WECOM).toBe('provider:wecom');
+    expect(HOOK_FEATURE_PROVIDER_DINGTALK).toBe('provider:dingtalk');
   });
 
-  it('keeps HOOK_PROVIDERS append-only with wecom last', () => {
-    expect(HOOK_PROVIDERS).toEqual(['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom']);
+  it('keeps HOOK_PROVIDERS append-only with dingtalk last', () => {
+    expect(HOOK_PROVIDERS).toEqual(['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk']);
   });
 
   it('does not alter the legacy Slack bind.start payload', () => {
@@ -315,6 +317,54 @@ describe('provider.bind frames', () => {
         requestId: 'prefs-w-1',
         provider: 'wecom',
         bindingId: 'binding-w',
+        scopeId: null,
+      }),
+    );
+  });
+
+  it('round-trips the dingtalk bind code attempt, confirmed binding and prefs', () => {
+    const dingtalkPending: ProviderBindStatusPayload = {
+      ...PENDING,
+      provider: 'dingtalk',
+      scopeId: 'robot-placeholder-1',
+      scopeName: 'Example Org Bot',
+      connectUrl: null,
+      bindCode: 'K7Q4-M2XD',
+      actions: ['copy_bind_code', 'cancel'],
+    };
+    roundTrip(makeProviderBindStart({ requestId: 'request-d-1', provider: 'dingtalk' }));
+    roundTrip(makeProviderBindUpdate(dingtalkPending));
+    roundTrip(makeProviderBindState(dingtalkPending));
+    const update = makeProviderBindUpdate(dingtalkPending);
+    expectReject(
+      { ...update, payload: { ...dingtalkPending, bindCode: null } },
+      'connectUrl must be a safe HTTPS URL when state is pending',
+    );
+    roundTrip(
+      makeProviderBindUpdate({
+        ...statusFor('failed'),
+        provider: 'dingtalk',
+        scopeId: null,
+        scopeName: null,
+        reason: 'dingtalk_bot_not_configured',
+      }),
+    );
+    roundTrip(
+      makeProviderBindState({
+        ...CONFIRMED,
+        provider: 'dingtalk',
+        principalId: 'staff-placeholder-1',
+        scopeId: 'official:corp-placeholder-1',
+        scopeName: 'Example Corp',
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+    );
+    roundTrip(
+      makeProviderPrefsGet({
+        requestId: 'prefs-d-1',
+        provider: 'dingtalk',
+        bindingId: 'binding-d',
         scopeId: null,
       }),
     );

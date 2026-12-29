@@ -20,6 +20,9 @@ import { toggleModelGroupFavorite } from '@/features/model-groups/modelGroupFavo
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { BuddyModelPanel } from '@/components/settings/BuddyModelPanel';
 import { CollaborationSection } from '@/components/settings/CollaborationSection';
+import { RemoteWorkerModelField } from '@/components/settings/RemoteWorkerModelField';
+import { PluginTaskPrefs } from '@/cindy-brain/PluginTaskPrefs';
+import { SubagentModelSectionView } from '@/components/settings/SubagentModelSection';
 import * as settingsPluginEngines from '@/components/settings/useSettingsPluginEngines';
 import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
 import type { BotModelRoute } from '../../shared/botModelChain';
@@ -73,7 +76,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: ({ leadAgentDeviceId }: { leadAgentDeviceId?: string | null }) => ({
-    devices: leadAgentDeviceId ? [{ deviceId: leadAgentDeviceId, name: 'Shared models' }] : [],
+    devices: leadAgentDeviceId ? [{ deviceId: leadAgentDeviceId, name: 'Shared models' }] : linkedDevices.list ?? [],
     leadAgentDeviceId: leadAgentDeviceId ?? null,
   }),
 }));
@@ -219,15 +222,22 @@ vi.mock('@/hooks/useProviders', () => ({
     error: providersRef.error, loadFailed: !!providersRef.error, refetch: providersRef.refetch,
   }),
 }));
-const remoteProvidersRef = vi.hoisted(() => ({ providers: [] as unknown[] }));
+const remoteProvidersRef = vi.hoisted(() => ({
+  providers: [] as unknown[],
+  modelVisibilityOverrides: undefined as Record<string, boolean> | undefined,
+}));
 vi.mock('@/hooks/useDeviceProviders', () => ({
-  getCachedDeviceProviders: () => ({ providers: remoteProvidersRef.providers }),
+  getCachedDeviceProviders: () => ({
+    providers: remoteProvidersRef.providers,
+    modelVisibilityOverrides: remoteProvidersRef.modelVisibilityOverrides,
+  }),
   getDeviceProvidersGeneration: () => 0,
   subscribeDeviceProviders: () => () => {},
   evictDeviceProviders: vi.fn(),
   prefetchDeviceProviders: vi.fn(async () => {}),
   useDeviceProviders: () => ({
     providers: remoteProvidersRef.providers,
+    modelVisibilityOverrides: remoteProvidersRef.modelVisibilityOverrides,
     loading: false,
     error: null,
     unsupported: false,
@@ -250,6 +260,8 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 }));
 
 import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/ModelSelector';
+import { resetHostClientTargetsForTests } from '@/hooks/useHostClientTargets';
+import { __testing as providerGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
 import {
   __resetForTest as resetEnginePrefs,
   getModelEngineOverride,
@@ -1464,18 +1476,20 @@ describe('统一面板 · 会话内形态', () => {
     expect(other?.className).not.toContain('bg-sidebar-item-hover');
   });
 
-  it('收藏置顶但不选中，推荐当前值优先并移除下方空供应商组', async () => {
+  it('会话全部视图只显示收藏和厂商分组，当前模型留在厂商组且保持选中', async () => {
     const uid = addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex' });
     renderPanel({ actualRoute: true, sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5', selectedFavoriteUid: uid });
     await act(async () => {});
     const list = screen.getByRole('listbox');
     const groups = within(list).getAllByRole('group');
     expect(groups[0].getAttribute('aria-label')).toBe('收藏');
-    expect(groups[1].getAttribute('aria-label')).toBe('推荐');
-    expect(within(groups[1]).getAllByRole('option')[0].textContent).toContain('GPT-5.5');
+    expect(within(list).queryByRole('group', { name: '推荐' })).toBeNull();
+    expect(groups.slice(1).every(group => group.querySelector('[data-group-provider]'))).toBe(true);
     expect(groups[0].querySelector('[data-model-selected]')).toBeNull();
     expect(list.querySelectorAll('[data-model-selected="true"]')).toHaveLength(1);
-    expect(list.querySelector('[data-group-provider="xd"]')).toBeNull();
+    const providerGroup = list.querySelector('[data-group-provider="xd"]')?.closest('[role="group"]') as HTMLElement;
+    expect(providerGroup).not.toBeNull();
+    expect(providerGroup.querySelector('[data-model-selected="true"]')?.textContent).toContain('GPT-5.5');
     expect(screen.getByRole('button', { name: 'Cindy AI' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'GPT' } });
@@ -5656,7 +5670,7 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     second.unmount();
   });
 
-  it('二级页签固定在滚动区上方不随滚动消失，搜索框在右侧滚动区内且不进入 listbox，输入搜索不丢焦点', async () => {
+  it('二级页签和搜索框固定在模型列表上方，输入和清空搜索时不丢焦点', async () => {
     renderPanel({ recordRecentUsage: true });
     const pinned = document.querySelector('[data-pinned-sub-tabs]') as HTMLElement;
     const scroller = document.querySelector('[data-model-list-scroll]') as HTMLElement;
@@ -5669,7 +5683,8 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(searchRow).toBeTruthy();
     expect(scroller.contains(pinned)).toBe(false);
     expect(pinned.contains(document.querySelector('[data-picker-sub-tabs]'))).toBe(true);
-    expect(scroller.contains(searchRow)).toBe(true);
+    expect(pinned.nextElementSibling).toBe(searchRow);
+    expect(searchRow.nextElementSibling).toBe(scroller);
     expect(scroller.contains(listbox)).toBe(true);
     expect(listbox.contains(searchRow)).toBe(false);
 
@@ -6193,7 +6208,7 @@ describe('providers hidden from the picker stay reachable', () => {
     await waitFor(() => expect(document.querySelector('[data-hidden-models-toggle]')).toBeTruthy());
     fireEvent.click(document.querySelector('[data-hidden-models-toggle]')!);
     const list = within(screen.getByRole('listbox'));
-    await waitFor(() => expect(list.getByText('Hidden model 0')).toBeTruthy());
+    await waitFor(() => expect(list.getByText('Hidden model 98')).toBeTruthy());
     expect(list.getAllByRole('option').length).toBeLessThan(30);
     expect(document.querySelector('[data-width-sizer]')?.textContent).toContain(wideName);
   });
@@ -6590,6 +6605,269 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
   });
 });
 
+describe('revealSelectedConfig navigation from effort shortcut (#17636)', () => {
+  it.each(['favorites', 'recent'] as const)(
+    'switches away from %s tab to the canonical model view and opens its config flyout without altering selection',
+    async (tab) => {
+      addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex', effort: 'high' });
+      recordRecentModel({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex', effort: 'high' }, 1000);
+      const onModelChange = vi.fn();
+      const onEffortChange = vi.fn();
+      const onUnifiedSelect = vi.fn();
+      const onConsumed = vi.fn();
+      const baseProps = {
+        purpose: 'chat' as const,
+        remoteAgent: undefined,
+        modelId: 'gpt-5.5',
+        currentProviderId: 'xd',
+        vendorKey: 'codex' as const,
+        effort: 'medium' as const,
+        onModelChange,
+        onEffortChange,
+        onProviderChange,
+        onFastModeChange: vi.fn(),
+        onUnifiedSelect,
+      };
+      const view = renderPanel(baseProps);
+      const subTab = document.querySelector(`[data-picker-sub-tab=":${tab}"]`) as HTMLElement;
+      expect(subTab).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(subTab);
+      });
+      expect(document.querySelector('[data-unified-anchor="model::xd::gpt-5.5"]')).toBeNull();
+
+      view.rerender(
+        <ModelSelectorContent
+          {...baseProps}
+          revealSelectedConfig={1}
+          onRevealSelectedConfigConsumed={onConsumed}
+        />,
+      );
+
+      const flyout = await screen.findByTestId('unified-model-config-flyout');
+      expect(document.querySelector('[data-unified-anchor="model::xd::gpt-5.5"]')).toBeTruthy();
+      expect(flyout.querySelector('[data-engine-capsule="codex"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(flyout.querySelector('[data-engine-capsule="cc"]')).toBeTruthy();
+      expect(onConsumed).toHaveBeenCalledExactlyOnceWith(1);
+      expect(onModelChange).not.toHaveBeenCalled();
+      expect(onEffortChange).not.toHaveBeenCalled();
+      expect(onUnifiedSelect).not.toHaveBeenCalled();
+    },
+  );
+
+  it('silently consumes revealSelectedConfig without clearing search when the selected model is filtered out', async () => {
+    const onConsumed = vi.fn();
+    const baseProps = {
+      purpose: 'chat' as const,
+      remoteAgent: undefined,
+      modelId: 'gpt-5.5',
+      currentProviderId: 'xd',
+      vendorKey: 'codex' as const,
+      effort: 'medium' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      onProviderChange,
+      onFastModeChange: vi.fn(),
+      onUnifiedSelect: vi.fn(),
+    };
+    const view = renderPanel(baseProps);
+    const search = screen.getByRole('textbox') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(search, { target: { value: 'Opus 5' } });
+    });
+    expect(document.querySelector('[data-unified-anchor="model::xd::gpt-5.5"]')).toBeNull();
+
+    view.rerender(
+      <ModelSelectorContent
+        {...baseProps}
+        revealSelectedConfig={2}
+        onRevealSelectedConfigConsumed={onConsumed}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onConsumed).toHaveBeenCalledExactlyOnceWith(2);
+    });
+    expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
+    expect(search.value).toBe('Opus 5');
+  });
+
+  it('pins a virtualized selected row without mounting a stray null-anchor flyout, and cleans up if anchor lookup still misses', async () => {
+    const baseOpenAi = providersRef.providers.find((provider) => (provider as ProviderView).id === 'openai') as ProviderView;
+    const baseModel = baseOpenAi.models.codex![0]!;
+    const models = Array.from({ length: 85 }, (_, i) => ({
+      ...baseModel,
+      id: `late-${i}`,
+      name: `Late ${i}`,
+      sortOrder: i,
+    }));
+    const largeProvider: ProviderView = {
+      ...baseOpenAi,
+      models: { codex: models, 'claude-code': models },
+    };
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-model-list-scroll') || this.getAttribute('role') === 'listbox' ? 300 : 54;
+    });
+    onTestFinished(() => height.mockRestore());
+
+    const baseProps = {
+      purpose: 'chat' as const,
+      remoteAgent: undefined,
+      modelId: 'late-75',
+      currentProviderId: 'openai',
+      vendorKey: 'codex' as const,
+      effort: 'medium' as const,
+      providersOverride: [largeProvider],
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      onProviderChange,
+      onFastModeChange: vi.fn(),
+      onUnifiedSelect: vi.fn(),
+    };
+    const onConsumedMiss = vi.fn();
+    const view = render(<ModelSelectorContent {...baseProps} />);
+    await screen.findByText('Late 0');
+    expect(document.querySelector('[data-unified-anchor="model::openai::late-75"]')).toBeNull();
+
+    const listbox = screen.getByRole('listbox');
+    const origQsa = listbox.querySelectorAll.bind(listbox);
+    const qsaSpy = vi.spyOn(listbox, 'querySelectorAll').mockImplementation((selector: string) =>
+      selector === '[data-unified-anchor]'
+        ? (document.createDocumentFragment().querySelectorAll(selector))
+        : origQsa(selector),
+    );
+    view.rerender(
+      <ModelSelectorContent
+        {...baseProps}
+        revealSelectedConfig={3}
+        onRevealSelectedConfigConsumed={onConsumedMiss}
+      />,
+    );
+    await waitFor(() => {
+      expect(onConsumedMiss).toHaveBeenCalledExactlyOnceWith(3);
+    });
+    expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
+    expect(document.querySelector('[data-unified-anchor="model::openai::late-75"]')?.getAttribute('data-state')).not.toBe('open');
+    qsaSpy.mockRestore();
+
+    const onConsumedHit = vi.fn();
+    view.rerender(
+      <ModelSelectorContent
+        {...baseProps}
+        revealSelectedConfig={4}
+        onRevealSelectedConfigConsumed={onConsumedHit}
+      />,
+    );
+    const flyout = await screen.findByTestId('unified-model-config-flyout');
+    expect(flyout.querySelector('[data-engine-capsule="codex"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(flyout.querySelector('[data-engine-capsule="cc"]')).toBeTruthy();
+    expect(onConsumedHit).toHaveBeenCalledExactlyOnceWith(4);
+  });
+
+  it('consumes revealSelectedConfig when active remoteSources provider already matches a hidden model', async () => {
+    const baseOpenAi = providersRef.providers.find((provider) => (provider as ProviderView).id === 'openai') as ProviderView;
+    const sibling = { ...baseOpenAi.models.codex![0]!, id: 'gpt-5.7', name: 'GPT-5.7', defaultEnabled: true };
+    const remoteOpenAi: ProviderView = {
+      ...baseOpenAi,
+      remoteInvocationEnabled: true,
+      models: {
+        codex: [sibling, ...(baseOpenAi.models.codex ?? []).map((model) => ({ ...model, defaultEnabled: false }))],
+        'claude-code': (baseOpenAi.models['claude-code'] ?? []).map((model) => ({ ...model, defaultEnabled: false })),
+      },
+    };
+    remoteProvidersRef.providers = [remoteOpenAi];
+    remoteProvidersRef.modelVisibilityOverrides = {};
+    linkedDevices.list = [{ deviceId: 'desk-2', name: 'Studio Mac', online: true }];
+    onTestFinished(() => {
+      remoteProvidersRef.providers = [];
+      remoteProvidersRef.modelVisibilityOverrides = undefined;
+      linkedDevices.list = null;
+    });
+    const onConsumed = vi.fn();
+    const baseProps = {
+      purpose: 'chat' as const,
+      remoteAgent: { devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' },
+      modelId: 'gpt-5.6',
+      currentProviderId: 'openai',
+      vendorKey: 'codex' as const,
+      effort: 'medium' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      onProviderChange,
+      onFastModeChange: vi.fn(),
+      onUnifiedSelect: vi.fn(),
+    };
+    const view = render(<ModelSelectorContent {...baseProps} />);
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('[data-unified-anchor="model::openai::gpt-5.6"]')).toBeNull();
+
+    view.rerender(
+      <ModelSelectorContent
+        {...baseProps}
+        revealSelectedConfig={5}
+        onRevealSelectedConfigConsumed={onConsumed}
+      />,
+    );
+
+    expect(onConsumed).toHaveBeenCalledExactlyOnceWith(5);
+    expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
+  });
+
+  it.each(['late-0', 'late-75'] as const)(
+    'waits for initial-mount virtualization on >=80 models so %s reveals a connected, visible flyout',
+    async (selectedId) => {
+      const baseOpenAi = providersRef.providers.find((provider) => (provider as ProviderView).id === 'openai') as ProviderView;
+      const baseModel = baseOpenAi.models.codex![0]!;
+      const models = Array.from({ length: 85 }, (_, i) => ({
+        ...baseModel,
+        id: `late-${i}`,
+        name: `Late ${i}`,
+        sortOrder: i,
+      }));
+      const largeProvider: ProviderView = {
+        ...baseOpenAi,
+        models: { codex: models, 'claude-code': models },
+      };
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute('data-model-list-scroll') || this.getAttribute('role') === 'listbox' ? 300 : 54;
+      });
+      onTestFinished(() => height.mockRestore());
+
+      const onConsumed = vi.fn();
+      render(
+        <ModelSelectorContent
+          purpose="chat"
+          remoteAgent={undefined}
+          modelId={selectedId}
+          currentProviderId="openai"
+          vendorKey="codex"
+          effort="medium"
+          providersOverride={[largeProvider]}
+          revealSelectedConfig={6}
+          onRevealSelectedConfigConsumed={onConsumed}
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          onProviderChange={onProviderChange}
+          onFastModeChange={vi.fn()}
+          onUnifiedSelect={vi.fn()}
+        />,
+      );
+
+      const flyout = await screen.findByTestId('unified-model-config-flyout');
+      const wrapper = flyout.closest('[data-unified-flyout-wrapper]') as HTMLElement;
+      expect(wrapper).toBeTruthy();
+      await waitFor(() => {
+        expect(wrapper.style.visibility).not.toBe('hidden');
+      });
+      expect(onConsumed).toHaveBeenCalledExactlyOnceWith(6);
+      expect(flyout.querySelector('[data-engine-capsule="codex"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(flyout.querySelector('[data-engine-capsule="cc"]')).toBeTruthy();
+      expect(document.querySelector(`[data-unified-anchor="model::openai::${selectedId}"]`)?.isConnected).toBe(true);
+    },
+  );
+});
+
 describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
   function stubResizeObserver() {
     const callbacks = new Map<Element, ResizeObserverCallback>();
@@ -6661,4 +6939,302 @@ it('requires a default model before copying it to a buddy', () => {
   expect(trigger().hasAttribute('disabled')).toBe(false);
   expect(screen.queryByText('modelGroups.buddies.chooseDefaultFirst')).toBeNull();
   expect(save).not.toHaveBeenCalled();
+});
+
+describe('another computer in background service mode', () => {
+  function setupRemoteCatalog(capabilities: readonly string[] | null, deviceId: string, deviceName: string) {
+    const baseOpenAi = providersRef.providers.find((provider) => (provider as ProviderView).id === 'openai') as ProviderView;
+    const sibling = { ...baseOpenAi.models.codex![0]!, id: 'gpt-5.7', name: 'GPT-5.7', defaultEnabled: true };
+    remoteProvidersRef.providers = [{ ...baseOpenAi, remoteInvocationEnabled: true, models: { codex: [sibling] } }];
+    remoteProvidersRef.modelVisibilityOverrides = {};
+    linkedDevices.list = [{ deviceId, name: deviceName, online: true }];
+    if (capabilities) {
+      vi.stubGlobal('electronAPI', {
+        ...window.electronAPI,
+        hostClientMode: true,
+        hostConnection: {
+          client: 'desktop',
+          onStateChanged: (listener: (state: { status: string; connection: number; recovery: number; capabilities: readonly string[] }) => void) => {
+            listener({ status: 'connected', connection: 1, recovery: 0, capabilities });
+            return () => {};
+          },
+          retry: () => {},
+        },
+      });
+    }
+    onTestFinished(() => {
+      remoteProvidersRef.providers = [];
+      remoteProvidersRef.modelVisibilityOverrides = undefined;
+      linkedDevices.list = null;
+      resetHostClientTargetsForTests();
+    });
+  }
+
+  function renderRemoteDevice(
+    capabilities: readonly string[] | null,
+    purpose: 'chat' | 'task-config' | 'im-config' = 'chat',
+    extra: {
+      homeDeviceId?: string;
+      currentAgentDeviceId?: string;
+      allowHostOwnDevice?: boolean;
+      deviceId?: string;
+      deviceName?: string;
+    } = {},
+  ) {
+    const deviceId = extra.deviceId ?? 'desk-2';
+    const deviceName = extra.deviceName ?? 'Studio Mac';
+    setupRemoteCatalog(capabilities, deviceId, deviceName);
+    const onUnifiedSelect = vi.fn();
+    render(<ModelSelectorContent
+      purpose={purpose}
+      {...(extra.allowHostOwnDevice ? { allowHostOwnDevice: true } : {})}
+      remoteAgent={{
+        devices: [{ deviceId, name: deviceName }],
+        selectedDeviceId: deviceId,
+        ...(extra.homeDeviceId ? { homeDeviceId: extra.homeDeviceId } : {}),
+        ...(extra.currentAgentDeviceId ? { currentAgentDeviceId: extra.currentAgentDeviceId } : {}),
+      }}
+      modelId="gpt-5.6" currentProviderId="openai" vendorKey="codex" effort="medium"
+      onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={onProviderChange}
+      onFastModeChange={vi.fn()} onUnifiedSelect={onUnifiedSelect}
+    />);
+    return onUnifiedSelect;
+  }
+
+  it('keeps the computer listed, greys it out with the reason, and its models cannot be picked', async () => {
+    const onUnifiedSelect = renderRemoteDevice([]);
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    const rail = document.querySelector('[data-rail-item="remote:desk-2:openai"]')!;
+    expect(rail.getAttribute('data-blocked')).toBe('true');
+    expect(rail.getAttribute('aria-description')).toContain('hostClient.remoteTarget.device');
+    expect(document.querySelector('[data-remote-target-blocked]')?.textContent).toBe('hostClient.remoteTarget.device');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.textContent).toContain('hostClient.remoteTarget.device');
+    fireEvent.click(row);
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
+  });
+
+  it('opens only the target type the Host reports', async () => {
+    renderRemoteDevice(['remote-target:share', 'remote-target:ssh']);
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.getAttribute('data-blocked')).toBe('true');
+    cleanup();
+    resetHostClientTargetsForTests();
+    renderRemoteDevice(['remote-target:device']);
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.hasAttribute('data-blocked')).toBe(false);
+    expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('keeps your own computer selectable for scheduled tasks, which the Host runs there', async () => {
+    renderRemoteDevice([], 'task-config', { allowHostOwnDevice: true });
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.hasAttribute('data-blocked')).toBe(false);
+    expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('blocks another computer in task configuration pickers without an explicit opt-in', async () => {
+    const onUnifiedSelect = renderRemoteDevice([], 'task-config');
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    const rail = document.querySelector('[data-rail-item="remote:desk-2:openai"]')!;
+    expect(rail.getAttribute('data-blocked')).toBe('true');
+    expect(rail.getAttribute('aria-description')).toContain('hostClient.remoteTarget.device');
+    expect(document.querySelector('[data-remote-target-blocked]')?.textContent).toBe('hostClient.remoteTarget.device');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.textContent).toContain('hostClient.remoteTarget.device');
+    fireEvent.click(row);
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
+  });
+
+  it('blocks shared targets for scheduled tasks even though own computers stay selectable', async () => {
+    const onUnifiedSelect = renderRemoteDevice([], 'task-config', {
+      allowHostOwnDevice: true,
+      deviceId: 'share:one',
+      deviceName: 'Shared models',
+    });
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    const rail = document.querySelector('[data-rail-item="remote:share:one:openai"]')!;
+    expect(rail.getAttribute('data-blocked')).toBe('true');
+    expect(rail.getAttribute('aria-description')).toContain('hostClient.remoteTarget.share');
+    expect(document.querySelector('[data-remote-target-blocked]')?.textContent).toBe('hostClient.remoteTarget.share');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.textContent).toContain('hostClient.remoteTarget.share');
+    fireEvent.click(row);
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps a scheduled run on its own computer able to stay there', async () => {
+    renderRemoteDevice([], 'chat', { currentAgentDeviceId: 'desk-2' });
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.hasAttribute('data-blocked')).toBe(false);
+    expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('leaves tasks on a computer this desktop controls to that computer', async () => {
+    renderRemoteDevice([], 'chat', { homeDeviceId: 'office' });
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    expect(document.querySelector('[data-blocked="true"]')).toBeNull();
+    expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
+    expect(rowFor('GPT-5.7').getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('leaves the standalone desktop unchanged', async () => {
+    renderRemoteDevice(null);
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.hasAttribute('data-blocked')).toBe(false);
+    expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('blocks another computer in IM default model settings too', async () => {
+    const onUnifiedSelect = renderRemoteDevice([], 'im-config');
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    const rail = document.querySelector('[data-rail-item="remote:desk-2:openai"]')!;
+    expect(rail.getAttribute('data-blocked')).toBe('true');
+    expect(rail.getAttribute('aria-description')).toContain('hostClient.remoteTarget.device');
+    expect(document.querySelector('[data-remote-target-blocked]')?.textContent).toBe('hostClient.remoteTarget.device');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.textContent).toContain('hostClient.remoteTarget.device');
+    fireEvent.click(row);
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
+  });
+
+  function setupHostGroup(providerId = 'openai') {
+    providerGroupsTesting.reset();
+    const command = vi.fn(async ({ action }: { action?: string }) => action === 'list' ? {
+      [providerId]: { strategy: 'balanced', autoSwitch: true, members: [
+        { kind: 'local', key: 'local', providerId, agentDeviceId: null, limit: 4, weight: 1, paused: false },
+      ] },
+    } : {});
+    vi.stubGlobal('electronAPI', {
+      ...window.electronAPI,
+      hostClientMode: true,
+      hostConnection: {
+        client: 'desktop',
+        onStateChanged: (listener: (state: { status: string; connection: number; recovery: number; capabilities: readonly string[] }) => void) => {
+          listener({ status: 'connected', connection: 1, recovery: 0, capabilities: [] });
+          return () => {};
+        },
+        retry: () => {},
+      },
+      providerGroup: { command, onChanged: () => () => {} },
+    });
+    onTestFinished(() => {
+      providerGroupsTesting.reset();
+      resetHostClientTargetsForTests();
+    });
+    return command;
+  }
+
+  it.each(['desk-2', 'share:one', null])('saves a remote Worker default from catalog %s without routing to its source', async deviceId => {
+    if (deviceId) setupRemoteCatalog([], deviceId, 'Studio Mac');
+    const command = deviceId ? null : setupHostGroup();
+    const onChange = vi.fn(async () => true);
+    render(<RemoteWorkerModelField onChange={onChange} />);
+    fireEvent.click(screen.getByRole('button'));
+    if (command) {
+      await waitFor(() => expect(command).toHaveBeenCalled());
+      await act(async () => {});
+    }
+    if (deviceId) {
+      const rail = await waitFor(() => {
+        const item = document.querySelector(`[data-rail-item="remote:${deviceId}:openai"]`);
+        if (!item) throw new Error('Missing remote catalog');
+        return item;
+      });
+      fireEvent.click(rail);
+    }
+    const name = deviceId ? 'GPT-5.7' : 'GPT-5.6';
+    await within(await screen.findByRole('listbox')).findByText(name);
+    const row = rowFor(name);
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(row);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({
+      agent: 'codex', model: name.toLowerCase(), effort: expect.any(String),
+    }));
+  });
+
+  it('saves a local text-only plugin model even when its provider has a computer group', async () => {
+    const command = setupHostGroup();
+    const setErrandConfig = vi.fn(async () => ({}));
+    vi.stubGlobal('electronAPI', {
+      ...window.electronAPI,
+      ghosts: { errandPrefsSync: () => ({ config: {}, ready: true }), setErrandConfig },
+    });
+    render(<PluginTaskPrefs ghostId="text-only" showTaskRows={false} />);
+    fireEvent.click(screen.getAllByRole('button')[0]!);
+    await waitFor(() => expect(command).toHaveBeenCalled());
+    await act(async () => {});
+    await within(await screen.findByRole('listbox')).findByText('GPT-5.6');
+    const row = rowFor('GPT-5.6');
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(row);
+    await waitFor(() => expect(setErrandConfig).toHaveBeenCalledWith('text-only', expect.objectContaining({
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6', agentDeviceId: null,
+    })));
+  });
+
+  it('keeps the subagent model setting selectable when a local provider has a computer group', async () => {
+    const command = setupHostGroup('anthropic');
+    const setClaudeModel = vi.fn(async () => true);
+    render(
+      <SubagentModelSectionView
+        claudeCode={null}
+        claudeCodeProviderId={null}
+        codexSmartSubagentRouting={false}
+        claudeCustomized={false}
+        smartRoutingCustomized={false}
+        pending={false}
+        providersLoading={false}
+        claudeSourceDisconnected={false}
+        setClaudeModel={setClaudeModel}
+        resolveClaudeProviderId={(_modelId, providerId) => providerId}
+        resetClaude={vi.fn()}
+        resetSmartRouting={vi.fn()}
+        setSmartRouting={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getAllByRole('button')[0]!);
+    await waitFor(() => expect(command).toHaveBeenCalled());
+    await act(async () => {});
+    await within(await screen.findByRole('listbox')).findByText('Opus 5');
+    const row = rowFor('Opus 5');
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(row);
+    await waitFor(() => expect(setClaudeModel).toHaveBeenCalledWith('claude-opus-5', 'anthropic'));
+  });
+
+  it('blocks computer groups in non-chat model pickers too', async () => {
+    const command = setupHostGroup();
+    const onUnifiedSelect = vi.fn();
+    render(<ModelSelectorContent
+      purpose="task-config"
+      remoteAgent={undefined}
+      modelId="gpt-5.6" currentProviderId="openai" vendorKey="codex" effort="medium"
+      onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={onProviderChange}
+      onFastModeChange={vi.fn()} onUnifiedSelect={onUnifiedSelect}
+    />);
+    await waitFor(() => expect(command).toHaveBeenCalled());
+    await act(async () => {});
+    await within(screen.getByRole('listbox')).findByText('GPT-5.6');
+    const row = rowFor('GPT-5.6');
+    const rail = document.querySelector('[data-rail-item="provider:openai"]')!;
+    expect(rail.getAttribute('data-blocked')).toBe('true');
+    expect(rail.getAttribute('aria-description')).toContain('hostClient.providerGroup');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.textContent).toContain('hostClient.providerGroup');
+    fireEvent.click(row);
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
+  });
 });

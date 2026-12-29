@@ -14,13 +14,15 @@ import { PluginUsageService } from './service.js';
 import { createPluginUsageReporting, type PluginUsageReporting } from './reporting.js';
 import { onAuthStateChange } from '../authManager.js';
 import { onAnalyticsPermissionChange } from '../analyticsSettingsService.js';
-import type { PluginUsageOperationFact } from '@cindy/plugin-protocol';
+import type { PluginInstallSource, PluginUsageOperationFact } from '@cindy/plugin-protocol';
 import type { PluginUsageIdentity } from '../../shared/pluginUsage.js';
 import { createPluginEnabledDayMarks } from './dayMarks.js';
 import { PluginUsageOperations } from './operations.js';
+import { PluginUsageSendScheduler } from './sendScheduler.js';
 import { PluginRosterMetadata } from './rosterBriefsCore.js';
 
 const log = createLogger('plugin-usage');
+const sendScheduler = new PluginUsageSendScheduler();
 let current: { epoch: number; ownerKey: string; service: PluginUsageService } | null = null;
 let rosterOwner: { ownerKey: string; metadata: PluginRosterMetadata } | undefined;
 let closedEpoch: number | null = null;
@@ -50,7 +52,8 @@ function registerReportingListeners(): void {
   reportingListenersRegistered = true;
   onAnalyticsPermissionChange(allowed => {
     if (!allowed) {
-      invalidateReporting();
+      current?.service.invalidateReporting();
+      reportingOwner?.operations?.revokePermission();
       if (reportingOwner) reportingOwner.foregroundAdmitted = false;
     } else refreshForegroundAdmission();
   });
@@ -68,16 +71,17 @@ function reportingForOwner(ownerKey: string, ownerId: string): ReportingOwner {
   if (reportingOwner?.ownerKey === ownerKey) return reportingOwner;
   reportingOwner?.operations?.invalidate();
   registerReportingListeners();
-  const reporting = createPluginUsageReporting(ownerId);
+  const reporting = createPluginUsageReporting(ownerId, sendScheduler);
   const owner: ReportingOwner = { ownerKey, reporting };
-  if (reporting.operations) {
+  const operations = reporting.operations;
+  if (operations) {
     owner.operations = new PluginUsageOperations({
+      ...operations,
+      scheduler: sendScheduler,
       scope: () => !quitting && reportingOwner === owner && !isAppSessionBoundaryPending() &&
-        activeOwnerScopeKey() === ownerKey ? reporting.scope() : null,
-      target: reporting.target,
+        activeOwnerScopeKey() === ownerKey ? operations.scope() : null,
       now: Date.now,
       dayMarks: createPluginEnabledDayMarks(ownerScopedUserDataPath('plugin-usage', 'daily-acks.json')),
-      ...reporting.operations,
     });
   }
   reportingOwner = owner;
@@ -208,6 +212,19 @@ export function capturePluginUsageOperationReporter() {
   } catch { return undefined; }
 }
 
+export function capturePluginInstallationReporter() {
+  try {
+    const operations = currentPluginUsageOperations();
+    const admission = operations?.admitInstallation();
+    if (!operations || admission == null) return undefined;
+    return { report(identity: PluginUsageIdentity, fact: Extract<PluginUsageOperationFact, { kind: 'install' }>,
+      legacySource?: PluginInstallSource) {
+      try { operations.record(admission, identity, fact, undefined, legacySource); }
+      catch { }
+    } };
+  } catch { return undefined; }
+}
+
 export function invalidatePluginUsageEnabledSample(): void {
   reportingOwner?.operations?.invalidateEnabledSample();
 }
@@ -228,5 +245,5 @@ export async function flushPluginUsageLifecycle(options?: { quitting: true }): P
   current = null;
   rosterOwner?.metadata.close();
   rosterOwner = undefined;
-  await closing?.service.close();
+  await closing?.service.close(undefined, options?.quitting);
 }

@@ -11,6 +11,7 @@ const errorInfo = (error: unknown) => error as { status?: number; retryAt?: numb
 const cleanups: Array<() => void> = [];
 function fixture(count = 2) {
   let active = true, probeEnabled = true, longIdle = true;
+  let actorReads = 0;
   const actors: WorkActor[] = Array.from({ length: count }, (_, index) => ({ id: `actor-${index}`, busy: false, ready: true }));
   const gate = createWorkRequestGate(errorInfo);
   const probe = vi.fn(async (ids: string[]): Promise<WorkAvailability[]> => ids.map(botId => ({ botId, pending: false, enabled: true })));
@@ -18,16 +19,50 @@ function fixture(count = 2) {
   const scan = vi.fn(async (_id: string) => {});
   const accept = vi.fn((execution: Execution) => { actors.find(actor => actor.id === execution.actor)!.busy = true; });
   const empty = vi.fn(), disabled = vi.fn(), failed = vi.fn(), unnoticed = vi.fn();
-  const poller = createChatWorkPolling({ current: () => active, actors: () => actors, gate, errorInfo,
+  const poller = createChatWorkPolling({ current: () => active, actors: () => { actorReads++; return actors; }, gate, errorInfo,
     canProbe: () => probeEnabled, longIdle: () => longIdle, probe, claim, scan, unnoticed, accept, empty, disabled, failed });
   const timer = setInterval(poller.tick, 2000);
   cleanups.push(() => { clearInterval(timer); poller.dispose(); });
-  return { actors, gate, probe, claim, scan, unnoticed, accept, empty, failed, poller,
+  return { actors, gate, probe, claim, scan, unnoticed, accept, empty, failed, poller, actorReads: () => actorReads,
     stop: () => { active = false; }, legacy: () => { probeEnabled = false; poller.reset(); },
     disconnect: () => { longIdle = false; poller.shortenIdle(); } };
 }
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-29T00:00:00Z')); });
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); vi.useRealTimers(); });
+
+it('indexes each probe response once without reusing the index across probes', async () => {
+  const f = fixture(128);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.probe).toHaveBeenCalledOnce();
+  expect(f.actorReads()).toBe(3);
+
+  f.poller.reset();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  expect(f.actorReads()).toBe(5);
+});
+
+it('uses actor state at probe completion after readiness, busy state, removal, and wake changes', async () => {
+  const f = fixture(5), read = deferred<WorkAvailability[]>();
+  f.probe.mockReturnValueOnce(read.promise);
+  f.poller.tick();
+  expect(f.probe).toHaveBeenCalledOnce();
+
+  f.actors[0]!.ready = false;
+  Object.assign(f.actors[1]!, { busy: true, probeWhileBusy: true });
+  f.actors.splice(2, 1);
+  f.poller.wake(['actor-3']);
+  read.resolve(f.actors.map(actor => ({ botId: actor.id, pending: true, enabled: true }))
+    .concat({ botId: 'actor-2', pending: true, enabled: true }, { botId: 'actor-3', pending: true, enabled: true }));
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(f.unnoticed).toHaveBeenCalledExactlyOnceWith('actor-1');
+  expect(f.claim).toHaveBeenCalledExactlyOnceWith('actor-4');
+  expect(f.claim).not.toHaveBeenCalledWith('actor-3');
+  expect(f.unnoticed).not.toHaveBeenCalledWith('actor-0');
+  expect(f.unnoticed).not.toHaveBeenCalledWith('actor-2');
+});
 
 it('batches only read-only discovery and bounds its concurrency without delaying a direct wake', async () => {
   const f = fixture(600);
@@ -295,6 +330,29 @@ it('keeps direct work available and ignores an old in-flight failure after recon
   const nextAccount = fixture(1);
   nextAccount.poller.tick();
   expect(nextAccount.probe).toHaveBeenCalledOnce();
+});
+
+it('checks once after a reconnect without restarting the idle or failure backoff', async () => {
+  const f = fixture(1);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(60_000);
+  f.probe.mockClear();
+  f.poller.reset(true);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(f.probe).toHaveBeenCalledOnce();
+
+  f.probe.mockClear();
+  f.probe.mockRejectedValue(new Error('REQUEST_TIMEOUT'));
+  f.poller.reset(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe).toHaveBeenCalledTimes(1);
+  f.poller.reset(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(3_900);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(f.probe).toHaveBeenCalledTimes(3);
 });
 
 it('holds concurrent authentication renewals without erasing a longer rate limit on release', () => {

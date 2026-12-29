@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  ACP_POLICY_REFUSAL_REASON,
   canOfferCodexHistoryRecovery,
+  classifyProviderLimitMessage,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
+  isAcpMcpSetupErrorMessage,
   isCindyGatewayProxyTokenInvalidError,
   isClaudeSessionOwnerRefusedError,
   isGatewayProxyTokenInvalidError,
@@ -24,6 +27,25 @@ import {
   pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
+
+describe('controlled ACP MCP setup diagnostic', () => {
+  const message = 'ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "Tools 503" could not initialize or sync tools, so this task did not start.';
+  it.each(['', 'AcpRpcError: ', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: ', 'agent-start-failed: ', '[IPC_ERROR] LAZY_CREATE_FAILED: ', "Error invoking remote method 'maker': Error: LAZY_CREATE_FAILED: "])(
+    'recognizes the diagnostic through the %j wrapper', (prefix) => {
+      expect(isAcpMcpSetupErrorMessage(prefix + message)).toBe(true);
+    },
+  );
+  it.each([
+    'ACP session/new failed (-32603): Internal error',
+    'ACP session/new failed (-32603): connect ECONNREFUSED',
+    message.replace('session/new', 'session/prompt'),
+    message.replace('-32603', '-32000'),
+    message.replace('[ACP_MCP_SETUP_FAILED] ', ''),
+    'MCP server "ACP_MCP_SETUP_FAILED": connection failed',
+  ])('does not exempt unrelated failures (%s)', (failure) => {
+    expect(isAcpMcpSetupErrorMessage(failure)).toBe(false);
+  });
+});
 
 it('preserves word boundaries in multiline ACP guidance and removes bidi controls', () => {
   expect(sanitizeAcpActionRequiredText('  Run dr\u202Eoid.\r\n\tThen\t  retry.  '))
@@ -138,6 +160,21 @@ describe('Responses Lite request error classification', () => {
   });
   it.each(['Invalid API key', 'Unsupported effort value', 'parallel_tool_calls is unsupported', ''])('does not misclassify unrelated errors: %s', message => {
     expect(isResponsesLiteParallelToolCallsError(message)).toBe(false);
+  });
+});
+
+describe('classifyProviderLimitMessage', () => {
+  const body = '{"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}';
+
+  it.each(['status 429', 'status code \t: 429', 'API error ( 429)'])('recognizes %s around a provider response', status => {
+    expect(classifyProviderLimitMessage(status + ' ' + body, false)).toBe('RATE_LIMITED');
+    expect(classifyProviderLimitMessage('Request failed: ' + body + ' ' + status, false)).toBe('RATE_LIMITED');
+  });
+
+  it('keeps the quota fallback when long whitespace is followed by a missing or unrelated status', () => {
+    const label = 'status' + '\t'.repeat(8192);
+    expect(classifyProviderLimitMessage(label + 'unknown ' + body, false)).toBe('QUOTA_EXCEEDED');
+    expect(classifyProviderLimitMessage(body + ' ' + label + '400', false)).toBe('QUOTA_EXCEEDED');
   });
 });
 
@@ -280,6 +317,35 @@ describe('redactSensitiveText', () => {
   ])('preserves an explicit provider access status in %s', (input, errorStatus) => {
     expect(extractNonSecretErrorSignals(input)).toEqual({
       ...(errorStatus === undefined ? {} : { errorStatus }), usageLimit: false,
+    });
+  });
+
+  it.each([
+    [404, '{"code":"model_not_found"}', 'model_unavailable'],
+    [404, '{"error":{"code":"model_not_found"}}', 'model_unavailable'],
+    [404, '{"type":"model_not_found"}', 'model_unavailable'],
+    [404, '{"error":{"type":"model_not_found"}}', 'model_unavailable'],
+    [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', 'model_unavailable'],
+    [400, '400 {"code":"model_not_found"}', 'model_unavailable'],
+    [400, '400 {"type":"model_not_found"}', 'model_unavailable'],
+    [404, '400 {"code":"model_not_found"}', 'upstream-http-error'],
+    [400, '{"code":"model_not_found"}', 'model_unavailable'],
+    [400, '{"error":{"code":"model_not_found","type":"invalid_request_error"}}', 'model_unavailable'],
+    [400, '{"type":"model_not_found"}', 'model_unavailable'],
+    [400, '{"error":{"type":"model_not_found"}}', 'model_unavailable'],
+    [404, '{"code":"route_not_found","type":"model_not_found"}', 'route_not_found'],
+    [404, '{"error":{"type":"item_not_found"}}', 'item_not_found'],
+    [404, '{"error":{"type":"route_not_found"}}', 'route_not_found'],
+    [400, '{"code":"route_not_found","type":"model_not_found"}', 'upstream-http-error'],
+    [400, '{"message":"model_not_found"}', 'upstream-http-error'],
+    [404, '{"code":"item_not_found"}', 'item_not_found'],
+    [404, '{"code":"route_not_found","message":"model_not_found"}', 'route_not_found'],
+    [404, '{"message":"model_not_found"}', 'upstream-http-error'],
+    [404, 'model_not_found', 'upstream-http-error'],
+    [502, '{"code":"model_not_found"}', 'upstream-http-error'],
+  ])('classifies Cindy API status %i with body %s', (status, body, reason) => {
+    expect(extractNonSecretErrorSignals(`cindy API error (${status}): ${body}`)).toEqual({
+      errorStatus: status, reason, usageLimit: false,
     });
   });
 
@@ -669,6 +735,8 @@ describe('isProviderSafetyRefusalError', () => {
       })}`,
       undefined,
     ],
+    ['Cindy API JSON safety code', 'cindy API error (400): {"error":{"code":"content_policy_violation","type":"model_not_found"}}', undefined],
+    ['Cindy API JSON safety type', 'cindy API error (404): {"error":{"code":"model_not_found","type":"content_policy_violation"}}', undefined],
     ['OpenAI JSON code', '{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Blocked"}}', undefined],
     ['Codex stream safety_violation JSON with status suffix', '{"type":"error","error":{"code":"safety_violation","message":"Output blocked"}} (HTTP 400)', undefined],
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],
@@ -717,6 +785,11 @@ describe('isProviderSafetyRefusalError', () => {
     'HTTP 429 Too Many Requests: rate_limit_exceeded',
   ])('does not misclassify ordinary chat quotes, plugin/tool errors, or quota errors: %s', (message) => {
     expect(isProviderSafetyRefusalError(message)).toBe(false);
+  });
+
+  it('never classifies ACP_POLICY_REFUSAL_REASON as a provider safety refusal even when message mentions policy', () => {
+    expect(isProviderSafetyRefusalError('Output blocked by content filtering policy', ACP_POLICY_REFUSAL_REASON)).toBe(false);
+    expect(isProviderSafetyRefusalError('Guest turn declined', ACP_POLICY_REFUSAL_REASON)).toBe(false);
   });
 
   it('recognizes normalized stop reasons across mainstream harnesses and providers', () => {

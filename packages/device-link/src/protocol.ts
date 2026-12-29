@@ -104,6 +104,9 @@ export type DeviceLinkErrorCode = RelayErrorCode
 
 export class DeviceLinkError extends Error {
   inFlight?: boolean;
+  expiredBeforeDelivery?: boolean;
+  awaitingPeerAckMs?: number;
+  sharedFailure?: object;
 
   constructor(
     public readonly code: DeviceLinkErrorCode,
@@ -116,6 +119,10 @@ export class DeviceLinkError extends Error {
 
 export function isInFlightDeviceLinkError(err: unknown): boolean {
   return err instanceof DeviceLinkError && err.inFlight === true;
+}
+
+export function isAwaitingPeerAckError(err: unknown): boolean {
+  return err instanceof DeviceLinkError && err.code === 'BACKPRESSURE' && err.awaitingPeerAckMs !== undefined;
 }
 
 export class DeviceLinkUnsentInvokeError extends DeviceLinkError {

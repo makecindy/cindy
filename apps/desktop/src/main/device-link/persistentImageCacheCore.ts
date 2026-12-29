@@ -1,3 +1,4 @@
+import { remoteMediaTraffic } from './remoteMediaDrainCore.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -14,12 +15,13 @@ export function createPersistentImageCache(ports: Pick<ReturnType<typeof createI
     const session = getActiveAppSession();
     if (!session.dataOwnerId) return null;
     const assertCache = captureValidity();
-    const assertCurrent = () => { assertValid?.(); assertCache(); };
+    const current = remoteMediaTraffic.capture();
+    const assertCurrent = () => { assertValid?.(); assertCache(); current(); };
     const db = getDbClient().drizzle;
     const key = `${REMOTE_MEDIA_INTEGRATION}:${createHash('sha256')
       .update(JSON.stringify([session.mode, session.dataOwnerId, ...identity]))
       .digest('hex')}`;
-    return {
+    const access = {
       async get(maxBytes: number) {
         assertCurrent();
         const hit = await ports.integrationCacheGet(key, db, assertCurrent);
@@ -68,6 +70,10 @@ export function createPersistentImageCache(ports: Pick<ReturnType<typeof createI
           db,
         );
       },
+    };
+    return {
+      get: (maxBytes: number) => remoteMediaTraffic.track(assertCurrent, () => access.get(maxBytes)),
+      put: (bytes: Buffer, mimeType: string) => remoteMediaTraffic.track(assertCurrent, () => access.put(bytes, mimeType)),
     };
   }
 }

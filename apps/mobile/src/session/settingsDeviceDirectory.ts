@@ -57,6 +57,8 @@ function usePublishedSelfDeviceName(key: string | null): string | null {
 export function useSettingsDeviceDirectory(): {
   desktopDevices: readonly MobileVoiceDictionaryHost[];
   selfDeviceName: string | null;
+  loadFailure: { retrying: boolean } | null;
+  retry: () => void;
 } {
   const auth = useAuth();
   const { lastPresenceBatch, lastPresenceSnapshot } = useDeviceLink();
@@ -74,6 +76,8 @@ export function useSettingsDeviceDirectory(): {
     auth.isAuthenticated && cachedDirectory ? collectMobileVoiceDictionaryHosts([...cachedDirectory]) : [],
   );
   const selfKey = auth.isAuthenticated && auth.deviceId ? selfDeviceNameKey(auth.accountGeneration, auth.deviceId) : null;
+  const [failure, setFailure] = useState<{ key: string; retrying: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const publishedName = usePublishedSelfDeviceName(selfKey);
   const cachedSelfName =
     auth.isAuthenticated && auth.deviceId && cachedDirectory
@@ -119,16 +123,22 @@ export function useSettingsDeviceDirectory(): {
         const self = res.devices.find((device) => device.deviceId === selfDeviceId);
         if (selfDeviceNameWrites === writesAtStart) publish(self?.name?.trim() ? { key, name: self.name.trim() } : null);
         setDesktopDevices(collectMobileVoiceDictionaryHosts(res.devices));
+        setFailure(null);
       })
       .catch(() => {
-        if (cancelled) return;
+        if (
+          cancelled
+          || !isMobileAuthOwnerCurrent(owner)
+          || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
+        ) return;
+        setFailure({ key, retrying: false });
       });
 
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auth.isAuthenticated, auth.deviceId, auth.accountGeneration, auth.apiFetch, relayGeneration]);
+  }, [auth.isAuthenticated, auth.deviceId, auth.accountGeneration, auth.apiFetch, relayGeneration, attempt]);
 
   useEffect(() => {
     const snapshots = lastPresenceBatch?.length
@@ -142,5 +152,10 @@ export function useSettingsDeviceDirectory(): {
     );
   }, [lastPresenceBatch, lastPresenceSnapshot]);
 
-  return { desktopDevices, selfDeviceName: publishedName ?? cachedSelfName };
+  const loadFailure = failure?.key === selfKey ? failure : null;
+  const retry = () => {
+    setFailure((current) => current && { ...current, retrying: true });
+    setAttempt((current) => current + 1);
+  };
+  return { desktopDevices, selfDeviceName: publishedName ?? cachedSelfName, loadFailure, retry };
 }

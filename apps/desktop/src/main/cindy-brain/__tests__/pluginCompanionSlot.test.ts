@@ -8,6 +8,7 @@ import {
   type PluginCompanionAdapter,
   type PluginCompanionContext,
 } from '../pluginCompanionSlot.js';
+import type { GhostPipeCompanionsChanged } from '../../../shared/ghost.js';
 import type { PluginCompanion } from '../../../shared/pluginCompanions.js';
 
 const companion: PluginCompanion = {
@@ -103,6 +104,86 @@ it('coalesces change notices per plugin, keeps a heartbeat and drops plugins tha
   vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS);
   expect(sent.slice(4)).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['heartbeat-first', 'change-first'])('prefers real changes coalesced with a heartbeat (%s)', order => {
+  vi.useFakeTimers();
+  const sent: unknown[] = [];
+  const h = createCompanionWatchHub({ send: (_id, payload) => { sent.push(payload); return true; }, approved: () => true });
+  const subscriptionId = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS - COMPANION_PUSH_INTERVAL_MS / 2);
+  h.invalidate();
+  vi.advanceTimersByTime(0);
+  expect(sent).toEqual([{ type: 'companions-changed', subscriptionId, seq: 1 }]);
+  const delay = COMPANION_PUSH_INTERVAL_MS * (order === 'heartbeat-first' ? 0.75 : 0.25);
+  vi.advanceTimersByTime(delay);
+  h.invalidate();
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS - delay);
+  expect(sent).toEqual([
+    { type: 'companions-changed', subscriptionId, seq: 1 },
+    { type: 'companions-changed', subscriptionId, seq: 2 },
+  ]);
+});
+
+it('marks timer heartbeats while old plugins can continue using the unchanged sequence fields', () => {
+  vi.useFakeTimers();
+  const sent: GhostPipeCompanionsChanged[] = [];
+  const h = createCompanionWatchHub({ send: (_id, payload) => { sent.push(payload); return true; }, approved: () => true });
+  const subscriptionId = h.watch('p');
+
+  vi.advanceTimersByTime(COMPANION_HEARTBEAT_MS + 1);
+
+  expect(sent).toEqual([{
+    type: 'companions-changed', subscriptionId, seq: 1, reason: 'heartbeat',
+  }]);
+  const { reason: _reason, ...legacyShape } = sent[0]!;
+  expect(legacyShape).toEqual({ type: 'companions-changed', subscriptionId, seq: 1 });
+});
+
+it('cancels pending delivery after the last unwatch so a new subscription cannot receive stale work', () => {
+  vi.useFakeTimers();
+  const sent: GhostPipeCompanionsChanged[] = [];
+  const h = createCompanionWatchHub({ send: (_id, payload) => { sent.push(payload); return true; }, approved: () => true });
+  const previous = h.watch('p');
+  h.invalidate();
+  expect(h.unwatch('p', previous)).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+
+  const current = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toEqual([]);
+  h.invalidate();
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toEqual([{ type: 'companions-changed', subscriptionId: current, seq: 1 }]);
+});
+
+it('keeps replacement and revalidation scoped to the current subscription', () => {
+  vi.useFakeTimers();
+  const sent: Array<[string, GhostPipeCompanionsChanged]> = [];
+  let allowed = true;
+  const h = createCompanionWatchHub({
+    send: (id, payload) => { sent.push([id, payload]); return true; },
+    approved: () => allowed,
+  });
+  const previous = h.watch('p');
+  h.invalidate();
+  const current = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toEqual([['p', { type: 'companions-changed', subscriptionId: current, seq: 1 }]]);
+  expect(sent[0]![1].subscriptionId).not.toBe(previous);
+
+  h.invalidate();
+  allowed = false;
+  h.revalidate();
+  expect(vi.getTimerCount()).toBe(0);
+  const beforeResubscribe = sent.length;
+  allowed = true;
+  const resubscribed = h.watch('p');
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent).toHaveLength(beforeResubscribe);
+  h.invalidate();
+  vi.advanceTimersByTime(COMPANION_PUSH_INTERVAL_MS);
+  expect(sent.at(-1)).toEqual(['p', { type: 'companions-changed', subscriptionId: resubscribed, seq: 1 }]);
 });
 
 it('lets only the current subscription stop watching', () => {

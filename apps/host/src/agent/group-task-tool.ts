@@ -8,6 +8,8 @@ import {
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.js';
 import { setTaskResponsibility } from '../../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
@@ -17,6 +19,7 @@ import {
   assertTaskActionCurrent,
   captureTaskActionDeliveryGuard,
   copyLocalTaskActionDeliveryBaseline,
+  readTaskActionDispatchReceipt,
   type TaskActionDeliveryGuard,
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
@@ -30,6 +33,7 @@ type Send = NonNullable<Helper['sendToSession']>;
 
 export function createHostGroupTaskTool(ports: {
   activeInput(sessionId: string): string | undefined;
+  isActiveInputAccountScoped?(sessionId: string): boolean;
   provenance(sessionId: string): Parameters<typeof captureAgentRequest>[2];
   isTaskCardOpener(sessionId: string, targetSessionId: string): boolean;
   handoff(): ReturnType<typeof createHostSessionHandoff> | null;
@@ -47,6 +51,7 @@ export function createHostGroupTaskTool(ports: {
     silent,
     idempotencyKey: _idempotencyKey,
     signal,
+    onLocalSessionAllocationChanged,
     filePaths: _filePaths,
     expiresAtMs: _expiresAtMs,
     ...options
@@ -55,13 +60,23 @@ export function createHostGroupTaskTool(ports: {
       return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' } as const;
     }
     const unavailable = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Group task handoff is unavailable.' } as const;
-    if (!dispatcherSessionId || (device && device !== 'local' && device !== ports.deviceId())) return unavailable;
+    if (!dispatcherSessionId) return unavailable;
+    if (device && device !== 'local' && device !== ports.deviceId()) {
+      if (target) return unavailable;
+      return { ok: false, errorCode: 'REMOTE_UNSUPPORTED',
+        message: '当前宿主尚不支持作为发起端在其它电脑上创建任务。任务没有创建，重连或升级目标电脑均无效。' } as const;
+    }
     const input = ports.activeInput(dispatcherSessionId);
     const handoff = ports.handoff();
     if (!handoff || target === dispatcherSessionId) return unavailable;
     const returningResult = !input && Boolean(target && ports.isTaskCardOpener(dispatcherSessionId, target));
-    if (!input && !returningResult) return unavailable;
     const taskAction = captureTaskActionDeliveryGuard();
+    const privateCallerCurrent = () => ports.isActiveInputAccountScoped?.(dispatcherSessionId) === true &&
+      !isSessionSharedTaskActive(dispatcherSessionId) && !isSharedGuestTurnActive(dispatcherSessionId);
+    const privateTopic = !input && !returningResult && target && taskAction && privateCallerCurrent()
+      ? await handoff.capturePrivateTopicDelivery(dispatcherSessionId, target).catch(() => null) : null;
+    if (!input && !returningResult && !privateTopic) return unavailable;
+    const dispatchReceipt = readTaskActionDispatchReceipt(target, dispatcherSessionId);
     const proof = input ? await ports.authority.authorizeOwnerAction(dispatcherSessionId, input).catch(() => null) : null;
     if (input && !proof) return unavailable;
     const assertGroupCurrent = () => {
@@ -79,7 +94,7 @@ export function createHostGroupTaskTool(ports: {
     if (!proof && taskAction) copyLocalTaskActionDeliveryBaseline(guard, taskAction);
     const source = await ports.readSource(dispatcherSessionId);
     if (!source) return { ok: false, errorCode: 'NOT_FOUND', message: 'The group task is no longer available.' };
-    if (returningResult) await assertTaskActionCurrent();
+    if (returningResult || privateTopic) await assertTaskActionCurrent();
     await guard();
     const id = target ?? randomUUID();
     const provenance = ports.provenance(dispatcherSessionId);
@@ -130,10 +145,11 @@ export function createHostGroupTaskTool(ports: {
           botId: senderBotId,
           botName: senderBotName,
           groupId: senderBotId ? undefined : proof?.sourceGroup?.groupId,
-          groupName: senderBotId ? undefined : proof?.sourceGroup?.name,
+          groupName: proof?.sourceGroup?.name,
           messageClientId: senderMessageClientId,
         }) ?? undefined,
         ...(signal ? { signal } : {}),
+        ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
       });
       if (!result.ok) {
         const errorCode =
@@ -160,10 +176,12 @@ export function createHostGroupTaskTool(ports: {
     try {
       const delivery: SessionHandoffSendParams = {
         targetSessionId: id, ...forwarded, clientId: randomUUID(),
+        ...(created ? { handoffFirstInput: true as const } : {}),
         ...(target && requestedDelivery === 'steer' ? { delivery: 'steer' as const } : {}),
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
-          ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
+          ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}),
+          ...(dispatchReceipt ? { dispatchReceipt } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
         ...(silent === true
           ? {
@@ -180,6 +198,10 @@ export function createHostGroupTaskTool(ports: {
           : {}),
       };
       const opening = created;
+      if (privateTopic) {
+        await assertTaskActionCurrent();
+        if (!privateCallerCurrent()) return unavailable;
+      }
       const result = opening && input
         ? await handoff.sendFirstGroupTaskInput(delivery, () =>
           ports.authority.reportTaskCreated(dispatcherSessionId, input, {
@@ -188,7 +210,7 @@ export function createHostGroupTaskTool(ports: {
             deviceId: null,
             ...(silent === true ? { silent: true } : {}),
           }))
-        : await handoff.send(delivery);
+        : privateTopic ? await handoff.sendPrivateTopic(delivery, privateTopic) : await handoff.send(delivery);
       if (result.ok && !opening && !returningResult && input && target) {
         const [buddyLink] = dbDrizzle
           ? await dbDrizzle

@@ -1,7 +1,13 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import {
+  isTeammateOwnInboxTask,
+  parseTurnInboxPolicy,
+  taskInboxHandled,
+} from '@cindy/maker-shared/live-task-priority';
 import {
   classifyPartnerTaskList,
   type ClassifiedPartnerTask,
@@ -11,9 +17,9 @@ import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-
 
 import { usePrActions, usePrRefsForSessions } from '@/contexts/PrRefsContext';
 import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
-import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
+import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
-import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
+import { sessionInboxActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   useRemoteProjectSessions,
@@ -27,6 +33,7 @@ import {
   useRemoteSessionActivityRevision,
   type RemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { useInboxAutoRuns, type InboxAutoRunReader } from '@/features/scheduler/lib/inboxAutoRuns';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
@@ -106,6 +113,8 @@ export interface BotWorkspaceTasksSummary {
   working: BotWorkspaceTaskItem[];
   snoozed: BotWorkspaceTaskItem[];
   archived: BotWorkspaceTaskItem[];
+  silentTasks: BotWorkspaceTaskItem[];
+  channelTasks: BotWorkspaceTaskItem[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -122,6 +131,7 @@ export interface BotWorkspaceInboxContext {
   isQuietRun?: (session: Session) => boolean;
   isProjectMuted?: (session: Session) => boolean;
   getTurnInboxPolicy?: (session: Session) => 'silent' | 'notify' | undefined;
+  getAutoRuns?: InboxAutoRunReader;
 }
 
 export type BotWorkspaceIdentity = Pick<
@@ -213,7 +223,7 @@ function buildTaskInput(
     rawAttention === 'done' ||
     (remoteActivity?.phase === 'completed' && remoteActivity.attention === true);
 
-  const activityAt = sessionActivityMs(session);
+  const activityAt = sessionInboxActivityMs(session);
   const workingPhase = isRemote
     ? (remoteActivity?.workingPhase ?? null)
     : (localActivity?.workingPhase ?? null);
@@ -236,6 +246,7 @@ function buildTaskInput(
         projectMuted: inboxContext?.isProjectMuted?.(session),
         turnInboxPolicy:
           inboxContext?.getTurnInboxPolicy?.(session) ?? remoteActivity?.turnInboxPolicy,
+        autoRuns: inboxContext?.getAutoRuns?.(session),
       },
     },
     meta: {
@@ -310,10 +321,28 @@ export function classifyBotWorkspaceTasks(
   const working = shared.working.map(toDesktopItem);
   const snoozed = shared.snoozed.map(toDesktopItem);
   const archived = shared.archived.map(toDesktopItem);
+  const signalsBySession = new Map(inputs.map((input) => [input.session, input.signals]));
+  const silentTasks = shared.allTasks
+    .filter((classified) => {
+      const session = classified.session;
+      if (session.status !== 'active' || classified.bucket !== null || classified.inboxSection !== null) {
+        return false;
+      }
+      const signals = signalsBySession.get(session);
+      const turnInboxPolicy = signals?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy);
+      if (turnInboxPolicy !== 'silent') return false;
+      if (isTeammateOwnInboxTask(session)) return false;
+      if (signals?.projectMuted) return false;
+      return !(session.pinnedAt && taskInboxHandled(session));
+    })
+    .map(toDesktopItem);
   const allTasks = [...inbox, ...working, ...snoozed, ...archived,
     ...shared.allTasks.filter((item) => item.bucket === null).map(toDesktopItem)];
   const desktopItemBySession = new Map(allTasks.map((item) => [item.session, item]));
   const sidebarTasks = shared.sidebarTasks
+    .map((item) => desktopItemBySession.get(item.session))
+    .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
+  const channelTasks = shared.channelTasks
     .map((item) => desktopItemBySession.get(item.session))
     .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
 
@@ -324,6 +353,8 @@ export function classifyBotWorkspaceTasks(
     working,
     snoozed,
     archived,
+    silentTasks,
+    channelTasks,
     inboxCount: shared.inboxCount,
     workingCount: shared.workingCount,
     snoozedCount: shared.snoozedCount,
@@ -337,6 +368,7 @@ export function classifyBotWorkspaceTasks(
 
 function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspaceInboxContext {
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const getAutoRuns = useInboxAutoRuns();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -357,9 +389,11 @@ function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspace
         session.deviceLinkDeviceId
           ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
           : localInboxPolicies.get(session.id),
+      getAutoRuns,
     }),
     [
       followingSessions,
+      getAutoRuns,
       inflightSilencedSessions,
       localInboxPolicies,
       localProjectInfo,
@@ -486,7 +520,7 @@ export function useBotWorkspaceData(
         .filter(
           (task) =>
             task.id !== bot.sessionId &&
-            task.orcaRole !== 'worker' &&
+            isTaskListSession(task) &&
             (task.status === 'active' || task.status === 'archived') &&
             !groupOwnedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`) &&
             matchesTaskCreators(task, [creatorKey], creators),
@@ -507,7 +541,7 @@ export function useBotWorkspaceData(
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(rawTasks);
-  const nowMs = useTaskSnoozeClock(rawTasks);
+  const nowMs = useTaskInboxClock(rawTasks, inboxContext.getAutoRuns);
 
   const summary = useMemo(
     () => {
@@ -619,7 +653,7 @@ export function useBotNestedTasksMap(
     () =>
       [...local, ...remote].filter(
         (task) =>
-          task.orcaRole !== 'worker' &&
+          isTaskListSession(task) &&
           task.status === 'active' &&
           !excludedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`),
       ),
@@ -638,7 +672,7 @@ export function useBotNestedTasksMap(
   const attentionKinds = useSessionAttentionKinds();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
-  const nowMs = useTaskSnoozeClock(allSessions);
+  const nowMs = useTaskInboxClock(allSessions, inboxContext.getAutoRuns);
 
   const byCreator = useMemo(() => {
     const tasks = new Map<string, Session[]>();
@@ -726,7 +760,7 @@ export function collectGroupAssistantSessions(
   const children: Session[] = [];
   for (const session of sessions) {
     const origin = session.createdBySession;
-    if (!origin || session.status === 'deleted' || session.orcaRole === 'worker') continue;
+    if (!origin || session.status === 'deleted' || !isTaskListSession(session)) continue;
     const key = sessionKey(session.id, session.deviceLinkDeviceId);
     if (ownerBySessionKey.has(key) || isSessionOwnedByExplicitPartner(session, taskCreatorIndex)) continue;
     const groupId = origin.groupId;
@@ -762,7 +796,7 @@ export function collectGroupAssistantSessions(
   }
 
   for (const session of sessions) {
-    if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
+    if (session.status === 'deleted' || !isTaskListSession(session)) continue;
     const groupId = ownerBySessionKey.get(sessionKey(session.id, session.deviceLinkDeviceId));
     if (!groupId || isSessionOwnedByExplicitPartner(session, taskCreatorIndex)) continue;
     const bucket = result.get(groupId);
@@ -795,7 +829,7 @@ export function useGroupNestedTasksMap(
   const allSessions = useMemo(
     () =>
       [...local, ...remote].filter(
-        (task) => task.orcaRole !== 'worker' && task.status === 'active',
+        (task) => isTaskListSession(task) && task.status === 'active',
       ),
     [local, remote],
   );

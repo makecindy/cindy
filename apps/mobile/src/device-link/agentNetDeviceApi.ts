@@ -4,7 +4,7 @@ import { ApiError } from '@/api/client';
 import { DEVICE_LINK_API_BASE_URL } from '@/config/env';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { isMobileAgentNetActive, noteMobileAgentNetDeviceList } from './agentNetRuntime';
-import { ensureMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
+import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from './agentNetPreferences';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, isAgentNetOnlyRoute, normalizeSelfHostedRelayBase } from './selfHostedRelayRouting';
 import { writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
@@ -114,6 +114,10 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
       || generation !== getMobileAgentNetPreferences().generation) throw new Error('AGENT_NET_OWNER_CHANGED');
   };
   guard();
+  if (!getActiveSelfHostedRelay() && !mobileAgentNetRequiresEncryption()) {
+    const joined = await hasStoredMobileOfficialAgentNetIdentity(); guard();
+    if (!joined) return { handled: false };
+  }
   const identity = await ensureMobileAgentNetIdentity(enrollment); guard();
   try {
     const method = opts.method ?? 'GET';

@@ -3,6 +3,7 @@ import type { createHostGeneratedImages } from '../../agent/generated-images.ts'
 import type { createInteractionBroker } from '../../agent/interactions.mjs';
 import type { createStartupResumeCore } from '../../agent/startupResumeCore.js';
 import type { createHostTaskSummary } from '../../agent/task-summary.ts';
+import { wireDeviceSessionControls } from '../device-session-controls.js';
 import type { createHostSessionStop } from '../maker-session-stop.js';
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { resolveSessionContextWindow } from '../../../../desktop/src/shared/sessionContextWindow.js';
@@ -19,6 +20,7 @@ export interface SessionsServices extends Pick<SharedWiringServices, 'agentGraph
   readonly hostTaskSummary: ReturnType<typeof createHostTaskSummary>;
   readonly interactionBroker: ReturnType<typeof createInteractionBroker>;
   readonly messageTurn: HostAssemblySources['messageTurn'];
+  readonly peerInbox: HostAssemblySources['peerInbox'];
   readonly readSessionForRun: ReturnType<typeof createHostSessionReader>;
   readonly runtimeCreatePorts: HostAssemblySources['runtimeCreatePorts'];
   readonly startupResume: ReturnType<typeof createStartupResumeCore>;
@@ -33,9 +35,11 @@ export function sessionControlPorts(ports: Pick<SessionsServices, 'sessionContro
 }
 
 export function wireSessions(ports: SessionsServices) {
+  wireDeviceSessionControls(ports);
   return {
     sessionMount: sessionControlPorts(ports),
     titlePrompt: ports.hostAutoTitle,
+    peerInbox: ports.peerInbox,
     applySessionModelPreference: ports.applySessionModelPreference,
     runtimeCreatePorts: ports.runtimeCreatePorts,
     readHostErrorBinding: (id, instance) => ports.inputQueue.readErrorBinding(id, instance),
@@ -55,7 +59,10 @@ export function wireSessions(ports: SessionsServices) {
     },
     mergeQueuedInputs: (id, ids, opts, check) => ports.inputQueue.mergeLocal(id, ids, opts, check),
     moveQueuedInput: (id, clientId, index, opts, check) => ports.inputQueue.moveLocal(id, clientId, index, opts, check),
-    sessionTaskSummary: { setPinnedSectionCardMode: enabled => ports.hostTaskSummary.setPinnedSectionCardMode(enabled) },
+    sessionTaskSummary: {
+      setPinnedSectionCardMode: enabled => ports.hostTaskSummary.setPinnedSectionCardMode(enabled),
+      requestRecap: request => ports.hostTaskSummary.requestRecap(request),
+    },
     sessionStop: ports.hostSessionStop.ipc,
     messageTurn: ports.messageTurn,
   } satisfies Partial<HostAssemblySources>;

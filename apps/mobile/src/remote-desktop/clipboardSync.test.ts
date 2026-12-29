@@ -139,6 +139,42 @@ describe("automatic clipboard synchronization", () => {
     expect(localReadCache.version).toBe("2");
     expect(localReadCache.digest).toBeDefined();
   });
+  it("does not write after the active lease is invalidated during a transfer", async () => {
+    const h = harness();
+    await h.engine.tick();
+    h.remote("2");
+    let release!: () => void;
+    const original = h.request.getMockImplementation()!;
+    h.request.mockImplementation(async (message) => {
+      if (message.op === "clipboardContent" && message.action === "copy")
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      return original(message);
+    });
+    const pending = h.engine.tick();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    h.stop();
+    release();
+    await expect(pending).rejects.toThrow("DESKTOP_LEASE_EXPIRED");
+    expect(h.write).not.toHaveBeenCalled();
+  });
+  it("starts from a fresh baseline after content changed while synchronization was paused", async () => {
+    const h = harness();
+    const baseline: ClipboardSyncBaseline = { local: "", remote: "" };
+    const first = new ClipboardSync(h.deps, baseline);
+    await first.tick();
+    h.local("2");
+    const resumed = new ClipboardSync(h.deps, baseline);
+    Object.assign(baseline, { local: "", remote: "" });
+    await resumed.tick();
+    expect(h.write).not.toHaveBeenCalled();
+    expect(
+      h.request.mock.calls.some(
+        ([message]) => message.op === "clipboardContent" && message.action === "paste",
+      ),
+    ).toBe(false);
+  });
   it("skips denied permission on a local change without caching or looping", async () => {
     const h = harness();
     const localReadCache: LocalClipboardReadCache = {};

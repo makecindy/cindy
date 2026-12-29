@@ -20,6 +20,8 @@ export interface ConfirmOptions {
   confirmText?: string;
   cancelText?: string;
   confirmVariant?: 'default' | 'destructive';
+  cancelVariant?: ConfirmDialogProps['cancelVariant'];
+  cancelAlign?: ConfirmDialogProps['cancelAlign'];
   confirmIcon?: ReactNode;
   describeContent?: boolean;
   showCancel?: boolean;
@@ -32,6 +34,7 @@ export interface ConfirmOptions {
     placeholder?: string;
   };
   contentSelectable?: boolean;
+  layer?: 'modal' | 'modal-nested';
   blocking?: boolean;
 }
 
@@ -348,6 +351,8 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
         confirmText={currentItem.options.confirmText}
         cancelText={currentItem.options.cancelText}
         confirmVariant={currentItem.options.confirmVariant}
+        cancelVariant={currentItem.options.cancelVariant}
+        cancelAlign={currentItem.options.cancelAlign}
         confirmIcon={currentItem.options.confirmIcon}
         describeContent={currentItem.options.describeContent}
         showCancel={currentItem.options.showCancel}
@@ -383,7 +388,7 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
       <BlockingPromptActiveContext.Provider value={blocking.currentItem !== null}>
         {children}
       </BlockingPromptActiveContext.Provider>
-      {renderSlot(regular, Z_INDEX_LAYERS.modal, false)}
+      {renderSlot(regular, Z_INDEX_LAYERS[regular.currentItem?.options.layer ?? 'modal'], false)}
       {renderSlot(blocking, Z_INDEX_LAYERS['modal-blocking'], true)}
     </ConfirmDialogContext.Provider>
   );

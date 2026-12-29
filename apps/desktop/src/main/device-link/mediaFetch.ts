@@ -1,26 +1,28 @@
 import path from 'node:path';
 import { open, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { FILE_INLINE_MAX_BYTES, FILE_PEER_MAX_BYTES, isScopedPeer, validFileVersion, type DeviceFileResult, type MediaFileExportRequest } from '@cindy/device-link';
 
-import * as imageCacheStore from '../imageCacheStore.desktop.js';
-import * as videoCacheStore from '../videoCacheStore.js';
-import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
+import { VIDEO_COVER_MIME } from '../cindy-media/videoCover.js';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
 import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
-import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
-import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
-import { mimeOf, removeRemote, uploadLocalFile } from './mediaTransfer.desktop.js';
+import { getSessionFsSnapshot } from '../localDb/sessionFsSnapshot.js';
+import { mimeOf } from './mediaMime.js';
+import type { createMediaTransfer } from './mediaTransfer.js';
+import { withSourceFileHandleContext } from './sourceFileError.js';
 import { createLogger } from '../logger.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
-import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
+import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
+import { readPreparedMedia } from './mediaReadCore.js';
 import { readFileVersion } from './fileVersion.js';
+import { mobileVideoPreview } from './mobileVideoPreview.js';
 import { resolveCompatMp4ForFile } from './videoCompatCacheCore.js';
 import { createSingleFlightMap } from '../file-browser/exportUploadCacheCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { mediaFileExport, startMediaFileExport } from './mediaFileExportCore.js';
-import { onRemoteControlAccessChanged, deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed } from './remoteControlAccess.js';
+import type { createRemoteControlAccess } from './remoteControlAccessCore.js';
 import { agentNetMediaCacheScope, agentNetMediaDestination, captureAgentNetMediaGuard } from './agentNetMediaRouting.js';
 import {
   THUMB_INPUT_MAX_BYTES,
@@ -31,6 +33,35 @@ import {
   type ChatThumbnailRenderer,
 } from './chatThumbnail.js';
 
+type ResolvedMedia = { absPath: string; mimeType?: string };
+type ResolveMedia = (url: string) => ResolvedMedia | Promise<ResolvedMedia>;
+
+export interface MediaFetchPorts extends Pick<ReturnType<typeof createMediaTransfer>, 'uploadLocalFile' | 'removeRemote'> {
+  resolveImage: ResolveMedia;
+  resolveVideo: ResolveMedia;
+  resolveBlob: ResolveMedia;
+  loadVideoCover(absPath: string): Promise<Buffer | null>;
+  assertLocalMediaPath(realPath: string, requestedPath: string): Promise<void>;
+  assertSharedTaskMedia(url: string, capture: SharedTaskPeerCapture): Promise<string | { file: string } | undefined>;
+  materializeSshRemoteMedia(origin: { remoteHostId: string; workdir: string }, url: string, limits: {
+    baseDir?: string; maxBytes?: number; allowOutsideWorkdir?: boolean; allowAnyMime?: boolean;
+  }): Promise<
+    | { ok: true; cachePath: string; sourceVersion: string; mime: string }
+    | { ok: false; status: number; message: string; reason?: 'directory' | 'oversize' }>;
+  access: Pick<ReturnType<typeof createRemoteControlAccess>,
+    'onRemoteControlAccessChanged' | 'deviceAccessGeneration' | 'remoteControlAccessGeneration' | 'isControllerAccessAllowed'>;
+}
+
+export interface MediaFetchResult extends DeviceFileResult {
+  transferId?: string;
+  uploaded?: number;
+}
+
+export type { ChatThumbnailRenderer };
+
+export function createMediaFetch(ports: MediaFetchPorts) {
+const { uploadLocalFile, removeRemote } = ports;
+const { onRemoteControlAccessChanged, deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed } = ports.access;
 const log = createLogger('device-link:mediaFetch');
 
 const WIN_ABS_RE = /^[A-Za-z]:[\\/]/;
@@ -50,14 +81,8 @@ interface UploadCacheEntry {
 const uploadCache = new Map<string, UploadCacheEntry>();
 const inFlightUploads = createSingleFlightMap<{ key: string; size: number; contentType: string }>();
 
-export interface MediaFetchResult extends DeviceFileResult {
-  transferId?: string;
-  uploaded?: number;
-}
-
 const THUMB_INLINE_MAX_BYTES = 700 * 1024;
 
-export type { ChatThumbnailRenderer };
 let thumbnailRenderer: ChatThumbnailRenderer = renderChatThumbnailSharp;
 
 function parsePathQuery(url: string): string {
@@ -145,10 +170,10 @@ async function parseSshMediaOrigin(
   return { remoteHostId: trustedRemoteHostId, workdir: trustedWorkdir };
 }
 
-function resolveLocalMedia(url: string): { absPath: string; mimeType?: string } {
-  if (url.startsWith('xdt-image://')) return imageCacheStore.resolveSafe(url);
-  if (url.startsWith('xdt-video://')) return videoCacheStore.resolveSafe(url);
-  if (url.startsWith('cindy-media://')) return cindyMediaBlobStore.resolveSafe(url);
+async function resolveLocalMedia(url: string): Promise<ResolvedMedia> {
+  if (url.startsWith('xdt-image://')) return ports.resolveImage(url);
+  if (url.startsWith('xdt-video://')) return ports.resolveVideo(url);
+  if (url.startsWith('cindy-media://')) return ports.resolveBlob(url);
   if (url.startsWith('xdt-file://') || url.startsWith('xdt-audio://')) {
     return { absPath: parsePathQuery(url) };
   }
@@ -184,7 +209,7 @@ function rememberUpload(url: string, entry: UploadCacheEntry): void {
   }
 }
 
-export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
+async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
   const record =
     arg && typeof arg === 'object'
       ? (arg as { url?: unknown; skipCache?: unknown; thumbnail?: unknown })
@@ -194,7 +219,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   let sharedRoot: string | { file: string } | undefined;
   if (sharedTask) {
-    sharedRoot = await assertSharedTaskMedia(url, sharedTask);
+    sharedRoot = await ports.assertSharedTaskMedia(url, sharedTask);
   }
   const isPathMedia = url.startsWith('xdt-file://') || url.startsWith('xdt-audio://');
   const sshOrigin = isPathMedia ? await parseSshMediaOrigin(url) : null;
@@ -213,7 +238,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
       allowOutsideWorkdir: !sharedTask,
       allowAnyMime: true,
     };
-    const materialized = await materializeSshRemoteMedia(sshOrigin, url, undefined, sshLimits);
+    const materialized = await ports.materializeSshRemoteMedia(sshOrigin, url, sshLimits);
     if (!materialized.ok) {
       if (materialized.reason === 'directory') {
         throw new Error('[REMOTE_UNSUPPORTED] Directory transfer through a nested SSH connection is not supported');
@@ -233,10 +258,10 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
     sourceVersion = materialized.sourceVersion;
     mimeType = materialized.mime;
   } else {
-    ({ absPath, mimeType } = resolveLocalMedia(url));
-    if (!isPathMedia && mimeType?.startsWith('image/')) {
+    ({ absPath, mimeType } = await resolveLocalMedia(url));
+    if (!isPathMedia) {
       try {
-        const source = await stat(absPath);
+        const source = await withSourceFileHandleContext(absPath, () => stat(absPath));
         if (!source.isFile()) throw new Error('[MEDIA_SOURCE_MISSING] Media source is not a file');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -275,6 +300,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
       log.warn(`media:fetch blocked sensitive realpath ${url.slice(0, 60)}`);
       throw new Error('该路径位于敏感目录,已阻止远程取件');
     }
+    await ports.assertLocalMediaPath(real, absPath);
     if (constraints.baseDir) {
       let realBase: string;
       try {
@@ -308,7 +334,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
   };
 }
 
-export function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
+function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
   const scope = activeOwnerScopeKey();
   const assertCurrent = () => { if (scope !== activeOwnerScopeKey()) throw new Error('DEVICE_LINK_SCOPE_CHANGED'); };
   return fetchLocalMediaForOwner(arg, assertCurrent).then((result) => { assertCurrent(); return result; });
@@ -322,6 +348,10 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
           thumbnail?: unknown;
           prepareOnly?: unknown;
           metadataOnly?: unknown;
+          mediaStart?: unknown;
+          inlineOriginal?: unknown;
+          playbackRange?: unknown;
+          playbackPreview?: unknown;
           videoCompat?: unknown;
           reusable?: unknown;
           fileExport?: MediaFileExportRequest;
@@ -346,7 +376,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   }
   const localFile = canExport && typeof record.url === 'string' && /^xdt-file:\/\/open\?path=[^&#]+$/.test(record.url);
   if (request && !localFile) throw new Error('FILE_EXPORT_UNAVAILABLE');
-  const generation = request && peer
+  const generation = (request || (record.playbackPreview && canExport)) && peer
     ? { global: remoteControlAccessGeneration(), device: deviceAccessGeneration(peer) }
     : null;
   const authorized = await resolveAuthorizedMedia(arg);
@@ -373,17 +403,10 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   }
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   const mediaScope = sharedTask?.author.sharedTaskId ?? sharedTaskMediaId();
-  const transportScope = agentNetMediaCacheScope();
+  agentNetMediaDestination();
   const streamReusable = record.reusable === true && url.startsWith('xdt-file://');
-  const ownerPrefix = streamReusable ? `${activeOwnerScopeKey()}\0` : '';
   const compatSuffix = compatVersion ? `:${compatVersion}` : videoCompat ? ':mp4' : '';
   const reusableSuffix = streamReusable ? ':reusable' : '';
-  const cacheKey =
-    ownerPrefix +
-    (transportScope ? transportScope + '\0' : '') +
-    (mediaScope ? `${mediaScope}:${url}` : url) +
-    compatSuffix +
-    reusableSuffix;
   const skipCache = record.skipCache === true;
   const prepareLocalFile = async (): Promise<MediaFetchResult> => {
     const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -400,6 +423,24 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
           mimeType ??
           mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
       };
+      if (canExport && !request && record.prepareOnly === true && record.metadataOnly === true &&
+          (record.mediaStart !== undefined || record.playbackRange !== undefined)) {
+        const preview = generation && record.playbackPreview && !videoCompat && result.mimeType === 'video/mp4'
+          ? await mobileVideoPreview(record, {
+            scope: JSON.stringify([activeOwnerScopeKey(), peer, generation.global, generation.device]), file, path: absPath,
+            size: before.size, version: identity.version, sourceVersion,
+          }) : undefined;
+        if (generation && (generation.global !== remoteControlAccessGeneration() ||
+            generation.device !== deviceAccessGeneration(peer) || !isControllerAccessAllowed(peer))) throw new Error('ACCESS_REVOKED');
+        if (preview && (await readFileVersion(file, absPath, await file.stat(), sourceVersion)).version !== identity.version)
+          throw new Error('FILE_PEER_CHANGED');
+        const prepared = preview
+          ? await readPreparedMedia(record, { ...result, size: preview.bytes.length, version: preview.version }, file, preview, absPath)
+          : await readPreparedMedia(record, result, file, identity, absPath, sourceVersion);
+        assertCurrent();
+        if (agentNetMediaDestination() !== peer) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+        if (prepared) return preview ? { ...prepared, playbackPreview: preview.quality } : prepared;
+      }
       if (record.metadataOnly === true || before.size > FILE_INLINE_MAX_BYTES) {
         log.debug(`media:fetch prepare → transfer size=${before.size} mime=${result.mimeType}`);
         return { ...result, transferRequired: true, ...(localFile && !videoCompat && before.size > FILE_INLINE_MAX_BYTES ? { supportsFileExport: true } : {}) };
@@ -421,6 +462,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
     }
   };
   if (request && peer && generation) {
+    const transportScope = agentNetMediaCacheScope();
     const owner = captureAgentNetMediaGuard(assertCurrent);
     const check = () => {
       owner();
@@ -434,9 +476,15 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       onRevoke: cancel => onRemoteControlAccessChanged(scope => {
         if (scope === 'all' || scope.deviceId === peer) cancel();
       }),
-      upload: (signal, onProgress) => uploadLocalFile(absPath, {
-        assertCurrent: owner, signal, onProgress, maxBytes: metadata.size, extHint: uploadExtHint,
-      }),
+      upload: (signal, onProgress) => {
+        let read = 0, confirmed = 0;
+        const report = () => onProgress(read ? Math.floor((read + confirmed) / 2) : confirmed);
+        return uploadLocalFile(absPath, {
+          assertCurrent: owner, signal, maxBytes: metadata.size, extHint: uploadExtHint,
+          onSourceRead: bytes => { read = bytes; report(); },
+          onProgress: bytes => { confirmed = bytes; report(); },
+        });
+      },
       verify: async () => {
         const current = await resolveAuthorizedMedia({ url });
         if (absPath !== current.absPath || (await prepareLocalFile()).version !== metadata.version)
@@ -484,9 +532,23 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       }
     }
   }
+  if (record.thumbnail === true && hasVideoCover(url)) {
+    const cover = await ports.loadVideoCover(absPath).catch(() => null);
+    assertCurrent();
+    if (cover) {
+      return { ossKey: '', mimeType: VIDEO_COVER_MIME, size: cover.byteLength, inlineBase64: cover.toString('base64') };
+    }
+  }
   if (record.prepareOnly === true) {
     return prepareLocalFile();
   }
+  const transportScope = agentNetMediaCacheScope();
+  const cacheKey =
+    `${activeOwnerScopeKey()}\0` +
+    (transportScope ? transportScope + '\0' : '') +
+    (mediaScope ? `${mediaScope}:${url}` : url) +
+    compatSuffix +
+    reusableSuffix;
 
   const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://') || streamReusable;
   const versioned = !cacheable && !/^(audio|video)\//.test(
@@ -548,7 +610,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   return { ossKey: uploaded.key, mimeType: uploaded.contentType, size: uploaded.size, ...(version ? { version } : {}) };
 }
 
-export const __testing = {
+const __testing = {
   resolveLocalMedia,
   parsePathQuery,
   parsePathMediaConstraints,
@@ -564,3 +626,5 @@ export const __testing = {
     thumbnailRenderer = renderer ?? renderChatThumbnailSharp;
   },
 };
+return { resolveAuthorizedMedia, fetchLocalMediaToOss, __testing };
+}

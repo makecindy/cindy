@@ -33,6 +33,7 @@ import {
   Filter,
   Folder,
   Folders,
+  GitBranch,
   GitPullRequest,
   Globe,
   Info,
@@ -186,6 +187,7 @@ const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
 ];
 
 const TASK_META_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
+  { value: 'unmerged', labelKey: 'ccAgent.sidebar.unmergedChanges.label', Icon: GitBranch },
   { value: 'time', labelKey: 'ccAgent.sidebar.taskInfo.time', Icon: Clock },
   { value: 'pr', labelKey: 'ccAgent.sidebar.taskInfo.pr', Icon: GitPullRequest },
   { value: 'worktree', labelKey: 'ccAgent.sidebar.taskInfo.worktree', Icon: Folders },
@@ -629,6 +631,7 @@ export function SidebarFilterPopover({
 
   const { mode: mainViewMode, setMode: setMainViewMode } = useSidebarMainViewMode();
 
+  const showProjectSessionLimit = !inboxMode && groupBy !== 'flat';
   const statusValue = optionLabel(STATUS_OPTIONS, status, t);
   const lastActivityValue = optionLabel(LAST_ACTIVITY_OPTIONS, lastActivity, t);
   const groupChoices = [
@@ -639,9 +642,14 @@ export function SidebarFilterPopover({
         }]
       : []),
     {
-      key: 'project', Icon: Folder, checked: groupBy === 'project',
-      onToggle: () => setGroupBy(groupBy === 'project' ? 'flat' : 'project'),
+      key: 'project', Icon: Folder, checked: groupBy !== 'flat',
+      onToggle: () => setGroupBy(groupBy !== 'flat' ? 'flat' : 'project'),
       hintKey: undefined,
+    },
+    {
+      key: 'worktree', Icon: GitBranch, checked: groupBy === 'worktree',
+      onToggle: () => setGroupBy(groupBy === 'worktree' ? 'project' : 'worktree'),
+      hintKey: 'ccAgent.sidebar.filterGroupByHint.worktree',
     },
     {
       key: 'dialogue', Icon: MessageSquare, checked: groupDialogue, onToggle: () => setGroupDialogue(!groupDialogue),
@@ -687,7 +695,7 @@ export function SidebarFilterPopover({
   const setProjectOrder = (next: FilterProjectOrder) => {
     if (
       projectOrderScope.kind === 'viewer' ||
-      groupBy !== 'project' ||
+      groupBy === 'flat' ||
       projectOrderWriteLedger(projectOrderScope, hostSnapshotForWrite) === 'viewer'
     ) {
       setViewerProjectOrder(next);
@@ -718,14 +726,9 @@ export function SidebarFilterPopover({
           });
         return;
       }
-      const current =
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? hostKeys;
       void remoteHostProjectOrders
         .apply(projectOrderScope.deviceId, {
-          manualProjectOrder: current,
+          initialManualProjectOrder: hostKeys,
           projectOrder: 'custom',
         })
         .then((result) => {
@@ -741,11 +744,6 @@ export function SidebarFilterPopover({
       return;
     }
     void remoteHostProjectOrders.apply(projectOrderScope.deviceId, {
-      manualProjectOrder:
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? [],
       projectOrder: 'activity',
     });
   };
@@ -951,7 +949,7 @@ export function SidebarFilterPopover({
                       tip={option.tipKey ? t(option.tipKey) : undefined}
                     />
                   ))}
-                  {groupBy === 'project' && (
+                  {groupBy !== 'flat' && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>
@@ -1219,7 +1217,7 @@ export function SidebarFilterPopover({
                 label={t('ccAgent.sidebar.displayHeading')}
                 value={optionLabel(MAIN_VIEW_OPTIONS, mainViewMode, t)}
                 Icon={MAIN_VIEW_OPTIONS.find((option) => option.value === mainViewMode)?.Icon}
-                contentClassName={!inboxMode && groupBy === 'project' ? 'w-max min-w-[220px] max-w-[340px]' : undefined}
+                contentClassName={showProjectSessionLimit ? 'w-max min-w-[220px] max-w-[340px]' : undefined}
               >
                 {MAIN_VIEW_OPTIONS.map((option) => (
                   <SelectMenuItem
@@ -1230,7 +1228,7 @@ export function SidebarFilterPopover({
                     onSelect={() => setMainViewMode(option.value)}
                   />
                 ))}
-                {!inboxMode && groupBy === 'project' && (
+                {showProjectSessionLimit && (
                   <>
                     <DropdownMenuSeparator />
                     <ProjectSessionLimitMenu />

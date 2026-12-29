@@ -8,6 +8,7 @@ import {
   type GhostPermissionItem,
   type GhostTrustInfo,
   type GhostToolDecl,
+  type DesktopInstalledGhost,
   type InstalledGhost,
 } from '../../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
@@ -34,7 +35,9 @@ export interface GhostPluginListItem {
   hasMainView: boolean;
   mainViewTitle: string | null;
   retirement?: InstalledGhost['retirement'];
+  restartRequired?: true;
   oauthAuthorizationExpired?: boolean;
+  oauthReauthorizationSuggested?: InstalledGhost['oauthReauthorizationSuggested'];
   installedAt?: number;
   updatedAt?: number;
   trust?: GhostTrustInfo;
@@ -130,8 +133,12 @@ const LEGACY_SCAFFOLD_ICON_DATA_URL =
 const LEGACY_SCAFFOLD_ICON_SHA256 =
   'd4b6d2997b1472f9bdfd48a034aec12d341b5a0d541a9d19122dcb79015bf3ee';
 
+export function isLegacyScaffoldIcon(source?: string, sha256?: string): boolean {
+  return source === LEGACY_SCAFFOLD_ICON_DATA_URL || sha256 === LEGACY_SCAFFOLD_ICON_SHA256;
+}
+
 export function ghostPluginIconSource(source?: string, sha256?: string): string | undefined {
-  if (source === LEGACY_SCAFFOLD_ICON_DATA_URL || sha256 === LEGACY_SCAFFOLD_ICON_SHA256) {
+  if (isLegacyScaffoldIcon(source, sha256)) {
     return undefined;
   }
   return source;
@@ -250,7 +257,7 @@ export function installedVisibleCount<T extends Pick<GhostPluginListItem, 'id' |
 }
 
 export function toGhostPluginListItem(
-  ghost: InstalledGhost,
+  ghost: DesktopInstalledGhost,
   presentation?: GhostPluginMarketPresentation | null,
 ): GhostPluginListItem {
   const { manifest } = ghost;
@@ -288,7 +295,10 @@ export function toGhostPluginListItem(
     hasMainView: manifest.mainView !== undefined,
     mainViewTitle: manifest.mainView ? (manifest.mainView.title ?? manifest.name) : null,
     retirement: ghost.retirement,
+    restartRequired: ghost.restartRequired,
     oauthAuthorizationExpired: ghost.oauthAuthorizationExpired !== undefined,
+    ...(ghost.oauthReauthorizationSuggested && ghost.oauthAuthorizationExpired === undefined
+      ? { oauthReauthorizationSuggested: ghost.oauthReauthorizationSuggested } : {}),
     ...(ghost.installedAt !== undefined ? { installedAt: ghost.installedAt } : {}),
     ...(ghost.updatedAt !== undefined ? { updatedAt: ghost.updatedAt } : {}),
     installationSource: ghost.installationSource,
@@ -308,7 +318,7 @@ export function pluginDetailTools(manifest: GhostManifest): GhostToolDecl[] {
 }
 
 export function toGhostPluginDetail(
-  ghost: InstalledGhost,
+  ghost: DesktopInstalledGhost,
   presentation?: GhostPluginMarketPresentation | null,
 ): GhostPluginDetail {
   const listItem = toGhostPluginListItem(ghost, presentation);

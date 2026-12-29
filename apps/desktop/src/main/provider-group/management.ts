@@ -1,3 +1,5 @@
+import { runDesktopProviderWork } from './writeBarrierCore.js';
+import { withDesktopSubscriptionWriter } from '../subscription-accounts/quotaWriterCore.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderManagementReply, ProviderManagementRequest } from '../../shared/providerManagement.js';
 import type { ProviderGroupManagementCommand, ProviderShareManagementCommand } from '../../shared/providerManagement.js';
@@ -12,7 +14,7 @@ import { runReportedRemoteChange } from '../instance-runtime/maintenance.js';
 const GROUP_READS = new Set<ProviderGroupManagementCommand['action']>(['get', 'candidates']);
 const SHARE_READS = new Set<ProviderShareManagementCommand['action']>([
   'owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'get-run-limits', 'get-visibility',
-  'quota-account', 'get-model-access', 'get-fast-policy',
+  'quota-account', 'get-model-access', 'get-member-token-limit', 'get-fast-policy',
 ]);
 
 export function parseProviderManagementRequest(raw: unknown): ProviderManagementRequest {
@@ -31,7 +33,7 @@ export function parseProviderManagementRequest(raw: unknown): ProviderManagement
     return { action: 'manage-group', command: command as ProviderGroupManagementCommand };
   }
   const command = parseProviderShareCommand(raw.command);
-  if (!['owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'create-link', 'approve', 'reject', 'set-member', 'set-member-note', 'reshare-decide', 'get-run-limits', 'set-run-limits', 'reset-run-limits', 'get-visibility', 'set-visibility', 'quota-account', 'get-model-access', 'set-model-access', 'get-fast-policy', 'set-fast-policy'].includes(command.action)) {
+  if (!['owned', 'shared-provider-ids', 'own-usage', 'usage-history', 'create-link', 'revoke-link', 'approve', 'reject', 'set-member', 'set-member-note', 'reshare-decide', 'get-run-limits', 'set-run-limits', 'reset-run-limits', 'get-visibility', 'set-visibility', 'quota-account', 'get-model-access', 'set-model-access', 'get-member-token-limit', 'set-member-token-limit', 'get-owner-token-limit', 'set-owner-token-limit', 'get-fast-policy', 'set-fast-policy'].includes(command.action)) {
     throwIpcError('PERMISSION_DENIED', 'Only owner operations are available through management');
   }
   return { action: 'manage-share', command: command as ProviderShareManagementCommand };
@@ -53,7 +55,8 @@ export async function handleProviderManagementRequest(
   const reads = request.action === 'manage-group'
     ? GROUP_READS.has(request.command.action)
     : SHARE_READS.has(request.command.action);
-  const result = reads ? await execute() : await runReportedRemoteChange(execute);
+  const result = await runDesktopProviderWork(() => reads ? execute() : runReportedRemoteChange(() =>
+    request.action === 'manage-group' ? withDesktopSubscriptionWriter(execute) : execute()));
   assertCurrent();
   if (request.action === 'manage-group' && request.command.action !== 'candidates') {
     const view = result as ProviderGroupView;

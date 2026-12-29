@@ -7,7 +7,10 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import {
-  isProviderMetadataCapabilityRefusal, isProviderMetadataDenial, isTemporaryProviderMetadataFailure,
+  isProviderMetadataCapabilityRefusal,
+  isProviderMetadataDenial,
+  isProviderMetadataNotReady,
+  isTemporaryProviderMetadataFailure,
 } from './providerMetadataFailureCore.js';
 
 export { isTemporaryProviderMetadataFailure };
@@ -85,12 +88,28 @@ function sourceDeviceId(peer: string): string {
   return share?.role === 'host' ? `share:${share.shareId}` : peer;
 }
 
-function retireAfterFailure(target: string, error: unknown): void {
-  if (isTemporaryProviderMetadataFailure(error) || isProviderMetadataCapabilityRefusal(error)) return;
-  invalidateProviderMetadataContinuity(target, { keepDenialNotifications: true });
+class ProviderMetadataFailureError extends Error {
+  readonly code: string;
+  readonly payload: Extract<InvokeResultPayload, { ok: false }>;
+  constructor(payload: Extract<InvokeResultPayload, { ok: false }>) {
+    super(payload.error.message);
+    this.name = 'ProviderMetadataFailureError';
+    this.code = payload.error.code;
+    this.payload = payload;
+  }
 }
 
-const reader = new MetadataContinuityReader({ retryable: isTemporaryProviderMetadataFailure });
+function retireAfterFailure(capturedScope: MetadataContinuityScope, error: unknown): void {
+  if (isTemporaryProviderMetadataFailure(error)
+    || isProviderMetadataCapabilityRefusal(error)
+    || isProviderMetadataNotReady(error)) return;
+  reader.invalidate(capturedScope);
+}
+
+const reader = new MetadataContinuityReader({
+  retryable: error => error instanceof ProviderMetadataReconnectedError
+    || (!isProviderMetadataBudgetExpired(error) && isTemporaryProviderMetadataFailure(error)),
+});
 const directoryDenialListeners = new Set<() => void>();
 let directoryDenialGeneration = 0;
 export function onProviderDirectoryDenied(listener: () => void): () => void {
@@ -110,13 +129,13 @@ const directoryReader = new MetadataContinuityReader({
 });
 let generation = 0;
 const TARGET_GENERATION_CAP = 1024;
-interface TargetGeneration { permission: number; source: number; routedSource: number }
+interface TargetGeneration { permission: number; source: number; routedSource: number; connection: number }
 const targetGenerations = new Map<string, TargetGeneration>();
 function ensureTargetGeneration(target: string): TargetGeneration | undefined {
   const existing = targetGenerations.get(target);
   if (existing !== undefined) return existing;
   if (targetGenerations.size >= TARGET_GENERATION_CAP) return undefined;
-  const initial = { permission: 0, source: 0, routedSource: 0 };
+  const initial = { permission: 0, source: 0, routedSource: 0, connection: 0 };
   targetGenerations.set(target, initial);
   return initial;
 }
@@ -181,6 +200,17 @@ export function handleProviderMetadataSourcePush(env: Envelope): boolean {
     }
   }
   return true;
+}
+
+export function expireProviderMetadataFreshness(deviceId?: string, uninterruptedDeviceIds: readonly string[] = []): void {
+  const sourceId = deviceId === undefined ? undefined : sourceDeviceId(deviceId);
+  for (const [target, current] of [...targetGenerations]) {
+    const route = parseModelCatalogKey(target);
+    if (deviceId !== undefined && target !== deviceId && route?.agentDeviceId !== sourceId) continue;
+    if (uninterruptedDeviceIds.includes(route?.taskDeviceId ?? target)) continue;
+    invalidateLiveFences(target);
+    targetGenerations.set(target, { ...current, connection: current.connection + 1 });
+  }
 }
 
 const LIVE_FENCE_LIMIT = 256;
@@ -367,14 +397,21 @@ class ProviderMetadataBudgetExpiredError extends Error {
     this.name = 'ProviderMetadataBudgetExpiredError';
   }
 }
+class ProviderMetadataReconnectedError extends Error {
+  constructor() {
+    super('Metadata scope changed');
+    this.name = 'ProviderMetadataReconnectedError';
+  }
+}
 function isProviderMetadataBudgetExpired(error: unknown): boolean {
   return error instanceof ProviderMetadataBudgetExpiredError;
 }
 
-function notifyTargetDenial(target: string, resource: string): void {
+function notifyTargetDenial(target: string, resource: string, crossedReconnect = false): void {
   const duplicate = denialMarked(target, resource);
   fenceTarget(target);
-  if (!markDenial(target, resource) || duplicate) return;
+  const marked = markDenial(target, resource);
+  if (!crossedReconnect && (!marked || duplicate)) return;
   for (const listener of denialListeners) {
     try { listener(target); } catch { }
   }
@@ -404,7 +441,7 @@ export function invalidateProviderMetadataContinuity(
 function scope(
   allowed: () => boolean = () => true,
   target?: string,
-  options?: { liveFallback?: boolean; ignoreSourceChanges?: boolean; hostTarget?: string },
+  options?: { liveFallback?: boolean; ignoreSourceChanges?: boolean; ignoreReconnects?: boolean; hostTarget?: string },
 ): LiveOnlyScope {
   const owner = activeOwnerScopeKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
@@ -427,7 +464,11 @@ function scope(
     return { key: JSON.stringify([owner, endpoint, epoch, hostTarget ?? null, target, 'capacity']),
       current: () => false, signalingAvailable: () => true };
   }
+  const connectionRevision = () => (target === undefined ? 0 : targetGenerations.get(target)?.connection ?? 0)
+    + (hostTarget === undefined ? 0 : targetGenerations.get(hostTarget)?.connection ?? 0);
+  const revision = connectionRevision();
   return {
+    revision,
     key: hostTarget === undefined
       ? JSON.stringify([owner, endpoint, epoch, target, targetEpoch ? { permission: targetEpoch.permission, source: targetEpoch.source } : undefined])
       : JSON.stringify([owner, endpoint, epoch, hostTarget, hostEpoch?.permission, hostEpoch?.routedSource, target, targetEpoch ? { permission: targetEpoch.permission, source: targetEpoch.source } : undefined]),
@@ -437,7 +478,8 @@ function scope(
           && (options?.ignoreSourceChanges || targetGenerations.get(hostTarget)?.routedSource === hostEpoch?.routedSource)))
       && (target === undefined
         || (targetGenerations.get(target)?.permission === targetEpoch?.permission
-          && (options?.ignoreSourceChanges || targetGenerations.get(target)?.source === targetEpoch?.source))),
+          && (options?.ignoreSourceChanges || targetGenerations.get(target)?.source === targetEpoch?.source)))
+      && (options?.ignoreReconnects || connectionRevision() === revision),
     ),
     signalingAvailable: () => true,
   };
@@ -473,7 +515,7 @@ function directoryScope(): MetadataContinuityScope {
 }
 
 export function captureProviderMetadataContinuityScope(target: string): () => boolean {
-  return scope(() => true, target).current;
+  return scope(() => true, target, { ignoreReconnects: true }).current;
 }
 
 export interface ProviderMetadataReadOptions {
@@ -490,26 +532,34 @@ export async function invokeProviderMetadataContinuity(
   if (!resolved) return request();
   const permissionScope = scope(allowed, resolved.target, {
     ignoreSourceChanges: true,
+    ignoreReconnects: true,
     ...(resolved.hostTarget ? { hostTarget: resolved.hostTarget } : {}),
   });
   const sourceVersion = () => ({
     source: targetGenerations.get(resolved.target)?.source,
     hostRoutedSource: resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.routedSource : undefined,
   });
-  const originalSource = sourceVersion();
+  const connectionVersion = () => (targetGenerations.get(resolved.target)?.connection ?? 0)
+    + (resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.connection ?? 0 : 0);
   const captured = scopeFacts(resolved.target, resolved.hostTarget);
-  try {
-    return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
-  } catch (error) {
-    if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
-    const latestSource = sourceVersion();
-    const sourceChanged = latestSource.source !== originalSource.source
-      || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
-    if (!permissionScope.current() || !sourceChanged) {
-      logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
-      throw error;
+  let sourceReplaced = false;
+  for (;;) {
+    const originalSource = sourceVersion();
+    const originalConnection = connectionVersion();
+    try {
+      return await readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
+      const latestSource = sourceVersion();
+      const sourceChanged = latestSource.source !== originalSource.source
+        || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
+      const reconnected = connectionVersion() !== originalConnection;
+      if (!permissionScope.current() || (sourceChanged ? sourceReplaced : !reconnected)) {
+        logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
+        throw error;
+      }
+      sourceReplaced ||= sourceChanged;
     }
-    return readProviderMetadataOnce(target, channel, args, resolved, request, allowed, options);
   }
 }
 
@@ -589,16 +639,11 @@ async function readProviderMetadataOnce(
       } catch (error) {
         if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
         if (isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
-        else retireAfterFailure(target, error);
         throw error;
       }
       if (!capturedScope.current() || fence.invalidated) throw new Error('Metadata scope changed');
       if (!result.ok) {
         if (isProviderMetadataDenial(result.error)) notifyTargetDenial(target, resource);
-        else {
-          const failure = Object.assign(new Error(result.error.message), { code: result.error.code });
-          retireAfterFailure(target, failure);
-        }
         return result;
       }
       const value = result.result;
@@ -624,28 +669,35 @@ async function readProviderMetadataOnce(
       endLiveFence(fence);
     }
   }
+  const authorizationScope = scope(allowed, target, {
+    ignoreReconnects: true,
+    ...(hostTarget ? { hostTarget } : {}),
+  });
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
     return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
   };
   if (options?.waitForRefresh) capturedScope.waitForRefresh = true;
   else if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
-  let failure: InvokeResultPayload | undefined;
   try {
     const result = await reader.read(capturedScope, resource, async () => {
       try {
         const result = await request();
         if (!result.ok) {
-          failure = result;
-          throw Object.assign(new Error(result.error.message), { code: result.error.code });
+          throw new ProviderMetadataFailureError(result);
         }
         const forwarded = readProviderMetadataContinuity(result.result);
         if (forwarded && forwarded.remainingMs <= 0) {
           throw new ProviderMetadataBudgetExpiredError();
         }
+        if (forwarded && authorizationScope.current() && !capturedScope.current()) {
+          throw new ProviderMetadataReconnectedError();
+        }
         return result.result;
       } catch (error) {
-        if (capturedScope.current() && isProviderMetadataDenial(error)) notifyTargetDenial(target, resource);
+        if (isProviderMetadataDenial(error) && authorizationScope.current()) {
+          notifyTargetDenial(target, resource, !capturedScope.current());
+        }
         throw error;
       }
     });
@@ -663,8 +715,8 @@ async function readProviderMetadataOnce(
         || (value as { providerContinuity?: { stale?: unknown } }).providerContinuity?.stale === true,
       remainingMs: result.remainingMs } } : value };
   } catch (error) {
-    if (capturedScope.current() && !isProviderMetadataBudgetExpired(error)) retireAfterFailure(target, error);
-    if (failure) return failure;
+    if (capturedScope.current() && !isProviderMetadataBudgetExpired(error)) retireAfterFailure(capturedScope, error);
+    if (error instanceof ProviderMetadataFailureError) return error.payload;
     throw error;
   }
 }

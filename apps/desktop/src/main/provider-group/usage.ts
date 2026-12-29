@@ -16,6 +16,7 @@ import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../sha
 import type { ProviderGroupMember, ProviderGroupMemberQuota } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseProviderShareInsights } from '../../shared/providerShareInsights.js';
+import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from './cooling.js';
 
 export const PROVIDER_GROUP_USAGE_MAX_AGE_MS = 10 * 60_000;
 export const PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS = 1_500;
@@ -115,27 +116,36 @@ function paceState(
   windows: readonly ProviderGroupMemberQuota[] | null,
   now: number,
   creditExpiries: readonly number[] = [],
+  headroomWindows: readonly ProviderGroupMemberQuota[] | null = windows,
 ) {
   const pace = windows ? paceOf(windows, now, creditExpiries) : null;
   return {
     urgency: pace?.urgency ?? null, quota: pace?.window ?? null,
-    headroom: windows && windows.length > 0 ? Math.max(0, 100 - Math.max(...windows.map((w) => w.usedPercent))) : null,
+    headroom: headroomWindows && headroomWindows.length > 0
+      ? Math.max(0, 100 - Math.max(...headroomWindows.map((w) => w.usedPercent)))
+      : null,
   };
+}
+
+function isShortWindowMs(windowMs: number): boolean {
+  return windowMs > 0 && windowMs <= FIVE_HOURS_MS;
 }
 
 export function quotaWindowsScheduleState(windows: readonly ProviderGroupMemberQuota[], now: number) {
   const live = windows.filter((w) => w.resetAtMs === null || w.resetAtMs > now);
   const full = live.filter((w) => w.usedPercent >= 100);
-  const long = live.filter((w) => w.windowMs > FIVE_HOURS_MS);
-  const paced = long.length > 0 ? long : live;
+  const long = live.filter((w) => !isShortWindowMs(w.windowMs));
+  const timedLong = long.filter((w) => w.windowMs > 0);
+  const paced = timedLong.length > 0 ? timedLong : long.length > 0 ? long : live;
+  const headroomWindows = long.length > 0 ? long : live;
   const minWindowLeft = tightestLeft(live.map((w) => liveWindowLeft(w.usedPercent, w.resetAtMs, now)));
   return {
     limited: full.length > 0,
     resetAtMs: full.length > 0 && full.every((w) => w.resetAtMs !== null) ? Math.max(...full.map((w) => w.resetAtMs!)) : null,
-    fiveHourTight: live.some((w) => w.windowMs <= FIVE_HOURS_MS && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
-    fiveHourLeft: tightestLeft(live.filter((w) => w.windowMs <= FIVE_HOURS_MS).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
+    fiveHourTight: live.some((w) => isShortWindowMs(w.windowMs) && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
+    fiveHourLeft: tightestLeft(live.filter((w) => isShortWindowMs(w.windowMs)).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
     ...(minWindowLeft !== null ? { minWindowLeft } : {}),
-    ...paceState(paced.length > 0 ? paced : null, now),
+    ...paceState(paced.length > 0 ? paced : null, now, [], headroomWindows.length > 0 ? headroomWindows : null),
   };
 }
 
@@ -362,6 +372,47 @@ function shareQuotaAccountSnapshot(raw: unknown, now: number): ProviderGroupShar
     : null;
 }
 
+function sharedClaudeAccountState(account: ProviderGroupShareQuotaAccount, model: string | null | undefined, now: number) {
+  const scoped = matchScopedWindowForModel(account.scoped, model);
+  const limit = accountUsageLimitFromWindows([
+    ...account.windows.map(window => ({ usedPercent: window.usedPercent,
+      resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
+    ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
+  ], now);
+  const state = quotaWindowsScheduleState(account.windows, now);
+  const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
+  const minWindowLeft = tightestLeft([state.minWindowLeft ?? null, scopedLeft]);
+  return { state: { ...state, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit }, scopedLeft };
+}
+
+export function sharedClaudeQuotaConfirmsReplacement(
+  raw: ProviderGroupShareQuotaSnapshot | null | undefined, model: string, now: number, resetAtMs: number, reportedAt: number,
+): boolean {
+  const snapshot = providerGroupShareQuotaSnapshot(raw, now);
+  if (snapshot?.providerKind !== 'claude' || !snapshot.otherAccounts?.length) return false;
+  let matched = false;
+  let replacement = false;
+  const longCooldown = resetAtMs - reportedAt > PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+  let healthyAccounts = 0;
+  for (const account of [snapshot, ...snapshot.otherAccounts]) {
+    if (account.updatedAt <= reportedAt || account.updatedAt > now) continue;
+    const { state, scopedLeft } = sharedClaudeAccountState(account, model, now);
+    if (state.limited) {
+      if (state.resetAtMs === resetAtMs) matched = true;
+    } else if ((state.minWindowLeft ?? 0) > 0) {
+      const live = account.windows.filter(w => w.resetAtMs === null || w.resetAtMs > now);
+      if (!live.some(w => !isShortWindowMs(w.windowMs))) continue;
+      replacement = true;
+      if (longCooldown && live.some(w => isShortWindowMs(w.windowMs))) {
+        healthyAccounts++;
+        if ((scopedLeft ?? 0) > 0 || healthyAccounts >= 2) return true;
+      }
+    }
+    if (matched && replacement) return true;
+  }
+  return false;
+}
+
 export function providerGroupMemberUsageState(
   member: {
     claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
@@ -380,22 +431,16 @@ export function providerGroupMemberUsageState(
       || (snapshot?.providerKind !== 'openai' && (agentKind === 'claude-code' || claudeModelFamily(model) !== null));
     if (!isClaudeShare || !snapshot) return { ...state, limited: false, resetAtMs: null };
     let nextReset: number | null = null;
+    let best: typeof state | undefined;
     for (const account of [snapshot, ...(snapshot.otherAccounts ?? [])]) {
-      const scoped = matchScopedWindowForModel(account.scoped, model);
-      const limit = accountUsageLimitFromWindows([
-        ...account.windows.map(window => ({ usedPercent: window.usedPercent,
-          resetsAtSec: window.resetAtMs === null ? null : window.resetAtMs / 1000 })),
-        ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
-      ], now);
-      if (!limit.limited) {
-        const accountState = quotaWindowsScheduleState(account.windows, now);
-        const scopedLeft = scoped ? liveWindowLeft(scoped.utilization, scoped.resetsAt ? scoped.resetsAt * 1000 : null, now) : null;
-        const minWindowLeft = tightestLeft([accountState.minWindowLeft ?? null, scopedLeft]);
-        return { ...accountState, ...(minWindowLeft !== null ? { minWindowLeft } : {}), ...limit };
+      const candidate = sharedClaudeAccountState(account, model, now).state;
+      if (!candidate.limited) {
+        if (!best || (candidate.minWindowLeft ?? -1) > (best.minWindowLeft ?? -1)) best = candidate;
+      } else if (candidate.resetAtMs !== null) {
+        nextReset = Math.min(nextReset ?? candidate.resetAtMs, candidate.resetAtMs);
       }
-      if (limit.resetAtMs !== null) nextReset = Math.min(nextReset ?? limit.resetAtMs, limit.resetAtMs);
     }
-    return { ...state, limited: true, resetAtMs: nextReset };
+    return best ?? { ...state, limited: true, resetAtMs: nextReset };
   }
   return member.codexUsage
     ? codexUsageState(member.codexUsage, model, now, agentKind, member.codexResetCreditExpiries ?? [])
