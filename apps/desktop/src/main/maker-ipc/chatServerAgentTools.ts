@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
+import { botGroupMessageHeadline } from '@cindy/maker-shared/botGroupChat';
 import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupThreadShareOperationId,
@@ -30,7 +31,13 @@ import {
   type Room,
   type Snapshot,
 } from './chatServerGroupCore.js';
+import type { ChatUploadAttachment, ChatUploadOptions } from './chatServerMediaCore.js';
+import type { ChatContentBlock } from './chatServerMigration.js';
 import { isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
+import { issueAttachmentRef, resolveAttachmentRefs, type AttachmentDestination } from './teammateAttachmentRefs.js';
+
+export type TeammateAttachmentSource = Parameters<typeof issueAttachmentRef>[0]['source'];
+export type TeammateAttachmentLookup = NonNullable<Parameters<typeof issueAttachmentRef>[0]['lookup']>;
 
 const MAX_ROOM_PAGES = 10;
 const MAX_FALLBACK_ROOMS = 6;
@@ -99,6 +106,14 @@ export interface ChatServerAgentToolsPorts {
     actorId?: string,
     guard?: GroupMessageWriteGuard,
   ): Promise<unknown>;
+  uploadAttachments?(
+    roomId: string,
+    source: string,
+    attachments: ChatUploadAttachment[],
+    actorId: string,
+    assertCurrent?: () => void | Promise<void>,
+    options?: ChatUploadOptions,
+  ): Promise<ChatContentBlock[]>;
   changed(roomId: string): void;
   isHiddenRoom?(roomId: string): boolean;
   resolveGroup?(groupId: string): Promise<string>;
@@ -131,6 +146,7 @@ export interface GroupPluginMarket {
 
 type StripCaller<T> = Omit<T, 'callerSessionId'> & { defaultGroupId?: string };
 type WriteInput<T> = StripCaller<T> & {
+  callerSessionId?: string;
   beforeWrite?: () => Promise<void> | void;
   asBotId?: string;
   pluginMarket?: GroupPluginMarket;
@@ -181,6 +197,23 @@ export interface GroupChatAgentService {
   searchMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['searchMessages']>[0]>): Promise<GroupToolOutcome>;
   readMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['readMessages']>[0]>): Promise<GroupToolOutcome>;
   listThreads(input: StripCaller<Parameters<GroupChatToolCallbacks['listThreads']>[0]>): Promise<GroupToolOutcome>;
+  resolveAttachmentDestination?(input: {
+    sessionId: string;
+    asBotId: string;
+    groupId?: string;
+    defaultGroupId?: string;
+    targetMessageId?: string;
+  }): Promise<AttachmentDestination | null>;
+  prepareAttachment?(input: {
+    callerSessionId: string;
+    asBotId: string;
+    groupId?: string;
+    defaultGroupId?: string;
+    targetMessageId?: string;
+    source: TeammateAttachmentSource;
+    lookup: TeammateAttachmentLookup;
+    beforeWrite?: () => Promise<void> | void;
+  }): Promise<GroupToolOutcome>;
   sendMessage(input: WriteInput<Parameters<GroupChatToolCallbacks['sendMessage']>[0]>): Promise<GroupToolOutcome>;
   replyThread(input: WriteInput<Parameters<GroupChatToolCallbacks['replyThread']>[0]>): Promise<GroupToolOutcome>;
   setReaction(input: WriteInput<Parameters<GroupChatToolCallbacks['setReaction']>[0]>): Promise<GroupToolOutcome>;
@@ -341,9 +374,63 @@ type GroupPostBody = Record<string, unknown> & { mentions: string[] };
 type SavedSend = {
   signature: string;
   quotedMessageId: string | null;
-  body: GroupPostBody | Promise<GroupPostBody>;
+  body?: GroupPostBody | Promise<GroupPostBody>;
   pluginScope?: 'public' | 'organization';
+  uploadedBlocks?: Map<string, ChatContentBlock>;
+  receipt?: Record<string, unknown>;
+  inFlight?: Promise<Record<string, unknown>>;
 };
+
+function attachmentErrorMessage(code: string): string {
+  switch (code) {
+    case 'INVALID_PDF':
+      return '目标文件不是有效的 PDF（文件头须为 %PDF-）。';
+    case 'INVALID_FILENAME':
+      return '附件文件名不合法，仅支持 .pdf 文件。';
+    case 'OUTSIDE_WORKSPACE':
+      return '目标文件不在当前伙伴工作目录内，拒绝签发。';
+    case 'SYMLINK_OUTSIDE_WORKSPACE':
+      return '目标符号链接指向工作目录之外，拒绝签发。';
+    case 'UNSAFE_FILE':
+      return '目标文件不是安全的常规文件，拒绝签发。';
+    case 'FILE_TOO_LARGE':
+      return '单个 PDF 附件不能超过 25 MiB。';
+    case 'ATTACHMENTS_TOO_LARGE':
+      return '单条消息附件合计大小不能超过 100 MiB。';
+    case 'INVALID_ATTACHMENT_COUNT':
+      return '附件数量须为 1 到 10 份。';
+    case 'ATTACHMENT_EXPIRED':
+      return '附件凭证已过期（有效期 10 分钟），请重新调用 prepare_group_attachment。';
+    case 'FILE_CHANGED':
+      return '签发后附件文件内容已变更，请核对后重新调用 prepare_group_attachment。';
+    case 'TARGET_MISMATCH':
+      return '附件凭证与当前会话、伙伴、目标群或话题不匹配，请重新签发。';
+    case 'EXTERNAL_GROUP':
+      return '带 PDF 附件的群发送仅支持已明确标记为内部群的群聊。';
+    case 'UNKNOWN_ATTACHMENT':
+      return '找不到对应的附件凭证，请先调用 prepare_group_attachment 签发。';
+    case 'ATTACHMENT_STORE_FULL':
+      return '当前待发送的附件凭证数量已达上限，请稍后重试。';
+    default:
+      return `附件校验失败（${code}）。`;
+  }
+}
+
+function extractUploadedAttachments(body: GroupPostBody): Array<{ media_id: string; name: string }> {
+  const content = Array.isArray(body.content) ? body.content : [];
+  const items: Array<{ media_id: string; name: string }> = [];
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue;
+    const candidate = block as { type?: unknown; mediaId?: unknown; caption?: unknown };
+    if (candidate.type === 'media' && typeof candidate.mediaId === 'string') {
+      items.push({
+        media_id: candidate.mediaId,
+        name: typeof candidate.caption === 'string' ? candidate.caption : 'attachment.pdf',
+      });
+    }
+  }
+  return items;
+}
 
 function teammateMentionReceipt(snapshot: Snapshot, mentions: string[]) {
   const targets = new Set(mentions);
@@ -390,7 +477,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     if (saved) {
       if (saved.signature !== signature || saved.pluginScope !== scope)
         throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
-      return saved.body;
+      if (saved.body) return saved.body;
     }
     const prepare = async () => {
       const reference = scope === 'organization' ? marker : await pluginMarket.share(pluginId).catch(() => null);
@@ -400,7 +487,15 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       return build(text);
     };
     const body = prepare();
-    if (key && signature) rememberIdempotentSend(key, { signature, quotedMessageId, body, pluginScope: scope });
+    if (key && signature) {
+      rememberIdempotentSend(key, {
+        ...(saved ?? { signature, quotedMessageId }),
+        signature,
+        quotedMessageId,
+        body,
+        pluginScope: scope,
+      });
+    }
     try { return await body; }
     catch (error) {
       if (key && idempotentSendCache.get(key)?.body === body) idempotentSendCache.delete(key);
@@ -412,6 +507,76 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     ports.projection.attachmentName
       ? ports.projection.attachmentName(block)
       : chatAttachmentName(block, () => '文件');
+
+  const resolveThreadTitle = (root: Message): string => {
+    const headline = botGroupMessageHeadline({ title: root.title, content: bodyText(root) }).trim();
+    if (headline) return headline.slice(0, 120);
+    const preview = threadPreviewText(root).trim();
+    if (preview) return preview.slice(0, 120);
+    const files = threadPreviewAttachments(root, attachmentLabel).map(file => file.name).join(', ').trim();
+    return (files || root.id).slice(0, 120);
+  };
+
+  async function resolveAndUploadAttachments(params: {
+    roomId: string;
+    operationId: string;
+    postActorId: string;
+    files: Array<{ name: string; size: number; sha256: string; bytes: Buffer }>;
+    guard: GroupMessageWriteGuard;
+    cacheKey: string | null;
+    signature: string | null;
+    quotedMessageId: string | null;
+    reused?: ReadonlyMap<string, ChatContentBlock>;
+  }): Promise<ChatContentBlock[]> {
+    const upload = ports.uploadAttachments;
+    if (!upload) {
+      throw new AgentGroupToolError('CAPABILITY_NOT_AVAILABLE', '当前环境不支持上传群聊 PDF 附件。');
+    }
+    const items: ChatUploadAttachment[] = params.files.map((file, index) => ({
+      id: `${index}:${file.sha256}`,
+      name: file.name,
+      category: 'file',
+      mimeType: 'application/pdf',
+      size: file.size,
+      path: null,
+      url: null,
+      readBytes: async () => file.bytes,
+      assertCurrent: params.guard.check,
+    }));
+    const blocks = await upload(
+      params.roomId,
+      `tool:${params.operationId}`,
+      items,
+      params.postActorId,
+      async () => {
+        await params.guard.prepare?.();
+        params.guard.check?.();
+      },
+      {
+        ...(params.reused ? { reused: params.reused } : {}),
+        ...(params.cacheKey && params.signature
+          ? {
+              onPartialSuccess(partial) {
+                const existing = idempotentSendCache.get(params.cacheKey!);
+                if (existing && existing.signature !== params.signature) return;
+                const merged = new Map(existing?.uploadedBlocks);
+                for (const [id, block] of partial) merged.set(id, block);
+                rememberIdempotentSend(params.cacheKey!, {
+                  ...(existing ?? { signature: params.signature!, quotedMessageId: params.quotedMessageId }),
+                  signature: params.signature!,
+                  quotedMessageId: existing?.quotedMessageId ?? params.quotedMessageId,
+                  uploadedBlocks: merged,
+                });
+              },
+            }
+          : {}),
+      },
+    );
+    if (blocks.length !== params.files.length) {
+      throw new AgentGroupToolError('ATTACHMENT_UPLOAD_INCOMPLETE', '部分 PDF 附件未能上传成功，消息未发送。');
+    }
+    return blocks;
+  }
 
   const readSingleMessage = async (roomId: string, messageId: string): Promise<Message | null> => {
     if (ports.readMessage) return (await ports.readMessage(roomId, messageId)) ?? null;
@@ -1306,6 +1471,103 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         };
       }),
 
+    resolveAttachmentDestination: async input => {
+      try {
+        await ports.ensureReady();
+        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
+        const s = await ports.recentSnapshot(roomId);
+        if (!isGroupRoom(s.room) || s.room.archived || s.room.dissolved_at) return null;
+        const bot = resolveBotActorInSnapshot(s, input.asBotId);
+        if ('reason' in bot) return null;
+        let threadRootId: string | undefined;
+        let threadTitle: string | undefined;
+        if (input.targetMessageId) {
+          const targetId = chatId.parse(input.targetMessageId);
+          const target = await readSingleMessage(roomId, targetId);
+          if (!target || target.deleted || target.origin === 'system') return null;
+          const rootId = target.threadRootId ?? target.id;
+          const root = target.threadRootId !== null ? await readSingleMessage(roomId, rootId) : target;
+          if (!root || root.deleted) return null;
+          threadRootId = rootId;
+          threadTitle = resolveThreadTitle(root);
+        }
+        return {
+          sessionId: input.sessionId,
+          teammateId: input.asBotId,
+          groupId: roomId,
+          groupName: s.room.name,
+          ...(typeof s.room.external === 'boolean' ? { isExternal: s.room.external } : {}),
+          ...(threadRootId ? { threadRootId, threadTitle } : {}),
+        };
+      } catch {
+        return null;
+      }
+    },
+
+    prepareAttachment: input =>
+      runSafe(async () => {
+        await ports.ensureReady();
+        const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
+        const s = await ports.recentSnapshot(roomId);
+        if (!isGroupRoom(s.room)) throw new Error('NOT_A_GROUP');
+        if (s.room.archived || s.room.dissolved_at) {
+          throw new AgentGroupToolError('GROUP_INACTIVE', '目标群已归档或已解散，无法签发群附件凭证。');
+        }
+        if (s.room.external !== false) {
+          throw new AgentGroupToolError('EXTERNAL_GROUP', attachmentErrorMessage('EXTERNAL_GROUP'));
+        }
+        const bot = resolveBotActorInSnapshot(s, input.asBotId);
+        if ('reason' in bot) {
+          throw new AgentGroupToolError(
+            bot.reason,
+            bot.reason === 'NOT_GROUP_MEMBER'
+              ? '当前伙伴尚未加入目标群聊，无法签发群附件凭证。'
+              : '当前电脑无法代表该伙伴在群内发言（伙伴未启用或宿主在另一台电脑）。',
+          );
+        }
+        let threadRootId: string | undefined;
+        let threadTitle: string | undefined;
+        if (input.targetMessageId) {
+          const targetId = chatId.parse(input.targetMessageId);
+          const target = await readSingleMessage(roomId, targetId);
+          if (!target || target.deleted || target.origin === 'system') {
+            throw new AgentGroupToolError(
+              'TARGET_MESSAGE_UNAVAILABLE',
+              `目标消息 ${targetId} 不存在、已删除或是系统通知，无法为其签发话题附件凭证。`,
+            );
+          }
+          const rootId = target.threadRootId ?? target.id;
+          const root = target.threadRootId !== null ? await readSingleMessage(roomId, rootId) : target;
+          if (!root || root.deleted) {
+            throw new AgentGroupToolError('THREAD_ROOT_UNAVAILABLE', `该话题的根消息 ${rootId} 已删除或不可见。`);
+          }
+          threadRootId = rootId;
+          threadTitle = resolveThreadTitle(root);
+        }
+        await assertBeforeWrite(input.beforeWrite);
+        const issued = await issueAttachmentRef({
+          sessionId: input.callerSessionId,
+          teammateId: input.asBotId,
+          groupId: roomId,
+          ...(threadRootId ? { threadRootId } : {}),
+          source: input.source,
+          lookup: input.lookup,
+        });
+        if (!issued.ok) {
+          throw new AgentGroupToolError(issued.errorCode, attachmentErrorMessage(issued.errorCode));
+        }
+        return {
+          attachment_ref: issued.ref,
+          group_id: roomId,
+          group_name: s.room.name,
+          ...(threadRootId ? { thread_root_id: threadRootId, thread_title: threadTitle } : {}),
+          name: issued.name,
+          size: issued.size,
+          sha256: issued.sha256,
+          expires_at: issued.expiresAt,
+        };
+      }),
+
     sendMessage: input =>
       runSafe(async () => {
         await ports.ensureReady();
@@ -1331,85 +1593,181 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           }
           postActorId = bot.actorId;
         }
-        const text = z.string().trim().min(input.pluginId ? 0 : 1).max(8000).parse(input.text);
+        const refs = input.attachmentRefs?.length ? input.attachmentRefs : undefined;
+        const text = z.string().trim().min(input.pluginId || refs ? 0 : 1).max(8000).parse(input.text);
+        let resolvedFiles: Array<{ name: string; size: number; sha256: string; bytes: Buffer }> | undefined;
+        if (refs) {
+          if (!input.asBotId || !postActorId || !input.callerSessionId) {
+            throw new AgentGroupToolError('TEAMMATE_IDENTITY_REQUIRED', '发送 PDF 附件仅支持以当前伙伴身份发送，请传 as_teammate=true。');
+          }
+          if (s.room.external !== false) {
+            throw new AgentGroupToolError('EXTERNAL_GROUP', attachmentErrorMessage('EXTERNAL_GROUP'));
+          }
+          const resolved = await resolveAttachmentRefs({
+            sessionId: input.callerSessionId,
+            teammateId: input.asBotId,
+            groupId: roomId,
+            refs,
+          });
+          if (!resolved.ok) {
+            throw new AgentGroupToolError(resolved.errorCode, attachmentErrorMessage(resolved.errorCode));
+          }
+          resolvedFiles = resolved.files;
+        }
         const quotedId = input.quoteMessageId ? chatId.parse(input.quoteMessageId) : null;
         const operationId = input.idempotencyKey ?? randomUUID();
         const authorActorId = postActorId ?? ports.selfId();
         const cacheKey = input.idempotencyKey ? `${authorActorId}:${roomId}:${operationId}` : null;
         const signature = cacheKey
           ? JSON.stringify({
+              kind: 'main',
               text,
-              pluginId: input.pluginId,
+              pluginId: input.pluginId ?? null,
               quoteMessageId: quotedId,
               mentionActorIds: input.mentionActorIds ?? [],
               mentionAll: input.mentionAll === true,
               asBotId: input.asBotId ?? null,
+              attachments: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
             })
           : null;
         const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
         const guard = interactiveWriteGuard(s, input, postActorId);
-        if (cached && (cached.pluginScope || input.pluginId) && cached.signature !== signature)
+        if (cached && cached.signature !== signature) {
           throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
-        let postBody: GroupPostBody;
-        let quotedMessageId: string | null;
-        if (cached && cached.signature === signature && !input.pluginId) {
-          postBody = await cached.body;
-          quotedMessageId = cached.quotedMessageId;
-        } else {
-          const quote = quotedId && !cached?.pluginScope
-            ? await ports.quoteSnapshot(roomId, quotedId, Promise.resolve(s.members), false)
-            : null;
-          const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, input.mentionAll);
-          const recipients = postActorId
-            ? mentionPayload.recipients.filter(id => id !== postActorId)
-            : mentionPayload.recipients;
-          const caps = ports.caps();
-          quotedMessageId = cached?.pluginScope ? cached.quotedMessageId : quote?.messageId ?? null;
-          const build = (text: string) => ({
-            operationId,
-            content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), { type: 'text', text }],
-            mentions: recipients,
-            ...(mentionPayload.namedMentions ? { namedMentions: mentionPayload.namedMentions } : {}),
-            ...(mentionPayload.mentionAudience ? { mentionAudience: mentionPayload.mentionAudience } : {}),
-            ...(caps.independentReplies ? { independentReplies: true } : {}),
-          });
-          postBody = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, quotedMessageId, build) : build(text);
         }
-        let insertedCacheEntry = false;
-        let posted: { id: string; seq?: string };
-        try {
-          posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, postBody, postActorId, {
-            prepare: guard.prepare,
-            check() {
-              guard.check?.();
-              if (!insertedCacheEntry && cacheKey && signature && !cached && !input.pluginId) {
-                rememberIdempotentSend(cacheKey, { signature, quotedMessageId, body: postBody });
-                insertedCacheEntry = true;
-              }
-            },
-          });
-        } catch (error) {
-          if (
-            insertedCacheEntry &&
-            cacheKey &&
-            (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
-              (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
-                error.status !== 429 && error.status !== 409))
-          ) {
-            idempotentSendCache.delete(cacheKey);
+        if (cached && cached.receipt && !input.pluginId) {
+          await guard.prepare?.();
+          guard.check?.();
+          return cached.receipt;
+        }
+        if (cached && cached.inFlight && !input.pluginId) {
+          await guard.prepare?.();
+          guard.check?.();
+          const settled = await cached.inFlight;
+          guard.check?.();
+          return settled;
+        }
+        const executeSend = async (): Promise<Record<string, unknown>> => {
+          let postBody: GroupPostBody;
+          let quotedMessageId: string | null;
+          if (cached && cached.body && cached.signature === signature && !input.pluginId) {
+            postBody = await cached.body;
+            quotedMessageId = cached.quotedMessageId;
+          } else {
+            const quote = quotedId && !cached?.pluginScope
+              ? await ports.quoteSnapshot(roomId, quotedId, Promise.resolve(s.members), false)
+              : null;
+            const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, input.mentionAll);
+            const recipients = postActorId
+              ? mentionPayload.recipients.filter(id => id !== postActorId)
+              : mentionPayload.recipients;
+            const caps = ports.caps();
+            quotedMessageId = cached?.pluginScope ? cached.quotedMessageId : quote?.messageId ?? null;
+            const mediaBlocks = resolvedFiles
+              ? await resolveAndUploadAttachments({
+                  roomId,
+                  operationId,
+                  postActorId: postActorId!,
+                  files: resolvedFiles,
+                  guard,
+                  cacheKey,
+                  signature,
+                  quotedMessageId,
+                  reused: cached?.uploadedBlocks,
+                })
+              : [];
+            const build = (finalText: string) => ({
+              operationId,
+              content: [
+                ...(quote ? [buildBotGroupQuoteCard(quote)] : []),
+                ...(finalText ? [{ type: 'text', text: finalText }] : []),
+                ...mediaBlocks,
+              ],
+              mentions: recipients,
+              ...(mentionPayload.namedMentions ? { namedMentions: mentionPayload.namedMentions } : {}),
+              ...(mentionPayload.mentionAudience ? { mentionAudience: mentionPayload.mentionAudience } : {}),
+              ...(caps.independentReplies ? { independentReplies: true } : {}),
+            });
+            postBody = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, quotedMessageId, build) : build(text);
           }
-          throw error;
-        }
-        ports.changed(roomId);
-        return {
-          group_id: roomId,
-          group_name: s.room.name,
-          message_id: posted.id,
-          ...(posted.seq ? { seq: posted.seq } : {}),
-          author_actor_id: authorActorId,
-          quoted_message_id: quotedMessageId,
-          ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, postBody.mentions) : {}),
+          let insertedCacheEntry = false;
+          let posted: { id: string; seq?: string };
+          try {
+            posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, postBody, postActorId, {
+              prepare: guard.prepare,
+              check() {
+                guard.check?.();
+                if (!insertedCacheEntry && cacheKey && signature && !input.pluginId) {
+                  const current = idempotentSendCache.get(cacheKey);
+                  rememberIdempotentSend(cacheKey, {
+                    ...(current ?? { signature, quotedMessageId }),
+                    signature,
+                    quotedMessageId,
+                    body: postBody,
+                  });
+                  insertedCacheEntry = true;
+                }
+              },
+            });
+          } catch (error) {
+            if (
+              insertedCacheEntry &&
+              cacheKey &&
+              (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
+                (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
+                  error.status !== 429 && error.status !== 409))
+            ) {
+              idempotentSendCache.delete(cacheKey);
+            }
+            throw error;
+          }
+          ports.changed(roomId);
+          const uploadedAttachments = extractUploadedAttachments(postBody);
+          const receipt: Record<string, unknown> = {
+            group_id: roomId,
+            group_name: s.room.name,
+            message_id: posted.id,
+            ...(posted.seq ? { seq: posted.seq } : {}),
+            author_actor_id: authorActorId,
+            quoted_message_id: quotedMessageId,
+            ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
+            ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, postBody.mentions) : {}),
+          };
+          if (cacheKey && signature && !input.pluginId) {
+            const current = idempotentSendCache.get(cacheKey);
+            rememberIdempotentSend(cacheKey, {
+              ...(current ?? { signature, quotedMessageId }),
+              signature,
+              quotedMessageId,
+              body: postBody,
+              receipt,
+              inFlight: undefined,
+            });
+          }
+          return receipt;
         };
+        if (cacheKey && signature && !input.pluginId) {
+          const pending = executeSend();
+          rememberIdempotentSend(cacheKey, {
+            ...(cached ?? { signature, quotedMessageId: quotedId }),
+            signature,
+            quotedMessageId: cached?.quotedMessageId ?? quotedId,
+            inFlight: pending,
+          });
+          try {
+            return await pending;
+          } finally {
+            const latest = idempotentSendCache.get(cacheKey);
+            if (latest?.inFlight === pending) {
+              if (!latest.receipt && !latest.body && !latest.uploadedBlocks?.size) {
+                idempotentSendCache.delete(cacheKey);
+              } else {
+                latest.inFlight = undefined;
+              }
+            }
+          }
+        }
+        return executeSend();
       }),
 
     replyThread: input =>
@@ -1431,8 +1789,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           }
           postActorId = bot.actorId;
         }
+        const refs = input.attachmentRefs?.length ? input.attachmentRefs : undefined;
+        if (refs && input.alsoShareToMain === true) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '带 PDF 附件的话题回复不支持同步转发到主群（also_share_to_main=true）。');
+        }
         const authorActorId = postActorId ?? ports.selfId();
-        const text = z.string().trim().min(input.pluginId ? 0 : 1).max(8000).parse(input.text);
+        const text = z.string().trim().min(input.pluginId || refs ? 0 : 1).max(8000).parse(input.text);
         const targetId = chatId.parse(input.targetMessageId);
         const target = await readSingleMessage(roomId, targetId);
         if (!target || target.deleted || target.origin === 'system') {
@@ -1453,6 +1815,26 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             throw new AgentGroupToolError('THREAD_ROOT_UNAVAILABLE', `该话题的根消息 ${rootId} 已删除或不可见。`);
           }
         }
+        let resolvedFiles: Array<{ name: string; size: number; sha256: string; bytes: Buffer }> | undefined;
+        if (refs) {
+          if (!input.asBotId || !postActorId || !input.callerSessionId) {
+            throw new AgentGroupToolError('TEAMMATE_IDENTITY_REQUIRED', '发送 PDF 附件仅支持以当前伙伴身份回复话题，请传 as_teammate=true。');
+          }
+          if (s.room.external !== false) {
+            throw new AgentGroupToolError('EXTERNAL_GROUP', attachmentErrorMessage('EXTERNAL_GROUP'));
+          }
+          const resolved = await resolveAttachmentRefs({
+            sessionId: input.callerSessionId,
+            teammateId: input.asBotId,
+            groupId: roomId,
+            threadRootId: rootId,
+            refs,
+          });
+          if (!resolved.ok) {
+            throw new AgentGroupToolError(resolved.errorCode, attachmentErrorMessage(resolved.errorCode));
+          }
+          resolvedFiles = resolved.files;
+        }
         const operationId = input.idempotencyKey ?? randomUUID();
         const mentionPayload = resolveHumanWriteMentions(s, input.mentionActorIds, false);
         const recipients = postActorId
@@ -1460,89 +1842,205 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           : mentionPayload.recipients;
         const caps = ports.caps();
         const guard = interactiveWriteGuard(s, input, postActorId);
-        const cacheKey = input.idempotencyKey && input.pluginId ? `${authorActorId}:${roomId}:${operationId}` : null;
-        const signature = cacheKey ? JSON.stringify({ text, rootId, pluginId: input.pluginId, mentions: input.mentionActorIds ?? [] }) : null;
-        const build = (text: string) => ({
-          operationId,
-          threadRootId: rootId,
-          content: [{ type: 'text', text }],
-          mentions: recipients,
-          ...(caps.independentReplies ? { independentReplies: true } : {}),
-        });
-        const body = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, null, build) : build(text);
-        const posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, body, postActorId, guard);
-        ports.changed(roomId);
-
-        let sharedToMain = false;
-        let sharedMessageId: string | null = null;
-        let shareError: Record<string, unknown> | undefined;
-        if (input.alsoShareToMain) {
-          const shareOperationId = botGroupThreadShareOperationId(posted.id);
-          if (s.room.chat_mode === 'topic') {
-            shareError = {
-              code: 'THREAD_SHARE_FORBIDDEN',
-              message: '话题模式群聊不支持将话题回复贴回主群。',
-              retryable: false,
-              share_operation_id: shareOperationId,
-            };
+        const cacheKey = input.idempotencyKey ? `${authorActorId}:${roomId}:${operationId}` : null;
+        const signature = cacheKey
+          ? JSON.stringify({
+              kind: 'thread',
+              text,
+              rootId,
+              pluginId: input.pluginId ?? null,
+              mentionActorIds: input.mentionActorIds ?? [],
+              alsoShareToMain: input.alsoShareToMain === true,
+              asBotId: input.asBotId ?? null,
+              attachments: resolvedFiles ? resolvedFiles.map(file => ({ name: file.name, size: file.size, sha256: file.sha256 })) : null,
+            })
+          : null;
+        const cached = cacheKey ? idempotentSendCache.get(cacheKey) : undefined;
+        if (cached && cached.signature !== signature) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        if (cached && cached.receipt && !input.pluginId) {
+          await guard.prepare?.();
+          guard.check?.();
+          return cached.receipt;
+        }
+        if (cached && cached.inFlight && !input.pluginId) {
+          await guard.prepare?.();
+          guard.check?.();
+          const settled = await cached.inFlight;
+          guard.check?.();
+          return settled;
+        }
+        const executeReply = async (): Promise<Record<string, unknown>> => {
+          let body: GroupPostBody;
+          if (cached && cached.body && cached.signature === signature && !input.pluginId) {
+            body = await cached.body;
           } else {
+            const mediaBlocks = resolvedFiles
+              ? await resolveAndUploadAttachments({
+                  roomId,
+                  operationId,
+                  postActorId: postActorId!,
+                  files: resolvedFiles,
+                  guard,
+                  cacheKey,
+                  signature,
+                  quotedMessageId: null,
+                  reused: cached?.uploadedBlocks,
+                })
+              : [];
+            const build = (finalText: string) => ({
+              operationId,
+              threadRootId: rootId,
+              content: [
+                ...(finalText ? [{ type: 'text', text: finalText }] : []),
+                ...mediaBlocks,
+              ],
+              mentions: recipients,
+              ...(caps.independentReplies ? { independentReplies: true } : {}),
+            });
+            body = input.pluginId ? await pluginPost(input, guard, cacheKey, signature, null, build) : build(text);
+          }
+          let insertedCacheEntry = false;
+          let posted: { id: string; seq?: string };
           try {
-            const replySource = await readSingleMessage(roomId, posted.id);
-            if (!replySource || !isShareableThreadReply(replySource)) {
+            posted = await ports.postMessage<{ id: string; seq?: string }>(roomId, body, postActorId, {
+              prepare: guard.prepare,
+              check() {
+                guard.check?.();
+                if (!insertedCacheEntry && cacheKey && signature && !input.pluginId) {
+                  const current = idempotentSendCache.get(cacheKey);
+                  rememberIdempotentSend(cacheKey, {
+                    ...(current ?? { signature, quotedMessageId: null }),
+                    signature,
+                    quotedMessageId: null,
+                    body,
+                  });
+                  insertedCacheEntry = true;
+                }
+              },
+            });
+          } catch (error) {
+            if (
+              insertedCacheEntry &&
+              cacheKey &&
+              (error instanceof WriteGuardError || error instanceof AgentGroupToolError ||
+                (error instanceof ChatResponseError && error.status >= 400 && error.status < 500 &&
+                  error.status !== 429 && error.status !== 409))
+            ) {
+              idempotentSendCache.delete(cacheKey);
+            }
+            throw error;
+          }
+          ports.changed(roomId);
+
+          let sharedToMain = false;
+          let sharedMessageId: string | null = null;
+          let shareError: Record<string, unknown> | undefined;
+          if (input.alsoShareToMain) {
+            const shareOperationId = botGroupThreadShareOperationId(posted.id);
+            if (s.room.chat_mode === 'topic') {
               shareError = {
-                code: 'SHARE_UNAVAILABLE',
-                message: '话题回复已发送，但读取回复快照失败或暂不支持转发到主群。',
-                retryable: !replySource,
+                code: 'THREAD_SHARE_FORBIDDEN',
+                message: '话题模式群聊不支持将话题回复贴回主群。',
+                retryable: false,
                 share_operation_id: shareOperationId,
               };
             } else {
-              const authorMember = s.members.find(m => m.id === replySource.authorId);
-              const card = buildBotGroupThreadShareCard({
-                messageId: replySource.id,
-                threadRootId: rootId,
-                authorName: authorMember ? ports.projection.memberName(authorMember, s.members) : replySource.author.name,
-                text:
-                  threadPreviewText(replySource) ||
-                  threadPreviewAttachments(replySource, attachmentLabel)
-                    .map(file => file.name)
-                    .join(', '),
-              });
-              const shared = await ports.postMessage<{ id: string }>(roomId, {
-                operationId: shareOperationId,
-                content: [card],
-                mentions: [authorActorId],
-              }, postActorId, guard);
-              sharedToMain = true;
-              sharedMessageId = shared.id;
-              ports.changed(roomId);
-            }
-          } catch (error) {
-            if (error instanceof ChatResponseError && error.message === 'OPERATION_CONFLICT') {
-              sharedToMain = true;
-            } else {
-              shareError = mapShareFailure(error, shareOperationId);
+              try {
+                const replySource = await readSingleMessage(roomId, posted.id);
+                if (!replySource || !isShareableThreadReply(replySource)) {
+                  shareError = {
+                    code: 'SHARE_UNAVAILABLE',
+                    message: '话题回复已发送，但读取回复快照失败或暂不支持转发到主群。',
+                    retryable: !replySource,
+                    share_operation_id: shareOperationId,
+                  };
+                } else {
+                  const authorMember = s.members.find(m => m.id === replySource.authorId);
+                  const card = buildBotGroupThreadShareCard({
+                    messageId: replySource.id,
+                    threadRootId: rootId,
+                    authorName: authorMember ? ports.projection.memberName(authorMember, s.members) : replySource.author.name,
+                    text:
+                      threadPreviewText(replySource) ||
+                      threadPreviewAttachments(replySource, attachmentLabel)
+                        .map(file => file.name)
+                        .join(', '),
+                  });
+                  const shared = await ports.postMessage<{ id: string }>(roomId, {
+                    operationId: shareOperationId,
+                    content: [card],
+                    mentions: [authorActorId],
+                  }, postActorId, guard);
+                  sharedToMain = true;
+                  sharedMessageId = shared.id;
+                  ports.changed(roomId);
+                }
+              } catch (error) {
+                if (error instanceof ChatResponseError && error.message === 'OPERATION_CONFLICT') {
+                  sharedToMain = true;
+                } else {
+                  shareError = mapShareFailure(error, shareOperationId);
+                }
+              }
             }
           }
+
+          const uploadedAttachments = extractUploadedAttachments(body);
+          const receipt: Record<string, unknown> = {
+            group_id: roomId,
+            group_name: s.room.name,
+            thread_root_id: rootId,
+            message_id: posted.id,
+            ...(posted.seq ? { seq: posted.seq } : {}),
+            created_new_thread: createdNewThread,
+            author_actor_id: authorActorId,
+            ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
+            ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, recipients) : {}),
+            ...(input.alsoShareToMain
+              ? {
+                  shared_to_main: sharedToMain,
+                  shared_main_message_id: sharedMessageId,
+                  ...(shareError ? { share_error: shareError } : {}),
+                }
+              : {}),
+          };
+          if (cacheKey && signature && !input.pluginId && !shareError) {
+            const current = idempotentSendCache.get(cacheKey);
+            rememberIdempotentSend(cacheKey, {
+              ...(current ?? { signature, quotedMessageId: null }),
+              signature,
+              quotedMessageId: null,
+              body,
+              receipt,
+              inFlight: undefined,
+            });
+          }
+          return receipt;
+        };
+        if (cacheKey && signature && !input.pluginId) {
+          const pending = executeReply();
+          rememberIdempotentSend(cacheKey, {
+            ...(cached ?? { signature, quotedMessageId: null }),
+            signature,
+            quotedMessageId: null,
+            inFlight: pending,
+          });
+          try {
+            return await pending;
+          } finally {
+            const latest = idempotentSendCache.get(cacheKey);
+            if (latest?.inFlight === pending) {
+              if (!latest.receipt && !latest.body && !latest.uploadedBlocks?.size) {
+                idempotentSendCache.delete(cacheKey);
+              } else {
+                latest.inFlight = undefined;
+              }
+            }
           }
         }
-
-        return {
-          group_id: roomId,
-          group_name: s.room.name,
-          thread_root_id: rootId,
-          message_id: posted.id,
-          ...(posted.seq ? { seq: posted.seq } : {}),
-          created_new_thread: createdNewThread,
-          author_actor_id: authorActorId,
-          ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, recipients) : {}),
-          ...(input.alsoShareToMain
-            ? {
-                shared_to_main: sharedToMain,
-                shared_main_message_id: sharedMessageId,
-                ...(shareError ? { share_error: shareError } : {}),
-              }
-            : {}),
-        };
+        return executeReply();
       }),
 
     setReaction: input =>

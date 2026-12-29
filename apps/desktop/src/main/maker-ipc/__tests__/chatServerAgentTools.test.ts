@@ -1,14 +1,20 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { resolveHelperSurface } from '../../mcp-integrations/helperSurface.js';
 import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
+import { getConfirmationAttachments } from '../taskActionAuthorization.js';
 import { createDbClient, type DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import { createChatGroupQuote } from '../chatGroupQuote.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
+import { createChatMediaCore, type ChatUploadAttachment, type ChatUploadOptions } from '../chatServerMediaCore.js';
+import type { ChatContentBlock } from '../chatServerMigration.js';
 import { createChatServerAgentTools, type GroupPluginMarket } from '../chatServerAgentTools.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
@@ -25,7 +31,7 @@ const MSG_MAIN_BOT = '30000000-0000-4000-8000-000000000002';
 const MSG_THREAD_REPLY_1 = '30000000-0000-4000-8000-000000000003';
 const MSG_SHARED = '30000000-0000-4000-8000-000000000098';
 
-function makeRoom(id: string, name: string, topic = ''): Room {
+function makeRoom(id: string, name: string, topic = '', extra: Partial<Room> = {}): Room {
   return {
     id,
     kind: 'group',
@@ -43,6 +49,7 @@ function makeRoom(id: string, name: string, topic = ''): Room {
     archived: false,
     dissolved_at: null,
     public_address: id === ROOM_ALPHA ? 'alpha-team' : null,
+    ...extra,
   };
 }
 
@@ -134,7 +141,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   beforeAll(async () => {
     db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
     for (const stmt of [
-      `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, remote_host_id TEXT)`,
+      `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, working_dir TEXT, remote_host_id TEXT, agent_device_id TEXT)`,
+      `CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, rewind_at INTEGER)`,
       `INSERT INTO sessions (id, source, status, cleared_at) VALUES ('bot-private', 'bot', 'active', NULL), ('lane-owner', 'bot', 'active', NULL)`,
       `CREATE TABLE bot_profiles (
         id TEXT PRIMARY KEY,
@@ -209,11 +217,20 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         roomId: string,
       ) => Array<{ replyCount: number; lastReplySeq: string; lastReplyAt: string; root: Message; latestReply: Message }> | undefined;
       onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void;
+      uploadAttachments?: (
+        roomId: string,
+        source: string,
+        attachments: ChatUploadAttachment[],
+        actorId: string,
+        assertCurrent?: () => void | Promise<void>,
+        options?: ChatUploadOptions,
+      ) => Promise<ChatContentBlock[]>;
+      alphaExternal?: boolean;
     } = {},
   ) {
     let supportsMessageSearch = opts.supportsMessageSearch ?? true;
     const rooms = [
-      makeRoom(ROOM_ALPHA, 'Cindy 研发讨论', '桌面与云端同步'),
+      makeRoom(ROOM_ALPHA, 'Cindy 研发讨论', '桌面与云端同步', opts.alphaExternal !== undefined ? { external: opts.alphaExternal } : {}),
       makeRoom(ROOM_BETA, '设计评审群', '视觉走查'),
       ...(opts.extraRooms ?? []),
     ];
@@ -437,6 +454,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         guard?.check?.();
         return api(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, actorId);
       },
+      ...(opts.uploadAttachments ? { uploadAttachments: opts.uploadAttachments } : {}),
       changed,
       recentSnapshot: snapshotOf,
       quoteSnapshot: createChatGroupQuote(api, projection),
@@ -1089,7 +1107,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       quoteMessageId: MSG_MAIN_USER,
       idempotencyKey: idemKey,
     });
-    expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
+    expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
   });
 
   it.each(['main', 'thread'])('sends a public plugin as the teammate and retries the same %s payload', async lane => {
@@ -1679,5 +1697,285 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       independentReplies: true,
       content: [{ type: 'text', text: '内容'.repeat(8_000) }],
     });
+  });
+
+  it('aborts send when the 2nd of 3 PDFs fails, reuses the other 2 mediaIds on idempotent retry, and enforces main/thread idempotency', async () => {
+    const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-group-pdf-')));
+    const workDir = path.join(tmpRoot, 'work');
+    const privateDir = path.join(tmpRoot, 'private');
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.mkdir(privateDir, { recursive: true });
+    const pdf1 = Buffer.from('%PDF-1.4\ndoc-one\n');
+    const pdf2 = Buffer.from('%PDF-1.4\ndoc-two\n');
+    const pdf3 = Buffer.from('%PDF-1.4\ndoc-three\n');
+    const pdfAlt = Buffer.from('%PDF-1.4\ndoc-alt\n');
+    await fs.writeFile(path.join(workDir, 'first.pdf'), pdf1);
+    await fs.writeFile(path.join(workDir, 'second.pdf'), pdf2);
+    await fs.writeFile(path.join(workDir, 'alt.pdf'), pdfAlt);
+    const privatePdfPath = path.join(privateDir, 'third.pdf');
+    await fs.writeFile(privatePdfPath, pdf3);
+
+    await db.exec(`UPDATE sessions SET working_dir = '${workDir.replace(/'/g, "''")}' WHERE id = 'bot-private'`);
+    await db.exec(
+      `INSERT OR REPLACE INTO messages (id, session_id, role, content, rewind_at) VALUES ('private-msg-1', 'bot-private', 'user', '${JSON.stringify({
+        text: '请转发这份 PDF',
+        files: [{ name: 'third.pdf', path: privatePdfPath }],
+      }).replace(/'/g, "''")}', NULL)`,
+    );
+
+    let mediaCounter = 0;
+    const preparedMeta = new Map<string, { name: string; operationId: string }>();
+    const preparedNames: string[] = [];
+    const uploadedNames: string[] = [];
+    let failSecondOnce = true;
+
+    const mediaCore = createChatMediaCore(
+      {
+        fetch: async url => {
+          const id = String(url).split('/').at(-1)!;
+          const meta = preparedMeta.get(id)!;
+          uploadedNames.push(meta.name);
+          if (failSecondOnce && meta.name === 'second.pdf') {
+            failSecondOnce = false;
+            return new Response(null, { status: 500 });
+          }
+          return new Response('', { status: 200 });
+        },
+        readMedia: async () => { throw new Error('unused'); },
+        supportedMime: () => false,
+        cacheGeneration: () => 0,
+        captureCacheValidity: () => () => {},
+        isTransientGetTransportReset: () => false,
+        persistentImageCache: () => null,
+      },
+      async (route, _method, body) => {
+        if (route.endsWith('/media')) {
+          const data = body as { name: string; operationId: string };
+          const id = `media-${++mediaCounter}`;
+          preparedMeta.set(id, { name: data.name, operationId: data.operationId });
+          preparedNames.push(data.name);
+          return { id, uploadUrl: `https://upload.example.test/${id}` } as never;
+        }
+        if (route.endsWith('/complete')) return {} as never;
+        throw new Error(`unexpected media route: ${route}`);
+      },
+      () => true,
+      'https://chat.example.test',
+    );
+
+    const postedPayloads: Array<{ roomId: string; payload: Record<string, unknown> }> = [];
+    let nextMessageIndex = 500;
+    const h = createHarness({
+      alphaExternal: false,
+      uploadAttachments: (roomId, source, attachments, actorId, assertCurrent, options) =>
+        mediaCore.upload(roomId, source, attachments, actorId, assertCurrent, undefined, undefined, options),
+      onPostMessage: (roomId, payload) => {
+        postedPayloads.push({ roomId, payload });
+        const seq = String(++nextMessageIndex);
+        return { id: `30000000-0000-4000-8000-000000000${seq}`, seq };
+      },
+    });
+
+    const confirmSummaries: unknown[] = [];
+    const authorizeCall = createDesktopTaskActionAuthorizer({
+      getSession: id => (id === 'bot-private' ? { id, isTurnRunning: () => true, getTurnGeneration: () => 1 } as never : undefined),
+      input: () => ({
+        key: 'pdf-turn',
+        boundary: 'active-turn',
+        ownerInput: true,
+        receiptRoute: true,
+        permission: { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true },
+      }),
+      confirm: async (_sid, _tool, args) => {
+        confirmSummaries.push(getConfirmationAttachments(args));
+        return true;
+      },
+    });
+
+    const server = createXdtHelperMcpServer(
+      {
+        authorizeCall,
+        groupChat: h.callbacks,
+        resolveSurface: async ({ sessionId }) => resolveHelperSurface(db, sessionId),
+      },
+      { agentKind: 'pi', workingDir: workDir, getSessionContext: () => ({ agentKind: 'pi', workingDir: workDir, sessionId: 'bot-private' }) },
+    );
+    const client = new Client({ name: 'pdf-attachment-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const res = await client.callTool({ name: 'call_tool', arguments: { name, args } });
+      const text = (res.content as Array<{ type: string; text?: string }>)[0]?.text ?? '{}';
+      return JSON.parse(text) as Record<string, unknown>;
+    };
+
+    try {
+      const unmarkedRoomDenied = await call('prepare_group_attachment', {
+        group_id: ROOM_BETA,
+        source: { kind: 'workspace', path: 'first.pdf' },
+      });
+      expect(unmarkedRoomDenied).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+
+      const ref1 = await call('prepare_group_attachment', {
+        group_id: ROOM_ALPHA,
+        source: { kind: 'workspace', path: 'first.pdf' },
+      });
+      const ref2 = await call('prepare_group_attachment', {
+        group_id: ROOM_ALPHA,
+        source: { kind: 'workspace', path: 'second.pdf' },
+      });
+      const ref3 = await call('prepare_group_attachment', {
+        group_id: ROOM_ALPHA,
+        source: { kind: 'private', message_id: 'private-msg-1', attachment_index: 0 },
+      });
+      const refAlt = await call('prepare_group_attachment', {
+        group_id: ROOM_ALPHA,
+        source: { kind: 'workspace', path: 'alt.pdf' },
+      });
+      expect(ref1).toMatchObject({ ok: true, name: 'first.pdf', size: pdf1.length, group_id: ROOM_ALPHA });
+      expect(ref2).toMatchObject({ ok: true, name: 'second.pdf', size: pdf2.length, group_id: ROOM_ALPHA });
+      expect(ref3).toMatchObject({ ok: true, name: 'third.pdf', size: pdf3.length, group_id: ROOM_ALPHA });
+      expect(refAlt).toMatchObject({ ok: true, name: 'alt.pdf', size: pdfAlt.length, group_id: ROOM_ALPHA });
+
+      const mainRefs = [String(ref1.attachment_ref), String(ref2.attachment_ref), String(ref3.attachment_ref)];
+      const firstAttempt = await call('send_group_message', {
+        group_id: ROOM_ALPHA,
+        attachment_refs: mainRefs,
+        as_teammate: true,
+        idempotency_key: 'idem-pdf-batch-001',
+      });
+      expect(firstAttempt.ok).toBe(false);
+      expect(postedPayloads).toHaveLength(0);
+      expect(preparedNames).toHaveLength(3);
+      expect(uploadedNames).toHaveLength(3);
+      expect(confirmSummaries[0]).toEqual({
+        groupName: 'Cindy 研发讨论',
+        isExternal: false,
+        threadTitle: undefined,
+        files: [
+          { name: 'first.pdf', size: pdf1.length },
+          { name: 'second.pdf', size: pdf2.length },
+          { name: 'third.pdf', size: pdf3.length },
+        ],
+        totalBytes: pdf1.length + pdf2.length + pdf3.length,
+      });
+
+      const retryAttempt = await call('send_group_message', {
+        group_id: ROOM_ALPHA,
+        attachment_refs: mainRefs,
+        as_teammate: true,
+        idempotency_key: 'idem-pdf-batch-001',
+      });
+      expect(retryAttempt).toMatchObject({
+        ok: true,
+        group_id: ROOM_ALPHA,
+        author_actor_id: BOT_ACTOR_ID,
+      });
+      expect(preparedNames).toHaveLength(4);
+      expect(preparedNames.at(-1)).toBe('second.pdf');
+      expect(uploadedNames).toHaveLength(4);
+      expect(uploadedNames.at(-1)).toBe('second.pdf');
+      expect(postedPayloads).toHaveLength(1);
+      const sentContent = postedPayloads[0]!.payload.content as Array<{ type: string; mediaId?: string; caption?: string }>;
+      expect(sentContent).toHaveLength(3);
+      expect(sentContent.map(b => b.type)).toEqual(['media', 'media', 'media']);
+      expect(sentContent.map(b => b.caption)).toEqual(['first.pdf', 'second.pdf', 'third.pdf']);
+
+      const duplicateMain = await call('send_group_message', {
+        group_id: ROOM_ALPHA,
+        attachment_refs: mainRefs,
+        as_teammate: true,
+        idempotency_key: 'idem-pdf-batch-001',
+      });
+      expect(duplicateMain).toMatchObject({ ok: true, message_id: retryAttempt.message_id });
+      expect(postedPayloads).toHaveLength(1);
+      expect(preparedNames).toHaveLength(4);
+
+      const changedAttachmentMain = await call('send_group_message', {
+        group_id: ROOM_ALPHA,
+        attachment_refs: [String(refAlt.attachment_ref)],
+        as_teammate: true,
+        idempotency_key: 'idem-pdf-batch-001',
+      });
+      expect(changedAttachmentMain).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+
+      const changedTextMain = await call('send_group_message', {
+        group_id: ROOM_ALPHA,
+        text: '补充说明',
+        attachment_refs: mainRefs,
+        as_teammate: true,
+        idempotency_key: 'idem-pdf-batch-001',
+      });
+      expect(changedTextMain).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(postedPayloads).toHaveLength(1);
+
+      const threadRef1 = await call('prepare_group_attachment', {
+        group_id: ROOM_ALPHA,
+        target_message_id: MSG_THREAD_REPLY_1,
+        source: { kind: 'workspace', path: 'first.pdf' },
+      });
+      const threadRefAlt = await call('prepare_group_attachment', {
+        group_id: ROOM_ALPHA,
+        target_message_id: MSG_THREAD_REPLY_1,
+        source: { kind: 'workspace', path: 'alt.pdf' },
+      });
+      expect(threadRef1).toMatchObject({ ok: true, thread_root_id: MSG_MAIN_USER });
+
+      const threadFirst = await call('reply_group_thread', {
+        group_id: ROOM_ALPHA,
+        target_message_id: MSG_THREAD_REPLY_1,
+        text: '附上方案 PDF',
+        attachment_refs: [String(threadRef1.attachment_ref)],
+        as_teammate: true,
+        idempotency_key: 'idem-thread-pdf-001',
+      });
+      expect(threadFirst).toMatchObject({
+        ok: true,
+        thread_root_id: MSG_MAIN_USER,
+        author_actor_id: BOT_ACTOR_ID,
+      });
+      expect(postedPayloads).toHaveLength(2);
+      expect(postedPayloads[1]!.payload.content).toEqual([
+        { type: 'text', text: '附上方案 PDF' },
+        { type: 'media', mediaId: expect.any(String), caption: 'first.pdf' },
+      ]);
+
+      const threadDup = await call('reply_group_thread', {
+        group_id: ROOM_ALPHA,
+        target_message_id: MSG_THREAD_REPLY_1,
+        text: '附上方案 PDF',
+        attachment_refs: [String(threadRef1.attachment_ref)],
+        as_teammate: true,
+        idempotency_key: 'idem-thread-pdf-001',
+      });
+      expect(threadDup).toMatchObject({ ok: true, message_id: threadFirst.message_id });
+      expect(postedPayloads).toHaveLength(2);
+
+      const threadChangedText = await call('reply_group_thread', {
+        group_id: ROOM_ALPHA,
+        target_message_id: MSG_THREAD_REPLY_1,
+        text: '换了正文',
+        attachment_refs: [String(threadRef1.attachment_ref)],
+        as_teammate: true,
+        idempotency_key: 'idem-thread-pdf-001',
+      });
+      expect(threadChangedText).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+
+      const threadChangedAttachment = await call('reply_group_thread', {
+        group_id: ROOM_ALPHA,
+        target_message_id: MSG_THREAD_REPLY_1,
+        text: '附上方案 PDF',
+        attachment_refs: [String(threadRefAlt.attachment_ref)],
+        as_teammate: true,
+        idempotency_key: 'idem-thread-pdf-001',
+      });
+      expect(threadChangedAttachment).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(postedPayloads).toHaveLength(2);
+    } finally {
+      await client.close();
+      await server.close();
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

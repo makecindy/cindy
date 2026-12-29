@@ -1,13 +1,19 @@
 import { changeGroupAvatar, type GroupAvatarDeps } from './groupAvatar.js';
+import { constants } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
-import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
+import type { GroupAttachmentSourceInput, GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
 import { tryGetDbClient } from '../localDb/client/current.js';
-import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import { GroupToolDenial } from '../maker-ipc/botGroupToolAuthorizationCore.js';
-import type { GroupChatAgentService, GroupPluginMarket } from '../maker-ipc/chatServerAgentTools.js';
+import type { GroupChatAgentService, GroupPluginMarket, TeammateAttachmentLookup, TeammateAttachmentSource } from '../maker-ipc/chatServerAgentTools.js';
+import { isNetworkOrDevicePath } from '../maker-ipc/chatServerReplyAttachments.js';
 import type { GroupReplyFollowPort } from '../maker-ipc/groupReplyFollows.js';
 import { assertTaskActionCurrent, TaskActionAuthorizationError } from '../maker-ipc/taskActionAuthorization.js';
+
+const MAX_PRIVATE_PDF_BYTES = 25 * 1024 * 1024;
 
 export interface GroupLaneGrant {
   sourceGroup?: MessageSourceGroup;
@@ -22,9 +28,182 @@ export interface GroupChatToolCallbackDeps {
   ): Promise<T>;
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
+  resolveAttachmentSource?(
+    sessionId: string,
+    source: GroupAttachmentSourceInput,
+  ): Promise<{ ok: true; source: TeammateAttachmentSource } | { ok: false; errorCode: string; message: string }>;
   replyFollows?: GroupReplyFollowPort;
   pluginMarket?: GroupPluginMarket;
   avatar?: GroupAvatarDeps;
+}
+
+async function readPrivateAttachmentFile(rawPath: string, maxBytes: number): Promise<Buffer> {
+  if (!path.isAbsolute(rawPath) || rawPath.includes('\0') || isNetworkOrDevicePath(rawPath)) {
+    throw new Error('ATTACHMENT_UNAVAILABLE');
+  }
+  const real = await fs.realpath(rawPath);
+  const expected = await fs.stat(real, { bigint: true });
+  if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) throw new Error('UNSAFE_FILE');
+  if (expected.size > BigInt(maxBytes)) throw new Error('FILE_TOO_LARGE');
+  const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (
+      before.dev !== expected.dev ||
+      before.ino !== expected.ino ||
+      before.size !== expected.size ||
+      before.nlink !== 1n ||
+      (await fs.realpath(rawPath)) !== real
+    ) {
+      throw new Error('FILE_CHANGED');
+    }
+    const bytes = Buffer.alloc(Number(before.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error('FILE_CHANGED');
+      offset += bytesRead;
+    }
+    const after = await handle.stat({ bigint: true });
+    if (
+      after.nlink !== 1n ||
+      before.size !== after.size ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs
+    ) {
+      throw new Error('FILE_CHANGED');
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function resolveDefaultAttachmentSource(
+  sessionId: string,
+  source: GroupAttachmentSourceInput,
+): Promise<{ ok: true; source: TeammateAttachmentSource } | { ok: false; errorCode: string; message: string }> {
+  const db = tryGetDbClient();
+  if (!db) {
+    return {
+      ok: false,
+      errorCode: 'CAPABILITY_NOT_AVAILABLE',
+      message: '本地会话数据暂不可用，无法读取附件来源。',
+    };
+  }
+  const [session] = await db.drizzle
+    .select({
+      workingDir: sessions.workingDir,
+      remoteHostId: sessions.remoteHostId,
+      agentDeviceId: sessions.agentDeviceId,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!session) {
+    return {
+      ok: false,
+      errorCode: 'ATTACHMENT_UNAVAILABLE',
+      message: '无法找到当前会话，无法签发群附件凭证。',
+    };
+  }
+  if (session.remoteHostId || session.agentDeviceId) {
+    return {
+      ok: false,
+      errorCode: 'UNSUPPORTED_CAPABILITY',
+      message: '暂不支持从远程会话签发群 PDF 附件。',
+    };
+  }
+  if (source.kind === 'workspace') {
+    const workingDir = session.workingDir?.trim();
+    if (!workingDir || !path.isAbsolute(workingDir)) {
+      return {
+        ok: false,
+        errorCode: 'OUTSIDE_WORKSPACE',
+        message: '当前会话没有可用的本地工作目录，无法读取工作目录内文件。',
+      };
+    }
+    return { ok: true, source: { kind: 'workspace', workingDir, path: source.path } };
+  }
+  const [row] = await db.drizzle
+    .select({ content: messages.content })
+    .from(messages)
+    .where(and(eq(messages.id, source.messageId), eq(messages.sessionId, sessionId), isNull(messages.rewindAt)))
+    .limit(1);
+  if (!row) {
+    return {
+      ok: false,
+      errorCode: 'ATTACHMENT_UNAVAILABLE',
+      message: '当前私聊中找不到指定的附件消息。',
+    };
+  }
+  let parsed: unknown = row.content;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      errorCode: 'ATTACHMENT_UNAVAILABLE',
+      message: '指定的私聊消息不包含可用的 PDF 附件。',
+    };
+  }
+  const record = parsed as { images?: unknown; files?: unknown };
+  const images = Array.isArray(record.images) ? record.images : [];
+  const files = Array.isArray(record.files) ? record.files : [];
+  const fileIndex = source.attachmentIndex - images.length;
+  const item = fileIndex >= 0 && fileIndex < files.length ? files[fileIndex] : undefined;
+  if (!item || typeof item !== 'object') {
+    return {
+      ok: false,
+      errorCode: 'ATTACHMENT_UNAVAILABLE',
+      message: '指定序号对应的私聊附件不存在或不是文件附件。',
+    };
+  }
+  const file = item as { name?: unknown; originalName?: unknown; path?: unknown };
+  const rawPath = typeof file.path === 'string' && file.path.trim() ? file.path.trim() : null;
+  if (!rawPath || !path.isAbsolute(rawPath) || rawPath.includes('\0') || isNetworkOrDevicePath(rawPath)) {
+    return {
+      ok: false,
+      errorCode: 'ATTACHMENT_UNAVAILABLE',
+      message: '指定的私聊附件缺少可读的本机受控路径。',
+    };
+  }
+  try {
+    const stat = await fs.stat(await fs.realpath(rawPath), { bigint: true });
+    if (stat.size > BigInt(MAX_PRIVATE_PDF_BYTES)) {
+      return {
+        ok: false,
+        errorCode: 'FILE_TOO_LARGE',
+        message: '单个 PDF 附件不能超过 25 MiB。',
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      errorCode: 'ATTACHMENT_UNAVAILABLE',
+      message: '无法读取指定的私聊附件文件。',
+    };
+  }
+  const rawName =
+    typeof file.originalName === 'string' && file.originalName.trim()
+      ? file.originalName.trim()
+      : typeof file.name === 'string' && file.name.trim()
+        ? file.name.trim()
+        : path.basename(rawPath);
+  const name = path.basename(rawName);
+  return {
+    ok: true,
+    source: {
+      kind: 'private',
+      name,
+      read: maxBytes => readPrivateAttachmentFile(rawPath, maxBytes),
+    },
+  };
 }
 
 function mapAccessError(error: unknown): GroupToolOutcome {
@@ -245,8 +424,79 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         service.listThreads({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}) }),
       ),
 
+    prepareAttachment: ({ callerSessionId, groupId, targetMessageId, source }) =>
+      execute(callerSessionId, false, async (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (!callerSessionId) {
+          return {
+            ok: false,
+            errorCode: 'CAPABILITY_NOT_AVAILABLE',
+            message: '无法识别调用方任务身份，无法签发群附件凭证。',
+          };
+        }
+        if (!callerBotId) {
+          return {
+            ok: false,
+            errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
+            message: '当前会话不属于已启用的伙伴，无法签发群 PDF 附件凭证。',
+          };
+        }
+        const resolvedSource = deps.resolveAttachmentSource
+          ? await deps.resolveAttachmentSource(callerSessionId, source)
+          : await resolveDefaultAttachmentSource(callerSessionId, source);
+        if (!resolvedSource.ok) return resolvedSource;
+        const lookup: TeammateAttachmentLookup = async (lookupSessionId, lookupGroupId, lookupTargetMessageId) => {
+          if (lookupSessionId !== callerSessionId) return null;
+          try {
+            return await deps.withAccountDataAccess(lookupSessionId, async assertAccountCurrent => {
+              const liveService = deps.getService();
+              if (!liveService?.resolveAttachmentDestination) return null;
+              const liveCaller = await resolveCallerAccess(lookupSessionId, liveService, true);
+              liveCaller.assertGrantsCurrent();
+              await assertAccountCurrent();
+              if (!liveCaller.callerBotId) return null;
+              const destination = await liveService.resolveAttachmentDestination({
+                sessionId: lookupSessionId,
+                asBotId: liveCaller.callerBotId,
+                groupId: lookupGroupId,
+                ...(liveCaller.defaultGroupId ? { defaultGroupId: liveCaller.defaultGroupId } : {}),
+                ...(lookupTargetMessageId ? { targetMessageId: lookupTargetMessageId } : {}),
+              });
+              liveCaller.assertGrantsCurrent();
+              await assertAccountCurrent();
+              return destination;
+            });
+          } catch {
+            return null;
+          }
+        };
+        if (!service.prepareAttachment) {
+          return {
+            ok: false,
+            errorCode: 'CAPABILITY_NOT_AVAILABLE',
+            message: '当前群聊服务暂不支持签发 PDF 附件凭证。',
+          };
+        }
+        return service.prepareAttachment({
+          callerSessionId,
+          asBotId: callerBotId,
+          ...(groupId !== undefined ? { groupId } : {}),
+          ...(defaultGroupId ? { defaultGroupId } : {}),
+          ...(targetMessageId !== undefined ? { targetMessageId } : {}),
+          source: resolvedSource.source,
+          lookup,
+          beforeWrite,
+        });
+      }, true),
+
     sendMessage: ({ callerSessionId, asTeammate, followReplies, ...rest }) =>
       execute(callerSessionId, true, async (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (rest.attachmentRefs?.length && !asTeammate) {
+          return {
+            ok: false,
+            errorCode: 'TEAMMATE_IDENTITY_REQUIRED',
+            message: '发送 PDF 附件仅支持以当前伙伴身份发送，请传 as_teammate=true。',
+          };
+        }
         if (asTeammate && !callerBotId) {
           return {
             ok: false,
@@ -265,6 +515,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         const sent = await service.sendMessage({
           ...rest,
+          ...(rest.attachmentRefs?.length && callerSessionId ? { callerSessionId } : {}),
           ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
@@ -276,6 +527,20 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
 
     replyThread: ({ callerSessionId, asTeammate, ...rest }) =>
       execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+        if (rest.attachmentRefs?.length && !asTeammate) {
+          return Promise.resolve({
+            ok: false,
+            errorCode: 'TEAMMATE_IDENTITY_REQUIRED',
+            message: '发送 PDF 附件仅支持以当前伙伴身份回复话题，请传 as_teammate=true。',
+          });
+        }
+        if (rest.attachmentRefs?.length && rest.alsoShareToMain === true) {
+          return Promise.resolve({
+            ok: false,
+            errorCode: 'INVALID_PARAMS',
+            message: '带 PDF 附件的话题回复不支持同步转发到主群（also_share_to_main=true）。',
+          });
+        }
         if (asTeammate && !callerBotId) {
           return Promise.resolve({
             ok: false,
@@ -285,6 +550,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         return service.replyThread({
           ...rest,
+          ...(rest.attachmentRefs?.length && callerSessionId ? { callerSessionId } : {}),
           ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),

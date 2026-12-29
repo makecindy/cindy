@@ -7,8 +7,18 @@ export type GroupToolOutcome<T extends Record<string, unknown> = Record<string, 
   | ({ ok: true } & T)
   | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> };
 
+export type GroupAttachmentSourceInput =
+  | { kind: 'workspace'; path: string }
+  | { kind: 'private'; messageId: string; attachmentIndex: number };
+
 export interface GroupChatToolCallbacks {
   setAvatar?(input: { callerSessionId?: string; image: string }): Promise<GroupToolOutcome>;
+  prepareAttachment?(input: {
+    callerSessionId?: string;
+    groupId?: string;
+    targetMessageId?: string;
+    source: GroupAttachmentSourceInput;
+  }): Promise<GroupToolOutcome>;
   listGroups(input: {
     callerSessionId?: string;
     query?: string;
@@ -58,6 +68,7 @@ export interface GroupChatToolCallbacks {
     groupId?: string;
     text: string;
     pluginId?: string;
+    attachmentRefs?: string[];
     quoteMessageId?: string;
     mentionActorIds?: string[];
     mentionAll?: boolean;
@@ -71,6 +82,7 @@ export interface GroupChatToolCallbacks {
     targetMessageId: string;
     text: string;
     pluginId?: string;
+    attachmentRefs?: string[];
     mentionActorIds?: string[];
     alsoShareToMain?: boolean;
     asTeammate?: boolean;
@@ -108,6 +120,27 @@ const idempotencyKey = z
   .regex(/^[a-zA-Z0-9_.:-]{8,160}$/)
   .optional()
   .describe('可选幂等键（8-160 字符）。网络超时重试同一条消息时复用同一值，避免重复发送。');
+
+const attachmentRefs = z
+  .array(z.string().trim().min(1).max(128))
+  .min(1)
+  .max(10)
+  .optional()
+  .describe('由 prepare_group_attachment 签发的 PDF 附件凭证列表（最多 10 个）。须同时传 as_teammate=true，可省略 text 单发附件。');
+
+const attachmentSource = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('workspace'),
+      path: z.string().trim().min(1).max(1024).describe('当前伙伴工作目录内的 PDF 相对路径或绝对路径。'),
+    }),
+    z.object({
+      kind: z.literal('private'),
+      message_id: z.string().trim().min(1).max(128).describe('当前私聊会话中携带受控 PDF 附件的消息 ID。'),
+      attachment_index: z.number().int().min(0).max(100).describe('该消息中目标 PDF 附件的 0 基序号。'),
+    }),
+  ])
+  .describe('PDF 来源：当前伙伴工作目录内的文件（kind="workspace"）或当前私聊中已有的受控附件（kind="private"）。');
 
 function toResult(outcome: GroupToolOutcome): ToolPayloadResult {
   if (outcome.ok) {
@@ -276,14 +309,16 @@ export function registerGroupChatTools(
     category: 'groups',
     description:
       '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
+      '以伙伴身份发送 PDF 附件时，先对每份 PDF 调用 prepare_group_attachment 获取 attachment_ref，再传 attachment_refs 与 as_teammate=true（可省略 text 单发附件）。' +
       '以伙伴身份主动 @ 其他伙伴时，teammate_execution_status=unconfirmed 表示消息已发出，无法确认对方是否开始处理。不要据此宣称对方已接手或重复发送。' +
       '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。' +
       '需要群成员回答后才能继续当前任务时，传 follow_replies=true：发出后宿主跟进这条消息，他人在它的话题里回复或引用它回复时，把回复送回当前任务并唤醒继续。' +
       '传了之后直接结束本轮等待，不要轮询群消息、不要建定时检查；回执里的 follow_replies.status=following 表示已开始跟进。',
     inputShape: {
       group_id: groupSelector,
-      text: z.string().trim().min(1).max(8000).optional().describe('消息正文（支持 Markdown），仅在发送插件卡片时可省略。'),
+      text: z.string().trim().min(1).max(8000).optional().describe('消息正文（支持 Markdown），发送插件卡片或 PDF 附件时可省略。'),
       plugin_id: pluginId,
+      attachment_refs: attachmentRefs,
       quote_message_id: z.string().uuid().optional().describe('要引用回复的目标消息 ID（会自动附带原消息引用卡）。'),
       mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表（可从 get_group 获取）。'),
       mention_all: z.boolean().optional().describe('是否 @所有人（须具备群主/管理员权限或群已开启成员 @所有人；as_teammate=true 时不可用）。'),
@@ -292,18 +327,21 @@ export function registerGroupChatTools(
       follow_replies: z.boolean().optional().describe('true=发出后跟进回复：他人在这条消息的话题里回复或引用它回复时，宿主把回复送回当前任务并唤醒（最多 3 天、5 次）。仅普通任务可用。'),
     },
     handler: async (args) =>
-      !args.text && !args.plugin_id ? errorPayload('INVALID_PARAMS', '请提供消息正文或插件编号。') : toResult(await callbacks.sendMessage({
-        callerSessionId: caller(),
-        ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
-        text: args.text ?? '',
-        ...(args.plugin_id ? { pluginId: args.plugin_id } : {}),
-        ...(args.quote_message_id !== undefined ? { quoteMessageId: args.quote_message_id } : {}),
-        ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
-        ...(args.mention_all !== undefined ? { mentionAll: args.mention_all } : {}),
-        ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
-        ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
-        ...(args.follow_replies === true ? { followReplies: true } : {}),
-      })),
+      !args.text && !args.plugin_id && !args.attachment_refs?.length
+        ? errorPayload('INVALID_PARAMS', '请提供消息正文、插件编号或附件凭证。')
+        : toResult(await callbacks.sendMessage({
+            callerSessionId: caller(),
+            ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
+            text: args.text ?? '',
+            ...(args.plugin_id ? { pluginId: args.plugin_id } : {}),
+            ...(args.attachment_refs ? { attachmentRefs: args.attachment_refs } : {}),
+            ...(args.quote_message_id !== undefined ? { quoteMessageId: args.quote_message_id } : {}),
+            ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
+            ...(args.mention_all !== undefined ? { mentionAll: args.mention_all } : {}),
+            ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
+            ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
+            ...(args.follow_replies === true ? { followReplies: true } : {}),
+          })),
   });
 
   registry.register({
@@ -311,31 +349,64 @@ export function registerGroupChatTools(
     category: 'groups',
     description:
       '在群内「生成新话题」或「回复已有话题」。默认以当前登录人类用户本人身份发言；用户明确要求以当前伙伴身份回复时，传 as_teammate=true；从伙伴私聊或向其他群回复时指定 group_id。' +
+      '以伙伴身份发送 PDF 附件时，先对每份 PDF 调用 prepare_group_attachment（传入相同的 target_message_id），再传 attachment_refs 与 as_teammate=true（可省略 text 单发附件，且不可开启 also_share_to_main）。' +
       'target_message_id 传主群普通消息 ID 时，自动围绕该消息开启新话题；传已有话题的根消息 ID 或话题内任意子回复 ID 时，自动归一到该话题根消息并追加回复；' +
       'also_share_to_main=true 时会将本次话题回复同步转发到主群时间线。',
     inputShape: {
       group_id: groupSelector,
       target_message_id: z.string().uuid().describe('要开启话题的主群消息 ID，或要回复的已有话题根消息 / 楼层消息 ID。'),
-      text: z.string().trim().min(1).max(8000).optional().describe('话题回复正文（支持 Markdown），仅在发送插件卡片时可省略。'),
+      text: z.string().trim().min(1).max(8000).optional().describe('话题回复正文（支持 Markdown），发送插件卡片或 PDF 附件时可省略。'),
       plugin_id: pluginId,
+      attachment_refs: attachmentRefs,
       mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表。'),
-      also_share_to_main: z.boolean().optional().describe('是否同时将该话题回复转发到主群时间线，默认 false。'),
+      also_share_to_main: z.boolean().optional().describe('是否同时将该话题回复转发到主群时间线，默认 false；带 PDF 附件时不可开启。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
     },
     handler: async (args) =>
-      !args.text && !args.plugin_id ? errorPayload('INVALID_PARAMS', '请提供话题回复正文或插件编号。') : toResult(await callbacks.replyThread({
-        callerSessionId: caller(),
-        ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
-        targetMessageId: args.target_message_id,
-        text: args.text ?? '',
-        ...(args.plugin_id ? { pluginId: args.plugin_id } : {}),
-        ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
-        ...(args.also_share_to_main !== undefined ? { alsoShareToMain: args.also_share_to_main } : {}),
-        ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
-        ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
-      })),
+      !args.text && !args.plugin_id && !args.attachment_refs?.length
+        ? errorPayload('INVALID_PARAMS', '请提供话题回复正文、插件编号或附件凭证。')
+        : args.attachment_refs?.length && args.also_share_to_main === true
+          ? errorPayload('INVALID_PARAMS', '带 PDF 附件的话题回复不支持同步转发到主群（also_share_to_main=true）。')
+          : toResult(await callbacks.replyThread({
+              callerSessionId: caller(),
+              ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
+              targetMessageId: args.target_message_id,
+              text: args.text ?? '',
+              ...(args.plugin_id ? { pluginId: args.plugin_id } : {}),
+              ...(args.attachment_refs ? { attachmentRefs: args.attachment_refs } : {}),
+              ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
+              ...(args.also_share_to_main !== undefined ? { alsoShareToMain: args.also_share_to_main } : {}),
+              ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
+              ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
+            })),
   });
+
+  const prepareAttachment = callbacks.prepareAttachment;
+  if (prepareAttachment) {
+    registry.register({
+      name: 'prepare_group_attachment',
+      category: 'groups',
+      description:
+        '在以当前伙伴身份向内部群或话题发送 PDF 附件前，由宿主核验文件来源并签发 10 分钟有效的 attachment_ref。' +
+        '仅支持当前伙伴工作目录内的 PDF 或当前私聊中已有的受控 PDF 附件，单个不超过 25 MiB，单条消息最多 10 份且合计不超过 100 MiB。' +
+        '签发成功后，将返回的 attachment_ref 放进 attachment_refs，并携带返回的 group_id 与 as_teammate=true 调用 send_group_message 或 reply_group_thread。',
+      inputShape: {
+        group_id: groupSelector,
+        target_message_id: z.string().uuid().optional().describe('发往话题时传入目标消息 ID（与 reply_group_thread 的 target_message_id 一致）；发往主群时省略。'),
+        source: attachmentSource,
+      },
+      handler: async (args) =>
+        toResult(await prepareAttachment({
+          callerSessionId: caller(),
+          ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
+          ...(args.target_message_id !== undefined ? { targetMessageId: args.target_message_id } : {}),
+          source: args.source.kind === 'workspace'
+            ? { kind: 'workspace', path: args.source.path }
+            : { kind: 'private', messageId: args.source.message_id, attachmentIndex: args.source.attachment_index },
+        })),
+    });
+  }
 
   registry.register({
     name: 'set_group_reaction',

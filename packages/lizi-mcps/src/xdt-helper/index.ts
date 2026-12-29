@@ -7,7 +7,7 @@ export {
   MOVE_WINDOW_TO_AI_VIRTUAL_DISPLAY_TOOL,
   type AiVirtualDisplayToolCallbacks,
 } from './ai_virtual_display.js';
-export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
+export { registerGroupChatTools, type GroupAttachmentSourceInput, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
 export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
 export { registerInputHandoffTool, type InputHandoffCallbacks, type InputHandoffToolRequest, type InputHandoffToolResult } from './input_handoff.js';

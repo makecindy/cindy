@@ -72,4 +72,55 @@ describe('send_group_message follow_replies', () => {
     expect(result).not.toHaveProperty('follow_replies');
     expect(follows.refusal).not.toHaveBeenCalled();
   });
+
+  it('rejects attachment sends without as_teammate or with also_share_to_main before calling service', async () => {
+    const replyThread = vi.fn(async () => ({ ok: true as const, message_id: 'reply-1' }));
+    const prepareAttachment = vi.fn(async () => ({ ok: true as const, attachment_ref: 'ref-1' }));
+    const sendMessage = vi.fn(async () => ({ ok: true as const, message_id: 'msg-1' }));
+    const service = {
+      sendMessage,
+      replyThread,
+      prepareAttachment,
+      defaultGroupForSession: () => undefined,
+    } as unknown as GroupChatAgentService;
+    const callbacks = createGroupChatToolCallbacks({
+      getService: () => service,
+      withAccountDataAccess: async (_sessionId, operation) => operation(async () => undefined),
+    });
+
+    expect(await callbacks.sendMessage({
+      callerSessionId: 'task-1',
+      groupId: 'group-1',
+      text: '',
+      attachmentRefs: ['ref-1'],
+    })).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_REQUIRED' });
+
+    expect(await callbacks.replyThread({
+      callerSessionId: 'task-1',
+      groupId: 'group-1',
+      targetMessageId: '30000000-0000-4000-8000-000000000001',
+      text: '',
+      attachmentRefs: ['ref-1'],
+    })).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_REQUIRED' });
+
+    expect(await callbacks.replyThread({
+      callerSessionId: 'task-1',
+      groupId: 'group-1',
+      targetMessageId: '30000000-0000-4000-8000-000000000001',
+      text: '',
+      attachmentRefs: ['ref-1'],
+      asTeammate: true,
+      alsoShareToMain: true,
+    })).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+
+    expect(await callbacks.prepareAttachment!({
+      callerSessionId: 'task-1',
+      groupId: 'group-1',
+      source: { kind: 'workspace', path: 'report.pdf' },
+    })).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE' });
+
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(replyThread).not.toHaveBeenCalled();
+    expect(prepareAttachment).not.toHaveBeenCalled();
+  });
 });

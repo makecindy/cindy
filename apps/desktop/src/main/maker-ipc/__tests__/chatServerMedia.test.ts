@@ -633,4 +633,50 @@ describe('chat private media', () => {
     expect(api).toHaveBeenCalledTimes(5);
   });
 
+  it('reports partial upload blocks on failure and reuses them on retry without re-uploading succeeded files', async () => {
+    const t = uploadServer();
+    const files = [
+      { ...t.file, id: '0:sha-a', name: 'a.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 8, readBytes: async () => Buffer.from('%PDF-1.a') },
+      { ...t.file, id: '1:sha-b', name: 'b.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 8, readBytes: async () => Buffer.from('%PDF-1.b') },
+      { ...t.file, id: '2:sha-c', name: 'c.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 8, readBytes: async () => Buffer.from('%PDF-1.c') },
+    ];
+    let failSecond = true;
+    const putUrls: string[] = [];
+    f.fetch.mockImplementation(async (url: string) => {
+      putUrls.push(url);
+      const id = url.split('/').at(-1)!;
+      if (failSecond && t.receipts.get(id)?.name === 'b.pdf') {
+        failSecond = false;
+        return new Response(null, { status: 500 });
+      }
+      return new Response('', { status: 200 });
+    });
+
+    const media = t.media();
+    let partial = new Map<string, { type: 'media'; mediaId: string; caption?: string }>();
+    await expect(media.upload('room', 'tool:idem-3-pdfs', files, 'bot-actor', undefined, undefined, undefined, {
+      onPartialSuccess(uploaded) {
+        partial = new Map(uploaded as Map<string, { type: 'media'; mediaId: string; caption?: string }>);
+      },
+    })).rejects.toMatchObject({ message: 'MEDIA_UPLOAD_FAILED', status: 500 });
+
+    expect(partial.size).toBe(2);
+    expect([...partial.keys()].sort()).toEqual(['0:sha-a', '2:sha-c']);
+    expect(t.prepares()).toHaveLength(3);
+    expect(putUrls).toHaveLength(3);
+
+    const blocks = await media.upload('room', 'tool:idem-3-pdfs', files, 'bot-actor', undefined, undefined, undefined, {
+      reused: partial,
+    });
+    expect(t.prepares()).toHaveLength(4);
+    expect(putUrls).toHaveLength(4);
+    expect(t.prepares().at(-1)?.name).toBe('b.pdf');
+    expect(blocks).toEqual([
+      partial.get('0:sha-a'),
+      { type: 'media', mediaId: expect.any(String), caption: 'b.pdf' },
+      partial.get('2:sha-c'),
+    ]);
+    expect(new Set(blocks.map(b => b.mediaId)).size).toBe(3);
+  });
+
 });

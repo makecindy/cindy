@@ -2688,6 +2688,7 @@ describe('cindy_helper groups progressive tools', () => {
       searchMessages: vi.fn(async input => ({ ok: true as const, echoed: input })),
       readMessages: vi.fn(async input => ({ ok: true as const, echoed: input })),
       listThreads: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      prepareAttachment: vi.fn(async input => ({ ok: true as const, echoed: input })),
       sendMessage: vi.fn(async input => ({ ok: true as const, echoed: input })),
       replyThread: vi.fn(async input => ({ ok: true as const, echoed: input })),
       setAvatar: vi.fn(async input => ({ ok: true as const, echoed: input })),
@@ -2727,6 +2728,7 @@ describe('cindy_helper groups progressive tools', () => {
         'list_group_threads',
         'send_group_message',
         'reply_group_thread',
+        'prepare_group_attachment',
         'set_group_reaction',
         'set_group_avatar',
       ]);
@@ -2867,6 +2869,134 @@ describe('cindy_helper groups progressive tools', () => {
         }),
       ).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
       expect(groupChat.readMessages).toHaveBeenCalledTimes(1);
+
+      expect(
+        await call('prepare_group_attachment', {
+          group_id: SAMPLE_GROUP_ID,
+          source: { kind: 'workspace', path: 'report.pdf' },
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          source: { kind: 'workspace', path: 'report.pdf' },
+        },
+      });
+      expect(
+        await call('prepare_group_attachment', {
+          group_id: SAMPLE_GROUP_ID,
+          target_message_id: SAMPLE_MSG_ID,
+          source: { kind: 'private', message_id: 'msg-1', attachment_index: 0 },
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          targetMessageId: SAMPLE_MSG_ID,
+          source: { kind: 'private', messageId: 'msg-1', attachmentIndex: 0 },
+        },
+      });
+
+      const tenRefs = Array.from({ length: 10 }, (_, idx) => `ref-${idx + 1}`);
+      const elevenRefs = [...tenRefs, 'ref-11'];
+
+      const sendWithTen = await call('send_group_message', {
+        group_id: SAMPLE_GROUP_ID,
+        attachment_refs: tenRefs,
+        as_teammate: true,
+      });
+      expect(sendWithTen).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          text: '',
+          attachmentRefs: tenRefs,
+          asTeammate: true,
+        },
+      });
+      expect(
+        await call('send_group_message', {
+          group_id: SAMPLE_GROUP_ID,
+          attachment_refs: elevenRefs,
+          as_teammate: true,
+        }),
+      ).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(
+        await call('send_group_message', {
+          group_id: SAMPLE_GROUP_ID,
+        }),
+      ).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+
+      const replyWithTen = await call('reply_group_thread', {
+        group_id: SAMPLE_GROUP_ID,
+        target_message_id: SAMPLE_MSG_ID,
+        attachment_refs: tenRefs,
+        as_teammate: true,
+      });
+      expect(replyWithTen).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          targetMessageId: SAMPLE_MSG_ID,
+          text: '',
+          attachmentRefs: tenRefs,
+          asTeammate: true,
+        },
+      });
+      expect(
+        await call('reply_group_thread', {
+          group_id: SAMPLE_GROUP_ID,
+          target_message_id: SAMPLE_MSG_ID,
+          attachment_refs: elevenRefs,
+          as_teammate: true,
+        }),
+      ).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(
+        await call('reply_group_thread', {
+          group_id: SAMPLE_GROUP_ID,
+          target_message_id: SAMPLE_MSG_ID,
+        }),
+      ).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(
+        await call('reply_group_thread', {
+          group_id: SAMPLE_GROUP_ID,
+          target_message_id: SAMPLE_MSG_ID,
+          attachment_refs: ['ref-1'],
+          also_share_to_main: true,
+          as_teammate: true,
+        }),
+      ).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+
+      const plainTextSend = await call('send_group_message', {
+        group_id: SAMPLE_GROUP_ID,
+        text: '纯文本消息不变',
+      }) as { ok: boolean; echoed: Record<string, unknown> };
+      expect(plainTextSend).toEqual({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          text: '纯文本消息不变',
+        },
+      });
+      const plainTextReply = await call('reply_group_thread', {
+        group_id: SAMPLE_GROUP_ID,
+        target_message_id: SAMPLE_MSG_ID,
+        text: '纯文本话题回复不变',
+      }) as { ok: boolean; echoed: Record<string, unknown> };
+      expect(plainTextReply).toEqual({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          targetMessageId: SAMPLE_MSG_ID,
+          text: '纯文本话题回复不变',
+        },
+      });
     } finally {
       await client.close();
       await server.close();

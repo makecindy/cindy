@@ -1048,6 +1048,7 @@ export async function hydrateBotProfileRuntime(
           ? 'When asked to post to a Cindy group as this teammate, check this turn’s cindy_helper group tools. '
             + 'Use the available tool for the requested destination: send_group_message for the main timeline, or reply_group_thread with target_message_id for a thread. '
             + 'Pass as_teammate=true and the target group_id. '
+            + 'To attach PDF files from this workspace or private chat, first call prepare_group_attachment for each PDF with the same target group_id and optional target_message_id, then pass the returned attachment_refs and group_id with as_teammate=true to send_group_message or reply_group_thread (do not set also_share_to_main=true when attaching files). '
             + 'For an @mention, resolve the member in that group and pass mention_actor_ids. '
             + 'Report the host receipt or the specific blocker. Keep the requested sender identity.'
           : 'The Cindy group posting tools are unavailable in this private chat. If asked to post, explain that nothing was sent '

@@ -3932,6 +3932,8 @@ function createChatServer(
       request(`/conversations/${roomId}/messages`, 'POST', body, actorId, false, undefined, undefined, false, guard),
     postReaction: (roomId, messageId, body, actorId, guard) =>
       request(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, actorId, false, undefined, undefined, false, guard),
+    uploadAttachments: (roomId, source, attachments, actorId, assertCurrent, options) =>
+      media.upload(roomId, source, attachments, actorId, assertCurrent, undefined, undefined, options),
     changed,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     resolveGroup,

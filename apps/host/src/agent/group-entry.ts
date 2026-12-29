@@ -156,6 +156,7 @@ export interface HostGroupEntryPorts {
     beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void,
     beforeDispatch?: () => void, singleDispatch?: boolean): Promise<T>;
   uploadGroupAvatar?: GroupAvatarPorts['upload'];
+  mediaFetch?: (input: string | Request | URL, init?: RequestInit) => Promise<Response>;
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -1519,6 +1520,49 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       agentRequest(`/conversations/${roomId}/messages`, 'POST', body, actorId, guard),
     postReaction: (roomId, messageId, body, actorId, guard) =>
       agentRequest(`/conversations/${roomId}/messages/${messageId}/reactions`, 'POST', body, actorId, guard),
+    uploadAttachments: async (roomId, source, attachments, actorId, assertCurrent, options) => {
+      const endpoint = ports.endpoint?.();
+      if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      const current = captureScope();
+      const check = () => {
+        if (!current() || ports.profileHeld()) throw new Error('OWNER_CHANGED');
+      };
+      const api: ChatRequest = <T>(route: string, method = 'GET', body?: unknown, act?: string) =>
+        agentRequest<T>(route, method, body, act);
+      const fetchImpl = ports.mediaFetch
+        ? (url: string | Request | URL, init?: RequestInit) => { check(); return ports.mediaFetch!(url, init); }
+        : (url: string | Request | URL, init?: RequestInit) => hostOutbound.outboundFetch(url, init, check);
+      const media = createHostCompanionMedia(
+        api,
+        () => {
+          try {
+            check();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        endpoint,
+        fetchImpl,
+      );
+      try {
+        return await media.upload(
+          roomId,
+          source,
+          attachments,
+          actorId,
+          async () => {
+            check();
+            await assertCurrent?.();
+          },
+          undefined,
+          undefined,
+          options,
+        );
+      } finally {
+        await media.dispose();
+      }
+    },
     changed: emitChanged,
     isHiddenRoom: roomId => personalList.hidden(roomId),
     recentSnapshot: id => validatedSnapshot(agentRequest, id),
