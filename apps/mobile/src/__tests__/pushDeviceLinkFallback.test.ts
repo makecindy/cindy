@@ -42,6 +42,7 @@ import { clearMobileAgentNetNotificationDelivery, clearMobileAgentNetNotificatio
 import { getMobileAgentNetPreferences, setMobileAgentNetPreferences } from '@/device-link/agentNetPreferences';
 import { installMobileAgentNetPush, subscribeMobileAgentNetPushScope } from '@/device-link/agentNetPushRegistry';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readAndroidPushAvailability } from '@/notifications/androidPushAvailability';
 import { type AuthedApiFetch, retryPendingUnregister, syncPushRegistration, unregisterPushTokenBestEffort,
@@ -185,15 +186,72 @@ describe('Device Link registration for phones Agent-Net cannot notify', () => {
     expect(app.take()).toEqual(['PUT chat']);
   });
 
-  it('withdraws the Device Link registration after the user switches to encrypted connections only', async () => {
-    const app = launch(reachable(false));
-    await app.register(); await app.settle(); app.take();
+  it.each([false, true, undefined])('withdraws an earlier registration once the user allows encrypted connections only (answer %s)', async answer => {
+    let reply: unknown = false;
+    const app = launch(() => reachable(reply)());
+    await app.register(); await app.settle();
+    expect(app.take()).toContain('PUT device-link');
+    reply = answer;
+    app.broadcast(answer !== false); await app.settle();
+    expect(app.take()).toEqual([]);
     await setMobileAgentNetPreferences({ onlyEncrypted: true });
     clearMobileAgentNetNotifications(); app.broadcast();
     await expect(app.recover()).resolves.toBe('registered');
     await app.settle();
     expect(app.take()).toEqual(['DELETE device-link', 'PUT agent-net', 'PUT chat']);
-    await app.recover();
+    await app.register(); await app.register();
+    expect(app.take()).toEqual(['PUT chat', 'PUT chat']);
+    env.deviceToken = 'second-token';
+    await app.register(); await app.settle();
+    expect(app.take()).toEqual(['DELETE device-link', 'PUT agent-net', 'PUT chat']);
+  });
+
+  it('retries a failed withdrawal later without failing or undoing the other registrations', async () => {
+    let online = false;
+    const warnings: unknown[][] = [];
+    setMobileDebugSink((level, _scope, args) => { if (level === 'warn') warnings.push(args); });
+    cleanups.push(() => setMobileDebugSink(undefined));
+    await setMobileAgentNetPreferences({ onlyEncrypted: true });
+    await writePushEnabled(false);
+    const app = launch(reachable(true), request => request === 'DELETE device-link' && !online
+      ? Object.assign(new Error('private-detail'), { status: 503 }) : { registered: true });
+    await expect(app.register()).resolves.toBe('registered');
+    await app.settle();
+    expect(warnings).toEqual([['push registration', { stage: 'device-link-withdrawal-failed', status: 503 }]]);
+    expect(app.take()).toEqual(['DELETE device-link', 'PUT agent-net', 'PUT chat']);
+    await writePushEnabled(true);
+    online = true;
+    app.broadcast(); await app.settle();
+    expect(app.take()).toEqual(['DELETE device-link', 'PUT chat']);
+    app.broadcast(); await app.settle();
+    expect(app.take()).toEqual([]);
+  });
+
+  it.each([
+    { answer: false, expected: ['PUT agent-net', 'PUT chat', 'PUT device-link'] },
+    { answer: true, expected: ['PUT agent-net', 'PUT chat'] },
+    { answer: undefined, expected: ['PUT agent-net', 'PUT chat'] },
+  ])('follows the answer $answer again after encrypted connections only is turned off, and withdraws again when it is turned back on', async ({ answer, expected }) => {
+    const app = launch(reachable(answer));
+    const switchTo = async (onlyEncrypted: boolean) => {
+      await setMobileAgentNetPreferences({ onlyEncrypted });
+      clearMobileAgentNetNotifications(); app.broadcast();
+      await app.recover(); await app.settle();
+      return app.take();
+    };
+    const withdrawn = ['DELETE device-link', 'PUT agent-net', 'PUT chat'];
+    expect(await switchTo(true)).toEqual(withdrawn);
+    expect(await switchTo(false)).toEqual(expected);
+    expect(await switchTo(true)).toEqual(withdrawn);
+  });
+
+  it('withdraws Device Link even when Agent-Net rejects the registration', async () => {
+    await setMobileAgentNetPreferences({ onlyEncrypted: true });
+    const app = launch(() => Object.assign(new Error('PROOF_INVALID'), { status: 401, code: 'PROOF_INVALID' }));
+    await expect(app.register()).rejects.toThrow('PROOF_INVALID');
+    await app.settle();
+    expect(app.take()).toEqual(['DELETE device-link', 'PUT agent-net', 'PUT chat']);
+    app.broadcast(); await app.settle();
     expect(app.take()).toEqual([]);
   });
 
@@ -226,18 +284,12 @@ describe('Device Link registration for phones Agent-Net cannot notify', () => {
     expect(app.take()).toEqual(['DELETE agent-net', 'DELETE chat', 'DELETE device-link', 'PUT agent-net']);
   });
 
-  it('never registers a self-hosted relay phone on the official Device Link', async () => {
+  it.each([false, true])('never contacts the official Device Link for a self-hosted relay phone (encrypted only: %s)', async onlyEncrypted => {
+    await setMobileAgentNetPreferences({ onlyEncrypted });
     setActiveSelfHostedRelay(relayRoute);
     const app = launch(reachable(false));
     await app.register(); await app.settle();
     expect(app.take()).toEqual(['PUT agent-net', 'PUT chat']);
-  });
-
-  it('does not open Device Link for a user who only allows encrypted connections', async () => {
-    await setMobileAgentNetPreferences({ onlyEncrypted: true });
-    const app = launch(reachable(false));
-    await app.register(); await app.settle();
-    expect(app.take()).toEqual(['DELETE device-link', 'PUT agent-net', 'PUT chat']);
   });
 
   it('retries a failed Device Link registration only when something else asks, without registering on Agent-Net again', async () => {
@@ -301,5 +353,32 @@ describe('chat registration when Agent-Net registration fails', () => {
     app.broadcast();
     await expect(retryPendingUnregister(app.apiFetch)).resolves.toBe(true);
     expect(app.take()).toEqual(['DELETE agent-net', 'DELETE chat', 'DELETE device-link']);
+  });
+});
+
+describe('registration before the connection preferences are loaded', () => {
+  it.each([
+    { stored: { enabled: true, onlyEncrypted: true }, expected: ['DELETE device-link', 'PUT chat'] },
+    { stored: { enabled: true, onlyEncrypted: false }, expected: ['PUT chat', 'PUT device-link'] },
+    { stored: { enabled: false, onlyEncrypted: false }, expected: ['PUT chat', 'PUT device-link'] },
+  ])('honours $stored on a cold start', async ({ stored, expected }) => {
+    // reset-modules: a cold start is the only state where the connection preferences are not loaded yet
+    vi.resetModules();
+    env.store.set('cindy.mobile.agent-net.preferences.v1', JSON.stringify({ version: 1, ...stored }));
+    const preferences = await import('@/device-link/agentNetPreferences');
+    const registry = await import('@/device-link/agentNetPushRegistry');
+    const push = await import('@/notifications/pushNotifications');
+    (await import('@/auth/authOwnerGeneration')).setMobileAuthOwner('fixture-user', 'global');
+    registry.installMobileAgentNetPush({ selected: () => preferences.getMobileAgentNetPreferences().ready
+      && preferences.getMobileAgentNetPreferences().enabled, mutate: async () => { throw new Error('AGENT_NET_NOT_READY'); },
+    clear: () => {}, scope: () => null, refreshPreferences: async () => {} });
+    expect(preferences.getMobileAgentNetPreferences().ready).toBe(false);
+    const requests: string[] = [];
+    const apiFetch = (async (path: string, opts: { method?: string }) => {
+      requests.push(`${opts.method} ${path === '/v1/push-token' ? 'chat' : 'device-link'}`);
+      return { registered: true };
+    }) as AuthedApiFetch;
+    await expect(push.syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    expect(requests.sort()).toEqual(expected);
   });
 });

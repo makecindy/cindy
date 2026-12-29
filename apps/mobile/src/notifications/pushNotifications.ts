@@ -18,7 +18,8 @@ import {
   type DevServerEnvironment,
 } from '@/config/devServerEnvironment';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
-import { mobileAgentNetAllowsDeviceLinkPush } from '@/device-link/agentNetPreferences';
+import { getMobileAgentNetPreferences, mobileAgentNetAllowsDeviceLinkPush, mobileAgentNetRequiresEncryption,
+  waitForMobileAgentNetPreferences } from '@/device-link/agentNetPreferences';
 import { mobileAgentNetPushScope, mobileAgentNetPushSelected, mutateMobileAgentNetPush, clearMobileAgentNetPush, refreshMobileAgentNetPushPreferences } from '@/device-link/agentNetPushRegistry';
 import Notifications from './nativeNotifications';
 import { readIosPushEnvironment } from './nativePushEnvironment';
@@ -319,16 +320,15 @@ function deviceLinkBaseForRealm(realm: ClientEndpointRegion): string {
   return getMobileEndpointForRealm(realm, 'deviceLinkApiBaseUrl');
 }
 
-function deviceLinkPushMethod(method: 'PUT' | 'DELETE', agentNetCannotNotify: boolean): 'PUT' | 'DELETE' | null {
+function deviceLinkPushMethod(method: 'PUT' | 'DELETE', agentNetCoversPhone: boolean): 'PUT' | 'DELETE' | null {
   if (method === 'DELETE') return 'DELETE';
   if (getActiveSelfHostedRelay() !== null) return null;
-  if (!mobileAgentNetPushSelected()) return 'PUT';
-  if (!agentNetCannotNotify) return null;
-  return mobileAgentNetAllowsDeviceLinkPush() ? 'PUT' : 'DELETE';
+  if (mobileAgentNetRequiresEncryption()) return getMobileAgentNetPreferences().ready ? 'DELETE' : null;
+  return agentNetCoversPhone ? null : 'PUT';
 }
 
-function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DELETE', agentNetCannotNotify = false) {
-  const deviceLinkMethod = deviceLinkPushMethod(method, agentNetCannotNotify);
+function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DELETE', agentNetCoversPhone = false) {
+  const deviceLinkMethod = deviceLinkPushMethod(method, agentNetCoversPhone);
   const targets = deviceLinkMethod === null
     ? []
     : [{ baseUrl: deviceLinkBaseForRealm(realm), path: PUSH_TOKEN_PATH, optional: false, service: 'task', method: deviceLinkMethod }];
@@ -340,6 +340,7 @@ function pushTargets(realm: ClientEndpointRegion, method: 'PUT' | 'DELETE' = 'DE
 }
 const AGENT_NET_PUSH_SUPERSEDED_CODES = new Set(['AGENT_NET_OWNER_CHANGED', 'AGENT_NET_PUSH_STATE_CHANGED']);
 let settledChatRegistration: string | null = null;
+let settledDeviceLinkWithdrawal: string | null = null;
 
 async function mutatePushTokens(
   apiFetch: AuthedApiFetch,
@@ -361,15 +362,24 @@ async function mutatePushTokens(
     agentNetFailure = { error };
     agentNetCannotNotify = (error as { providerConfigured?: unknown } | null)?.providerConfigured === false;
   }
+  if (method === 'PUT' && !getMobileAgentNetPreferences().ready) {
+    await waitForMobileAgentNetPreferences().catch(() => undefined);
+    if (generation !== pushLifecycleGeneration || !isMobileAuthOwnerCurrent(owner)) throw new Error('AGENT_NET_OWNER_CHANGED');
+  }
+  const deviceLinkWithdrawal = JSON.stringify([generation, owner.accountKey, owner.generation, realm,
+    getMobileAgentNetPreferences().generation, body?.token]);
   const chatRegistration = JSON.stringify([generation, owner.accountKey, owner.generation, realm, body]);
   if (method === 'DELETE') settledChatRegistration = null;
-  const targets = pushTargets(realm, method, agentNetCannotNotify).filter(target => !(agentNetFailure && method === 'PUT'
-    && target.service === 'chat' && settledChatRegistration === chatRegistration));
+  const targets = pushTargets(realm, method, agentNetSelected && !agentNetCannotNotify).filter(target => method === 'DELETE'
+    || (target.service === 'chat'
+      ? !(agentNetFailure && settledChatRegistration === chatRegistration)
+      : !(target.method === 'DELETE' && settledDeviceLinkWithdrawal === deviceLinkWithdrawal)));
+  let withdrawalFailed = false;
   const outcomes: NonNullable<PushRegistrationStatus['endpoints']> = [];
   const results = await Promise.allSettled(targets.map(async target => {
     const service = target.optional ? 'chat' as const : 'device-link' as const;
+    const withdrawn = method === 'PUT' && target.method === 'DELETE';
     try {
-      const withdrawn = method === 'PUT' && target.method === 'DELETE';
       let requestBody = withdrawn ? pushDeleteBody(body?.token ?? null) : body;
       if (target.method === 'PUT' && target.path === PUSH_TOKEN_PATH && body) {
         requestBody = { ...body, ...(taskBadgeVersion === 1 ? { taskBadgeVersion: 1 } : {}) };
@@ -377,7 +387,8 @@ async function mutatePushTokens(
       const response = await apiFetch<{ deliveryConfigured?: unknown } | null>(target.path, { baseUrl: target.baseUrl, method: target.method, headers: { 'Accept-Language': i18n.language || 'en' }, ...(requestBody ? { body: requestBody } : {}) });
       const deliveryConfigured = method === 'PUT' && typeof response?.deliveryConfigured === 'boolean'
         ? response.deliveryConfigured : undefined;
-      if (!withdrawn) outcomes.push({ service, outcome: 'accepted', ...(deliveryConfigured === undefined ? {} : { deliveryConfigured }) });
+      if (withdrawn) settledDeviceLinkWithdrawal = deviceLinkWithdrawal;
+      else outcomes.push({ service, outcome: 'accepted', ...(deliveryConfigured === undefined ? {} : { deliveryConfigured }) });
       return { service: target.service, deliveryConfigured: deliveryConfigured === true };
     }
     catch (error) {
@@ -387,6 +398,13 @@ async function mutatePushTokens(
         return { service: target.service, deliveryConfigured: false };
       }
       outcomes.push({ service, outcome: 'failed', ...(status ? { status } : {}) });
+      if (withdrawn) {
+        withdrawalFailed = true;
+        const code = extractAllowedPushFailureCode(error);
+        mobileDebugLog('warn', 'network', 'push registration', { stage: 'device-link-withdrawal-failed',
+          ...(status ? { status } : {}), ...(code ? { code } : {}) });
+        return { service: target.service, deliveryConfigured: false };
+      }
       throw error;
     }
   }));
@@ -398,7 +416,7 @@ async function mutatePushTokens(
   for (const result of results) if (result.status === 'rejected') throw result.reason;
   const configured = (service: string) => results.some(result => result.status === 'fulfilled'
     && result.value.service === service && result.value.deliveryConfigured);
-  return { task: !agentNetSelected && configured('task'), chat: configured('chat') };
+  return { task: !agentNetSelected && configured('task'), chat: configured('chat'), withdrawalFailed };
 }
 
 function pushDeleteBody(token: string | null): { token: string } | undefined {
@@ -632,7 +650,7 @@ async function syncPushRegistrationInternal(
     await addPushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
     return 'skipped';
   }
-  let delivery: { task: boolean; chat: boolean };
+  let delivery: { task: boolean; chat: boolean; withdrawalFailed: boolean };
   let channel: string | null;
   let taskBadgeVersion: 0 | 1;
   try {
@@ -670,7 +688,7 @@ async function syncPushRegistrationInternal(
     return 'skipped';
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
-  eventRegistration = { generation: lifecycleGeneration, owner, channel, token: body.token, taskBadgeVersion };
+  eventRegistration = delivery.withdrawalFailed ? null : { generation: lifecycleGeneration, owner, channel, token: body.token, taskBadgeVersion };
   persistentConfigFailure = null;
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registered', realm,
