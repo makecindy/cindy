@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -83,7 +84,21 @@ describe('teammate PDF attachments', () => {
       pin.mockImplementation((base, directory, options) => {
         if (directory !== path.join(physical, 'nested')) return originalPin(base, directory, options);
         substitutions++;
-        return originalPin(replacement, path.join(replacement, 'nested'), options);
+        if (process.platform === 'win32') {
+          return originalPin(replacement, path.join(replacement, 'nested'), options);
+        }
+        const saved = path.join(root, 'pin-saved');
+        renameSync(physical, saved);
+        try {
+          renameSync(replacement, physical);
+          try {
+            return originalPin(base, directory, options);
+          } finally {
+            renameSync(physical, replacement);
+          }
+        } finally {
+          renameSync(saved, physical);
+        }
       });
       expect.soft(await issueReport()).toMatchObject({ ok: false });
       expect.soft(await resolve()).toMatchObject({ ok: false });
