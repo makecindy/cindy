@@ -1566,7 +1566,7 @@ export function createResponsesToolAudioRecoveryRule(opts: {
   return {
     id: 'responses_tool_audio',
     enabled: () => true,
-    matches: text => /\bAudio input is not available\./i.test(text),
+    matches: text => /\bAudio input is not (?:available|supported for this request)\./i.test(text),
     strip: stripResponsesToolAudioFromBody,
     useUpstreamModel: true,
     applyOnUnmatchedRetry: false,

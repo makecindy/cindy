@@ -107,6 +107,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
 }
 
 const AUDIO_ERROR = { error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } };
+const UNSUPPORTED_AUDIO = { error: {
+  ...AUDIO_ERROR.error, code: 'codex_unsupported_capability', message: 'Audio input is not supported for this request.',
+} };
 const AUDIO_PART = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
 const AUDIO_HISTORY = {
   model: 'gpt-6.2-sol',
@@ -138,15 +141,18 @@ describe('Codex historic tool audio recovery (#11278)', () => {
     await disposeCodexProxy();
   });
 
-  it('recovers text-only replay and scopes later stripping to the recovered thread, model and upstream', async () => {
+  it.each([
+    { status: 400, rejection: AUDIO_ERROR },
+    { status: 422, rejection: UNSUPPORTED_AUDIO },
+  ])('recovers $status text-only replay and scopes later stripping to the recovered thread, model and upstream', async ({ status, rejection }) => {
     const sent: typeof AUDIO_HISTORY[] = [];
     let acceptsAudio = false;
     const upstream = createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req));
       sent.push(body);
       const hasAudio = JSON.stringify(body.input).includes('input_audio');
-      res.writeHead(hasAudio && !acceptsAudio ? 400 : 200, { 'content-type': 'application/json', connection: 'close' });
-      res.end(JSON.stringify(hasAudio && !acceptsAudio ? AUDIO_ERROR : { id: 'resp_ok', output: [] }));
+      res.writeHead(hasAudio && !acceptsAudio ? status : 200, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(hasAudio && !acceptsAudio ? rejection : { id: 'resp_ok', output: [] }));
     });
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
     proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
@@ -204,9 +210,9 @@ describe('Codex historic tool audio recovery (#11278)', () => {
     }
   });
 
-  it('does not retry unrelated failures or user audio, and retries a matching rejection at most once', async () => {
+  it.each([AUDIO_ERROR, UNSUPPORTED_AUDIO])('does not retry unrelated failures or user audio, and retries $error.message at most once', async (rejection) => {
     const sent: unknown[] = [];
-    let error = AUDIO_ERROR;
+    let error = rejection;
     let status = 400;
     const upstream = createServer(async (req, res) => {
       sent.push(JSON.parse(await readBody(req)));
@@ -219,20 +225,24 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       setCodexProxyAuthInjection('oauth-bearer');
       await ensureCodexProxyReady();
       registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
-      error = { error: { ...AUDIO_ERROR.error, message: 'Invalid audio format.' } };
+      error = { error: { ...rejection.error, message: 'Invalid audio format.' } };
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(400);
       expect(sent).toHaveLength(1);
-      error = AUDIO_ERROR;
+      error = { error: { ...UNSUPPORTED_AUDIO.error, message: 'Audio output is not supported for this request.' } };
+      expect((await postReplay(AUDIO_HISTORY)).status).toBe(400);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toMatchObject({ input: AUDIO_HISTORY.input });
+      error = rejection;
       status = 500;
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(500);
-      expect(sent).toHaveLength(2);
+      expect(sent).toHaveLength(3);
       status = 400;
       expect((await postReplay({ model: AUDIO_HISTORY.model, input: [{ role: 'user', content: [AUDIO_PART] }] })).status).toBe(400);
-      expect(sent).toHaveLength(3);
+      expect(sent).toHaveLength(4);
       const rejected = await postReplay(AUDIO_HISTORY);
       expect(rejected.status).toBe(400);
-      expect(JSON.parse(rejected.body)).toEqual(AUDIO_ERROR);
-      expect(sent).toHaveLength(5);
+      expect(JSON.parse(rejected.body)).toEqual(rejection);
+      expect(sent).toHaveLength(6);
     } finally {
       upstream.closeAllConnections();
       await new Promise<void>(resolve => upstream.close(() => resolve()));
