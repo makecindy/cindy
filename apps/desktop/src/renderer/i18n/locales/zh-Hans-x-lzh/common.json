@@ -20838,6 +20838,10 @@
       "dismissTitle": "阖往昔未成之示"
     },
     "worktreeCheckoutPending": "工作区 {{workspace}} 待检出，届时始建分支 {{branch}}。只读快照限法器调用及外访，亦不可操控桌面。可于本差事请 Cindy 检出而续办。工具不见，未可据以断法器之装设、授权或网关之常否。",
+    "worktreeCheckoutRecovery": "欲以 SSH 等具外查，可于本务请建隔离副本，确认后检出。用具及联网仍循本务之权。",
+    "worktreeCheckoutInsert": "填入检出之请",
+    "worktreeCheckoutRequest": "请申请建隔离副本，以吾所指之具续查外事。",
+    "worktreeCheckoutInsertFailed": "未能填入，俟输入框可用再试。",
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目录不存）。",
       "textAutoRestoreFailed": "发言之时，worktree「{{name}}」未能自复：{{message}}。",
