@@ -134,11 +134,34 @@ describe('markdownGuard', () => {
     const large = button.replace('Continue', 'x'.repeat(33_000));
     const content = [deepQuote, large, 'middle', (button + '\n').repeat(100), 'tail'].join('\n');
     const view = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
-    expect(view.getAllByRole('button')).toHaveLength(8);
+    expect(view.getAllByRole('button', { name: 'Next' })).toHaveLength(8);
+    expect(view.getByRole('status').textContent).toBe('richAnswer.incomplete');
     expect(view.container.textContent).toContain('middle');
     expect(view.container.textContent).toContain('tail');
     expect(view.container.textContent).not.toMatch(/cindy-ui|"op"|x{100}/);
     expect(view.container.querySelectorAll('[data-markdown-plain-fallback]')).toHaveLength(2);
+  });
+
+  it('offers the full original reply after the ninth complete block exceeds the budget', async () => {
+    const eightBlocks = [deepQuote, ...Array<string>(8).fill(button)].join('\n');
+    const content = [eightBlocks, button.replace('Next', 'Ninth result'), 'tail'].join('\n');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    try {
+      const view = render(<MarkdownRenderer workingDir="" content={eightBlocks} renderRichAnswers />);
+      expect(view.queryByRole('status')).toBeNull();
+
+      view.rerender(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+      expect(view.getAllByRole('button', { name: 'Next' })).toHaveLength(8);
+      expect(view.queryByRole('button', { name: 'Ninth result' })).toBeNull();
+      expect(view.getByRole('status').textContent).toBe('richAnswer.incomplete');
+      expect(writeText).not.toHaveBeenCalled();
+
+      fireEvent.click(view.getByRole('button', { name: 'chat.messageActionBar.copy' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(content));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('counts mixed Markdown line endings like the renderer without changing normal lists', () => {

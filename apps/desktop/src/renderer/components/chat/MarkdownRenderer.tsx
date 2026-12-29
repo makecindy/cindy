@@ -2326,6 +2326,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
 });
 
 function MessageMarkdown(incoming: MarkdownRendererProps) {
+  const { t } = useTranslation();
   const instanceKey = useId();
   const sessionFileCtx = useChatSessionFile();
   const streaming = incoming.isStreaming ?? false;
@@ -2377,6 +2378,18 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
   const children = parts.map(part => part.kind === 'plain'
     ? <PlainTextMarkdownFallback key={part.key} content={part.source} startLine={part.startLine}
         emitSourceLines={props.emitSourceLines} sourceLineAnchor={props.sourceLineAnchor} />
+    : part.kind === 'rich-overflow'
+    ? <div key={part.key} className="rich-answer-caption" data-chat-copy-exclude>
+        <span role="status">{t('richAnswer.incomplete')}</span>{' '}
+        <button type="button" className="underline" onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(source);
+            toast.success(t('chat.messageActionBar.copied'));
+          } catch {
+            toast.error(t('chat.media.copyFailed'));
+          }
+        }}>{t('chat.messageActionBar.copy')}</button>
+      </div>
     : part.kind === 'draft'
     ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
         <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />
