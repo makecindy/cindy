@@ -115,7 +115,7 @@ let accountDeletionRestoredNoticePending = false, confirmedAccountDeletionCreden
 let coldStartAuthInFlight = null, coldStartRetryWait = null, refreshTimer = null;
 let enterpriseGuestSignIn = null, cloudGuestReconnectStarted = false;
 let coldStartRecoveryStopped = false, coldStartRetryState = null;
-let localSessionBlock, coldStartRecoveryActive = false, coldStartGateTimedOut = false, stopColdStartNetworkWatch = null;
+let localSessionBlock, coldStartRecoveryActive = false, coldStartGateTimedOut = false, coldStartRefreshAccepted = false, stopColdStartNetworkWatch = null;
 const COLD_START_CREDENTIAL_RECOVERY_KEY = '__reconcile__';
 let credentialEncryptionUnavailable = false;
 let lastAcceptedRefreshToken = null, persistedRefreshTokenNeedsIdentityCheck = false;
