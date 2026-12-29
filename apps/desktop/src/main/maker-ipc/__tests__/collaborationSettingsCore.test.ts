@@ -5,7 +5,7 @@ import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as locks from '../../device-link/crossProcessLock.js';
 import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
-import { createCollaborationSettingsCommands } from '../collaborationSettingsCore.js';
+import { createCollaborationPortableSettings, createCollaborationSettingsCommands } from '../collaborationSettingsCore.js';
 
 let root: string;
 let profile: string;
@@ -95,6 +95,14 @@ it('serializes independent edits, preserves the read projection and resets once'
   const result = await commands('reset', [], allow, allow);
   expect(result).toEqual(await readHostCollaborationSettings(profile));
   expect(result.isCustomized).toBe(false);
+});
+
+it('imports the remote Worker model alone into a fresh Host profile', async () => {
+  const settings = createCollaborationPortableSettings(profile, { info() {}, warn() {} });
+  const remoteWorkerModel = { agent: 'codex', model: 'worker-model', effort: 'high' };
+  expect(await settings.applyPatch(() => ({ remoteWorkerModel }))).toBe(true);
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ remoteWorkerModel });
+  expect((await readHostCollaborationSettings(profile)).remoteWorkerModel).toEqual(remoteWorkerModel);
 });
 
 it('adds and clears the remote Worker model independently of existing overrides', async () => {

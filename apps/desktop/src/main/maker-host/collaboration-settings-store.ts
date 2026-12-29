@@ -1,6 +1,6 @@
 import { normalizeCollaborationSettings as normalize, collaborationSettingsDefaults as DEFAULTS, type CollaborationSettings } from './collaborationSettingsCore.js';
 export type { CollaborationSettings } from './collaborationSettingsCore.js';
-import { createCollaborationSettingsStore } from './collaborationSettingsStoreCore.js';
+import { collaborationPortableOptions, createCollaborationSettingsStore } from './collaborationSettingsStoreCore.js';
 
 import path from 'node:path';
 
@@ -51,7 +51,5 @@ export function resetCollaborationSettings(): CollaborationSettings {
 
 export const __testing = { normalize };
 
-export const collaborationPortableSettings = portableOverrideSettings(store, {
-  optionalKeys: ['remoteWorkerModel'],
-});
+export const collaborationPortableSettings = portableOverrideSettings(store, collaborationPortableOptions);
 export function getCollaborationSettingsStore() { return store; }

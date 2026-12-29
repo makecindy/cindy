@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { configureUserDataDir } from '../../userDataPath.js';
+
 const h = vi.hoisted(() => ({
   userDataDir: '',
   addRemoteSshHost: vi.fn(),
@@ -35,6 +37,7 @@ function freshUserData(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-portable-stores-'));
   dirs.push(dir);
   h.userDataDir = dir;
+  configureUserDataDir(dir);
   return dir;
 }
 
