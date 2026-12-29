@@ -322,6 +322,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       });
       const service = createTaskRuntimePlugins({
         control,
+        diagnose: vi.fn(),
         readSettings: () => settings,
         readRoute: async () => { throw new Error('Account changed'); },
         routeAvailable: vi.fn(),
@@ -558,6 +559,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       const skipped = vi.fn();
       const managedService = createTaskRuntimePlugins({
         control,
+        diagnose: vi.fn(),
         readSettings: () => settings,
         readRoute: async () => null,
         managedAcpRequestSupported: async () => true,
@@ -571,6 +573,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
 
       const failingProbeService = createTaskRuntimePlugins({
         control,
+        diagnose: vi.fn(),
         readSettings: () => settings,
         readRoute: async () => null,
         managedAcpRequestSupported: async () => { throw new Error('snapshot read failed'); },
@@ -977,6 +980,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     const lookupGate = new Promise<void>(resolve => { resolveLookup = resolve; });
     const service = createTaskRuntimePlugins({
       control,
+      diagnose: vi.fn(),
       readSettings: () => settings,
       readRoute: async () => {
         await lookupGate;
@@ -1032,6 +1036,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
       const probeStarted = new Promise<void>(resolve => { markProbeStarted = resolve; });
       const service = createTaskRuntimePlugins({
         control,
+        diagnose: vi.fn(),
         readSettings: () => settings,
         readRoute: async () => null,
         managedAcpRequestSupported: () => {
@@ -1075,6 +1080,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     const removedStarted = new Promise<void>(resolve => { markRemovedStarted = resolve; });
     const removedService = createTaskRuntimePlugins({
       control,
+      diagnose: vi.fn(),
       readSettings: () => settings,
       readRoute: async () => null,
       managedAcpRequestSupported: () => {
@@ -1099,6 +1105,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     const managedStarted = new Promise<void>(resolve => { markManagedStarted = resolve; });
     const managedService = createTaskRuntimePlugins({
       control,
+      diagnose: vi.fn(),
       readSettings: () => settings,
       readRoute: async () => null,
       managedAcpRequestSupported: () => {
@@ -1123,6 +1130,7 @@ describe('ACP switch runtime plugin preparation and failure observability (#1791
     const routeErrStarted = new Promise<void>(resolve => { markRouteErrStarted = resolve; });
     const routeErrService = createTaskRuntimePlugins({
       control,
+      diagnose: vi.fn(),
       readSettings: () => settings,
       readRoute: async () => { throw new Error('route lookup failed'); },
       managedAcpRequestSupported: () => {
