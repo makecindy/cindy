@@ -136,6 +136,12 @@ function visitedModelFromKey(key: string): string | null {
   return model ? canonicalSwitchOfferModel(model) : null;
 }
 
+function baseKeyProviderId(key: string): string | undefined {
+  const base = modelGroupCandidateBaseKey(key);
+  if (base.startsWith('\u0000\u0000merged:')) return undefined;
+  return base.split('\u0000')[1] || undefined;
+}
+
 function isCandidateInExhaustedProviderGroup(
   candidate: { agentDeviceId?: string; providerId: string; accountId?: string },
   group: ExhaustedProviderGroupScope | null,
@@ -194,8 +200,17 @@ export async function computeModelGroupSwitchOffer(
   const currentBaseKey = modelGroupCandidateKey(currentBase);
   const storedBaseMatch = !hasActiveScheduledBaseline && !!storedBinding
     && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
-  const currentAccountId = storedBaseMatch
-    ? modelGroupCandidateAccountId(storedBinding.pickedKey)
+  const storedSameProvider = !hasActiveScheduledBaseline && !!storedBinding
+    && baseKeyProviderId(storedBinding.pickedKey) === currentBase.providerId;
+  const storedMatchesRow = !hasActiveScheduledBaseline && !!storedBinding
+    && modelGroupCandidateBaseKey(storedBinding.pickedKey) === modelGroupCandidateKey({
+      agentKind: row.agentKind,
+      providerId: row.providerId,
+      model: row.model,
+      agentDeviceId: rowLocation,
+    });
+  const currentAccountId = storedBaseMatch || storedSameProvider
+    ? modelGroupCandidateAccountId(storedBinding!.pickedKey)
     : (!currentLocation ? deps.readTaskAccount?.(sessionId, currentBase.providerId) : undefined);
   const current = { ...currentBase, ...(currentAccountId ? { accountId: currentAccountId } : {}) };
   const currentKey = modelGroupCandidateKey(current);
@@ -226,11 +241,14 @@ export async function computeModelGroupSwitchOffer(
   );
   const selection = hasActiveScheduledBaseline
     ? (recovery?.overrideSelection ?? scheduledSelection)
-    : (bindingMatchesCurrent ? storedBinding.selection : (recovery?.overrideSelection ?? null));
+    : (bindingMatchesCurrent
+      ? storedBinding.selection
+      : (recovery?.overrideSelection ?? (storedMatchesRow ? storedBinding.selection : null)));
   if (!selection) {
     return null;
   }
   const lastPickedKey = bindingMatchesCurrent ? storedBinding.pickedKey : currentKey;
+  const storedPickKey = storedBinding?.pickedKey;
 
   const now = deps.now();
   const config = deps.config();
@@ -281,43 +299,52 @@ export async function computeModelGroupSwitchOffer(
     }
     markFailed(candidate);
   };
-  const skipReasons: Array<string | undefined> = [];
+  const evaluateCandidate = (candidate: ModelGroupRoute['candidates'][number], ignoreAccountRule: boolean) => {
+    const key = modelGroupCandidateKey(candidate);
+    const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
+    if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSamePolicyEngine(candidate, current)) {
+      return { key, failed: false, skip: 'turn-policy-unsupported' as string | undefined };
+    }
+    const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
+    const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
+    const sameGroup = groupExhausted
+      ? (exhaustedGroup === undefined
+        ? candidate.providerId === current.providerId
+          && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation)
+        : isCandidateInExhaustedProviderGroup(candidate, exhaustedGroup))
+      : false;
+    const failedOrigin = blockedDelegatedOrigin
+      && (candidate.agentDeviceId || undefined) === groupOriginBase.agentDeviceId
+      && candidate.providerId === groupOriginBase.providerId;
+    const failedCurrent = !blockedDelegatedOrigin && (
+      key === currentKey
+      || (storedPickKey !== undefined && key === storedPickKey
+        && candidate.providerId === current.providerId)
+      || (connectionUnreachable && sameLocation && candidate.providerId === current.providerId)
+      || (!ignoreAccountRule
+        && accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
+    );
+    const failed = failedCurrent || failedOrigin || sameGroup || sameModel
+      || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
+    const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
+      || (!!sshHostId && !isSameEngine(candidate, current))
+      || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
+    const skip = candidate.off ? 'off' : failed ? 'failed'
+      : locationBlocked ? 'location-blocked' : recovery?.visited.has(key) ? 'visited' : undefined;
+    return { key, failed, skip };
+  };
+  const strict = route.candidates.map((candidate) => evaluateCandidate(candidate, false));
+  let evaluated = strict;
+  if (!currentAccountId && !strict.some((item) => item.skip === undefined)) {
+    const relaxed = route.candidates.map((candidate) => evaluateCandidate(candidate, true));
+    if (relaxed.some((item) => item.skip === undefined)) evaluated = relaxed;
+  }
+  const skipReasons: Array<string | undefined> = evaluated.map((item) => item.skip);
   const eligible: ModelGroupRoute = {
     ...route,
-    candidates: route.candidates.map((candidate, index) => {
-      const key = modelGroupCandidateKey(candidate);
-      const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
-      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSamePolicyEngine(candidate, current)) {
-        skipReasons[index] = 'turn-policy-unsupported';
-        return { ...candidate, off: true };
-      }
-      const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
-      const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
-      const sameGroup = groupExhausted
-        ? (exhaustedGroup === undefined
-          ? candidate.providerId === current.providerId
-            && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation)
-          : isCandidateInExhaustedProviderGroup(candidate, exhaustedGroup))
-        : false;
-      const failedOrigin = blockedDelegatedOrigin
-        && (candidate.agentDeviceId || undefined) === groupOriginBase.agentDeviceId
-        && candidate.providerId === groupOriginBase.providerId;
-      const failedCurrent = !blockedDelegatedOrigin && (
-        key === currentKey
-        || (connectionUnreachable && sameLocation && candidate.providerId === current.providerId)
-        || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
-      );
-      const failed = failedCurrent || failedOrigin || sameGroup || sameModel
-        || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
-      if (failed) recordUnavailable(candidate);
-      const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
-        || (!!sshHostId && !isSameEngine(candidate, current))
-        || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
-      const skip = candidate.off ? 'off' : failed ? 'failed'
-        : locationBlocked ? 'location-blocked' : recovery?.visited.has(key) ? 'visited' : undefined;
-      skipReasons[index] = skip;
-      return skip && !candidate.off ? { ...candidate, off: true } : candidate;
-    }),
+    candidates: route.candidates.map((candidate, index) => (
+      evaluated[index].skip !== undefined ? { ...candidate, off: true } : candidate
+    )),
   };
   const recordExhaustion = (reasons: string[], facts?: ModelGroupCandidateFacts[]) => {
     recovery?.recordExhaustion?.({ stop: 'candidates-exhausted', candidates: reasons });
@@ -337,6 +364,9 @@ export async function computeModelGroupSwitchOffer(
       }),
     });
   };
+  for (const [index, candidate] of route.candidates.entries()) {
+    if (evaluated[index].failed) recordUnavailable(candidate);
+  }
   if (!eligible.candidates.some((candidate) => !candidate.off)) {
     recordExhaustion(skipReasons.map(reason => reason ?? 'off'));
     return null;
