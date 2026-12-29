@@ -196,10 +196,11 @@ interface Session {
   guestStatus: Map<string, string>;
   listedGuestTasks: Map<string, unknown>;
   ephemeralRoutes: Map<string, AgentNetSharingRoute>;
+  ephemeralSharedTaskIds: Map<string, Set<string>>;
   guard(): void;
 }
 let session: Session | null = null;
-let providerAuthority: Pick<Session, 'lists' | 'providerListHealth' | 'unqueriedFailures'> & { key: string } | undefined;
+let providerAuthority: Pick<Session, 'lists' | 'providerListHealth' | 'unqueriedFailures' | 'ephemeralSharedTaskIds'> & { key: string } | undefined;
 let unreadableVaultScope: string | null = null;
 const vaultUnreadableListeners = new Set<() => void>();
 function notifyVaultUnreadableChanged(): void {
@@ -297,11 +298,12 @@ function owner(forgettingRelayId?: string): Session {
   };
   const authorityKey = providerAuthorityOwnerKey();
   if (providerAuthority?.key !== authorityKey) providerAuthority = {
-    key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map(),
+    key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map(), ephemeralSharedTaskIds: new Map(),
   };
   session = { key, ...readVault(false, forgettingRelayId), guard, clients: new Map(), connections: new Map(), leases: new Set(), committed: new Map(), sockets: new Map(),
     lists: providerAuthority.lists, providerListHealth: providerAuthority.providerListHealth,
     unqueriedFailures: providerAuthority.unqueriedFailures,
+    ephemeralSharedTaskIds: providerAuthority.ephemeralSharedTaskIds,
     unavailableProviderOrigins: new Set(), providerListReads: new Set(),
     originSyncGeneration: 0, membershipChecks: new Map(),
     executorNotFoundBackoff: new Map(), verifiedNativeAccountLists: new Map(),
@@ -558,6 +560,7 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
     throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
   if (old) {
     state.ephemeralRoutes.delete(key);
+    if (route.kind === 'shared-task') forgetRememberedEphemeralSharedTaskId(state, route.resourceId);
     const next = { ...old, ...route, aliases: { ...old.aliases, ...route.aliases } };
     const admissionChanged = old.memberId !== next.memberId || old.seed !== next.seed || old.retired !== next.retired;
     let initialControl: InitialTransportControl | undefined;
@@ -583,6 +586,7 @@ function remember(state: Session, route: AgentNetSharingRoute, newAdmission = fa
   if (state.vault.routes.filter(r => r.v === route.v).length >= 1024) throw new Error('AGENT_NET_SHARING_ROUTE_LIMIT');
   save(state, { ...state.vault, routes: [...state.vault.routes, route] }, route.v);
   state.ephemeralRoutes.delete(key);
+  if (route.kind === 'shared-task') forgetRememberedEphemeralSharedTaskId(state, route.resourceId);
   if (route.kind === 'provider-share') clearExecutorNotFoundForShare(state, route.resourceId);
   state.parkedTransportSnapshots.delete(key);
   bumpAdmissionEpoch(state, key);
@@ -836,6 +840,11 @@ export function forgetAgentNetSharingRelay(relayId: string): void {
   for (const [ephemeralKey, ephemeralRoute] of [...state.ephemeralRoutes]) {
     if (isRemovedHost(ephemeralRoute)) state.ephemeralRoutes.delete(ephemeralKey);
   }
+  for (const originKey of [...state.ephemeralSharedTaskIds.keys()]) {
+    if (parseOwnHostListIdentityKey(originKey)?.networkId === networkId) {
+      state.ephemeralSharedTaskIds.delete(originKey);
+    }
+  }
   clearNonPersistentProviderListCache(state, null, networkId);
   const removedRoutes = state.vault.routes.filter(isRemovedHost);
   const removedServices = (state.vault.services ?? []).filter(isRemovedHost);
@@ -940,12 +949,19 @@ function activeEphemeralRoute(state: Session, key: string, outgoing = false): Ag
   }
   return route;
 }
+function forgetRememberedEphemeralSharedTaskId(state: Session, resourceId: string): void {
+  for (const [originKey, ids] of [...state.ephemeralSharedTaskIds]) {
+    if (!ids.delete(resourceId)) continue;
+    if (ids.size === 0) state.ephemeralSharedTaskIds.delete(originKey);
+  }
+}
 function rememberEphemeralRoute(state: Session, route: AgentNetSharingRoute): AgentNetSharingRoute {
   state.guard();
   const key = keyOf(route.kind, route.resourceId);
   const persisted = state.vault.routes.find(r => keyOf(r.kind, r.resourceId) === key);
   if (persisted) {
     state.ephemeralRoutes.delete(key);
+    if (route.kind === 'shared-task') forgetRememberedEphemeralSharedTaskId(state, route.resourceId);
     return persisted;
   }
   if (!routeValid(route)) throw new Error('INVALID_AGENT_NET_SHARING_ROUTE');
@@ -959,6 +975,20 @@ function rememberEphemeralRoute(state: Session, route: AgentNetSharingRoute): Ag
   }
   state.ephemeralRoutes.delete(key);
   state.ephemeralRoutes.set(key, next);
+  if (next.kind === 'shared-task' && !next.memberId && !next.guest) {
+    const origin = listIdentityKey(next);
+    let ids = state.ephemeralSharedTaskIds.get(origin);
+    if (!ids) {
+      ids = new Set();
+      state.ephemeralSharedTaskIds.set(origin, ids);
+    }
+    if (!ids.has(next.resourceId) && ids.size >= 1024) {
+      const oldest = ids.values().next().value;
+      if (oldest !== undefined) ids.delete(oldest);
+    }
+    ids.delete(next.resourceId);
+    ids.add(next.resourceId);
+  }
   return next;
 }
 function isEphemeralRoute(state: Session, route: AgentNetSharingRoute): boolean {
@@ -1049,21 +1079,14 @@ function savedOwnHostServer(version: RouteVersion, networkId: string, rootPublic
     && r.networkId === networkId && r.rootPublicKey === rootPublicKey && !isLoopbackSharingServer(r.server);
   return state.vault.routes.find(match)?.server ?? state.vault.services?.find(match)?.server ?? null;
 }
-function parseOwnHostProviderListKey(key: string): {
-  prefix: string;
+function parseOwnHostListIdentityKey(key: string): {
   version: RouteVersion;
   server: string;
   networkId: string;
   rootPublicKey: string;
   suffix: '' | ':member';
 } | null {
-  const prefix = key.startsWith('/api/device-link/provider-shares/received[')
-    ? '/api/device-link/provider-shares/received'
-    : key.startsWith('/api/device-link/provider-shares[')
-      ? '/api/device-link/provider-shares'
-      : null;
-  if (!prefix) return null;
-  let body = key.slice(prefix.length);
+  let body = key;
   let suffix: '' | ':member' = '';
   if (body.endsWith(':member')) {
     suffix = ':member';
@@ -1078,10 +1101,27 @@ function parseOwnHostProviderListKey(key: string): {
     if ((version !== 2 && version !== 3) || typeof server !== 'string' || typeof networkId !== 'string' || typeof rootPublicKey !== 'string') return null;
     if (version === 3 && suffix !== ':member') return null;
     if (version === 2 && suffix !== '') return null;
-    return { prefix, version, server, networkId, rootPublicKey, suffix };
+    return { version, server, networkId, rootPublicKey, suffix };
   } catch {
     return null;
   }
+}
+function parseOwnHostProviderListKey(key: string): {
+  prefix: string;
+  version: RouteVersion;
+  server: string;
+  networkId: string;
+  rootPublicKey: string;
+  suffix: '' | ':member';
+} | null {
+  const prefix = key.startsWith('/api/device-link/provider-shares/received[')
+    ? '/api/device-link/provider-shares/received'
+    : key.startsWith('/api/device-link/provider-shares[')
+      ? '/api/device-link/provider-shares'
+      : null;
+  if (!prefix) return null;
+  const parsed = parseOwnHostListIdentityKey(key.slice(prefix.length));
+  return parsed ? { prefix, ...parsed } : null;
 }
 function migrateOwnHostProviderListCache(state: Session, networkId: string, rootPublicKey: string, nextServer: string): void {
   const keys = new Set<string>([
@@ -1113,6 +1153,38 @@ function migrateOwnHostProviderListCache(state: Session, networkId: string, root
     }
     for (const read of state.providerListReads) {
       if (read.key === oldKey) read.forgotten = true;
+    }
+  }
+  for (const oldOriginKey of [...state.ephemeralSharedTaskIds.keys()]) {
+    const parsed = parseOwnHostListIdentityKey(oldOriginKey);
+    if (!parsed || parsed.networkId !== networkId || parsed.rootPublicKey !== rootPublicKey || parsed.server === nextServer) continue;
+    const newOriginKey = JSON.stringify([parsed.version, nextServer, parsed.networkId, parsed.rootPublicKey]) + parsed.suffix;
+    const oldIds = state.ephemeralSharedTaskIds.get(oldOriginKey);
+    state.ephemeralSharedTaskIds.delete(oldOriginKey);
+    if (!oldIds?.size) continue;
+    let target = state.ephemeralSharedTaskIds.get(newOriginKey);
+    if (!target) {
+      target = new Set();
+      state.ephemeralSharedTaskIds.set(newOriginKey, target);
+    }
+    for (const id of oldIds) target.add(id);
+  }
+}
+function promoteOwnHostEphemeralRoutes(state: Session, networkId: string, rootPublicKey: string, server: string): void {
+  if (isLoopbackSharingServer(server)) return;
+  for (const [ephemeralKey, ephemeralRoute] of [...state.ephemeralRoutes]) {
+    if (ephemeralRoute.memberId || ephemeralRoute.guest
+      || ephemeralRoute.networkId !== networkId
+      || ephemeralRoute.rootPublicKey !== rootPublicKey) {
+      continue;
+    }
+    if (state.vault.routes.some(r => keyOf(r.kind, r.resourceId) === ephemeralKey)) {
+      state.ephemeralRoutes.delete(ephemeralKey);
+      continue;
+    }
+    const promoted: AgentNetSharingRoute = { ...ephemeralRoute, server };
+    if (routeValid(promoted) && state.vault.routes.filter(r => r.v === promoted.v).length < 1024) {
+      remember(state, promoted);
     }
   }
 }
@@ -1178,6 +1250,7 @@ function selectAgentNetSharingRoute(kind: Kind, requirePublicUrl: boolean): Sele
         const saved = savedOwnHostServer(v, api.certificate.networkId, api.rootPublicKey);
         if (saved) {
           server = saved;
+          try { promoteOwnHostEphemeralRoutes(owner(), api.certificate.networkId, api.rootPublicKey, server); } catch { }
         } else {
           persistable = false;
         }
@@ -1193,13 +1266,7 @@ function selectAgentNetSharingRoute(kind: Kind, requirePublicUrl: boolean): Sele
             save(state, { ...state.vault, routes: state.vault.routes.map(update), services: state.vault.services?.map(update) }, version);
           }
         }
-        for (const [ephemeralKey, ephemeralRoute] of [...state.ephemeralRoutes]) {
-          if (!ephemeralRoute.memberId && !ephemeralRoute.guest
-            && ephemeralRoute.networkId === api.certificate.networkId
-            && ephemeralRoute.rootPublicKey === api.rootPublicKey) {
-            state.ephemeralRoutes.delete(ephemeralKey);
-          }
-        }
+        promoteOwnHostEphemeralRoutes(state, api.certificate.networkId, api.rootPublicKey, server);
         migrateOwnHostProviderListCache(state, api.certificate.networkId, api.rootPublicKey, server);
       }
     }
@@ -1932,7 +1999,7 @@ async function listLegacyProviderSharesWithoutVault(
   };
   const authorityKey = providerAuthorityOwnerKey();
   if (providerAuthority?.key !== authorityKey) {
-    providerAuthority = { key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map() };
+    providerAuthority = { key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map(), ephemeralSharedTaskIds: new Map() };
   }
   const authority = providerAuthority;
   const path = '/api/device-link/provider-shares' + (received ? '/received' : '');
@@ -2546,13 +2613,29 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
     if (isRemovedPrivateHostRoute(route)) continue;
     services.set(listIdentityKey(route), route);
   }
-  const oldIds = journal.filter(item => !allKnown.some(r => r.resourceId === item.sharedTaskId)).map(item => item.sharedTaskId);
+  const knownIds = new Set(allKnown.map(r => r.resourceId));
+  const rememberedEphemeralIds = (originKey: string): string[] =>
+    [...(state.ephemeralSharedTaskIds.get(originKey) ?? [])].filter(id => !knownIds.has(id));
+  const activeEphemeralIds = new Set<string>();
+  for (const originKey of services.keys()) {
+    for (const id of rememberedEphemeralIds(originKey)) activeEphemeralIds.add(id);
+  }
+  const oldIds = journal
+    .filter(item => !knownIds.has(item.sharedTaskId) && !activeEphemeralIds.has(item.sharedTaskId))
+    .map(item => item.sharedTaskId);
   const requestedAdmissions = new Map(known.map(r => [keyOf('shared-task', r.resourceId), routeAdmission(state, r)]));
   const listSeq = ++state.sharedTaskListSequence;
-  const sources: Array<{ route?: AgentNetSharingRoute; ids: string[]; work(signal: AbortSignal): Promise<unknown> }> = [...services.values()].map(route => ({
-    route, ids: allKnown.filter(r => listIdentityKey(r) === listIdentityKey(route)).map(r => r.resourceId),
-    work: signal => business(state, route).request('/api/device-link/shared-tasks', { method: 'GET', signal }),
-  }));
+  const sources: Array<{ route?: AgentNetSharingRoute; ids: string[]; work(signal: AbortSignal): Promise<unknown> }> = [...services.values()].map(route => {
+    const originKey = listIdentityKey(route);
+    return {
+      route,
+      ids: [...new Set([
+        ...allKnown.filter(r => listIdentityKey(r) === originKey).map(r => r.resourceId),
+        ...rememberedEphemeralIds(originKey),
+      ])],
+      work: signal => business(state, route).request('/api/device-link/shared-tasks', { method: 'GET', signal }),
+    };
+  });
   if (agentNetAllowsLegacy()) sources.push({ ids: oldIds, work: () => legacy() });
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
   const values: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
@@ -2573,11 +2656,15 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   const retainedRows = new Map<string, unknown>();
   const pendingGuestPeers = new Set<string>();
   let incomplete = values.some(value => value.status === 'rejected');
+  let nonPersistableOriginIncomplete = false;
   for (let i = 0; i < values.length; i++) {
     const value = values[i], source = sources[i];
     if (value.status === 'rejected') {
       for (const id of source.ids) unavailable.add(id);
       if (source.route) {
+        if (nonPersistableOriginKey !== null && listIdentityKey(source.route) === nonPersistableOriginKey) {
+          nonPersistableOriginIncomplete = true;
+        }
         for (const route of known) {
           if (route.retired || listIdentityKey(route) !== listIdentityKey(source.route)) continue;
           const taskKey = keyOf('shared-task', route.resourceId);
@@ -2642,20 +2729,35 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
       }
     }
     if (origin) {
+      const originIdentityKey = listIdentityKey(origin);
       if (pageIncomplete) {
+        if (nonPersistableOriginKey !== null && originIdentityKey === nonPersistableOriginKey) {
+          nonPersistableOriginIncomplete = true;
+        }
         for (const route of ephemeralKnown) {
-          if (listIdentityKey(route) === listIdentityKey(origin) && !originRows.has(route.resourceId)) {
+          if (listIdentityKey(route) === originIdentityKey && !originRows.has(route.resourceId)) {
             unavailable.add(route.resourceId);
           }
         }
-      }
-      if (!pageIncomplete && nonPersistableOriginKey !== null && listIdentityKey(origin) === nonPersistableOriginKey) {
-        for (const [ephemeralKey, ephemeralRoute] of [...state.ephemeralRoutes]) {
-          if (ephemeralRoute.kind === 'shared-task'
-            && listIdentityKey(ephemeralRoute) === nonPersistableOriginKey
-            && !originRows.has(ephemeralRoute.resourceId)
-            && !unavailableHere.has(ephemeralRoute.resourceId)) {
-            state.ephemeralRoutes.delete(ephemeralKey);
+        for (const id of rememberedEphemeralIds(originIdentityKey)) {
+          if (!originRows.has(id)) unavailable.add(id);
+        }
+      } else {
+        const rememberedIds = state.ephemeralSharedTaskIds.get(originIdentityKey);
+        if (rememberedIds) {
+          for (const id of [...rememberedIds]) {
+            if (!originRows.has(id) && !unavailableHere.has(id)) rememberedIds.delete(id);
+          }
+          if (rememberedIds.size === 0) state.ephemeralSharedTaskIds.delete(originIdentityKey);
+        }
+        if (nonPersistableOriginKey !== null && originIdentityKey === nonPersistableOriginKey) {
+          for (const [ephemeralKey, ephemeralRoute] of [...state.ephemeralRoutes]) {
+            if (ephemeralRoute.kind === 'shared-task'
+              && listIdentityKey(ephemeralRoute) === nonPersistableOriginKey
+              && !originRows.has(ephemeralRoute.resourceId)
+              && !unavailableHere.has(ephemeralRoute.resourceId)) {
+              state.ephemeralRoutes.delete(ephemeralKey);
+            }
           }
         }
       }
@@ -2681,6 +2783,11 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
           await reconcileParkedSharedTask(state, latest, listed, listSeq);
         }
       }
+    }
+  }
+  if (nonPersistableOriginIncomplete) {
+    for (const id of oldIds) {
+      if (!items.has(id)) unavailable.add(id);
     }
   }
   for (const [id, row] of retainedRows) if (!items.has(id)) items.set(id, row);

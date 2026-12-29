@@ -9,7 +9,7 @@ import { createDelegation, generateIdentity, createPrivateNetwork, issueCertific
 import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
-import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer, type SharedTaskListing } from '@cindy/device-link';
 import { PROVIDER_METADATA_TRUST_MS, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned } from '@cindy/device-link';
 const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as any,
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   diagnostic: vi.fn(),
   scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', officialBase: '', agentNetActive: true,
   generation: 0, projection: 0, relayBase: null as string | null,
+  journal: [] as { sharedTaskId: string }[],
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => '/unit-only-vault' }));
@@ -57,8 +58,8 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: (name: st
   : name === 'agentNetApiBaseUrl' ? state.officialBase : 'https://auth.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.card }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: state.http }));
-vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null }));
-vi.mock('../../localDb/sharedTasks.js', () => ({ createSharedTaskJournal: () => ({ latest: async () => [] }) }));
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => state.journal.length ? { client: {} } : null }));
+vi.mock('../../localDb/sharedTasks.js', () => ({ createSharedTaskJournal: () => ({ latest: async () => state.journal }) }));
 vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => true,
   readRelayConfig: () => state.config,
   relayDataPath: (area: string, file: string) => state.relayBase
@@ -121,6 +122,7 @@ beforeEach(() => {
   state.generation++;
   state.projection = 0;
   state.relayBase = null;
+  state.journal = [];
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
@@ -2659,7 +2661,7 @@ it('marks ephemeral loopback host tasks unavailable when the local relay transie
   state.allowLegacy = true;
 
   const ownerSubject = agentNetSharingSubject('account-owner-a', 'global', 'global');
-  let localMode: 'ok' | 'outage' | 'incomplete' = 'ok';
+  let localMode: 'ok' | 'outage' | 'incomplete' | 'empty' = 'ok';
   state.card.mockImplementation(async (path: string) => {
     if (path === '/api/device-link/shared-tasks') return { sharedTasks: [] };
     return unitIdentityCard();
@@ -2670,6 +2672,7 @@ it('marks ephemeral loopback host tasks unavailable when the local relay transie
     if (parsed.hostname === '127.0.0.1' && parsed.pathname.endsWith('/shared-tasks') && (!init?.method || init.method === 'GET')) {
       if (localMode === 'outage') return Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 });
       if (localMode === 'incomplete') return Response.json({ sharedTasks: [], authorityIncomplete: true });
+      if (localMode === 'empty') return Response.json({ sharedTasks: [] });
       return Response.json({
         sharedTasks: [{
           sharedTaskId: 'local-transient-task', sessionId: 'sess-transient-1', title: 'Local Transient Task', hostDeviceId: 'self-device',
@@ -2688,21 +2691,121 @@ it('marks ephemeral loopback host tasks unavailable when the local relay transie
 
   localMode = 'outage';
   forgetSharedTaskList();
-  const duringOutage = await sharedTaskApi.list();
+  const duringOutage = await sharedTaskApi.list() as SharedTaskListing;
   expect(duringOutage.authorityIncomplete).toBe(true);
   expect(duringOutage.unavailableSharedTaskIds).toContain('local-transient-task');
 
   localMode = 'incomplete';
   forgetSharedTaskList();
-  const duringIncomplete = await sharedTaskApi.list();
+  const duringIncomplete = await sharedTaskApi.list() as SharedTaskListing;
   expect(duringIncomplete.authorityIncomplete).toBe(true);
   expect(duringIncomplete.unavailableSharedTaskIds).toContain('local-transient-task');
   expect(agentNetSharingRoute('shared-task', 'local-transient-task')?.server).toBe('http://127.0.0.1:3348');
+
+  state.journal = [];
+  stopAgentNetSharing();
+  localMode = 'outage';
+  forgetSharedTaskList();
+  const afterRestartNoJournalOutage = await sharedTaskApi.list() as SharedTaskListing;
+  expect(afterRestartNoJournalOutage.authorityIncomplete).toBe(true);
+  expect(afterRestartNoJournalOutage.unavailableSharedTaskIds).toContain('local-transient-task');
+
+  state.journal = [{ sharedTaskId: 'local-transient-task' }];
+  stopAgentNetSharing();
+  localMode = 'outage';
+  forgetSharedTaskList();
+  const afterRestartOutage = await sharedTaskApi.list() as SharedTaskListing;
+  expect(afterRestartOutage.authorityIncomplete).toBe(true);
+  expect(afterRestartOutage.unavailableSharedTaskIds).toContain('local-transient-task');
+
+  state.generation++;
+  stopAgentNetSharing();
+  state.journal = [{ sharedTaskId: 'cold-restored-local-task' }];
+  forgetSharedTaskList();
+  const afterColdRestartOutage = await sharedTaskApi.list() as SharedTaskListing;
+  expect(afterColdRestartOutage.authorityIncomplete).toBe(true);
+  expect(afterColdRestartOutage.unavailableSharedTaskIds).toContain('cold-restored-local-task');
+
+  localMode = 'incomplete';
+  forgetSharedTaskList();
+  const afterColdRestartIncomplete = await sharedTaskApi.list() as SharedTaskListing;
+  expect(afterColdRestartIncomplete.authorityIncomplete).toBe(true);
+  expect(afterColdRestartIncomplete.unavailableSharedTaskIds).toContain('cold-restored-local-task');
+
+  localMode = 'empty';
+  forgetSharedTaskList();
+  const afterCompleteEmpty = await sharedTaskApi.list() as SharedTaskListing;
+  expect(afterCompleteEmpty.authorityIncomplete).not.toBe(true);
+  expect(afterCompleteEmpty.unavailableSharedTaskIds ?? []).not.toContain('cold-restored-local-task');
 
   for (const cipher of state.files.values()) {
     expect(cipher).not.toContain('127.0.0.1');
     expect(cipher).not.toContain('localhost');
     expect(cipher).not.toContain('local-transient-task');
+  }
+});
+it('promotes ephemeral shared-task routes instead of deleting them when a public or LAN address appears during a provider read', async () => {
+  const old = state.api;
+  state.api = new AgentNetClient('http://127.0.0.1:3348', old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  state.relay = { relayId: old.certificate.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: true, port: 3348, externalUrl: null } };
+  state.allowLegacy = false;
+
+  const ownerSubject = agentNetSharingSubject('account-owner-a', 'global', 'global');
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === '127.0.0.1') {
+      if (parsed.pathname.endsWith('/shared-tasks') && (!init?.method || init.method === 'GET')) {
+        return Response.json({
+          sharedTasks: [{
+            sharedTaskId: 'local-promoted-task', sessionId: 'sess-promoted-1', title: 'Local Promoted Task', hostDeviceId: 'self-device',
+            ownerAccountId: ownerSubject, role: 'host', status: 'active', revision: 1,
+            createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+          }],
+        });
+      }
+      if (parsed.pathname.endsWith('/shared-tasks/local-promoted-task') && (!init?.method || init.method === 'GET')) {
+        return Response.json({
+          sharedTaskId: 'local-promoted-task', sessionId: 'sess-promoted-1', title: 'Local Promoted Task',
+          ownerAccountId: ownerSubject, hostDeviceId: 'self-device', status: 'active', revision: 1, guests: [],
+        });
+      }
+      if (parsed.pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+        return Response.json({ shares: [] });
+      }
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  const interfacesSpy = vi.spyOn(os, 'networkInterfaces').mockReturnValue({});
+  try {
+    forgetSharedTaskList();
+    await sharedTaskApi.list();
+    expect(agentNetSharingRoute('shared-task', 'local-promoted-task')?.server).toBe('http://127.0.0.1:3348');
+
+    interfacesSpy.mockReturnValue({
+      en0: [{
+        address: '192.168.1.20',
+        netmask: '255.255.255.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '192.168.1.20/24',
+      }],
+    });
+    await providerShareApi.listOwned();
+
+    expect(agentNetSharingRoute('shared-task', 'local-promoted-task')?.server).toBe('http://192.168.1.20:3348');
+    const detail = await sharedTaskApi.get('local-promoted-task');
+    expect(detail.sharedTaskId).toBe('local-promoted-task');
+    expect(detail.title).toBe('Local Promoted Task');
+    for (const cipher of state.files.values()) {
+      expect(cipher).not.toContain('127.0.0.1');
+      expect(cipher).not.toContain('localhost');
+    }
+  } finally {
+    interfacesSpy.mockRestore();
   }
 });
 it.each([true, false])('clears nonpersistent loopback list caches when switching away so healthy shares keep complete authority (stopFirst: %s)', async (stopFirst) => {
