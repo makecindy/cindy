@@ -4,7 +4,8 @@ import path from 'node:path';
 import { devNull } from 'node:os';
 import { ReservationConflictError } from '@cindy/maker-shared/worktree-paths';
 import { gitExec } from './gitExec.js';
-import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths.js';
+import { isManagedWorktreeDirectoryName, isRecoveredProjectReservation } from '../../shared/managedWorktreePaths.js';
+import { getBranchName, validateWorktreeName } from './nameGenerator.js';
 import { physicalWorktreeKey } from './resourceLock.js';
 import type { WorktreeMeta } from './types.js';
 
@@ -16,12 +17,22 @@ function marker(meta: WorktreeMeta): string {
   return 'gitdir: .cindy-pending-' + meta.generation + '\n';
 }
 
+export function reservationDirectoryName(meta: WorktreeMeta): string {
+  const directory = path.basename(meta.path);
+  if (directory === meta.name) return directory;
+  const suffix = meta.name.slice(directory.length);
+  if (!isRecoveredProjectReservation(meta) || validateWorktreeName(directory) ||
+      meta.branch !== getBranchName(meta.name) || !meta.name.startsWith(directory) ||
+      !/^-(?:[2-9]|[1-9]\d+)$/.test(suffix)) throw new Error('The reserved project directory changed');
+  return directory;
+}
+
 async function checkPath(meta: WorktreeMeta): Promise<void> {
   const container = path.basename(path.dirname(meta.path));
   if (!isManagedWorktreeDirectoryName(container)) throw new Error('The reserved project directory changed');
   const parent = path.join(await physicalWorktreeKey(meta.baseRepo), container);
-  if (path.basename(meta.path) !== meta.name || path.dirname(await physicalWorktreeKey(meta.path)) !== parent ||
-      path.join(meta.baseRepo, container, meta.name) !== meta.path) {
+  const directory = reservationDirectoryName(meta);
+  if (path.dirname(await physicalWorktreeKey(meta.path)) !== parent || path.join(meta.baseRepo, container, directory) !== meta.path) {
     throw new Error('The reserved project directory changed');
   }
 }

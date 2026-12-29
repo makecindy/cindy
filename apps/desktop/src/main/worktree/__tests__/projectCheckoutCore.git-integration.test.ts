@@ -172,6 +172,32 @@ it('only reuses a legacy managed path for the bound local owner', async () => {
   expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'HEAD'));
 }, 30_000);
 
+it('protects a recovered branch claimed after reservation and retries at the original legacy path', async () => {
+  const { id, repo } = await initProject();
+  const name = 'legacy-branch-length';
+  const workingDir = path.join(repo, '.xdt-worktrees', name);
+  const row = { status: 'active', workingDir, worktreePath: workingDir, projectDir: repo };
+  const original = 'cindy/' + name;
+  git(repo, 'branch', original);
+  expect(await reserveRecoveredProject(id, workingDir, 'codex', async () => row, guard)).toBe(true);
+  const generation = recoveredProjectGeneration(id);
+  const branch = original + '-2';
+  const meta = getForRead(id)!;
+  expect(meta).toMatchObject({ path: workingDir, branch });
+  await expect(checkReservation({ ...meta, recoveryKey: undefined })).rejects.toThrow('directory changed');
+  await expect(checkReservation({ ...meta, name: name + '-3' })).rejects.toThrow('directory changed');
+  const activate = () => checkoutRecoveredProject(id, generation, async () => row, guard);
+  git(repo, 'branch', branch);
+  await expect(activate()).rejects.toThrow('reservation changed');
+  await checkReservation(meta);
+  expect(git(repo, 'rev-parse', branch)).toBe(meta.pendingCommit);
+  git(repo, 'branch', '-m', branch, 'claimed');
+  expect(await activate()).toEqual({ ok: true });
+  expect(git(workingDir, 'branch', '--show-current')).toBe(branch);
+  expect(git(repo, 'rev-parse', original)).toBe(meta.pendingCommit);
+  expect(git(repo, 'rev-parse', 'claimed')).toBe(meta.pendingCommit);
+}, 30_000);
+
 it('restores Pi editing tools on a resumed local session only after manual recovery checkout', async () => {
   const { id, repo } = await initProject();
   const workingDir = path.join(repo, '.cindy-worktrees', 'manual-pi');

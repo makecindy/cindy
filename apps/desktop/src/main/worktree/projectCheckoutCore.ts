@@ -11,7 +11,7 @@ import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.j
 import { getManagedWorktreeBasePath, isRecoveredProjectReservation, recoveredProjectKey } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
-import { checkReservation } from './checkoutReservationCore.js';
+import { checkReservation, reservationDirectoryName } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
 import { formatWorktreeError } from './errorClassifier.js';
 import type { WorktreeError, WorktreeMeta } from './types.js';
@@ -44,7 +44,7 @@ async function prepareReservation(
     signal.throwIfAborted();
     try {
       const result = await createWorktree({
-        sessionId: id, name: meta.name, sourceBranch: commit, baseRepo: meta.baseRepo,
+        sessionId: id, name: reservationDirectoryName(meta), sourceBranch: commit, baseRepo: meta.baseRepo,
         recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
       }, {
         awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard, signal,

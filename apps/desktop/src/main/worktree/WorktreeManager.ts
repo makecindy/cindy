@@ -526,10 +526,14 @@ async function getTakenNames(
   missing?: { sessionId: string; path: string; dataOwnerId: string | null },
 ): Promise<string[]> {
   const taken = new Set<string>();
+  const reserveNames = (meta: WorktreeMeta) => {
+    taken.add(meta.name);
+    if (meta.path) taken.add(path.basename(meta.path));
+  };
   for (const meta of sources?.entries ?? store.getAll()) {
     if (missing && meta.sessionId === missing.sessionId && meta.path === missing.path) continue;
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
-      taken.add(meta.name);
+      reserveNames(meta);
     }
   }
   try {
@@ -541,9 +545,15 @@ async function getTakenNames(
         && (!record.meta.ownerStamp || record.meta.ownerStamp.dataOwnerId === missing.dataOwnerId)
         && (record.phase === 'pending' || record.phase === 'removing');
       if ((record.phase === 'removed' || sameMissingWorktree) && !hasRecordedRecovery(record)) continue;
-      taken.add(record.meta.name);
+      reserveNames(record.meta);
     }
   } catch {
+  }
+  if (missing) {
+    const directory = path.basename(missing.path).toLowerCase();
+    if ([...taken].some(name => name.toLowerCase() === directory)) {
+      throw new Error('The missing worktree location is no longer available');
+    }
   }
   let branchesOutput: string;
   try {
@@ -1912,15 +1922,16 @@ async function createWorktreeInner(
     const reservedPath = options?.recoverMissing?.path ?? reservation?.path;
     const container = reservedPath ? path.basename(path.dirname(reservedPath)) : MANAGED_WORKTREE_DIR_NAME;
     if (!isManagedWorktreeDirectoryName(container)) throw new Error('Invalid worktree reservation location');
-    let worktreePath = path.join(baseRepo, container, name);
+    let worktreePath = path.join(baseRepo, container, reservedPath ? requestedName : name);
     let attempts = 0;
-    while (!reservation && (await pathExists(worktreePath)) && attempts < 100) {
+    while (!reservedPath && (await pathExists(worktreePath)) && attempts < 100) {
       const all = [...taken, name];
       name = avoidCollision(name, all);
       worktreePath = path.join(baseRepo, container, name);
       attempts += 1;
     }
-    if ((reservedPath && reservedPath !== worktreePath) || (options?.recoverMissing && !deferCheckout)) {
+    if ((reservedPath && reservedPath !== worktreePath) ||
+        (options?.recoverMissing && (!deferCheckout || await pathExists(worktreePath)))) {
       throw new Error('The missing worktree location is no longer available');
     }
     if (activeEntry) activeEntry.worktreePath = worktreePath;
