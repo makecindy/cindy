@@ -819,8 +819,17 @@ export async function readPersistedInputReceiptStates(
       result.set(row.clientId, 'accepted');
     }
   }
+  const owner = getCurrentDbClientSnapshot();
+  const key = owner ? queueKey(owner, sessionId) : null;
+  const cancelledSet = key ? cancelledDeliveryIds.get(key) : undefined;
+  const pendingMap = key ? pendingCancellations.get(key) : undefined;
   for (const clientId of clientIds) {
-    if (!result.has(clientId)) result.set(clientId, 'absent');
+    if (!result.has(clientId)) {
+      result.set(
+        clientId,
+        cancelledSet?.has(clientId) || pendingMap?.has(clientId) ? 'removed' : 'absent',
+      );
+    }
   }
   return result;
 }

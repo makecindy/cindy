@@ -20,13 +20,14 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
-import { bindOrcaTeamStoreOutput } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
+import { archiveSingleWorkerSession, bindOrcaTeamStoreOutput } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import {
   awaitAgentInputQueueSnapshotPersistence,
   getPersistedInputClientIds,
   loadAgentInputQueueSnapshotState,
   readPersistedInputReceiptStates,
   saveAgentInputQueueSnapshot,
+  saveCancelledInputDelivery,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { createOrcaPeerCollabStore } from '../../../desktop/src/main/localDb/orcaPeerCollabStore.ts';
 import { createOrcaInterAgentDispatcher } from '../../../desktop/src/main/maker-ipc/orcaInterAgentDispatcher.ts';
@@ -2638,4 +2639,262 @@ test('3.04-N & 3.09-N review #3c: real Host assertQueuedExecution rejection, fir
   assert.equal(retryCancelledHost.errorCode, 'CANCELLED');
   assert.equal(retryCancelledHost.effectiveMessage?.id, hc1.message.id);
   assert.equal(retryCancelledHost.effectiveMessage?.deliveryStatus, 'cancelled');
+});
+
+test('Host PR3 review: archived workers stay rejected across resolvers and pending reservations recover safely on duplicate send', async () => {
+  const prevFlag = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  try {
+    const h = await openHostHubEnv();
+    seedTeam(h.rawDb, 'team-h-rev', 'lead-h-rev', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+      { workerId: 'wh-c', sessionId: 'sh-c', label: 'Carol' },
+    ]);
+    const connected = await h.hub.setTeamLinks({
+      teamId: 'team-h-rev',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' },
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-c', action: 'connect' },
+      ],
+    });
+    assert.equal(connected.ok, true);
+
+    await archiveSingleWorkerSession('sh-b');
+    await h.hub.handleWorkerArchivedOrRemoved({ workerSessionId: 'sh-b' });
+
+    const resolvers = createDbOrcaTeamResolvers();
+    const bobCtx = await resolvers.resolveTeamContext('sh-b');
+    assert.equal(bobCtx?.workerStatus, 'archived');
+    assert.equal(bobCtx?.archived, true);
+    const roster = await resolvers.resolveTeamById('team-h-rev');
+    const bobEntry = roster?.workers.find((w) => w.sessionId === 'sh-b');
+    assert.equal(bobEntry?.status, 'archived');
+    assert.equal(bobEntry?.archived, true);
+
+    const reconnectArchived = await h.hub.setTeamLinks({
+      teamId: 'team-h-rev',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    });
+    assert.equal(reconnectArchived.ok, false);
+    assert.equal(reconnectArchived.errorCode, 'INVALID_MEMBER');
+
+    const sendFromArchived = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-b',
+      recipientSessionId: 'sh-a',
+      requestId: 'h-rev-arch-send',
+      body: 'SHOULD_NOT_SEND',
+    });
+    assert.equal(sendFromArchived.ok, false);
+    assert.equal(sendFromArchived.errorCode, 'MEMBER_INACTIVE');
+
+    const reservedCrash = await h.store.reservePeerMessage({
+      teamId: 'team-h-rev',
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'h-rev-pend-crash',
+      messageKind: 'request',
+      expectsReply: true,
+      body: 'HOST_RECOVER_AFTER_RESERVE_CRASH',
+      deliveryMode: 'queue',
+    });
+    assert.equal(reservedCrash.ok, true);
+
+    const reservedPlain = await h.store.reservePeerMessage({
+      teamId: 'team-h-rev',
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'h-rev-pend-plain',
+      messageKind: 'notice',
+      expectsReply: false,
+      body: 'HOST_PLAIN_USER_ROW',
+      deliveryMode: 'queue',
+    });
+    assert.equal(reservedPlain.ok, true);
+    h.rawDb
+      .prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)`)
+      .run('h-msg-plain-1', 'sh-c', reservedPlain.message.id, 'HOST_PLAIN_USER_ROW', Date.now());
+
+    await h.setBusy('sh-c', true);
+    const retryCrash = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'h-rev-pend-crash',
+      body: 'HOST_RECOVER_AFTER_RESERVE_CRASH',
+    });
+    assert.equal(retryCrash.ok, true);
+    assert.equal(retryCrash.deduplicated, true);
+    assert.equal(retryCrash.effectiveMessage?.deliveryStatus, 'queued');
+    assert.equal(
+      h.coordinator.getQueueControlSnapshot('sh-c').pendingQueue.filter((item) => item.clientId === reservedCrash.message.id).length,
+      1,
+    );
+
+    const retryPlain = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'h-rev-pend-plain',
+      body: 'HOST_PLAIN_USER_ROW',
+    });
+    assert.equal(retryPlain.ok, false);
+    assert.equal(retryPlain.deduplicated, true);
+    assert.equal(retryPlain.errorCode, 'DELIVERY_UNKNOWN');
+    assert.equal(retryPlain.effectiveMessage?.deliveryStatus, 'uncertain');
+  } finally {
+    if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
+  }
+});
+
+test('Host PR3 review: disambiguates live merged pending constituents from remove/stop cancellations and enforces active team/member checks with uncleaned links', async () => {
+  const prevFlag = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  try {
+    let failNextFinalizeQueued = false;
+    let failNextMergeMessages = false;
+    const h = await openHostHubEnv({
+      onWrapTx: (txArgs) => {
+        if (txArgs.action === 'finalizeDelivery' && txArgs.nextStatus === 'queued' && failNextFinalizeQueued) {
+          failNextFinalizeQueued = false;
+          throw new Error('host simulated finalize queued failure');
+        }
+        if (txArgs.action === 'mergeMessages' && failNextMergeMessages) {
+          failNextMergeMessages = false;
+          throw new Error('host simulated mergeMessages failure');
+        }
+      },
+    });
+    seedTeam(h.rawDb, 'team-hm-p2', 'lead-hm-p2', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice', status: 'idle' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob', status: 'done' },
+      { workerId: 'wh-c', sessionId: 'sh-c', label: 'Carol', status: 'done' },
+    ]);
+    await h.hub.setTeamLinks({
+      teamId: 'team-hm-p2',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' },
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-c', action: 'connect' },
+      ],
+    });
+
+    await h.setBusy('sh-b', true);
+    const msgA = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hmp2-a',
+      body: 'HOST_PART_A',
+    });
+    assert.equal(msgA.ok, true);
+
+    failNextFinalizeQueued = true;
+    await assert.rejects(
+      h.hub.sendPeerMessage({
+        senderSessionId: 'sh-a',
+        recipientSessionId: 'sh-b',
+        requestId: 'hmp2-b',
+        body: 'HOST_PART_B',
+      }),
+      /host simulated finalize queued failure/,
+    );
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+    const bRow = h.rawDb
+      .prepare(`SELECT id, delivery_status FROM orca_team_messages WHERE request_id = ?`)
+      .get('hmp2-b');
+    assert.equal(bRow.delivery_status, 'pending');
+
+    failNextMergeMessages = true;
+    const mergeFailed = await h.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageIds: [msgA.message.id, bRow.id],
+      mergedBody: 'HOST_MERGED_FULL_DRAFT',
+    });
+    assert.equal(mergeFailed.ok, false);
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+
+    const retryB = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hmp2-b',
+      body: 'HOST_PART_B',
+    });
+    assert.equal(retryB.ok, true);
+    assert.equal(retryB.deduplicated, true);
+    assert.equal(retryB.effectiveMessage?.deliveryStatus, 'queued');
+
+    await h.setBusy('sh-b', false);
+    await settleUntil(() => (h.deliveredTurns.get('sh-b')?.length ?? 0) === 1, 'host merged draft delivered once');
+    assert.equal(h.deliveredTurns.get('sh-b').length, 1);
+    assert.ok(h.deliveredTurns.get('sh-b')[0].text.includes('HOST_MERGED_FULL_DRAFT'));
+    const finalA = h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(msgA.message.id);
+    const finalB = h.rawDb.prepare(`SELECT delivery_status, merged_into_message_id FROM orca_team_messages WHERE id = ?`).get(bRow.id);
+    assert.equal(finalA.delivery_status, 'accepted');
+    assert.equal(finalB.delivery_status, 'merged');
+    assert.equal(finalB.merged_into_message_id, msgA.message.id);
+
+    await h.setBusy('sh-b', true);
+    failNextFinalizeQueued = true;
+    await assert.rejects(
+      h.hub.sendPeerMessage({
+        senderSessionId: 'sh-a',
+        recipientSessionId: 'sh-b',
+        requestId: 'hmp2-cancel-fail',
+        body: 'HOST_CANCEL_FAIL_PENDING',
+      }),
+      /host simulated finalize queued failure/,
+    );
+    const cancelRow = h.rawDb
+      .prepare(`SELECT id FROM orca_team_messages WHERE request_id = ?`)
+      .get('hmp2-cancel-fail');
+    h.rawDb.exec(`
+      CREATE TRIGGER host_fail_tomb_once BEFORE INSERT ON messages
+      WHEN NEW.client_id = '${cancelRow.id}' AND NEW.role = 'message_tombstone'
+      BEGIN SELECT RAISE(ABORT, 'simulated host tombstone write failure'); END;
+    `);
+    void saveCancelledInputDelivery('sh-b', cancelRow.id).catch(() => undefined);
+    h.coordinator.remove('sh-b', cancelRow.id);
+    const retryRemoved = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hmp2-cancel-fail',
+      body: 'HOST_CANCEL_FAIL_PENDING',
+    });
+    h.rawDb.exec(`DROP TRIGGER IF EXISTS host_fail_tomb_once;`);
+    assert.equal(retryRemoved.ok, false);
+    assert.equal(retryRemoved.deduplicated, true);
+    assert.equal(retryRemoved.errorCode, 'DELIVERY_REMOVED');
+
+    await h.setBusy('sh-c', true);
+    const qC = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'hmp2-arch-c',
+      body: 'HOST_UNLINKED_ARCHIVE',
+    });
+    assert.equal(qC.ok, true);
+    await archiveSingleWorkerSession('sh-c');
+    assert.equal((await h.hub.getPeerQueueStatus({ callerSessionId: 'sh-a', targetSessionId: 'sh-c' })).ok, false);
+    assert.equal((await h.hub.editPeerQueuedMessage({ callerSessionId: 'sh-a', targetSessionId: 'sh-c', messageId: qC.message.id, body: 'NOPE' })).ok, false);
+    assert.equal((await h.hub.cancelPeerQueuedMessage({ callerSessionId: 'sh-a', targetSessionId: 'sh-c', messageId: qC.message.id })).ok, false);
+    const qCItem = h.coordinator.getQueueControlSnapshot('sh-c').pendingQueue.find((i) => i.clientId === qC.message.id);
+    const dequeueArchC = await h.hub.validatePeerDequeue('sh-c', qCItem, 'turn');
+    assert.equal(dequeueArchC.action, 'discard');
+    assert.equal(dequeueArchC.reason, 'MEMBER_ARCHIVED');
+
+    h.rawDb.prepare(`UPDATE orca_teams SET status = 'completed' WHERE id = ?`).run('team-hm-p2');
+    const sendStopped = await h.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hmp2-team-stopped',
+      body: 'NOPE',
+    });
+    assert.equal(sendStopped.ok, false);
+    assert.equal(sendStopped.errorCode, 'TEAM_NOT_ACTIVE');
+  } finally {
+    if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
+  }
 });

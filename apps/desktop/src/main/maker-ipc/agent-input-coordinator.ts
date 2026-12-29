@@ -3550,6 +3550,10 @@ export class AgentInputCoordinator {
     return state.directSteeringItems.find(matches) ?? null;
   }
 
+  getMergedPeerSurvivorClientId(sessionId: string, clientId: string): string | null {
+    return this.findMergedPeerSurvivor(sessionId, clientId)?.clientId ?? null;
+  }
+
   async checkPeerDeliveryReceipt(sessionId: string, clientId: string): Promise<PeerDeliveryReceiptState> {
     if (!this.isQueueRestored(sessionId)) {
       try {

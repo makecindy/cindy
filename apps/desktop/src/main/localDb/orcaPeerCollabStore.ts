@@ -178,6 +178,15 @@ export interface OrcaPeerCollabStore {
     adoptedMessages: OrcaTeamMessageRecord[];
     correctionsByAdoptedId: Record<string, OrcaTeamMessageRecord[]>;
   }>;
+  reconcilePendingPeerMessage(params: {
+    messageId: string;
+    coordinatorChecked?: boolean;
+    coordinatorInQueue?: boolean;
+    coordinatorMergedIntoId?: string;
+    coordinatorUncertain?: boolean;
+    coordinatorRemoved?: boolean;
+    now?: number;
+  }): Promise<OrcaPeerCollabTxResult>;
 }
 
 export function createOrcaPeerCollabStore(
@@ -383,5 +392,16 @@ export function createOrcaPeerCollabStore(
           }
         : { report: null, adoptedMessages: [], correctionsByAdoptedId: {} };
     },
+    reconcilePendingPeerMessage: (params) =>
+      runTx({
+        action: 'reconcilePendingPeerMessage',
+        messageId: params.messageId,
+        ...(params.coordinatorChecked ? { coordinatorChecked: true } : {}),
+        ...(params.coordinatorInQueue ? { coordinatorInQueue: true } : {}),
+        ...(params.coordinatorMergedIntoId ? { coordinatorMergedIntoId: params.coordinatorMergedIntoId } : {}),
+        ...(params.coordinatorUncertain ? { coordinatorUncertain: true } : {}),
+        ...(params.coordinatorRemoved ? { coordinatorRemoved: true } : {}),
+        now: params.now ?? Date.now(),
+      }),
   };
 }
