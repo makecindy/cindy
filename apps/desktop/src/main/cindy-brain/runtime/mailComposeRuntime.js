@@ -1634,6 +1634,19 @@ var cindyMail = (function () {
             scheduleMailSave(key, record.callId, copy.failed);
           await showMailDraft({ callId: record.callId }, selected, edit.readBack, note, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
         };
+        const cleanupPendingReference = async () => {
+          let cleanupFailed = false;
+          await navigator.locks.request("mail-compose:" + key, async () => {
+            await mailRecords(records => {
+              const current = records[key];
+              if (!current || !Array.isArray(current.pendingAttachments)) return;
+              const remaining = current.pendingAttachments.filter(a => attachmentKey(a) !== attachmentKey(message.mailAttachment));
+              if (remaining.length) current.pendingAttachments = remaining;
+              else delete current.pendingAttachments;
+            }, key);
+          }).catch(() => { cleanupFailed = true; });
+          return !cleanupFailed;
+        };
         const waitingShown = await showMailDraft(
           { callId: record.callId },
           selected,
@@ -1741,8 +1754,16 @@ var cindyMail = (function () {
             });
           });
         } catch (error) {
-          if (!liveForAttachment())
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
+          if (!liveForAttachment()) {
+            discardUnsavedAttachment();
+            if (!await cleanupPendingReference()) {
+              edit.error = recordFailure('pending');
+              return edit.error;
+            }
             return { ok: false, execution: 'not_executed', message: copy.failed };
+          }
           let failedRecord = null;
           let recoveryReadFailed = false;
           await navigator.locks.request("mail-compose:" + key, async () => {
@@ -1754,12 +1775,21 @@ var cindyMail = (function () {
               recoveryReadFailed = true;
             }
           }).catch(() => { recoveryReadFailed = true; });
-          if (!liveForAttachment())
+          if (!liveForAttachment()) {
+            discardUnsavedAttachment();
+            if (!await cleanupPendingReference()) {
+              edit.error = recordFailure('pending');
+              return edit.error;
+            }
             return { ok: false, execution: 'not_executed', message: copy.failed };
+          }
           if (edit.savedAttachments?.has(message.mailAttachment))
             return { ok: true, accepted: true };
           if (recoveryReadFailed) {
+            await cleanupPendingReference();
+            discardUnsavedAttachment();
             edit.error = recordFailure('pending');
+            await showMailDraft({ callId: record.callId }, selected, edit.readBack, edit.error.message, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
             return edit.error;
           }
           if (failedRecord && failedRecord.state !== 'draft') {
@@ -1778,21 +1808,9 @@ var cindyMail = (function () {
           return { ok: true, accepted: true };
         if (!liveForAttachment()) {
           discardUnsavedAttachment();
-          if (handoff === 'pending') {
-            let cleanupFailed = false;
-            await navigator.locks.request("mail-compose:" + key, async () => {
-              await mailRecords(records => {
-                const current = records[key];
-                if (!current || !Array.isArray(current.pendingAttachments)) return;
-                const remaining = current.pendingAttachments.filter(a => attachmentKey(a) !== attachmentKey(message.mailAttachment));
-                if (remaining.length) current.pendingAttachments = remaining;
-                else delete current.pendingAttachments;
-              }, key);
-            }).catch(() => { cleanupFailed = true; });
-            if (cleanupFailed) {
-              edit.error = recordFailure('pending');
-              return edit.error;
-            }
+          if (handoff === 'pending' && !await cleanupPendingReference()) {
+            edit.error = recordFailure('pending');
+            return edit.error;
           }
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }

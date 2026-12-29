@@ -4074,6 +4074,17 @@ test('a lost handoff response with a failed recovery read stays unconfirmed and 
   f.restart();
   const read = await f.tool('get');
   assert.equal(read?.ok, true);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 0);
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-read-restored-retry',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'once.txt', bytes: 5, contentId: 'cid-retry-restored' },
+  });
+  await f.advance(2000);
   assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 1);
 });
 
@@ -4210,6 +4221,81 @@ test('a failed pending cleanup keeps the edit unconfirmed and blocks retry', asy
   assert.equal(retry?.status, 'rejected');
   assert.match(retry?.note ?? '', /尚未确认/);
   assert.equal(f.writes.filter((write) => !write.send).length, 0);
+});
+
+test('a lost handoff response during deletion reconciles the pending reference for retry', async () => {
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  const deleteReadHeld = Promise.withResolvers();
+  const releaseDeleteRead = Promise.withResolvers();
+  let armRender = false;
+  let holdRender = false;
+  let armDeleteOnRead = false;
+  let armDeleteRead = false;
+  let deleting;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    sendCard: async (card) => {
+      if (armDeleteOnRead && card.type === 'mail-draft-records' && card.op === 'read') {
+        armDeleteOnRead = false;
+        armDeleteRead = true;
+        deleting = f.tool('delete');
+      }
+    },
+    read: async () => {
+      if (!armDeleteRead) return;
+      armDeleteRead = false;
+      deleteReadHeld.resolve();
+      await releaseDeleteRead.promise;
+      return { ok: false, execution: 'not_executed', message: '删除未执行' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRender = true;
+  const attaching = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-deleting',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'late.txt', bytes: 4, contentId: 'cid-late' },
+  });
+  await renderHeld.promise;
+  f.loseNextRecordMutateResponse();
+  armDeleteOnRead = true;
+  heldRender.shift()();
+  await deleteReadHeld.promise;
+  releaseDeleteRead.resolve();
+  await deleting;
+  await attaching;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-lost-deleting');
+  assert.equal(receipt?.status, 'rejected');
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-lost-deleting-retry',
+    formValues: f.values(),
+    mailAttachment: { filename: 'late.txt', bytes: 4, contentId: 'cid-late-retry' },
+  });
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'late.txt').length, 1);
 });
 
 test('deleting a draft clears its pending attachment references', async () => {
