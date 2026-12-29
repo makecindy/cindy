@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import Database from 'better-sqlite3';
 
 import { migrateGhostLibrary, type LibraryMigrateDeps } from '../libraryMigrate.js';
 
@@ -71,6 +72,55 @@ describe('migrateGhostLibrary', () => {
     const entries = await fs.promises.readdir(path.join(fromRoot, '..'));
     expect(entries.some((e) => e.startsWith(`${GHOST_ID}.migrated-`))).toBe(true);
     expect(fs.existsSync(fromRoot)).toBe(false);
+  });
+
+  it('copies SQLite through its backup without copying its WAL or shared memory files', async () => {
+    const dir = path.join(fromRoot, 'canvases', 'c1');
+    await fs.promises.writeFile(path.join(dir, 'canvas.sqlite-wal'), 'wal');
+    await fs.promises.writeFile(path.join(dir, 'canvas.sqlite-shm'), 'shm');
+    await fs.promises.writeFile(path.join(dir, 'canvas.sqlite-journal'), 'journal');
+    await fs.promises.writeFile(path.join(dir, 'other.sqlite-wal'), 'ordinary file');
+    deps.copySqlite = async (_from, to) => {
+      await fs.promises.writeFile(to, 'backup with different size');
+      await fs.promises.writeFile(`${to}-shm`, 'created by SQLite');
+    };
+    const res = await run();
+    expect(res.ok).toBe(true);
+    const dest = path.join(candidate, GHOST_ID, 'canvases', 'c1');
+    expect(await fs.promises.readFile(path.join(dest, 'canvas.sqlite-shm'), 'utf8')).toBe('created by SQLite');
+    expect(fs.existsSync(path.join(dest, 'canvas.sqlite-wal'))).toBe(false);
+    expect(fs.existsSync(path.join(dest, 'canvas.sqlite-journal'))).toBe(false);
+    expect(await fs.promises.readFile(path.join(dest, 'other.sqlite-wal'), 'utf8')).toBe('ordinary file');
+  });
+
+  it('round trips a real WAL database and preserves its committed rows', async () => {
+    const dbPath = path.join(fromRoot, 'canvases', 'c1', 'canvas.sqlite');
+    await fs.promises.rm(dbPath);
+    const db = new Database(dbPath);
+    try {
+      db.pragma('journal_mode = WAL');
+      db.exec("CREATE TABLE items (value TEXT); INSERT INTO items VALUES ('preserved')");
+      expect(fs.existsSync(`${dbPath}-wal`)).toBe(true);
+      deps.copySqlite = async (from, to) => {
+        const source = new Database(from, { readonly: true });
+        try { await source.backup(to); } finally { source.close(); }
+      };
+      deps.checkSqliteHealthy = async (file) => {
+        const copied = new Database(file, { readonly: true });
+        try { return copied.pragma('quick_check', { simple: true }) === 'ok'; } finally { copied.close(); }
+      };
+      const first = await run();
+      expect(first.ok).toBe(true);
+      const migrated = path.join(candidate, GHOST_ID);
+      const back = await migrateGhostLibrary({
+        ghostId: GHOST_ID, fromRoot: migrated, candidate: path.dirname(fromRoot), deps,
+        applyBinding: async () => ({ ok: true }),
+      });
+      expect(back.ok).toBe(true);
+      const restored = new Database(dbPath, { readonly: true });
+      try { expect(restored.prepare('SELECT value FROM items').all()).toEqual([{ value: 'preserved' }]); }
+      finally { restored.close(); }
+    } finally { db.close(); }
   });
 
   it('目标已存在同名目录 → precheck 拒,不动原位置', async () => {

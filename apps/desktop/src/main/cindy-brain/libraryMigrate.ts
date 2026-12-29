@@ -112,6 +112,8 @@ export async function migrateGhostLibrary(req: {
     }
     for (const [rel, info] of manifest) {
       deps.assertCurrent?.();
+      const sidecar = /^(.*\.sqlite)-(?:wal|shm|journal)$/i.exec(rel);
+      if (sidecar && manifest.get(sidecar[1])?.sqlite) continue;
       if (rel.endsWith('/')) {
         await fs.promises.mkdir(path.join(toRoot, rel), { recursive: true });
         continue;
@@ -126,7 +128,7 @@ export async function migrateGhostLibrary(req: {
         await copyPlain(from, to, deps.assertCurrent);
       }
       const stTo = await fs.promises.stat(to);
-      if (stTo.size !== info.bytes) {
+      if (!info.sqlite && stTo.size !== info.bytes) {
         return { ok: false, phase: 'verifying', message: `校验失败(大小不一致):${rel}` };
       }
       if (info.sqlite && !(await deps.checkSqliteHealthy(to))) {
