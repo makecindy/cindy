@@ -9711,6 +9711,37 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
   }, 20_000);
 
+  it('hides group bot and group-origin local tasks under hideGroupChat fallback rules', async () => {
+    const { isLocalSessionHiddenByFallbackRules } = await import('../sidebarFacts.js');
+    const rules = {
+      hideAutomations: false,
+      hideIm: false,
+      hideTaskCreated: false,
+      hideGroupChat: true,
+      hideTeammates: false,
+    };
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'bot', title: 'Group lane', pinnedAt: null, hasCreatedBySession: false,
+      workingDir: '/repo', projectDir: '/repo', companionRole: 'group',
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Group child', pinnedAt: null, hasCreatedBySession: true,
+      createdByGroup: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Group Cindy root', pinnedAt: null, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Pinned group Cindy root', pinnedAt: 1, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(false);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Private buddy child', pinnedAt: null, hasCreatedBySession: true,
+      createdByGroup: false, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(false);
+  });
+
   it('keeps brand-new task-created local tasks visible on the island when awaiting permission or errored under hideTaskCreated', async () => {
     const { AgentIslandService } = await import('../service.js');
     const published: AgentIslandDisplayState[] = [];

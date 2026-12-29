@@ -4,11 +4,6 @@ import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
-  isTeammateOwnInboxTask,
-  parseTurnInboxPolicy,
-  taskInboxHandled,
-} from '@cindy/maker-shared/live-task-priority';
-import {
   classifyPartnerTaskList,
   type ClassifiedPartnerTask,
   type PartnerTaskBucket,
@@ -113,7 +108,6 @@ export interface BotWorkspaceTasksSummary {
   working: BotWorkspaceTaskItem[];
   snoozed: BotWorkspaceTaskItem[];
   archived: BotWorkspaceTaskItem[];
-  silentTasks: BotWorkspaceTaskItem[];
   channelTasks: BotWorkspaceTaskItem[];
   inboxCount: number;
   workingCount: number;
@@ -321,21 +315,6 @@ export function classifyBotWorkspaceTasks(
   const working = shared.working.map(toDesktopItem);
   const snoozed = shared.snoozed.map(toDesktopItem);
   const archived = shared.archived.map(toDesktopItem);
-  const signalsBySession = new Map(inputs.map((input) => [input.session, input.signals]));
-  const silentTasks = shared.allTasks
-    .filter((classified) => {
-      const session = classified.session;
-      if (session.status !== 'active' || classified.bucket !== null || classified.inboxSection !== null) {
-        return false;
-      }
-      const signals = signalsBySession.get(session);
-      const turnInboxPolicy = signals?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy);
-      if (turnInboxPolicy !== 'silent') return false;
-      if (isTeammateOwnInboxTask(session)) return false;
-      if (signals?.projectMuted) return false;
-      return !(session.pinnedAt && taskInboxHandled(session));
-    })
-    .map(toDesktopItem);
   const allTasks = [...inbox, ...working, ...snoozed, ...archived,
     ...shared.allTasks.filter((item) => item.bucket === null).map(toDesktopItem)];
   const desktopItemBySession = new Map(allTasks.map((item) => [item.session, item]));
@@ -353,7 +332,6 @@ export function classifyBotWorkspaceTasks(
     working,
     snoozed,
     archived,
-    silentTasks,
     channelTasks,
     inboxCount: shared.inboxCount,
     workingCount: shared.workingCount,
