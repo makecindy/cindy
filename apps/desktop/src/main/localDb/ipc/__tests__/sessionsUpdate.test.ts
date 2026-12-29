@@ -3868,6 +3868,34 @@ it.each([true, false])('preserves Windows non-ASCII project paths (ready import:
   }
 });
 
+it('keeps a worktree under a visible unregistered Windows UNC share root', async () => {
+  const projectDir = '//server/share';
+  const workingDir = `${projectDir}/.worktrees/feature`;
+  h.sqlite!.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(projectDir, projectDir);
+
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const { normalize, dirname, relative, join } = path;
+  const pathMocks = process.platform === 'win32' ? [] : [
+    vi.spyOn(path, 'normalize').mockImplementation(dir => dir.startsWith('//') ? path.win32.normalize(dir) : normalize(dir)),
+    vi.spyOn(path, 'dirname').mockImplementation(dir => dir.startsWith('\\\\') ? path.win32.dirname(dir) : dirname(dir)),
+    vi.spyOn(path, 'relative').mockImplementation((from, to) => from.startsWith('\\\\') ? path.win32.relative(from, to) : relative(from, to)),
+    vi.spyOn(path, 'join').mockImplementation((...parts) => parts[0]?.startsWith('//') ? path.win32.join(...parts) : join(...parts)),
+  ];
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: projectDir });
+  const probe = vi.mocked(realpath).mockResolvedValueOnce(path.win32.normalize(workingDir));
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(await projectForUserTask(workingDir)).toEqual({ workspaceKind: 'project', projectDir });
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    probe.mockReset();
+    existing.mockRestore();
+    for (const mock of pathMocks) mock.mockRestore();
+  }
+});
+
 it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {
   const db = h.sqlite!;
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;

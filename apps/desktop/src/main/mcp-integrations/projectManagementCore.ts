@@ -305,7 +305,7 @@ async function nearestVisibleProject(
   for (let directory = requested; ;) {
     const match = rows.find((row) => workingDirEquals(row.path, directory));
     const candidate = match?.path ?? (directory === requested ? workingDir : normalizeWorkingDirForStorage(directory) ?? directory);
-    const existingProject = !match && mode !== 'registered' && (directory === requested || directory === grouped) &&
+    const existingProject = !match && mode !== 'registered' && (directory === requested || workingDirEquals(directory, grouped)) &&
       !hidden?.has(identity(candidate)) && (
         await hasImportedProject(context, candidate) ||
         await hasVisibleLocalProjectSession(context, candidate)
