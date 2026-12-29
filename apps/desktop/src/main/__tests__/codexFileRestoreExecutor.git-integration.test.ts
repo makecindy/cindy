@@ -1,7 +1,18 @@
-import { existsSync, promises as fs, renameSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  linkSync,
+  promises as fs,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TestDirectoryTemplate } from '../../test/vitest/testDirectoryTemplate';
 import {
@@ -14,6 +25,18 @@ import { createShadowSavepoint, listShadowSavepoints } from '../git-snapshot/git
 import { readSavepointTip, savepointRefForSession } from '../git-snapshot/savepointRefs';
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
+
+const warnings = vi.hoisted(() => [] as unknown[][]);
+
+vi.mock('../logger', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../logger')>()),
+  createLogger: () => ({
+    debug: () => {},
+    info: () => {},
+    warn: (...args: unknown[]) => { warnings.push(args); },
+    error: () => {},
+  }),
+}));
 
 const REAL_GIT_TEST_TIMEOUT_MS = process.platform === 'win32' ? 60_000 : 20_000;
 const SESSION = 'sess-1';
@@ -561,5 +584,347 @@ describe('executeCodexFileRestorePlan', () => {
       '--git-path', 'CHERRY_PICK_HEAD',
       '--git-path', 'REVERT_HEAD',
     ]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+});
+
+describe('executeCodexFileRestorePlan duplicate candidates, hard links and diagnostics', () => {
+  const PARTIAL_MESSAGE = /^文件回退未完成，已删除 (\d+) 个文件，部分路径可能已更改。请检查工作区，按需从回退前快照 [0-9a-f]{40} 恢复。$/;
+  const FIXED_TIME = new Date(1_700_000_000_000);
+  const at = (gitPath: string) => path.join(repoPath, ...gitPath.split('/'));
+
+  beforeEach(() => {
+    warnings.length = 0;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function planTurn(seed: () => Promise<unknown>, edit: () => Promise<unknown>) {
+    await seed();
+    await commitAll('seed');
+    const baselineCommit = await shadowSavepoint('turn-start');
+    await edit();
+    const commit = await shadowSavepoint('after-edit', { baselineCommit });
+    return buildPlan([{ commit, baselineCommit }], await head());
+  }
+
+  const linkedPair = () => planTurn(
+    () => writeFile('app', 'base'),
+    async () => {
+      await writeFile('a.txt', 'same');
+      await fs.utimes(at('a.txt'), FIXED_TIME, FIXED_TIME);
+      await fs.link(at('a.txt'), at('b.txt'));
+    },
+  );
+
+  const linkedToTracked = () => planTurn(
+    () => writeFile('app', 'base'),
+    async () => {
+      await writeFile('app', 'edited');
+      for (const name of ['l1', 'l2', 'l3']) await fs.link(at('app'), at(name));
+    },
+  );
+
+  const diagnostic = (stage: string, errorCode: string) => [
+    '[file-restore] stopped after changing files',
+    { stage, errorCode },
+  ];
+
+  function spyOnRemovals(after: (name: string) => void = () => {}) {
+    const removed: string[] = [];
+    const rm = fs.rm.bind(fs);
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      await rm(target, options);
+      const relative = String(target).split(`${path.basename(repoPath)}${path.sep}`)[1];
+      if (!relative || relative.startsWith('.git')) return;
+      removed.push(relative.split(path.sep).join('/'));
+      after(path.basename(String(target)));
+    });
+    return removed;
+  }
+
+  async function expectFileReplacedByMany(children: string[]) {
+    const plan = await planTurn(
+      () => writeFile('swap', 'original'),
+      async () => {
+        await fs.rm(at('swap'));
+        for (const child of children) await writeFile(`swap/${child}`, child);
+      },
+    );
+    const removed = spyOnRemovals();
+    const result = await executeCodexFileRestorePlan(plan);
+    const expected = children.map((child) => `swap/${child}`).sort();
+    expect([...removed].sort()).toEqual(expected);
+    expect([...(result?.deletedFiles ?? [])].sort()).toEqual(expected);
+    expect(result?.restoredFiles).toEqual(['swap']);
+    expect(await readFile('swap')).toBe('original');
+    expect(warnings).toEqual([]);
+  }
+
+  const manyChildren = () => Array.from({ length: 100 }, (_, i) => `子 目录/文件 ${i}.txt`);
+
+  it('deletes each of 100 files once when they replaced one file, then restores it', async () => {
+    await expectFileReplacedByMany(manyChildren());
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('keeps names that differ only in case apart', async (context) => {
+    await writeFile('case-probe', '');
+    const insensitive = existsSync(at('CASE-PROBE'));
+    await fs.rm(at('case-probe'));
+    if (insensitive) context.skip();
+    await expectFileReplacedByMany([...manyChildren(), 'Note.txt', 'note.txt']);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('removes three created hard links and restores the tracked file they pointed at', async () => {
+    const plan = await linkedToTracked();
+    const removed = spyOnRemovals();
+    const result = await executeCodexFileRestorePlan(plan);
+    expect(removed.sort()).toEqual(['l1', 'l2', 'l3']);
+    expect(result?.restoredFiles).toEqual(['app']);
+    expect(await readFile('app')).toBe('base');
+    expect(warnings).toEqual([]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  const mutations: Array<[string, (file: string) => void]> = [
+    ['rewrites content and puts the old mtime back', (file) => {
+      writeFileSync(file, 'SAME');
+      utimesSync(file, FIXED_TIME, FIXED_TIME);
+    }],
+    ['replaces the file', (file) => {
+      writeFileSync(`${file}.next`, 'same');
+      utimesSync(`${file}.next`, FIXED_TIME, FIXED_TIME);
+      renameSync(`${file}.next`, file);
+    }],
+    ['adds another link', (file) => linkSync(file, `${file}.extra`)],
+    ['changes permissions', (file) => chmodSync(file, 0o444)],
+  ];
+  if (process.platform !== 'win32') {
+    mutations.push(['swaps in a symbolic link', (file) => {
+      renameSync(file, `${file}.moved`);
+      symlinkSync(`${file}.moved`, file);
+    }]);
+  }
+
+  describe.each(['right after the removal', 'before the next removal'])('hard link partner changed %s', (moment) => {
+    it.each(mutations)('stops when someone %s', async (_name, mutate) => {
+      const plan = await linkedPair();
+      let changed = false;
+      const change = () => {
+        if (changed) return;
+        changed = true;
+        mutate(at('b.txt'));
+      };
+      const removed = spyOnRemovals(moment === 'right after the removal' ? change : undefined);
+      const result = executeCodexFileRestorePlan(plan, {
+        beforeWrite() {
+          if (moment === 'before the next removal' && !existsSync(at('a.txt'))) change();
+        },
+      });
+      await expect(result).rejects.toThrow(PARTIAL_MESSAGE);
+      expect(changed).toBe(true);
+      expect(removed).toEqual(['a.txt']);
+      expect(existsSync(at('b.txt'))).toBe(true);
+      expect(warnings).toEqual([diagnostic('delete', 'SAFETY_CHECK_FAILED')]);
+    }, REAL_GIT_TEST_TIMEOUT_MS);
+  });
+
+  it('records the restore stage when the restore check is blocked after deletions', async () => {
+    const plan = await linkedToTracked();
+    spyOnRemovals((name) => {
+      if (name === 'l3') writeFileSync(at('app'), 'external');
+    });
+    await expect(executeCodexFileRestorePlan(plan)).rejects.toThrow(PARTIAL_MESSAGE);
+    expect(await readFile('app')).toBe('external');
+    expect(warnings).toEqual([diagnostic('restore', 'SAFETY_CHECK_FAILED')]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each([
+    ['a known system code', () => ({ code: 'EIO', message: '/private/secret' }), 'EIO'],
+    ['an account-like code', () => ({ code: 'ACCT_SECRET_123' }), 'UNKNOWN'],
+    ['a code getter that throws', () => ({ get code(): string { throw new Error('getter'); } }), 'UNKNOWN'],
+  ])('records one path-free diagnostic for %s and leaves the other file alone', async (_name, failure, errorCode) => {
+    const plan = await planTurn(
+      () => writeFile('app', 'base'),
+      async () => { await writeFile('a.txt', 'first'); await writeFile('b.txt', 'second'); },
+    );
+    const result = executeCodexFileRestorePlan(plan, {
+      beforeWrite() {
+        if (!existsSync(at('a.txt'))) throw failure();
+      },
+    });
+    await expect(result).rejects.toThrow(PARTIAL_MESSAGE);
+    expect(await readFile('b.txt')).toBe('second');
+    expect(warnings).toEqual([diagnostic('delete', errorCode)]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('reports a failing git restore as a restore stage git failure', async () => {
+    const plan = await planTurn(
+      () => writeFile('app', 'base'),
+      async () => { await writeFile('app', 'edited'); },
+    );
+    const result = executeCodexFileRestorePlan(plan, {
+      gitExec: (args, cwd) => gitExec(
+        args[0] === 'restore' ? ['restore', '--source=missing-revision', '--worktree', 'app'] : args,
+        cwd,
+      ),
+    });
+    await expect(result).rejects.toThrow(PARTIAL_MESSAGE);
+    expect(await readFile('app')).toBe('edited');
+    expect(warnings).toEqual([diagnostic('restore', 'GIT_FAILED')]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('counts the removal before re-checking the partner, so a failing re-check is still reported', async () => {
+    const plan = await linkedPair();
+    spyOnRemovals(() => {
+      vi.spyOn(fs, 'open').mockRejectedValueOnce(Object.assign(new Error('read failed'), { code: 'EIO' }));
+    });
+    await expect(executeCodexFileRestorePlan(plan)).rejects.toThrow(PARTIAL_MESSAGE);
+    expect(existsSync(at('b.txt'))).toBe(true);
+    expect(warnings).toEqual([diagnostic('delete', 'EIO')]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  type FileHandle = Awaited<ReturnType<typeof fs.open>>;
+  type ReadArgs = [buffer: Buffer, offset: number, length: number, position: number | null];
+  type Read = (...args: ReadArgs) => Promise<{ bytesRead: number; buffer: Buffer }>;
+
+  function spyOnReads(intercept: (file: string, args: ReadArgs, read: Read) => ReturnType<Read>) {
+    const open = fs.open.bind(fs);
+    const totals = { read: 0, readFile: 0 };
+    vi.spyOn(fs, 'open').mockImplementation(async (...openArgs) => {
+      const handle = await open(...openArgs);
+      const file = path.basename(String(openArgs[0]));
+      if (file !== 'a.txt' && file !== 'b.txt') return handle;
+      const read = handle.read.bind(handle) as unknown as Read;
+      const readFile = handle.readFile.bind(handle);
+      vi.spyOn(handle, 'read').mockImplementation((async (...args: ReadArgs) => {
+        const result = await intercept(file, args, read);
+        totals.read += result.bytesRead;
+        return result;
+      }) as unknown as typeof handle.read);
+      vi.spyOn(handle, 'readFile').mockImplementation((async () => {
+        const bytes = await readFile();
+        totals.readFile += bytes.length;
+        return bytes;
+      }) as typeof handle.readFile);
+      return handle;
+    });
+    return totals;
+  }
+
+  it('reads nothing from a large file swapped onto the partner after a removal', async () => {
+    const plan = await linkedPair();
+    const totals = spyOnReads((_file, args, read) => read(...args));
+    let atRemoval = { read: -1, readFile: -1 };
+    spyOnRemovals((name) => {
+      if (name !== 'a.txt') return;
+      atRemoval = { ...totals };
+      writeFileSync(at('next'), Buffer.alloc(11 * 1024 * 1024));
+      renameSync(at('next'), at('b.txt'));
+    });
+    await expect(executeCodexFileRestorePlan(plan)).rejects.toThrow(PARTIAL_MESSAGE);
+    expect(totals).toEqual(atRemoval);
+    expect(atRemoval.read + atRemoval.readFile).toBe(4);
+    expect((await fs.stat(at('b.txt'))).size).toBe(11 * 1024 * 1024);
+    expect(warnings).toEqual([diagnostic('delete', 'SAFETY_CHECK_FAILED')]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.each([
+    ['before the removal', 'a.txt', 5, ['a.txt', 'b.txt'], '本次未修改任何文件', [] as unknown[]],
+    ['after the removal', 'b.txt', 9, ['b.txt'], '已删除 1 个文件', [diagnostic('delete', 'SAFETY_CHECK_FAILED')]],
+  ])('stops reading at one byte past the expected size when a file grows %s', async (
+    _name, grown, expectedBytes, survivors, message, expectedWarnings,
+  ) => {
+    const plan = await linkedPair();
+    let appended = false;
+    const totals = spyOnReads(async (file, args, read) => {
+      const result = await read(...args);
+      if (file === grown && !appended) {
+        appended = true;
+        appendFileSync(at(grown), Buffer.alloc(1024 * 1024));
+      }
+      return result;
+    });
+    await expect(executeCodexFileRestorePlan(plan)).rejects.toThrow(message);
+    expect(totals).toEqual({ read: expectedBytes, readFile: 0 });
+    for (const name of ['a.txt', 'b.txt']) expect(existsSync(at(name))).toBe(survivors.includes(name));
+    expect((await fs.stat(at(grown))).size).toBe(4 + 1024 * 1024);
+    expect(warnings).toEqual(expectedWarnings);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('deletes nothing when a linked file is rewritten at the same size while being read', async () => {
+    const plan = await linkedPair();
+    let rewritten = false;
+    spyOnReads(async (_file, args, read) => {
+      const result = await read(...args);
+      if (!rewritten) {
+        rewritten = true;
+        writeFileSync(at('a.txt'), 'SAME');
+      }
+      return result;
+    });
+    await expect(executeCodexFileRestorePlan(plan)).rejects.toThrow('本次未修改任何文件');
+    expect(await readFile('a.txt')).toBe('SAME');
+    expect(existsSync(at('b.txt'))).toBe(true);
+    expect(warnings).toEqual([]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('deletes nothing when the read ends before the expected size', async () => {
+    const plan = await linkedPair();
+    spyOnReads(async (_file, args) => ({ bytesRead: 0, buffer: args[0] }));
+    await expect(executeCodexFileRestorePlan(plan)).rejects.toThrow('本次未修改任何文件');
+    expect(existsSync(at('a.txt'))).toBe(true);
+    expect(existsSync(at('b.txt'))).toBe(true);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('keeps reading after short reads', async () => {
+    const plan = await linkedPair();
+    const totals = spyOnReads((_file, args, read) => read(args[0], args[1], 1, args[3]));
+    await expect(executeCodexFileRestorePlan(plan)).resolves.toMatchObject({ restoredFiles: [] });
+    expect(totals).toEqual({ read: 8, readFile: 0 });
+    expect(existsSync(at('b.txt'))).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('removes linked empty files', async () => {
+    const plan = await planTurn(
+      () => writeFile('app', 'base'),
+      async () => {
+        await writeFile('a.txt', '');
+        await fs.link(at('a.txt'), at('b.txt'));
+      },
+    );
+    const lengths: unknown[] = [];
+    spyOnReads((_file, args, read) => {
+      lengths.push(args[2]);
+      return read(...args);
+    });
+    await expect(executeCodexFileRestorePlan(plan)).resolves.toMatchObject({ restoredFiles: [] });
+    expect(lengths).toEqual([1, 1]);
+    expect(existsSync(at('b.txt'))).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it.skipIf(process.platform === 'win32')('does not read through a symbolic link swapped in before the read', async () => {
+    const plan = await linkedPair();
+    const open = fs.open.bind(fs);
+    vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      renameSync(at('a.txt'), at('moved'));
+      symlinkSync(at('moved'), at('a.txt'));
+      return open(...args);
+    });
+    await expect(executeCodexFileRestorePlan(plan)).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+    expect(await readFile('moved')).toBe('same');
+    expect(existsSync(at('b.txt'))).toBe(true);
+    expect(warnings).toEqual([]);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('keeps the outward message when the diagnostic itself throws', async () => {
+    const plan = await linkedPair();
+    vi.spyOn(warnings, 'push').mockImplementation(() => { throw new Error('logger failed'); });
+    const result = executeCodexFileRestorePlan(plan, {
+      beforeWrite() {
+        if (!existsSync(at('a.txt'))) throw new Error('stop');
+      },
+    });
+    await expect(result).rejects.toThrow(PARTIAL_MESSAGE);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });

@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { lstatSync, promises as fs } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { type BigIntStats, constants as fsConstants, lstatSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
@@ -24,6 +24,18 @@ import { isSameOrInside, isStrictlyInside } from './pathContainment';
 import { resolveSnapshotGitPath } from './snapshotFileFilter';
 
 const log = createLogger('git-snapshot');
+
+const DIAGNOSTIC_ERRNO_CODES: ReadonlySet<string> = new Set([
+  'EACCES', 'EBUSY', 'EEXIST', 'EIO', 'EISDIR', 'ELOOP', 'EMFILE', 'ENFILE', 'ENOENT', 'ENOMEM',
+  'ENOSPC', 'ENOTDIR', 'ENOTEMPTY', 'EPERM', 'EROFS',
+]);
+
+interface WorktreeApplyProgress {
+  deleted: number;
+  restoring: boolean;
+  stage: 'delete' | 'restore';
+  preRollbackCommit?: string;
+}
 
 export interface CodexFileRestoreExecutionResult {
   repoRoot: string;
@@ -175,12 +187,19 @@ async function executeCodexFileRestorePlanLocked(
     );
   }
 
-  const progress = { deleted: 0, restoring: false, preRollbackCommit };
+  const progress: WorktreeApplyProgress = { deleted: 0, restoring: false, stage: 'delete', preRollbackCommit };
   let applied: WorktreeApplyResult;
   try {
     applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d, progress);
   } catch (err) {
     if (progress.deleted || progress.restoring) {
+      try {
+        log.warn('[file-restore] stopped after changing files', {
+          stage: progress.stage,
+          errorCode: diagnosticErrorCode(err),
+        });
+      } catch {
+      }
       throw new CodexFileRewindExecutionError(
         'REWIND_GIT_FAILED',
         `文件回退未完成，已删除 ${progress.deleted} 个文件，部分路径可能已更改。请检查工作区，按需从回退前快照 ${preRollbackCommit} 恢复。`,
@@ -296,10 +315,64 @@ function pathVersion(abs: string): string | null {
     if (!stat) return null;
     if (stat.isDirectory()) return `dir:${stat.dev}:${stat.ino}`;
     if (!stat.isFile()) return 'unsupported';
-    return [stat.dev, stat.ino, stat.size, stat.mode, stat.mtimeNs, stat.ctimeNs].join(':');
+    return fileVersion(stat);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
     throw err;
+  }
+}
+
+function fileVersion(stat: BigIntStats): string {
+  return [stat.dev, stat.ino, stat.size, stat.mode, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+function unlinkStableIdentity(stat: BigIntStats): string {
+  return [stat.dev, stat.ino, stat.size, stat.mode, stat.uid, stat.gid, stat.mtimeNs].join(':');
+}
+
+interface LinkedFileState {
+  version: string;
+  nlink: bigint;
+  identity: string;
+  digest: string;
+}
+
+async function hashExactly(handle: Awaited<ReturnType<typeof fs.open>>, size: number): Promise<string | null> {
+  const hash = createHash('sha256');
+  const buffer = Buffer.alloc(Math.min(size + 1, 64 * 1024));
+  let total = 0;
+  for (;;) {
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - total + 1), null);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    if (total > size) return null;
+    hash.update(buffer.subarray(0, bytesRead));
+  }
+  return total === size ? hash.digest('hex') : null;
+}
+
+async function readLinkedFileState(
+  abs: string,
+  expected: (stat: BigIntStats) => boolean,
+): Promise<LinkedFileState | null> {
+  if (pathVersion(abs) === null) return null;
+  const onPath = lstatSync(abs, { bigint: true });
+  if (!onPath.isFile() || !expected(onPath)) return null;
+  const version = fileVersion(onPath);
+  const handle = await fs.open(
+    abs,
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || fileVersion(before) !== version || !expected(before)) return null;
+    const digest = await hashExactly(handle, Number(before.size));
+    if (digest === null) return null;
+    const after = await handle.stat({ bigint: true });
+    if (fileVersion(after) !== version || pathVersion(abs) !== version) return null;
+    return { version, nlink: after.nlink, identity: unlinkStableIdentity(after), digest };
+  } finally {
+    await handle.close();
   }
 }
 
@@ -308,7 +381,7 @@ async function makeWorktreeMatchCommit(
   targetCommit: string,
   paths: readonly string[],
   deps: CodexFileRestoreExecutorDeps,
-  progress: { deleted: number; restoring: boolean; preRollbackCommit?: string } = { deleted: 0, restoring: false },
+  progress: WorktreeApplyProgress = { deleted: 0, restoring: false, stage: 'delete' },
 ): Promise<WorktreeApplyResult> {
   const versions = new Map<string, string | null>();
   for (const p of paths) {
@@ -323,11 +396,37 @@ async function makeWorktreeMatchCommit(
     }
     return abs;
   }
+  async function readOwnLinks(filePath: string) {
+    const abs = checkVersion(filePath);
+    if (lstatSync(abs, { bigint: true }).nlink < 2n) return null;
+    const version = versions.get(filePath);
+    const peers = [...versions.keys()].filter((p) => p !== filePath && versions.get(p) === version);
+    if (peers.length === 0) return null;
+    const state = await readLinkedFileState(abs, (stat) => fileVersion(stat) === version);
+    if (!state) throw fenceAbort(filePath, '待删除文件已变化');
+    return { state, peers };
+  }
+  async function acceptOwnUnlink({ state, peers }: { state: LinkedFileState; peers: string[] }) {
+    let accepted: string | null = null;
+    for (const p of peers) {
+      const abs = resolveSnapshotGitPath(repoRoot, p);
+      if (!abs) continue;
+      if (accepted === null || pathVersion(abs) !== accepted) {
+        const current = await readLinkedFileState(
+          abs,
+          (stat) => stat.nlink === state.nlink - 1n && unlinkStableIdentity(stat) === state.identity,
+        );
+        if (current?.digest !== state.digest) continue;
+        accepted = current.version;
+      }
+      versions.set(p, accepted);
+    }
+  }
   const pathspecs = paths.map((p) => `:(literal)${p}`);
   const worktreeTree = await deps.writeWorktreeTree(repoRoot, paths);
 
-  const toRestore: string[] = [];
-  const toDelete: string[] = [];
+  const restoreCandidates = new Set<string>();
+  const deleteCandidates = new Set<string>();
   for (const chunk of chunkPathspecArgs(pathspecs)) {
     const { stdout } = await deps.gitExec(
       [
@@ -347,10 +446,12 @@ async function makeWorktreeMatchCommit(
       const status = tokens[i];
       const filePath = tokens[i + 1];
       if (!status || !filePath) continue;
-      if (status.startsWith('D')) toDelete.push(filePath);
-      else toRestore.push(filePath);
+      if (status.startsWith('D')) deleteCandidates.add(filePath);
+      else restoreCandidates.add(filePath);
     }
   }
+  const toRestore = [...restoreCandidates];
+  const toDelete = [...deleteCandidates];
 
   const repoReal = await fs.realpath(repoRoot);
   const affectedSet = new Set(paths);
@@ -404,16 +505,19 @@ async function makeWorktreeMatchCommit(
   }
 
   for (const { filePath, realAbs } of deletions) {
+    const ownLinks = await readOwnLinks(filePath);
     deps.beforeWrite?.();
     const current = await resolveRealPathInsideRepo(repoReal, checkVersion(filePath));
     if (current.kind !== 'ok' || current.realAbs !== realAbs) throw fenceAbort(filePath, '父目录已变化');
     checkVersion(filePath);
     await fs.rm(realAbs);
     progress.deleted++;
+    if (ownLinks) await acceptOwnUnlink(ownLinks);
     await pruneEmptyParents(repoReal, realAbs, deps.beforeWrite);
   }
 
   if (toRestore.length > 0) {
+    progress.stage = 'restore';
     for (const { filePath, realAbs } of collisionsToClear) {
       deps.beforeWrite?.();
       const abs = resolveSnapshotGitPath(repoRoot, filePath)!;
@@ -452,6 +556,17 @@ async function makeWorktreeMatchCommit(
   }
 
   return { restored: toRestore, deleted: toDelete };
+}
+
+function diagnosticErrorCode(err: unknown): string {
+  try {
+    if (err instanceof CodexFileRewindExecutionError) return 'SAFETY_CHECK_FAILED';
+    if (err instanceof GitExecError) return 'GIT_FAILED';
+    const code = (err as { code?: unknown } | null | undefined)?.code;
+    return typeof code === 'string' && DIAGNOSTIC_ERRNO_CODES.has(code) ? code : 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
 }
 
 function fenceAbort(filePath: string, reason: string): CodexFileRewindExecutionError {
