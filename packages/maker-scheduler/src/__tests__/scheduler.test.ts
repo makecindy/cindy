@@ -11291,6 +11291,17 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
     })).toBe('command-not-found');
     expect(classifyPersistentPrecheckHookFailure({
       ...base,
+      exitCode: 1,
+      error: 'Node.js 18+ is required on PATH to run this pre-run check. Install Node.js 18+, add its executable directory to the PATH used to launch Cindy, and restart Cindy.',
+      stderr: "'node' 不是内部或外部命令，也不是可运行的程序\r\n或批处理文件。\r\n",
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: 1,
+      stderr: "'foo' 不是内部或外部命令，也不是可运行的程序\r\n或批处理文件。\r\n",
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
       prCheckDiagnosis: { kind: 'auth' },
     })).toBe('auth-config');
     expect(classifyPersistentPrecheckHookFailure({
@@ -11396,6 +11407,77 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
     expect(computePersistentPrecheckBackoffMs(5)).toBe(60 * 60_000);
     expect(computePersistentPrecheckBackoffMs(9)).toBe(60 * 60_000);
     expect(computePersistentPrecheckBackoffMs(5, 20 * 60_000)).toBe(20 * 60_000);
+  });
+
+  it('backs off 15m -> 30m -> 60m on Windows missing-Node exit 1 failures and recovers immediately once Node becomes available', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 9, 0, 0);
+    let nodeInstalled = false;
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        if (nodeInstalled) {
+          await ctx.onPreRunHookCompleted?.({
+            status: 'skipped',
+            decision: 'skip',
+            exitCode: 2,
+            checkSucceeded: true,
+            durationMs: 25,
+            stdout: 'CINDY_PRECHECK_OK\n',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            timedOut: false,
+            aborted: false,
+          });
+          return { sessionId: '', skipped: true, resultText: 'pre-run hook exit 2' };
+        }
+        await ctx.onPreRunHookCompleted?.({
+          status: 'failed',
+          decision: 'block',
+          exitCode: 1,
+          durationMs: 39,
+          stdout: '',
+          stderr: "'node' 不是内部或外部命令，也不是可运行的程序\r\n或批处理文件。\r\n",
+          error: 'Node.js 18+ is required on PATH to run this pre-run check. Install Node.js 18+, add its executable directory to the PATH used to launch Cindy, and restart Cindy.',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        });
+        throw new Error('pre-run hook failed: Node.js 18+ is required on PATH');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/org/repo/pull/28396' },
+      });
+      const fireDue = async () => {
+        const current = (await h.storage.get(sch.id))!;
+        h.clock.setTo(current.nextFireAt!);
+        await h.scheduler.tick();
+        return (await h.storage.get(sch.id))!;
+      };
+
+      const r1 = await fireDue();
+      expect(r1.nextFireAt! - r1.lastFinishedAt!).toBe(5 * 60_000);
+      const r2 = await fireDue();
+      expect(r2.nextFireAt! - r2.lastFinishedAt!).toBe(5 * 60_000);
+      const r3 = await fireDue();
+      expect(r3.nextFireAt! - r3.lastFinishedAt!).toBe(15 * 60_000);
+      const r4 = await fireDue();
+      expect(r4.nextFireAt! - r4.lastFinishedAt!).toBe(30 * 60_000);
+      const r5 = await fireDue();
+      expect(r5.nextFireAt! - r5.lastFinishedAt!).toBe(60 * 60_000);
+
+      nodeInstalled = true;
+      const recovered = await fireDue();
+      expect(recovered.nextFireAt! - recovered.lastFinishedAt!).toBe(5 * 60_000);
+    } finally {
+      await h.scheduler.stop();
+    }
   });
 
   it('never pulls a slow daily cron earlier and resets streak when failure category changes', async () => {

@@ -2,7 +2,15 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { executePreRunHook } from '../pre-run-hook.js';
+import {
+  classifyPersistentPrecheckHookFailure,
+  isTransientPrecheckHookFailure,
+} from '@cindy/maker-scheduler';
+import {
+  executePreRunHook,
+  formatPreRunHookFailure,
+  resolveHookNodeEnv,
+} from '../pre-run-hook.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -142,6 +150,71 @@ describe('PR gate tool lookup', () => {
         vi.mocked(os.userInfo).mockReturnValue({ ...os.userInfo(), homedir });
         expect((await run()).exitCode).toBe(127);
       }
+    });
+  });
+
+  describe.runIf(process.platform === 'win32')('Windows packaged Electron missing-Node detection and recovery', () => {
+    let emptyDir: string;
+
+    beforeEach(() => {
+      emptyDir = path.join(home, 'empty-win-path');
+      mkdirSync(emptyDir, { recursive: true });
+      env = { PATH: emptyDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+    });
+
+    function installNodeCmdShim(dir: string, filename = 'node.cmd') {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, filename), `@echo off\r\n"${process.execPath}" %*\r\n`, 'utf8');
+    }
+
+    it('reports readable missing-Node guidance, decodes localized stderr without mojibake, and classifies as command-not-found', async () => {
+      const result = await run();
+      expect(result).toMatchObject({
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+      });
+      expect(result.stderr).not.toContain('\uFFFD');
+      expect(result.error).toMatch(/Node\.js 18\+.*PATH.*restart Cindy/i);
+      expect(formatPreRunHookFailure(result)).toMatch(/pre-run hook failed: .*Node\.js 18\+.*PATH/i);
+      expect(isTransientPrecheckHookFailure(result)).toBe(false);
+      expect(classifyPersistentPrecheckHookFailure(result)).toBe('command-not-found');
+    });
+
+    it('recognizes Windows PATHEXT shims, recovers without stale negative cache, and preserves real script failures when Node exists', async () => {
+      env = { Path: emptyDir, PathExt: '.CMD;.EXE' };
+      expect((await resolveHookNodeEnv(env, { prGate: true })).executable).toBeUndefined();
+      const missing = await run();
+      expect(missing.error).toMatch(/Node\.js 18\+/i);
+
+      installNodeCmdShim(emptyDir, 'node.cmd');
+      expect((await resolveHookNodeEnv(env, { prGate: true })).executable).toBe(path.join(emptyDir, 'node.cmd'));
+      const recovered = await run();
+      expect(recovered).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });
+
+      env = { Path: emptyDir, PathExt: '.CMD;.EXE', QUERY: '1' };
+      const scriptFailure = await run();
+      expect(scriptFailure).toMatchObject({ status: 'failed', decision: 'block', exitCode: 1 });
+      expect(scriptFailure.error).toBeUndefined();
+    });
+
+    it('respects PATHEXT restrictions and protects explicit Node paths and compound custom commands', async () => {
+      mkdirSync(path.join(emptyDir, 'node.exe'), { recursive: true });
+      writeFileSync(path.join(emptyDir, 'node'), 'not-win32-exec', 'utf8');
+      installNodeCmdShim(emptyDir, 'node.bat');
+
+      expect((await resolveHookNodeEnv({ PATH: emptyDir, PATHEXT: '.EXE' }, { prGate: true, skipCache: true })).executable).toBeUndefined();
+      expect((await resolveHookNodeEnv({ PATH: emptyDir, PATHEXT: '.BAT;.EXE' }, { prGate: true, skipCache: true })).executable).toBe(
+        path.join(emptyDir, 'node.bat'),
+      );
+
+      const explicitNodeCmd = `"${process.execPath}" "${path.join(home, 'pr-node.cjs')}" pr-heartbeat-gate.mjs https://github.com/org/repo/pull/42`;
+      const explicitResult = await run(explicitNodeCmd);
+      expect(explicitResult).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });
+
+      const compoundCmd = `set "PATH=${path.dirname(process.execPath)};%PATH%" && ${command}`;
+      const compoundResult = await run(compoundCmd);
+      expect(compoundResult).toMatchObject({ decision: 'skip', exitCode: 2, checkSucceeded: true });
     });
   });
 });
