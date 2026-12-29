@@ -87,6 +87,8 @@ describe('shell heredoc command splitting', () => {
     for (const command of [
       'cat <<EOF > a.md\n$(rm -rf ~)\nEOF',
       'cat <<EOF > a.md\n$(r\\m -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$\\\n(rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$\\\n(r\\m -rf ~)\nEOF',
       'cat <<EOF > a.md\n`rm -rf ~`\nEOF',
       "cat <<EOF > a.md\nit's $(rm -rf ~)\nEOF",
       "cat <<EOF > a.md\n'$(rm -rf ~)'\nEOF",
@@ -218,6 +220,9 @@ describe('shell heredoc command splitting', () => {
       "timeout 1 sh <<EOF\nrm -rf ~\nEOF",
       "timeout --signal=KILL 5 bash <<'EOF'\nrm -rf ~\nEOF",
       "nice -n 10 env -u FOO sh <<'EOF'\nrm -rf ~\nEOF",
+      "if true; then sh <<'EOF'\nrm -rf ~\nEOF\nfi",
+      "flock /tmp/lock sh <<'EOF'\nrm -rf ~\nEOF",
+      "./cat <<'EOF'\nrm -rf ~\nEOF",
       "cat <<EOF |\nrm -rf ~\nEOF\nbash",
       "cat <<'EOF' | # continued pipeline\nrm -rf ~\nEOF\nbash",
       "cat <<'EOF' |&\nrm -rf ~\nEOF\nbash",
@@ -230,19 +235,24 @@ describe('shell heredoc command splitting', () => {
     expect(shellCommandReadsCredentials("bash <<'EOF'\nc\\at .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("<<EOF sh\ncat .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("timeout 1 sh <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
+    expect(shellCommandReadsCredentials("if true; then sh <<'EOF'\ncat .env\nEOF\nfi", roots)).toBe(true);
+    expect(shellCommandReadsCredentials("flock /tmp/lock sh <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("cat <<'EOF' |\ncat .env\nEOF\nbash", roots)).toBe(true);
-    expect(findCatastrophicDeleteTarget("timeout 1 cat <<'EOF' > a.md\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
+    expect(findCatastrophicDeleteTarget("cat <<'EOF' | tee a.md\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
       .toBeNull();
     expect(findCatastrophicDeleteTarget("<<'EOF' cat > a.md\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
       .toBeNull();
   });
 
-  it('handles dollar-quoted delimiters and backslash-continued unquoted delimiters conservatively', () => {
+  it('handles dollar-quoted delimiters, substitution-shaped delimiters, and backslash-continued unquoted delimiters conservatively', () => {
     for (const command of [
       "cat <<$'EOF'\nbody\nEOF\nrm -rf ~\n$EOF",
       "cat <<$'EOF'\nit's\nEOF\nrm -rf ~\n$EOF",
       "cat <<$'EOF'\nit's\nEOF\nr\\m -rf ~\n$EOF",
       "cat <<$\"EOF\"\nbody\nEOF\nrm -rf ~\n$EOF",
+      'cat <<$(echo EOF)\nbody\n$(echo EOF)\nrm -rf ~\n$',
+      'cat <<`echo EOF`\nbody\n`echo EOF`\nrm -rf ~\nEOF',
+      'cat <<${EOF}\nbody\n${EOF}\nrm -rf ~\n$',
       'cat <<EOF\nbody\nE\\\nOF\nrm -rf ~\nEOF',
       'cat <<EOF\nbody\nE\\\nOF\nr\\m -rf ~\nEOF',
       'cat <<-EOF\nbody\n\tE\\\nOF\nrm -rf ~\nEOF',
@@ -255,6 +265,7 @@ describe('shell heredoc command splitting', () => {
 
     for (const command of [
       "cat <<$'EOF'\nbody\nEOF\ncat .env\n$EOF",
+      'cat <<$(echo EOF)\nbody\n$(echo EOF)\ncat .env\n$',
       'cat <<EOF\nbody\nE\\\nOF\ncat .env\nEOF',
       "cat <<$'EOF'\nhello\nEOF",
     ]) {

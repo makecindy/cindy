@@ -1,8 +1,8 @@
 import {
   consumeHeredocLines,
   findMatchingCommandSubClose,
+  heredocPipelineConsumesDataOnly,
   parseHeredocOperator,
-  pipelineInvokesShellExecutor,
   rewriteUnquotedHeredocSubstitutions,
   type HeredocSpec,
 } from './shell-heredoc.js';
@@ -98,7 +98,7 @@ function posixReading(command: string, drivePaths: boolean): string {
           bodyCursor = command.length;
           break;
         }
-        if (pipelineInvokesShellExecutor(headerLine, hd.lineOffset)) {
+        if (!heredocPipelineConsumesDataOnly(headerLine, hd.lineOffset)) {
           out += posixReading(consumed.body, drivePaths);
           out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
         } else if (!hd.quoted) {
