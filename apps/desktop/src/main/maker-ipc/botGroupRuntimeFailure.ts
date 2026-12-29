@@ -19,6 +19,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits.js';
 import { PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import type { BotGroupChatService } from './botGroupChatService.js';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
@@ -48,7 +49,7 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
   if (isImageInputUnsupportedError(error)) return 'IMAGE_INPUT_UNSUPPORTED';
   const data = error && typeof error === 'object' ? error as {
     code?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
-    errorStatus?: unknown; usageLimit?: unknown; modelAccessDenied?: unknown; codexErrorInfo?: unknown;
+    errorStatus?: unknown; status?: unknown; usageLimit?: unknown; modelAccessDenied?: unknown; codexErrorInfo?: unknown;
   } : null;
   const values = [data?.code, data?.reason, data?.sdkError, data?.message, error instanceof Error ? error.message : error];
   for (const value of values) {
@@ -77,8 +78,10 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
   const explicitStatus = /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/i.exec(text);
   const status = typeof data?.errorStatus === 'number'
     ? data.errorStatus
-    : extractNonSecretErrorSignals(text).errorStatus
-      ?? (explicitStatus ? Number(explicitStatus[1]) : undefined);
+    : typeof data?.status === 'number' && Number.isFinite(data.status)
+      ? data.status
+      : extractNonSecretErrorSignals(text).errorStatus
+        ?? (explicitStatus ? Number(explicitStatus[1]) : undefined);
   if (data?.modelAccessDenied === true || /\b(?:NO_MODEL|MODEL_NOT_FOUND|MODEL_UNAVAILABLE|NO_AVAILABLE_MODEL|BOT_MODEL_REQUIRED|MODEL_REQUIRED|user_model_access_denied)\b/i.test(text)) return 'MODEL_UNAVAILABLE';
   const message = typeof data?.message === 'string'
     ? data.message
@@ -217,4 +220,24 @@ export async function settleClosedBotGroupTurn(
     failureCode: 'RUNTIME_ERROR',
     failureDiagnostic: buildBotGroupLocalFailureDiagnostic('Runtime closed before producing a terminal event', 'runtime-closed', sessionId),
   });
+}
+
+export function activeBotGroupInputId(
+  coordinator: Pick<AgentInputCoordinator, 'getActiveInputClientId' | 'getAcceptedInputProvenance'> | null,
+  sessionId: string,
+): string | null {
+  const inputId = coordinator?.getActiveInputClientId(sessionId) ?? null;
+  const provenance = coordinator?.getAcceptedInputProvenance(sessionId);
+  return inputId && provenance?.clientId === inputId && provenance.autoResume
+    ? provenance.retrySourceClientId ?? inputId : inputId;
+}
+
+export async function settleStoppedBotGroupTurn(
+  service: Pick<BotGroupChatService, 'settleLaneTurn'> | null,
+  sessionId: string,
+  activeInputClientId: string | null,
+  activeInputClientIds: readonly string[] | undefined,
+): Promise<boolean> {
+  if (!service || !activeInputClientId) return false;
+  return service.settleLaneTurn({ sessionId, activeInputClientId, activeInputClientIds, outcome: 'done', resultText: '', interrupted: true });
 }

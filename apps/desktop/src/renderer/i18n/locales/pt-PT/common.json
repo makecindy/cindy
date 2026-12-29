@@ -4510,7 +4510,41 @@
       "timeRange7d": "Últimos 7 dias",
       "timeRange30d": "Últimos 30 dias",
       "quickSelect7d": "Selecionar últimos 7 dias ({{count}})",
-      "quickSelectExistingDir": "Apenas pastas existentes"
+      "quickSelectExistingDir": "Apenas pastas existentes",
+      "original": {
+        "title": "Abrir conversas originais",
+        "description": "Conversas que os seus motores de plugins guardam por si próprios. Só são lidas quando expande um motor. Ao contrário da importação, continuar no Cindy escreve na conversa original.",
+        "refresh": "Atualizar lista",
+        "loading": "A ler conversas…",
+        "empty": "Sem conversas para mostrar",
+        "notListable": "Este motor não disponibiliza uma lista de conversas.",
+        "cannotContinue": "Este motor apenas lista as conversas e não permite continuá-las, pelo que não podem ser abertas no Cindy.",
+        "truncated": "A lista está incompleta. Só são mostradas as conversas lidas até agora.",
+        "copied": "Cópia já importada",
+        "open": "Abrir original",
+        "openTask": "Abrir tarefa",
+        "more": "Mostrar mais",
+        "confirm": {
+          "title": "Abrir a conversa original?",
+          "body": "Continuar no Cindy escreve na conversa original em {{engine}}. Se estiver em execução noutro local, aguarde que termine."
+        },
+        "issue": {
+          "engine-unavailable": "Este motor não está disponível de momento. Verifique em Definições → Fornecedores e tente novamente.",
+          "signed-out": "Este motor precisa que inicie sessão novamente. Inicie sessão e tente de novo.",
+          "timeout": "O motor não respondeu a tempo. Tente novamente.",
+          "not-listed": "Esta conversa já não está na lista. Atualize a lista.",
+          "missing-dir": "A pasta original já não existe, pelo que não é possível abrir esta conversa.",
+          "directory-unconfirmed": "Não foi possível confirmar se a pasta original existe. Tente novamente.",
+          "cannot-continue": "Este motor não permite continuar as suas conversas.",
+          "other-account": "Já pertence a outra conta deste motor e não pode ser aberta com a conta predefinida.",
+          "failed": "Não foi possível ligar à conversa original. Não foi alterada. Tente novamente."
+        },
+        "marker": {
+          "from": "Conversa original em {{source}} · {{date}}",
+          "shown": "Tudo acima vem da conversa original. As novas mensagens são escritas nela.",
+          "unavailable": "Ligado à conversa original, mas {{source}} não disponibilizou o histórico, pelo que as mensagens anteriores não são visíveis aqui. As novas mensagens são escritas nela."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -17739,7 +17773,8 @@
       "you": "Eu",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",
       "rootUnavailable": "A mensagem original já não está nesta conversa, pelo que não é possível iniciar um tópico aqui",
-      "openFailed": "O tópico não abriu. Tente novamente."
+      "openFailed": "O tópico não abriu. Tente novamente.",
+      "empty": "Ainda não há tópicos"
     },
     "projects": {
       "title": "Projetos associados",
@@ -21031,7 +21066,8 @@
       "usageLimitReachedWithProvider": "A tua conta {{provider}} atingiu o limite de utilização",
       "usageLimitReachedWithResetWithProvider": "A tua conta {{provider}} atingiu o limite de utilização. Reposição prevista para {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "A tua conta {{provider}} atingiu o limite de utilização. Aguarda a reposição ou muda para outro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico encriptado. Volta ao fornecedor original ou continua numa nova tarefa."
+      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico encriptado. Volta ao fornecedor original ou continua numa nova tarefa.",
+      "acpPolicyRefusal": "O motor recusou este pedido de acordo com a sua política de acesso."
     },
     "backgroundActivity": {
       "status": "Subtarefas em segundo plano em execução, ainda a consumir utilização do modelo…",
@@ -22199,6 +22235,8 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (só de leitura)",
       "mailLegacy": "Histórico de rascunhos (só de leitura)",
+      "mailBodyTooLong": "A mensagem excede o limite de comprimento. Encurte o texto antes de enviar.",
+      "mailBodyInvalidCharacter": "A mensagem contém carateres de controlo não suportados. Remova-os antes de enviar.",
       "taskAutoArchived": "«{{title}}» arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -25304,6 +25342,7 @@
       "multiPrompt_one": "Investigue esta automatização bloqueada, descubra a causa raiz e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente.",
       "multiPrompt_other": "Investigue estas {{count}} automatizações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente."
     },
+    "permissionAutoPaused": "A tarefa foi suspensa automaticamente após {{runs}} execuções seguidas sem autorização para usar a ferramenta{{tools}}. Ative «Revisão automática» ou autorize a ferramenta e retome a tarefa.",
     "groupRunPending": "Execução concluída. O envio para o grupo aguarda confirmação. Abra a automatização no computador que a executou.",
     "groupRunHistory": "Um resultado ficou no histórico a aguardar a confirmação de envio para o grupo. A confirmação aplica-se às próximas execuções.",
     "groupConfirmOnDevice": "Abra esta automatização em {{device}} para verificar o grupo e o remetente.",
@@ -27291,7 +27330,8 @@
       "starting": "A iniciar…",
       "cancel": "Cancelar",
       "failed": "Não foi possível criar o objetivo",
-      "busy": "Já está uma criação em curso. Tente novamente dentro de instantes."
+      "busy": "Já está uma criação em curso. Tente novamente dentro de instantes.",
+      "attachmentsNotIncluded": "Os anexos, imagens e comentários de página na caixa de entrada não são incluídos no objetivo e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",
@@ -30195,6 +30235,7 @@
   "crashDiagnosis": {
     "title": "O Cindy encerrou inesperadamente",
     "description": "Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar. Um encerramento forçado ou uma falha de energia também pode ser a causa.",
+    "windowsHangHint": "Se o Visualizador de Eventos do Windows mostrar um evento AppHang do Cindy à hora do encerramento, a aplicação tinha deixado de responder.",
     "windowProcessKilled": {
       "title": "O processo de janela do Cindy foi terminado externamente",
       "description": "O processo de janela foi terminado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."

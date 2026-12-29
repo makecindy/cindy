@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/remote-daemon/src/edge/daemonServer.ts"
   - "packages/lizi-mcps/src/xdt-helper/host_diagnostics.ts"
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -66,6 +68,12 @@ If a teammate you mentioned hits a remote task limit, open the failure notice be
 4. Once the main app reconnects, load tasks from that device again. Confirm recovery with a successful new read. A disappearing banner, an offline device or a change after a restart cannot establish recovery or the cause.
 
 When asking AI for help, use `list_machines` to check device responsiveness. With authorization, `read_host_logs` returns the redacted tail of the main log on this computer or an online computer on the same account. It does not provide a complete record of the independent standby service. Share only relevant timestamps and error codes. Remove credentials, account details, paths and task content.
+
+## Cindy exited unexpectedly on Windows
+
+Open **Windows Logs → Application** in Event Viewer. Check the time when Cindy froze or disappeared. A matching Application Hang or AppHangB1 record for Cindy means the app stopped responding. The last heartbeat alone cannot tell you why.
+
+Select **Diagnose problem** in the startup dialog to review the exit details and redacted logs. You can add the time of the freeze and what you were doing before deciding whether to send the draft.
 
 ## Report a problem
 

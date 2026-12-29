@@ -67,6 +67,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   renderRealGoalDialog: false,
   desktopCommands: new Set<DesktopCommandListener>(),
   setGoal: vi.fn(),
+  cleanupCachedImages: vi.fn().mockResolvedValue(undefined),
   setPlanMode: vi.fn<(sessionId: string, enabled: boolean) => Promise<void>>(),
   remoteStatus: 'ready' as 'ready' | 'loading' | 'error',
   sshCatalogHosts: [] as (string | null)[],
@@ -227,6 +228,7 @@ const noOp = () => {};
 const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
   if (key === 'setGoal') return h.setGoal;
+  if (key === 'cleanupCachedImages') return h.cleanupCachedImages;
   if (key === 'setPlanMode') return h.setPlanMode;
   if (key === 'onDesktopCommandTriggered') return (listener: DesktopCommandListener) => {
     h.desktopCommands.add(listener);
@@ -282,6 +284,7 @@ describe('goal dialog task ownership', () => {
   afterEach(() => {
     h.renderRealGoalDialog = false;
     h.setGoal.mockReset();
+    h.cleanupCachedImages.mockClear();
     h.desktopCommands.clear();
     clearDraft(firstTask);
     clearDraft(secondTask);
@@ -347,11 +350,103 @@ describe('goal dialog task ownership', () => {
     act(() => { h.editor!.commands.setContent('Persist until the goal succeeds'); });
     requestGoal(firstTask);
     const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).queryByText('goal.newGoalDialog.attachmentsNotIncluded')).toBeNull();
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Objective for task A' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'goal.newGoalDialog.start' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(h.editor!.getText()).toBe('');
+    expect(getComposerDraft(firstTask)).toBeUndefined();
     expect(h.setGoal).toHaveBeenCalledOnce();
+  });
+
+  it('preserves attachments, cached images, and browser comments when creating a goal from the composer', async () => {
+    h.setGoal.mockResolvedValueOnce(undefined);
+    const imageUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const commentShotUrl = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const imageAttachment = {
+      id: 'att-img',
+      name: 'design.png',
+      path: 'clipboard://design.png',
+      url: imageUrl,
+      ext: '.png',
+      size: 128,
+      category: 'image' as const,
+      mimeType: 'image/png',
+    };
+    const pdfAttachment = {
+      id: 'att-pdf',
+      name: 'spec.pdf',
+      path: '/workspace/spec.pdf',
+      ext: '.pdf',
+      size: 256,
+      category: 'pdf' as const,
+      mimeType: 'application/pdf',
+    };
+    const comment = {
+      id: 'comment-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com/page',
+      comment: 'Fix the header spacing',
+      target: {
+        kind: 'region' as const,
+        point: { x: 10, y: 20 },
+        viewport: { width: 1200, height: 800 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: '',
+        targetLabel: '',
+        targetRole: '',
+        targetSelector: '',
+        targetPath: '',
+        nearbyText: '',
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      screenshot: {
+        id: 'comment-shot-1',
+        name: 'comment-shot.png',
+        path: 'clipboard://comment-shot.png',
+        url: commentShotUrl,
+        ext: '.png',
+        size: 64,
+        category: 'image' as const,
+        mimeType: 'image/png',
+      },
+    };
+    saveComposerDraft(firstTask, {
+      text: plainTextToTiptapDoc('Follow the attached design'),
+      attachments: [imageAttachment, pdfAttachment],
+      browserComments: [comment],
+    });
+    function Harness() {
+      const attachmentState = useAttachments(firstTask, firstTask);
+      return <ChatInput {...goalProps} sessionId={firstTask} attachmentState={attachmentState} />;
+    }
+    render(<Harness />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await waitFor(() => expect(screen.getByText('spec.pdf')).toBeTruthy());
+    expect(screen.getByText('Fix the header spacing')).toBeTruthy();
+
+    requestGoal(firstTask);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('goal.newGoalDialog.attachmentsNotIncluded')).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Follow the attached design' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'goal.newGoalDialog.start' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(h.setGoal).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: firstTask, objective: 'Follow the attached design' }),
+    );
+    expect(h.editor!.getText()).toBe('');
+    expect(h.cleanupCachedImages).not.toHaveBeenCalled();
+    expect(screen.getByText('spec.pdf')).toBeTruthy();
+    expect(screen.getByText('Fix the header spacing')).toBeTruthy();
+    const persisted = getComposerDraft(firstTask);
+    expect(persisted?.text).toBeNull();
+    expect(persisted?.attachments.map((file) => file.id)).toEqual(['att-img', 'att-pdf']);
+    expect(persisted?.browserComments?.map((item) => item.id)).toEqual(['comment-1']);
   });
 });
 
@@ -2406,9 +2501,8 @@ it('reads the SSH Codex catalog only after the picker asks when another engine i
   expect(h.sshCodex?.status).toBe('ready');
 });
 
-it('commits local provider Claude Code model switches in an SSH session even when remote Codex fails and no live window is reported yet', async () => {
-  h.remoteStatus = 'error';
-  h.localProviders = [{
+function codeagentClaudeProvider(): ProviderView {
+  return {
     ...sshProvider(
       'codeagent',
       [
@@ -2419,7 +2513,12 @@ it('commits local provider Claude Code model switches in an SSH session even whe
     ),
     name: 'Remote Codeagent',
     source: 'user',
-  }];
+  };
+}
+
+it('commits local provider Claude Code model switches in an SSH session even when remote Codex fails and no live window is reported yet', async () => {
+  h.remoteStatus = 'error';
+  h.localProviders = [codeagentClaudeProvider()];
   h.setModel.mockResolvedValueOnce({ deferred: false });
   render(<ChatInput {...props} sessionId="ssh-cc-cold-switch" runtimeAgentKind="claude-code" vendorKey="cc"
     deviceLinkDeviceId={null} remoteHostId="builder" hideRuntimeControls={false}
@@ -2437,6 +2536,121 @@ it('commits local provider Claude Code model switches in an SSH session even whe
     'codeagent/claude-sonnet-4-6',
     'codeagent',
   ]);
+});
+
+describe('Claude Code model picker during a running turn', () => {
+  const sessionId = 'cc-running-switch';
+  const target = 'codeagent/claude-sonnet-4-6';
+
+  afterEach(() => {
+    cleanup();
+    h.renderRealModelSelector = false;
+    h.switchSessionAgent.mockReset();
+    makerChatStore.purgeSession(sessionId);
+  });
+
+  async function openPicker(
+    remoteHostId: string | null,
+    contextWindow: number,
+    provider: ProviderView = codeagentClaudeProvider(),
+    running = true,
+  ) {
+    h.renderRealModelSelector = true;
+    h.remoteStatus = 'error';
+    h.localProviders = [provider];
+    makerChatStore.__applyStatusUpdateForTest(sessionId, {
+      sessionId, status: running ? 'Working' : 'Done', isRunning: running, tokenUsage: 0, contextTokens: 5_000, contextWindow,
+    });
+    const view = render(<ChatInput {...props} sessionId={sessionId} runtimeAgentKind="claude-code" vendorKey="cc"
+      deviceLinkDeviceId={null} remoteHostId={remoteHostId} sessionOrcaRole={null}
+      hideRuntimeControls={false} isStreaming={running} isAgentBusy={running} onStop={vi.fn()}
+      messages={[{ role: 'assistant', content: running ? 'Working' : 'Done' }]}
+      initialModel="codeagent/maas-qwen4-max-aliyun-codeagent" initialProviderId="codeagent"
+      initialEffort="high" onSend={vi.fn()} />);
+    const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
+    fireEvent.click(trigger);
+    const option = await screen.findByRole('option', { name: /Claude Sonnet 4\.6/ });
+    return { trigger, option };
+  }
+
+  it('offers local models over SSH without requesting the failing Codex catalog or showing its error', async () => {
+    const { option } = await openPicker('builder', 0);
+    expect(option.getAttribute('aria-disabled')).not.toBe('true');
+    expect(h.sshCatalogHosts.every(host => host === null)).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  async function checkDeferredChoice(remoteHostId: string | null, contextWindow: number) {
+    const { trigger, option } = await openPicker(remoteHostId, contextWindow);
+    await act(async () => { fireEvent.click(option); });
+    expect.soft(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'success', message: expect.stringMatching(/deferred/i),
+    }));
+    expect.soft(trigger.getAttribute('aria-expanded')).toBe('false');
+  }
+
+  it('confirms the deferred choice in a local session', async () => {
+    h.switchSessionAgent.mockResolvedValueOnce({
+      switched: false, deferred: true, agentKind: 'claude-code', model: target, engineReady: true,
+    });
+    await checkDeferredChoice(null, 200_000);
+    expect(h.switchSessionAgent.mock.calls.map(call => call.slice(0, 4))).toEqual([
+      [sessionId, 'claude-code', target, 'codeagent'],
+    ]);
+  });
+
+  it.each([0, 200_000])('explains why the switch is blocked over SSH while the turn is running with a reported window of %i', async contextWindow => {
+    const { trigger, option } = await openPicker('builder', contextWindow);
+    await act(async () => { fireEvent.click(option); });
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'error', message: 'ipcError.MODEL_SWITCH_TASK_RUNNING',
+    }));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('commits the local choice over SSH once the turn is idle', async () => {
+    h.setModel.mockResolvedValueOnce({ deferred: false });
+    const { trigger, option } = await openPicker('builder', 200_000, codeagentClaudeProvider(), false);
+    await act(async () => { fireEvent.click(option); });
+    expect(h.setModel.mock.calls.map(call => call.slice(0, 3))).toEqual([[sessionId, target, 'codeagent']]);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  function codeagentProviderWith(models: ReturnType<typeof sshModel>[]): ProviderView {
+    return {
+      ...sshProvider('codeagent', models, 'claude-code'),
+      name: 'Remote Codeagent',
+      source: 'user',
+    };
+  }
+
+  it('explains the blocked switch over SSH when the session\'s current window is unknown', async () => {
+    const provider = codeagentProviderWith([sshModel(target, { name: 'Claude Sonnet 4.6', contextWindow: 200_000 })]);
+    const { trigger, option } = await openPicker('builder', 0, provider, false);
+    expect(option.getAttribute('aria-disabled')).not.toBe('true');
+    await act(async () => { fireEvent.click(option); });
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'error', message: 'ipcError.MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN',
+    }));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('explains the blocked switch over SSH when the session\'s target window is unknown', async () => {
+    const provider = codeagentProviderWith([
+      sshModel('codeagent/maas-qwen4-max-aliyun-codeagent', { name: 'Qwen4 Max', contextWindow: 200_000 }),
+      sshModel(target, { name: 'Claude Sonnet 4.6', contextWindow: 0 }),
+    ]);
+    const { trigger, option } = await openPicker('builder', 200_000, provider, false);
+    expect(option.getAttribute('aria-disabled')).not.toBe('true');
+    await act(async () => { fireEvent.click(option); });
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'error', message: 'ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
+    }));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
 });
 
 it('shares picker retry with the draft selection and sends the recovered host model', async () => {
