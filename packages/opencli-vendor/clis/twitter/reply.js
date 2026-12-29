@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CommandExecutionError, TimeoutError } from '@jackwener/opencli/errors';
 import { cli, Strategy } from '@jackwener/opencli/registry';
-import { parseTweetUrl, unwrapBrowserResult } from './shared.js';
+import { buildTwitterArticleScopeSource, parseTweetUrl, unwrapBrowserResult } from './shared.js';
 import {
     COMPOSER_FILE_INPUT_SELECTOR,
     attachComposerImage,
@@ -59,7 +59,8 @@ function validateReplyStatusUrl(result) {
 }
 
 async function openReplyComposer(page, rawUrl) {
-    await page.goto(buildReplyComposerUrl(rawUrl), { waitUntil: 'load', settleMs: 2500 });
+    const target = parseTweetUrl(rawUrl);
+    await page.goto(buildReplyComposerUrl(target.url), { waitUntil: 'load', settleMs: 2500 });
     try {
         await page.wait({ selector: COMPOSER_SELECTOR, timeout: 15 });
         return { ok: true };
@@ -67,10 +68,14 @@ async function openReplyComposer(page, rawUrl) {
         // X sometimes leaves /compose/post?in_reply_to=<id> on the Home
         // timeline behind a loading dialog. Fall back to the canonical tweet
         // page and click the visible Reply action there.
-        await page.goto(rawUrl, { waitUntil: 'load', settleMs: 2500 });
+        await page.goto(target.url, { waitUntil: 'load', settleMs: 2500 });
         const clicked = requireReplyActionResult(await page.evaluate(`(() => {
+            ${buildTwitterArticleScopeSource(target.id)}
             const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
-            const buttons = Array.from(document.querySelectorAll('[data-testid="reply"]'));
+            const targetArticle = findTargetArticle();
+            if (!targetArticle) return { ok: false, message: 'Could not find the target tweet on this page.' };
+            const belongsToTargetArticle = (el) => typeof el.closest !== 'function' || el.closest('article') === targetArticle;
+            const buttons = Array.from(targetArticle.querySelectorAll('[data-testid="reply"]')).filter(belongsToTargetArticle);
             const btn = buttons.find((el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
             if (!btn) return { ok: false, message: 'Could not find the reply button on the target tweet.' };
             btn.click();

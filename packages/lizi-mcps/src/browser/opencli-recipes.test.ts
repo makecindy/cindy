@@ -233,6 +233,204 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  it('scopes twitter/reply fallback clicks to the target tweet article and fails when missing or disabled', async () => {
+    const createReplyFixture = (options: {
+      composerTimesOut: boolean;
+      articles: Array<{
+        id: string;
+        href: string;
+        hasReplyButton?: boolean;
+        replyDisabled?: boolean;
+        replyVisible?: boolean;
+      }>;
+    }) => {
+      const visited: string[] = [];
+      const clickedArticles: string[] = [];
+      let composerOpen = false;
+      let sent = false;
+      let draft = '';
+      const composerBox = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        focus: () => {},
+        get innerText() { return draft; },
+        get textContent() { return draft; },
+      };
+      const submitButton = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        disabled: false,
+        getAttribute: () => null,
+        click: () => { sent = true; },
+      };
+      const toastAttributes = new Set<string>();
+      const successToast = {
+        offsetParent: {},
+        getClientRects: () => [{}],
+        textContent: 'Your post was sent',
+        hasAttribute: (name: string) => toastAttributes.has(name),
+        setAttribute: (name: string) => { toastAttributes.add(name); },
+        querySelectorAll: (selector: string) => selector === 'a[href*="/status/"]'
+          ? [{ href: 'https://x.com/me/status/999', getAttribute: () => '/me/status/999' }]
+          : [],
+      };
+      const fakeArticles = options.articles.map((spec) => {
+        const article: {
+          querySelectorAll: (selector: string) => unknown[];
+          replyButton?: {
+            offsetParent: unknown;
+            getClientRects: () => unknown[];
+            disabled: boolean;
+            getAttribute: (name: string) => string | null;
+            closest: (selector: string) => unknown;
+            click: () => void;
+          };
+        } = {
+          querySelectorAll: (selector: string) => {
+            if (selector === 'a[href*="/status/"]') {
+              return [{ href: spec.href, getAttribute: () => spec.href }];
+            }
+            if (selector === '[data-testid="reply"]') {
+              return article.replyButton ? [article.replyButton] : [];
+            }
+            return [];
+          },
+        };
+        if (spec.hasReplyButton !== false) {
+          const isVisible = spec.replyVisible !== false;
+          article.replyButton = {
+            offsetParent: isVisible ? {} : null,
+            getClientRects: () => (isVisible ? [{}] : []),
+            disabled: Boolean(spec.replyDisabled),
+            getAttribute: (name: string) => name === 'aria-disabled' && spec.replyDisabled ? 'true' : null,
+            closest: (selector: string) => selector === 'article' ? article : null,
+            click: () => {
+              clickedArticles.push(spec.id);
+              composerOpen = true;
+            },
+          };
+        }
+        return article;
+      });
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === 'article') return fakeArticles;
+          if (selector === '[data-testid="reply"]') {
+            return fakeArticles.flatMap((article) => article.replyButton ? [article.replyButton] : []);
+          }
+          if (selector === '[data-testid="tweetTextarea_0"]') return composerOpen ? [composerBox] : [];
+          if (selector === '[data-testid="tweetButton"], [data-testid="tweetButtonInline"]') {
+            return composerOpen ? [submitButton] : [];
+          }
+          if (selector === '[role="alert"], [data-testid="toast"]') return sent ? [successToast] : [];
+          return [];
+        },
+        execCommand: (_command: string, _ui: boolean, value: string) => {
+          draft = value;
+          return true;
+        },
+      };
+      let waitCalls = 0;
+      const page = {
+        goto: async (url: string) => {
+          visited.push(url);
+          if (url.startsWith('https://x.com/compose/post?in_reply_to=') && !options.composerTimesOut) {
+            composerOpen = true;
+          }
+        },
+        wait: async () => {
+          waitCalls += 1;
+          if (waitCalls === 1 && options.composerTimesOut) {
+            throw new Error('Timed out waiting for composer');
+          }
+          if (!composerOpen) {
+            throw new Error('Composer did not open');
+          }
+        },
+        evaluate: async (js: string) => runInNewContext(js, {
+          document,
+          window: { location: { origin: 'https://x.com' } },
+          URL,
+          setTimeout: (run: () => void) => run(),
+        }),
+      } as unknown as IPage;
+      return { page, visited, clickedArticles };
+    };
+
+    const threadFallback = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200' },
+      ],
+    });
+    const fallbackResult = await executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Reply to bob' },
+      threadFallback.page,
+    );
+    expect(threadFallback.visited).toEqual([
+      'https://x.com/compose/post?in_reply_to=200',
+      'https://x.com/bob/status/200',
+    ]);
+    expect(threadFallback.clickedArticles).toEqual(['200']);
+    expect(fallbackResult).toEqual([{
+      status: 'success',
+      message: 'Reply posted successfully.',
+      text: 'Reply to bob',
+      url: 'https://x.com/me/status/999',
+    }]);
+
+    const missingTarget = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '2001', href: 'https://x.com/bob/status/2001' },
+      ],
+    });
+    await expect(executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Should not post' },
+      missingTarget.page,
+    )).rejects.toThrow(CommandExecutionError);
+    expect(missingTarget.clickedArticles).toEqual([]);
+
+    const disabledTarget = createReplyFixture({
+      composerTimesOut: true,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200', replyDisabled: true },
+      ],
+    });
+    await expect(executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Should not fall back to parent' },
+      disabledTarget.page,
+    )).rejects.toThrow(CommandExecutionError);
+    expect(disabledTarget.clickedArticles).toEqual([]);
+
+    const directComposer = createReplyFixture({
+      composerTimesOut: false,
+      articles: [
+        { id: '100', href: 'https://x.com/alice/status/100' },
+        { id: '200', href: 'https://x.com/bob/status/200' },
+      ],
+    });
+    const directResult = await executeAdapter(
+      'twitter/reply',
+      { url: 'https://x.com/bob/status/200', text: 'Direct reply' },
+      directComposer.page,
+    );
+    expect(directComposer.visited).toEqual(['https://x.com/compose/post?in_reply_to=200']);
+    expect(directComposer.clickedArticles).toEqual([]);
+    expect(directResult).toEqual([{
+      status: 'success',
+      message: 'Reply posted successfully.',
+      text: 'Direct reply',
+      url: 'https://x.com/me/status/999',
+    }]);
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
