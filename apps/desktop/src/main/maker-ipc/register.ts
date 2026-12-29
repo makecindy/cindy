@@ -29854,9 +29854,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const result = await handleSetModel(sessionId, model, providerId, undefined, undefined,
       piModelSelectionUnderLockOptions(previousRoute, options));
     if (options?.scheduledQueuePreparation && (result.superseded || runtimeSelectionRequiresModelWindowConfirmation(result))) {
+      const targetWindow = result.contextWindowConfirmationRequired;
+      const currentWindow = result.currentContextWindowForConfirmation;
       throw new ScheduledModelSelectionApplyError(
         { model, providerId: providerId ?? null },
-        result.superseded ? 'superseded' : 'context-window-confirmation',
+        result.superseded
+          ? 'superseded'
+          : typeof targetWindow === 'number' && typeof currentWindow === 'number' && currentWindow > 0 &&
+            targetWindow >= currentWindow
+            ? 'context-window-high-usage'
+            : 'context-window-confirmation',
       );
     }
     if (result.superseded) throw new Error('Pi model selection was superseded');

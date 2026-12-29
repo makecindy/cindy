@@ -1887,6 +1887,26 @@ describe('MakerScheduleRunner model selection', () => {
       { result: { superseded: true }, route: visibleRoute, labels: visibleRoute, reason: 'the selection was superseded' },
       { result: { contextWindowConfirmationRequired: 16_000 }, route: redactedRoute, reason: contextWindowReason },
       { result: { contextTokensForConfirmation: 12_000 }, route: redactedRoute, reason: contextWindowReason },
+      {
+        result: {
+          contextWindowConfirmationRequired: 16_000,
+          currentContextWindowForConfirmation: 16_000,
+          contextTokensForConfirmation: 14_400,
+        },
+        route: visibleRoute,
+        labels: visibleRoute,
+        reason: 'this session is already using most of its context window; compact the session, then retry',
+      },
+      {
+        result: {
+          contextWindowConfirmationRequired: 8_000,
+          currentContextWindowForConfirmation: 16_000,
+          contextTokensForConfirmation: 14_400,
+        },
+        route: visibleRoute,
+        labels: visibleRoute,
+        reason: contextWindowReason,
+      },
     ])('persists a timed runtime selection failure when $reason', async ({ result, route, labels, reason }) => {
       const h = createSessionHarness();
       const rawCause = new Error('synthetic adapter abort with private provider diagnostics');

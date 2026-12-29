@@ -521,6 +521,49 @@ describe('Pi model changes under the session lock', () => {
     expect(f.row.sdkSessionId).toBe('native-history');
   });
 
+  it('explains high context usage when a queued Pi preparation needs a window refresh in the same window', async () => {
+    const f = await scheduledPiCustomModel();
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified: true, reason: '',
+    });
+    const direct = createScheduledPiDispatch(f);
+    await expect(direct.fire(0)).resolves.toMatchObject({ sessionId: f.row.id });
+    expect(direct.send).toHaveBeenCalledTimes(1);
+
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'refresh', targetContextWindow: f.row.contextWindow, windowVerified: false, reason: '',
+    });
+    const queued = createScheduledPiDispatch(f, 'queued');
+    const error = await queued.fire(1).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(/Scheduled model selection could not be applied/);
+    expect(message).not.toMatch(/context window change requires confirmation/i);
+    expect(message).not.toMatch(/smaller context window/i);
+    expect(message).toMatch(/compact|compress/i);
+    expect(queued.send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
+
+    f.row.contextTokens = 850_000;
+    await expect(queued.fire(2)).resolves.toMatchObject({ sessionId: f.row.id });
+    expect(queued.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the queued Pi window confirmation diagnostic when the target window really shrinks', async () => {
+    const targetContextWindow = 800_000;
+    const f = await scheduledPiCustomModel(targetContextWindow);
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'rebuild', targetContextWindow, windowVerified: false, reason: '',
+    });
+    const { fire, send } = createScheduledPiDispatch(f, 'queued');
+
+    const error = await fire(0).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/context window change requires confirmation/i);
+    expect(send).not.toHaveBeenCalled();
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
   it('keeps a scheduled Pi message unsent when the target window really shrinks', async () => {
     const targetContextWindow = 800_000;
     const f = await scheduledPiCustomModel(targetContextWindow);
