@@ -12173,26 +12173,75 @@ describe('same-account issue confirmation', () => {
     return { service, sessionId, send, muted, bridge, draft, request };
   }
 
-  it('rejects a late issue confirmation after abort cleanup even when another turn starts', async () => {
-    const { service, sessionId, send, bridge, draft } = await setup();
-    const meta = { sessionId, agentKind: 'claude-code' as const };
-    service.handleUserPrompt(meta, 'first turn');
-    const interaction = bridge.captureInteraction(sessionId);
-    service.handleSessionStopped(sessionId);
-    bridge.cleanupForSession(sessionId, 'session_aborted');
-    service.handleUserPrompt(meta, 'replacement turn');
-    service.handleUserPromptDispatching(sessionId);
+  it.each(['queued follow-up preview', 'image-only dispatch after stop'] as const)(
+    'shows one card and submits once for a live turn with %s',
+    async (scenario) => {
+      const { submitGithubIssueWithConfirm } = await import('../../github-issue/githubIssueSubmitService.js');
+      const { service, sessionId, send, bridge, draft } = await setup();
+      const meta = { sessionId, agentKind: 'claude-code' as const };
+      service.handleUserPrompt(meta, 'first turn');
+      if (scenario === 'image-only dispatch after stop') {
+        service.handleSessionStopped(sessionId);
+        bridge.cleanupForSession(sessionId, 'session_aborted');
+        service.handleUserPromptDispatching(sessionId);
+      }
+      const interaction = bridge.captureInteraction(sessionId);
+      const postIssue = vi.fn(async () => ({ githubIssue: { number: 1, url: 'https://example.org/1' } }));
+      const result = await submitGithubIssueWithConfirm({
+        getAppVersion: () => '1',
+        getOsInfo: () => ({ platform: 'darwin', arch: 'arm64', osVersion: '1' }),
+        getTurnModelId: async () => 'private',
+        getRegion: () => 'cn',
+        getFallbackLocale: () => 'en',
+        getSubmitterName: () => 'Tester',
+        resolveSubmissionChoices: async () => {
+          if (scenario === 'queued follow-up preview') service.handleUserPrompt(meta, 'follow-up');
+          return { platform: { kind: 'platform', login: 'private' } };
+        },
+        confirm: async (id, prepared, env, choices, name) => {
+          const decision = bridge.request(id, prepared, env, choices, name, () => true, interaction);
+          await Promise.resolve();
+          const cards = bridge.pendingSnapshots(id);
+          expect(cards).toHaveLength(1);
+          const { requestId } = cards[0].request;
+          expect(service.getNotificationRequestIds(id)).toEqual([requestId]);
+          expect(send).toHaveBeenCalledTimes(1);
+          bridge.resolve(requestId, { confirmed: true, ...prepared, publicName: name });
+          return decision;
+        },
+        postIssue,
+      }, { ...meta, ...draft, workingDir: '/repo' });
+      expect(result.ok).toBe(true);
+      expect(postIssue).toHaveBeenCalledTimes(1);
+      expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
+    },
+  );
 
-    const result = bridge.request(sessionId, draft, {
-      appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
-      harness: 'Claude Code', modelId: 'private', region: 'cn',
-    }, { platform: { kind: 'platform', login: 'private' } }, undefined, () => true, interaction);
-    await Promise.resolve();
-    expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
-    expect(send).not.toHaveBeenCalled();
-    expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
-    expect(await result).toEqual({ confirmed: false, reason: 'session_aborted' });
-  });
+  it.each(['stop before cleanup', 'cleanup alone', 'stop and cleanup'] as const)(
+    'rejects a late issue confirmation after %s',
+    async (boundary) => {
+      const { service, sessionId, send, bridge, draft } = await setup();
+      const meta = { sessionId, agentKind: 'claude-code' as const };
+      service.handleUserPrompt(meta, 'first turn');
+      const interaction = bridge.captureInteraction(sessionId);
+      if (boundary !== 'cleanup alone') service.handleSessionStopped(sessionId);
+      if (boundary !== 'stop before cleanup') bridge.cleanupForSession(sessionId, 'session_aborted');
+      if (boundary !== 'cleanup alone') {
+        service.handleUserPrompt(meta, 'replacement turn');
+        service.handleUserPromptDispatching(sessionId);
+      }
+
+      const result = bridge.request(sessionId, draft, {
+        appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
+        harness: 'Claude Code', modelId: 'private', region: 'cn',
+      }, { platform: { kind: 'platform', login: 'private' } }, undefined, () => true, interaction);
+      await Promise.resolve();
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+      expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
+      expect(await result).toEqual({ confirmed: false, reason: 'session_aborted' });
+    },
+  );
 
   it('skips a queued phone alert when stop precedes bridge cleanup', async () => {
     const { service, sessionId, send, bridge, request } = await setup();

@@ -57,9 +57,9 @@ export interface IssueConfirmInteractionSnapshot {
 }
 
 type IssueActivityService = Pick<import('../agent-island/service.js').AgentIslandService,
-  'captureInteractionEpoch' | 'isInteractionCurrent' | 'handlePluginSetupInteraction' | 'handleInteractionDismissed'>;
+  'captureIssueConfirmation' | 'invalidateIssueConfirmations' | 'handlePluginSetupInteraction' | 'handleInteractionDismissed'>;
 
-type IssueInteraction = { service: IssueActivityService; epoch: number };
+type IssueInteraction = { service: IssueActivityService; isCurrent: () => boolean };
 
 export interface IssueConfirmBridgeDeps {
   activity?: {
@@ -96,7 +96,7 @@ export class IssueConfirmBridge {
 
   captureInteraction(sessionId: string): IssueInteraction | null {
     const service = this.deps.activity?.service(sessionId);
-    return service ? { service, epoch: service.captureInteractionEpoch(sessionId) } : null;
+    return service ? { service, isCurrent: service.captureIssueConfirmation(sessionId) } : null;
   }
 
   request(
@@ -108,7 +108,7 @@ export class IssueConfirmBridge {
     isCurrentOwner?: () => boolean,
     interaction = this.captureInteraction(sessionId),
   ): Promise<IssueConfirmDecision> {
-    if (interaction && !interaction.service.isInteractionCurrent(sessionId, interaction.epoch)) {
+    if (interaction && !interaction.isCurrent()) {
       return Promise.resolve({ confirmed: false, reason: 'session_aborted' });
     }
     const requestId = `issue-confirm-${randomUUID()}`;
@@ -156,9 +156,9 @@ export class IssueConfirmBridge {
     const { activity } = this.deps;
     const { sessionId, request: { requestId }, isCurrentOwner } = entry;
     if (!activity || !interaction || !isCurrentOwner) return;
-    const { service, epoch } = interaction;
+    const { service } = interaction;
     const isCurrent = () => this.pending.has(requestId) && isCurrentOwner() &&
-      activity.service(sessionId) === service && service.isInteractionCurrent(sessionId, epoch);
+      activity.service(sessionId) === service && interaction.isCurrent();
     if (!isCurrent()) return;
     entry.activityService = service;
     const generation = activity.generation();
@@ -212,6 +212,7 @@ export class IssueConfirmBridge {
   }
 
   cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): void {
+    this.deps.activity?.service(sessionId)?.invalidateIssueConfirmations(sessionId);
     for (const [requestId, entry] of Array.from(this.pending.entries())) {
       if (entry.sessionId !== sessionId) continue;
       this.settle(requestId, { confirmed: false, reason }, reason);

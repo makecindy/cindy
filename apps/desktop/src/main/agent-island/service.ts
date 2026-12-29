@@ -509,6 +509,7 @@ export class AgentIslandService {
   private readonly replacementTurnDispatchingSessionIds = new Set<string>();
   private readonly stoppedProviderTurnIdBySession = new Map<string, string>();
   private readonly interactionEpochBySession = new Map<string, number>();
+  private readonly issueConfirmationTokens = new Map<string, symbol>();
   private interactionEpochSequence = 0;
   private unreadAttentionGenerationBySession = new Map<string, number>();
   private manualUnreadOpSeq = 0;
@@ -1219,6 +1220,7 @@ export class AgentIslandService {
     this.replacementTurnDispatchingSessionIds.clear();
     this.stoppedProviderTurnIdBySession.clear();
     this.interactionEpochBySession.clear();
+    this.issueConfirmationTokens.clear();
     this.sessionHadAttentionAtRunStart.clear();
     this.unreadAttentionGenerationBySession.clear();
     this.manualUnreadOpSeqBySession.clear();
@@ -1576,6 +1578,20 @@ export class AgentIslandService {
     this.publish();
   }
 
+  // 排队预览也会推进交互轮次，纯图片消息又可能没有预览。只追踪准备确认期间发生的停止和清理。
+  captureIssueConfirmation(sessionId: string): () => boolean {
+    let token = this.issueConfirmationTokens.get(sessionId);
+    if (!token) {
+      token = Symbol();
+      this.issueConfirmationTokens.set(sessionId, token);
+    }
+    return () => this.issueConfirmationTokens.get(sessionId) === token;
+  }
+
+  invalidateIssueConfirmations(sessionId: string): void {
+    this.issueConfirmationTokens.delete(sessionId);
+  }
+
   captureInteractionEpoch(sessionId: string): number {
     const current = this.interactionEpochBySession.get(sessionId);
     if (current !== undefined) return current;
@@ -1742,6 +1758,7 @@ export class AgentIslandService {
     this.replacementTurnDispatchingSessionIds.delete(sessionId);
     this.stoppedProviderTurnIdBySession.delete(sessionId);
     this.interactionEpochBySession.delete(sessionId);
+    this.invalidateIssueConfirmations(sessionId);
     this.clearSilencedRunForSession(sessionId);
     this.sessionHadAttentionAtRunStart.delete(sessionId);
     for (const key of this.userPromptRollbackTokens.keys()) {
@@ -1769,6 +1786,7 @@ export class AgentIslandService {
   }
 
   handleSessionStopped(sessionId: string, providerTurnId: string | null = null): void {
+    this.invalidateIssueConfirmations(sessionId);
     this.advanceInteractionEpoch(sessionId);
     this.stoppedProviderTurnIdBySession.delete(sessionId);
     if (providerTurnId) {
