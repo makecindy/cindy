@@ -307,6 +307,15 @@
     "src/pipeline/steps/transform.ts": {
       "upstreamSha256": "2991a5aab8ab6f55369a6f1ad5c8a65c62eca421382fee294d8655e75980da5c"
     },
+    "clis/bilibili/follow.js": {
+      "upstreamSha256": "34d1233116e1ea0f3b748cf59b1f6c9d84fcbd092232546e31088acffa07dfc6"
+    },
+    "clis/bilibili/unfollow.js": {
+      "upstreamSha256": "346d991ccb816357dc2af3d472aa5e9e7533ea2c62a94fe924729cb3b5d28569"
+    },
+    "clis/bilibili/comment.js": {
+      "upstreamSha256": "9074ecb74c46e2445ff8fe46c19ef83a5339063ee21bb8b9eb65efd12d11bca9"
+    },
     "clis/eastmoney/northbound.js": {
       "upstreamSha256": "63d1b0b1e8e409fcdcd8628fc0280e768d541877cd55b5b158e16ca68865cdb8"
     }
@@ -394,14 +403,14 @@
     "clis/bbc/topic.js": "768f7d4dcc24b4f0295cc78cccf90a5be082cee9dfadb6413f2e26a63e8312d2",
     "clis/bbc/utils.js": "c228192b2477881ecbb99baa0e27abcc1b8a851a596e99f2b4e5ac3fe33b75eb",
     "clis/bilibili/auth.js": "4752fdaada180aeba26e14f6f4a9f9daf96a759b5b9ba1c206ef62145b39d6a0",
-    "clis/bilibili/comment.js": "9074ecb74c46e2445ff8fe46c19ef83a5339063ee21bb8b9eb65efd12d11bca9",
+    "clis/bilibili/comment.js": "7df728581a2ff199ef003281661f0f300eda7669b885214b36ab4660dac3e7c2",
     "clis/bilibili/comments.js": "ae2e07330ad20f9587965ff2317b5f35e6b74b8f6727456616bcd672ac5a0b5c",
     "clis/bilibili/creator-stats.js": "eff7d1c4425b72af00e9a445e6c680c7ee805e82b964de121f0aeac15940c1a7",
     "clis/bilibili/download.js": "c9145afaf0b319b9b06aaafa48892a2360d4e259a270c181374baaf9498a4a09",
     "clis/bilibili/dynamic.js": "9473f3f4ccd15802cb2bb1819b0513d8e0314920b0ef7bc77003f15e71327592",
     "clis/bilibili/favorite.js": "26ff03415a9a34565fc336842312d66b188763057a5d7cd7cb4fad26d38dc070",
     "clis/bilibili/feed.js": "81fd0b67cb47c991a81cc77e23d16acc4e131712659b9e4d9eccbf2922b48450",
-    "clis/bilibili/follow.js": "34d1233116e1ea0f3b748cf59b1f6c9d84fcbd092232546e31088acffa07dfc6",
+    "clis/bilibili/follow.js": "2cf0dc78b822aef1916e16bf08e1a6ec8363fee33ed6b52a1d537060070456a0",
     "clis/bilibili/following.js": "15324f157a706d3a2eafaeab59ec915500df35223951a82404de579cc43cb0c2",
     "clis/bilibili/history.js": "9e10259973fcd9acce9e726a2dbd6c67515c066baf881f9e0eea671489036b16",
     "clis/bilibili/hot.js": "4a23b54c5b1ef51b1847afe7a37e417dcdcf874aa0ecccb0b2ad16e878c0e30d",
@@ -411,9 +420,9 @@
     "clis/bilibili/search.js": "d4984e7d3154da2486bef9a8c2b8b0af6b8235a14d0f6183872fb9a0f60231af",
     "clis/bilibili/subtitle.js": "0ac3d33e49a915cbba6345c4587222c215a4173e98602be4b232db013e99095b",
     "clis/bilibili/summary.js": "4b155643f97ef7c14bd75d976a4d554b21ee1b751b2097070c7205a5b66c5433",
-    "clis/bilibili/unfollow.js": "346d991ccb816357dc2af3d472aa5e9e7533ea2c62a94fe924729cb3b5d28569",
+    "clis/bilibili/unfollow.js": "b1e1a2852443f7c8e8bf8859dfbb346da1d8e021c82c62e19578640e358e5a5a",
     "clis/bilibili/user-videos.js": "4955b227504472e50aefc6a48faf799c3231e4441d9f608416251f5519d55174",
-    "clis/bilibili/utils.js": "c8821c13041f3a3d51059bdac242ce54fa6c8bb77016a0f12a9aba87ab396807",
+    "clis/bilibili/utils.js": "32d1f40af1ca268b5a311d482bae2f6ef1f6e3e7a24af93b0e7c4c06c8e14ec9",
     "clis/bilibili/video.js": "a652cc631b695b729a826061ba0a3b7feed7719f294b6151745a14bab3505d5c",
     "clis/binance/asks.js": "e881cc998616958eb520c4e31549b99472bb0612799e1bd2bc1763c57398ea70",
     "clis/binance/depth.js": "1d638af9d76c92778bfc96d6d847cab96bd904a9493ad423e1d6ea5116a799cd",
@@ -1741,6 +1750,6 @@
     "src/verify.ts": "9ad21f961c94b750dca8db63a6ffc78689dda5186f1d443ab8f912eef30b2fc9",
     "src/version.ts": "7bb1ede5cfc1f796e434cacd08cb9f903022f8c9375b17237aa16ad7d825aa2b",
     "LICENSE": "0210b8b66cf00358242cb921ba2be3a46dfe0190159b1b952388a3880ce1ff54",
-    "cli-manifest.json": "87852b905d8b5df8cf1570f9ab4c34f54e953cdd41d4bfed22fb9667e50890e7"
+    "cli-manifest.json": "bc6af8ff3d264ba8397ed79fa571cfef1a972b8475929d20d4a32cc621ca7b7b"
   }
 }
