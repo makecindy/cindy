@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, linkSync, lstatSync, mkdirSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.js';
 import { configureAppDataDir, getAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { relinkSharedCodexAuth } from '../../../desktop/src/main/maker-host/codex-auth-link.js';
 import { prepareCodexGlobalPluginsBridge } from '../../../desktop/src/main/maker-host/codex-global-plugins.js';
@@ -1285,4 +1286,125 @@ test('untrusted codex-accounts and codex-global-plugins symlinks stay rejected',
     setup(profile);
     await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, label);
   }
+});
+
+test('managed codex link filesystem errors log only whitelisted diagnostic fields without paths or raw errors', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-codex-diag-')));
+  const logDir = join(base, 'logs');
+  mkdirSync(logDir, { recursive: true });
+  initLogger({ logDir, level: 'warn', isPackaged: true, version: 'retirement-coordinator-test' });
+  flushMainLogSync({ enterSyncMode: true });
+  process.once('exit', () => rmSync(base, { recursive: true, force: true }));
+
+  const home = join(base, 'home');
+  const appData = join(base, 'app-data');
+  const profile = join(appData, 'Cindy');
+  const codexHome = join(profile, 'codex-home');
+  const skillsDir = join(codexHome, 'skills');
+  const homeCodexAuth = join(home, '.codex', 'auth.json');
+  const homeCodexSkills = join(home, '.codex', 'skills');
+
+  mkdirSync(skillsDir, { recursive: true });
+  mkdirSync(homeCodexSkills, { recursive: true });
+  writeFileSync(homeCodexAuth, '{"tokens":{"access_token":"secret-token"}}');
+
+  const authLink = join(codexHome, 'auth.json');
+  const skillLink = join(skillsDir, 'xdt-codex');
+  symlinkSync(homeCodexAuth, authLink, 'file');
+  symlinkSync(homeCodexSkills, skillLink, directoryLinkType);
+
+  const authStat = lstatSync(authLink, { bigint: true });
+  const skillStat = lstatSync(skillLink, { bigint: true });
+
+  const readAllLogs = () => {
+    flushMainLogSync({ enterSyncMode: true });
+    return readdirSync(logDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => readFileSync(join(logDir, entry.name), 'utf8'))
+      .join('');
+  };
+  const readLines = () =>
+    readAllLogs()
+      .split('\n')
+      .filter((line) => line.includes('managed codex link verification failed'));
+
+  const before = readLines().length;
+
+  const accessDenied = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      stat: async () => {
+        throw Object.assign(new Error(`EACCES: permission denied, stat '${homeCodexAuth}' raw-auth-secret-marker`), {
+          code: 'EACCES',
+        });
+      },
+    },
+  });
+  await assert.rejects(accessDenied.verify(authLink, authStat), handoverUnverified);
+
+  const unwhitelisted = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      stat: async () => {
+        throw Object.assign(new Error(`EXDEV: custom failure '${homeCodexAuth}' raw-unlisted-marker`), {
+          code: 'EXDEV',
+        });
+      },
+    },
+  });
+  await assert.rejects(unwhitelisted.verify(authLink, authStat), handoverUnverified);
+
+  const skillIoError = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      realpath: async (target) => {
+        if (target === skillLink) {
+          throw Object.assign(new Error(`EIO: i/o error '${homeCodexSkills}' raw-skill-marker`), {
+            code: 'EIO',
+          });
+        }
+        return realpathSync(target);
+      },
+    },
+  });
+  await assert.rejects(skillIoError.verify(skillLink, skillStat), handoverUnverified);
+
+  const danglingAuth = await readManagedCodexLinks(profile, {
+    appDataDir: appData,
+    homeDir: home,
+    env: {},
+    io: {
+      stat: async () => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+    },
+  });
+  assert.equal(await danglingAuth.verify(authLink, authStat), homeCodexAuth);
+
+  const added = readLines().slice(before);
+  assert.equal(added.length, 3);
+  const parsed = added.map((line) => {
+    const match = /managed codex link verification failed (\{.+\})$/.exec(line);
+    assert.ok(match, line);
+    return JSON.parse(match[1]!) as Record<string, unknown>;
+  });
+  assert.deepEqual(parsed, [
+    { operation: 'verify-managed-codex-link', stage: 'auth-stat', code: 'EACCES' },
+    { operation: 'verify-managed-codex-link', stage: 'auth-stat', code: 'UNKNOWN' },
+    { operation: 'verify-managed-codex-link', stage: 'directory-realpath', code: 'EIO' },
+  ]);
+  const fullLog = readAllLogs();
+  assert.equal(fullLog.includes(homeCodexAuth), false);
+  assert.equal(fullLog.includes(homeCodexSkills), false);
+  assert.equal(fullLog.includes('auth.json'), false);
+  assert.equal(fullLog.includes('raw-auth-secret-marker'), false);
+  assert.equal(fullLog.includes('raw-unlisted-marker'), false);
+  assert.equal(fullLog.includes('raw-skill-marker'), false);
+  assert.equal(fullLog.includes('EXDEV'), false);
 });

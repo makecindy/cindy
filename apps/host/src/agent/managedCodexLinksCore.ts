@@ -2,7 +2,12 @@ import type { BigIntStats } from 'node:fs';
 import { lstat, readlink, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import {
+  AdmissionError,
+  admissionDiagnosticCode,
+  type AdmissionDiagnosticCode,
+} from '@cindy/maker-core/handover-gate';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import { sharedBuiltInSkillsRoot } from '../../../desktop/src/main/maker-host/built-in-skill-activation.js';
 import {
   CODEX_LEGACY_CODEX_SKILLS_LINK_NAME,
@@ -15,11 +20,38 @@ export interface ManagedCodexLinks {
   verify(path: string, stat: BigIntStats): Promise<string | null>;
 }
 
+export interface ManagedCodexLinksFs {
+  lstat(path: string, options: { bigint: true }): Promise<BigIntStats>;
+  readlink(path: string): Promise<string>;
+  realpath(path: string): Promise<string>;
+  stat(path: string, options: { bigint: true }): Promise<BigIntStats>;
+}
+
 export interface ManagedCodexLinksOptions {
   appDataDir?: string;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
+  io?: Partial<ManagedCodexLinksFs>;
 }
+
+type ManagedCodexLinkDiagnosticStage =
+  | 'readlink'
+  | 'auth-stat'
+  | 'auth-lstat'
+  | 'directory-realpath'
+  | 'directory-target-lstat'
+  | 'directory-link-lstat'
+  | 'plugin-overlay-marker-lstat';
+
+interface ManagedCodexLinkDiagnostic {
+  operation: 'verify-managed-codex-link';
+  stage: ManagedCodexLinkDiagnosticStage;
+  code: AdmissionDiagnosticCode | 'UNKNOWN';
+}
+
+const log = createLogger('host:managed-codex-links');
+
+const DEFAULT_FS: ManagedCodexLinksFs = { lstat, readlink, realpath, stat };
 
 const SIBLING_CINDY_PROFILE_NAME_RE =
   process.platform === 'win32'
@@ -29,6 +61,20 @@ const SIBLING_CINDY_PROFILE_NAME_RE =
 const CODEX_ACCOUNT_OWNER_RE = /^[a-f0-9]{64}$/;
 const CODEX_ACCOUNT_PROVIDER_RE = /^[a-z0-9_-]{1,40}$/;
 const CODEX_PLUGIN_OVERLAY_MARKER = '.cindy-capability-routing.json';
+
+function failWithDiagnostic(stage: ManagedCodexLinkDiagnosticStage, error: unknown): never {
+  const diagnostic: ManagedCodexLinkDiagnostic = {
+    operation: 'verify-managed-codex-link',
+    stage,
+    code: admissionDiagnosticCode(error) ?? 'UNKNOWN',
+  };
+  log.warn('managed codex link verification failed', JSON.stringify(diagnostic));
+  throw new AdmissionError('HANDOVER_UNVERIFIED');
+}
+
+function isErrnoCode(error: unknown, code: string): boolean {
+  return error instanceof Error && (error as NodeJS.ErrnoException).code === code;
+}
 
 function stripWindowsNamespace(value: string): string {
   return process.platform === 'win32'
@@ -60,8 +106,8 @@ function sameEntry(before: BigIntStats, after: BigIntStats): boolean {
     before.birthtimeNs === after.birthtimeNs && before.ctimeNs === after.ctimeNs && before.mode === after.mode;
 }
 
-async function canonicalEntryKey(value: string): Promise<string | undefined> {
-  const parent = await realpath(dirname(value)).catch(() => undefined);
+async function canonicalEntryKey(value: string, io: ManagedCodexLinksFs): Promise<string | undefined> {
+  const parent = await io.realpath(dirname(value)).catch(() => undefined);
   return parent === undefined ? undefined : comparable(join(parent, basename(value)));
 }
 
@@ -127,19 +173,19 @@ function locateManagedCodexEntry(
   return null;
 }
 
-async function expandExactTargetKeys(candidates: readonly string[]): Promise<Set<string>> {
+async function expandExactTargetKeys(candidates: readonly string[], io: ManagedCodexLinksFs): Promise<Set<string>> {
   const allowed = new Set<string>();
   for (const candidate of candidates) {
     if (!isSafeAbsolutePath(candidate)) continue;
     allowed.add(comparable(candidate));
-    const canonical = await canonicalEntryKey(candidate);
+    const canonical = await canonicalEntryKey(candidate, io);
     if (canonical !== undefined) allowed.add(canonical);
   }
   return allowed;
 }
 
-async function expandContainerKeys(directory: string): Promise<string[]> {
-  const realDir = await realpath(directory).catch(() => undefined);
+async function expandContainerKeys(directory: string, io: ManagedCodexLinksFs): Promise<string[]> {
+  const realDir = await io.realpath(directory).catch(() => undefined);
   return uniqueComparable([directory, realDir]);
 }
 
@@ -198,11 +244,12 @@ async function verifyDirectoryLinkDestination(
   entryPath: string,
   entryStat: BigIntStats,
   containerKeys: readonly string[],
+  io: ManagedCodexLinksFs,
   validateDestination?: (destination: string) => boolean,
 ): Promise<void> {
-  const destination = await realpath(entryPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const destination = await io.realpath(entryPath).catch((error: unknown) => {
+    if (isErrnoCode(error, 'ENOENT')) return null;
+    failWithDiagnostic('directory-realpath', error);
   });
   if (destination !== null) {
     const comparableDestination = comparable(destination);
@@ -212,13 +259,13 @@ async function verifyDirectoryLinkDestination(
     if (validateDestination && !validateDestination(destination)) {
       throw new AdmissionError('HANDOVER_UNVERIFIED');
     }
-    const landed = await lstat(destination, { bigint: true }).catch(() => {
-      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    const landed = await io.lstat(destination, { bigint: true }).catch((error: unknown) => {
+      failWithDiagnostic('directory-target-lstat', error);
     });
     if (!landed.isDirectory()) throw new AdmissionError('HANDOVER_UNVERIFIED');
   }
-  const after = await lstat(entryPath, { bigint: true }).catch(() => {
-    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const after = await io.lstat(entryPath, { bigint: true }).catch((error: unknown) => {
+    failWithDiagnostic('directory-link-lstat', error);
   });
   if (!sameEntry(entryStat, after)) throw new AdmissionError('HANDOVER_UNVERIFIED');
 }
@@ -230,11 +277,17 @@ export async function readManagedCodexLinks(
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? homedir();
   const appDataDir = options.appDataDir ?? configuredAppDataDir();
+  const io: ManagedCodexLinksFs = {
+    lstat: options.io?.lstat ?? DEFAULT_FS.lstat,
+    readlink: options.io?.readlink ?? DEFAULT_FS.readlink,
+    realpath: options.io?.realpath ?? DEFAULT_FS.realpath,
+    stat: options.io?.stat ?? DEFAULT_FS.stat,
+  };
 
   const [realProfile, realHomeDir, realAppDataDir] = await Promise.all([
-    realpath(profile).catch(() => undefined),
-    isSafeAbsolutePath(homeDir) ? realpath(homeDir).catch(() => undefined) : Promise.resolve(undefined),
-    appDataDir && isSafeAbsolutePath(appDataDir) ? realpath(appDataDir).catch(() => undefined) : Promise.resolve(undefined),
+    io.realpath(profile).catch(() => undefined),
+    isSafeAbsolutePath(homeDir) ? io.realpath(homeDir).catch(() => undefined) : Promise.resolve(undefined),
+    appDataDir && isSafeAbsolutePath(appDataDir) ? io.realpath(appDataDir).catch(() => undefined) : Promise.resolve(undefined),
   ]);
 
   const profileRootPaths = realProfile && comparable(realProfile) !== comparable(profile)
@@ -250,7 +303,7 @@ export async function readManagedCodexLinks(
     ...(realAppDataDir ? [sharedBuiltInSkillsRoot(realAppDataDir)] : []),
   ];
   const realSharedRoots = await Promise.all(
-    sharedRootCandidates.map((root) => realpath(root).catch(() => undefined)),
+    sharedRootCandidates.map((root) => io.realpath(root).catch(() => undefined)),
   );
   const sharedRoots = uniqueComparable([...sharedRootCandidates, ...realSharedRoots]);
 
@@ -264,7 +317,7 @@ export async function readManagedCodexLinks(
   if (env.CODEX_HOME && isSafeAbsolutePath(env.CODEX_HOME)) {
     const configuredHome = codexHomeDir(env, homeDir);
     sourceCodexHomes.push(configuredHome);
-    const realConfiguredHome = await realpath(configuredHome).catch(() => undefined);
+    const realConfiguredHome = await io.realpath(configuredHome).catch(() => undefined);
     if (realConfiguredHome) sourceCodexHomes.push(realConfiguredHome);
   }
 
@@ -277,9 +330,9 @@ export async function readManagedCodexLinks(
   const sourcePluginCacheDirs = sourceCodexHomes.map((dir) => join(dir, 'plugins', 'cache'));
 
   const [allowedAuthTargets, allowedLegacyCodexSkillTargets, allowedAgentsSkillTargets] = await Promise.all([
-    expandExactTargetKeys(sourceCodexHomes.map((dir) => join(dir, 'auth.json'))),
-    expandExactTargetKeys(sourceCodexHomes.map((dir) => join(dir, 'skills'))),
-    expandExactTargetKeys(agentsSkillCandidates),
+    expandExactTargetKeys(sourceCodexHomes.map((dir) => join(dir, 'auth.json')), io),
+    expandExactTargetKeys(sourceCodexHomes.map((dir) => join(dir, 'skills')), io),
+    expandExactTargetKeys(agentsSkillCandidates, io),
   ]);
 
   return {
@@ -297,8 +350,8 @@ export async function readManagedCodexLinks(
         return null;
       }
 
-      const raw = await readlink(entryPath).catch(() => {
-        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      const raw = await io.readlink(entryPath).catch((error: unknown) => {
+        failWithDiagnostic('readlink', error);
       });
       if (!isSafeAbsolutePath(raw)) throw new AdmissionError('HANDOVER_UNVERIFIED');
       const comparableRaw = comparable(raw);
@@ -307,15 +360,15 @@ export async function readManagedCodexLinks(
         if (authLinkKeys.has(comparableRaw) || !allowedAuthTargets.has(comparableRaw)) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        const landed = await stat(entryPath, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return null;
-          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const landed = await io.stat(entryPath, { bigint: true }).catch((error: unknown) => {
+          if (isErrnoCode(error, 'ENOENT')) return null;
+          failWithDiagnostic('auth-stat', error);
         });
         if (landed !== null && !landed.isFile()) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        const after = await lstat(entryPath, { bigint: true }).catch(() => {
-          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const after = await io.lstat(entryPath, { bigint: true }).catch((error: unknown) => {
+          failWithDiagnostic('auth-lstat', error);
         });
         if (!sameEntry(entryStat, after)) throw new AdmissionError('HANDOVER_UNVERIFIED');
         return raw;
@@ -329,7 +382,7 @@ export async function readManagedCodexLinks(
         if (!isLegacyCodex && !isAgents && !isCindySkill) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        const skillsDirKeys = await expandContainerKeys(join(codexHome, 'skills'));
+        const skillsDirKeys = await expandContainerKeys(join(codexHome, 'skills'), io);
         if (skillsDirKeys.some((dir) => isSameOrInside(comparableRaw, dir))) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
@@ -346,6 +399,7 @@ export async function readManagedCodexLinks(
           entryPath,
           entryStat,
           skillsDirKeys,
+          io,
           isCindySkill
             ? (destination) => isAllowedCindySkillTarget(destination, profileRoots, sharedRoots, appDataRoots)
             : undefined,
@@ -357,7 +411,7 @@ export async function readManagedCodexLinks(
       if (!marketplace || marketplace.startsWith('.')) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
-      const cacheDirKeys = await expandContainerKeys(join(codexHome, 'plugins', 'cache'));
+      const cacheDirKeys = await expandContainerKeys(join(codexHome, 'plugins', 'cache'), io);
       if (cacheDirKeys.some((dir) => isSameOrInside(comparableRaw, dir))) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
@@ -365,11 +419,12 @@ export async function readManagedCodexLinks(
       if (isDirectMarketplaceLink) {
         const allowedTargets = await expandExactTargetKeys(
           sourcePluginCacheDirs.map((dir) => join(dir, marketplace)),
+          io,
         );
         if (!allowedTargets.has(comparableRaw)) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys);
+        await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys, io);
         return raw;
       }
 
@@ -377,19 +432,21 @@ export async function readManagedCodexLinks(
       if (!pluginName || pluginName === CODEX_PLUGIN_OVERLAY_MARKER) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
-      const markerStat = await lstat(join(dirname(entryPath), CODEX_PLUGIN_OVERLAY_MARKER), { bigint: true }).catch(() => {
-        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      const markerStat = await io.lstat(join(dirname(entryPath), CODEX_PLUGIN_OVERLAY_MARKER), { bigint: true }).catch((error: unknown) => {
+        if (isErrnoCode(error, 'ENOENT')) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        failWithDiagnostic('plugin-overlay-marker-lstat', error);
       });
       if (!markerStat.isFile() || markerStat.nlink !== 1n) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
       const allowedTargets = await expandExactTargetKeys(
         sourcePluginCacheDirs.map((dir) => join(dir, marketplace, pluginName)),
+        io,
       );
       if (!allowedTargets.has(comparableRaw)) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
-      await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys);
+      await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys, io);
       return raw;
     },
   };
