@@ -8,9 +8,9 @@ export const MANAGED_CLI_KINDS: readonly ManagedCliKind[] = ['claude-code', 'cod
 
 const SETTINGS_FILE_NAME = 'disabled-engines.json';
 
-const INSTALL_SUBDIR: Record<ManagedCliKind, string> = {
-  'claude-code': 'claude-code',
-  codex: 'codex-package',
+const INSTALL_SUBDIRS: Record<ManagedCliKind, readonly string[]> = {
+  'claude-code': ['claude-code'],
+  codex: ['codex-package', 'codex'],
 };
 
 const DOWNLOAD_SUBDIR: Record<ManagedCliKind, string> = {
@@ -84,7 +84,7 @@ export function managedCliCleanupTargets(
     if (seenRoots.has(resolved)) continue;
     seenRoots.add(resolved);
     targets.push(
-      path.join(resolved, INSTALL_SUBDIR[kind]),
+      ...INSTALL_SUBDIRS[kind].map((subdir) => path.join(resolved, subdir)),
       path.join(resolved, 'agent-binary-downloads', DOWNLOAD_SUBDIR[kind]),
       path.join(resolved, 'agent-runtime', kind),
     );

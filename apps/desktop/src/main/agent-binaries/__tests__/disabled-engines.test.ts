@@ -98,6 +98,7 @@ describe('disabledEnginesCore', () => {
     fs.mkdirSync(path.join(customRoot, 'agent-binary-downloads', 'claude'), { recursive: true });
     fs.mkdirSync(path.join(root, 'agent-runtime', 'claude-code'), { recursive: true });
     fs.mkdirSync(path.join(root, 'codex-package', '1.0.0'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'codex', '0.9.0'), { recursive: true });
 
     expect(core.writeDisabledEnginesFile(root, ['claude-code'])).toEqual(['claude-code']);
     expect([...core.readDisabledEnginesFile(root)]).toEqual(['claude-code']);
@@ -113,6 +114,15 @@ describe('disabledEnginesCore', () => {
     expect(fs.existsSync(path.join(customRoot, 'agent-binary-downloads', 'claude'))).toBe(false);
     expect(fs.existsSync(path.join(root, 'agent-runtime', 'claude-code'))).toBe(false);
     expect(fs.existsSync(path.join(root, 'codex-package', '1.0.0'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'codex', '0.9.0'))).toBe(true);
+
+    const removedCodex = await core.removeManagedCliFiles({
+      kind: 'codex',
+      roots: [root],
+    });
+    expect(removedCodex.failedPaths).toEqual([]);
+    expect(fs.existsSync(path.join(root, 'codex-package'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'codex'))).toBe(false);
   });
 });
 
