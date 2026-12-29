@@ -14295,6 +14295,7 @@
     "browser": {
       "newTab": "Tab baru",
       "audible": "Memutar audio",
+      "agentControlling": "Agen sedang mengendalikan tab ini",
       "urlPlaceholder": "Masukkan URL atau kata kunci",
       "goBack": "Kembali",
       "goForward": "Maju",
@@ -15208,7 +15209,6 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
-      "silentTasks": "Tugas senyap",
       "channelSessions": "Tugas pesan",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
@@ -15463,6 +15463,7 @@
       "actionFailed": "Tindakan tidak selesai. Coba lagi nanti.",
       "deleteFailed": "Penghapusan tidak selesai.",
       "localCopyDeleted": "Hanya salinan Rekan di komputer ini yang dihapus.",
+      "importedAutomationsNotRestored": "Otomatisasi berikut di aplikasi asal tidak dipulihkan: {{names}}.",
       "restart": "Mulai ulang Rekan",
       "restartDescription": "Hentikan proses yang sedang berjalan dan siapkan awal baru. Riwayat obrolan, memori, dan berkas tetap disimpan.",
       "restarting": "Memulai ulang…",
@@ -29940,7 +29941,7 @@
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",
-    "routesDescription": "Gabungkan beberapa sumber menjadi satu pilihan. Model cerdas mengumpulkan beberapa model tertentu dan memilih satu untuk digunakan. Penyedia cerdas menyatukan beberapa akun atau komputer dari penyedia yang sama: pilih model seperti biasa dan rute menentukan mana yang menjalankannya. Penyedia dengan merek yang sama digabungkan secara otomatis.",
+    "routesDescription": "Model cerdas memilih dari model yang Anda tentukan. Penyedia cerdas otomatis menggabungkan akun dan komputer dari penyedia yang sama. Anda memilih model, rute memilih sumbernya. Untuk mengganti model berdasarkan waktu, buat dua rute model cerdas, lalu pilih “Waktu tertentu” di “Pengecualian” pada rute biasa.",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {

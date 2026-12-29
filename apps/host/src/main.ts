@@ -2156,7 +2156,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
     cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
-    cindyVideos: createHostPluginCindyVideoPorts({ modelAccess: () => modelAccess,
+    cindyVideos: createHostPluginCindyVideoPorts({ gatewayMedia: sessionControlAdmission ? () => modelServices.gatewayMedia : undefined, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindyTextModels: createHostPluginCindyTextModelPorts({ graph: () => agentGraph, gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess, auxiliaryModels: () => hostAuxiliaryModels, readCustomProviderKey: (providerId, agentKind) => providerConfig?.readKey(providerId, agentKind) ?? null, pricing: () => usagePricing.getGatewayModelPricing(), holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
@@ -3342,7 +3342,10 @@ const inputQueue = createInputQueue({
     isSessionRestarting: (id: string) =>
       (agentGraph?.gatewayRestart.isSessionRestarting(id) ?? false)
       || (agentGraph?.deferredCodexRestart.isSessionRestarting(id) ?? false),
-    afterTurnSettled: () => {
+    afterTurnSettled: (sessionId: string) => {
+      if (!inputQueue.isTurnRunning(sessionId)) {
+        platformTools?.browser.clearEmbeddedBrowserMarksForSession(sessionId);
+      }
       agentGraph?.gatewayRestart.onSessionSettled();
       agentGraph?.deferredCodexRestart.onSessionSettled();
       void hostSsh?.management?.afterTurnSettled().catch(() => {});
@@ -6908,6 +6911,7 @@ function startDeviceLink(): void {
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
+    unattended: !!unattended,
     maintenance,
     remotePluginCalls: () => pluginGateway,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },

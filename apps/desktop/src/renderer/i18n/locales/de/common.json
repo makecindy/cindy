@@ -14344,6 +14344,7 @@
     "browser": {
       "newTab": "Neuer Tab",
       "audible": "Audio wird wiedergegeben",
+      "agentControlling": "Agent steuert diesen Tab",
       "urlPlaceholder": "URL oder Suchbegriff eingeben",
       "goBack": "Zurück",
       "goForward": "Vorwärts",
@@ -15258,7 +15259,6 @@
       "doneCount_one": "{{count}} erledigt",
       "doneCount_other": "{{count}} erledigt",
       "recentTasks": "Letzte Aufgaben",
-      "silentTasks": "Stille Aufgaben",
       "channelSessions": "Nachrichten-Aufgaben",
       "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
       "unread": "Ungelesenes Ergebnis",
@@ -15513,6 +15513,7 @@
       "actionFailed": "Die Aktion wurde nicht abgeschlossen. Versuch es gleich noch einmal.",
       "deleteFailed": "Der Freund wurde nicht gelöscht.",
       "localCopyDeleted": "Nur die Kopie des Freundes auf diesem Computer wurde gelöscht.",
+      "importedAutomationsNotRestored": "Diese Automatisierungen in der ursprünglichen App wurden nicht wiederhergestellt: {{names}}.",
       "restart": "Freund neu starten",
       "restartDescription": "Stoppe den aktuellen Lauf und bereite einen Neustart vor. Gesprächsverlauf, Erinnerungen und Dateien bleiben erhalten.",
       "restarting": "Neustart läuft…",
@@ -30029,7 +30030,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Ein smartes Modell stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein smarter Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Ein smartes Modell wählt aus den von dir angegebenen Modellen. Ein smarter Anbieter führt Konten und Computer desselben Anbieters automatisch zusammen. Du wählst das Modell, die Route die Quelle. Um je nach Tageszeit das Modell zu wechseln, erstelle zwei smarte Modellrouten und wähle dann bei der üblichen Route unter „Ausnahmen“ „Eine Tageszeit“ aus.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {

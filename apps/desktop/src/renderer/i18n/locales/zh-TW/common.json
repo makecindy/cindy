@@ -14248,6 +14248,7 @@
     "browser": {
       "newTab": "新標籤",
       "audible": "正在播放音訊",
+      "agentControlling": "Agent 正在操控此分頁",
       "urlPlaceholder": "輸入網址或搜尋關鍵詞",
       "goBack": "後退",
       "goForward": "前進",
@@ -15155,7 +15156,6 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
-      "silentTasks": "靜默任務",
       "channelSessions": "訊息平台任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
@@ -15410,6 +15410,7 @@
       "actionFailed": "操作未完成，請稍後重試。",
       "deleteFailed": "刪除沒有完成。",
       "localCopyDeleted": "僅刪除了這台電腦上的夥伴副本。",
+      "importedAutomationsNotRestored": "原程式中的以下自動化任務未恢復：{{names}}。",
       "restart": "重新啟動夥伴",
       "restartDescription": "停止目前執行並重新準備，保留對話記錄、記憶和檔案。",
       "restarting": "正在重新啟動…",
@@ -29821,7 +29822,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。智慧模型把幾個指定的模型放在一起，由路由挑一個用；智慧供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
+    "routesDescription": "智慧模型從你指定的模型裡挑一個。智慧供應商自動合併同一家的帳號和電腦，你選模型，路由選來源。要按時段換模型，先建兩個智慧模型路由，再在常用路由的「例外」裡選「某個時段」。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {
