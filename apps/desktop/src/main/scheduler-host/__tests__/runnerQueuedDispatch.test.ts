@@ -5780,6 +5780,48 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(requiresModelSwitchRebuild.mock.calls.every(([model]) => model === 'saved-model')).toBe(true);
   });
 
+  it('reconciles the prepared Pi route when the final runtime profile refresh fails', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    let failRead = false;
+    Object.assign(harness.session, { agentKind: 'pi', model: 'fallback-model' });
+    mocks.getSessionProvider.mockReturnValue('byom-a');
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'pi',
+      model: 'saved-model',
+      providerId: 'byom-a',
+      agentDeviceId: null,
+      remoteHostId: null,
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const readSessionRuntimeProfile = vi.fn(async () => {
+      if (failRead) throw new Error('profile read failed');
+      return {
+        effective: {
+          agentKind: 'pi' as const,
+          agentDeviceId: null,
+          model: 'fallback-model',
+          providerId: 'byom-a',
+          effort: null,
+          fastMode: false as const,
+        },
+      };
+    });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'saved-model',
+      readSessionRuntimeProfile,
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await enqueueLast(queue).onPreparing?.();
+    failRead = true;
+    Object.assign(harness.session, { model: 'saved-model' });
+    await queue.accept();
+    harness.emit({ type: 'done', data: {}, source: 'pi' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
   it('reconciles Pi preparation after a pending selection restores the saved runtime before acceptance', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     let effectiveModel = 'fallback-model';
@@ -5892,6 +5934,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const readSessionRuntimeProfile = vi.fn()
       .mockResolvedValue({
         baselineIncomplete: true,
+        baselineError: 'Error: database is locked',
         effective: {
           agentKind: 'codex' as const,
           agentDeviceId: null,
@@ -5914,7 +5957,9 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       harness.emit({ type: 'done', data: {}, source: 'codex' });
       await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
     }
-    expect(logger.warn.mock.calls.filter(([message]) => message.includes('runtime profile read failed'))).toHaveLength(1);
+    const warnings = logger.warn.mock.calls.filter(([message]) => message.includes('runtime profile read failed'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.[1]).toMatchObject({ error: expect.stringContaining('database is locked') });
     expect(logger.info.mock.calls.filter(([message]) => message.includes('runtime profile read recovered'))).toHaveLength(0);
     readSessionRuntimeProfile.mockResolvedValue({
       effective: {

@@ -206,6 +206,7 @@ describe('runtime plugin pending harness selection', () => {
     });
     await expect(readProfiles('s1')).resolves.toMatchObject({
       baselineIncomplete: true,
+      baselineError: expect.stringContaining('baseline unavailable'),
       effective: { providerId: null },
     });
   });

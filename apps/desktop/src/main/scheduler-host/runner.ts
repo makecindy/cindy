@@ -371,6 +371,7 @@ export interface MakerScheduleRunnerDeps {
       fastMode?: boolean | 'ultrafast';
     };
     baselineIncomplete?: boolean;
+    baselineError?: string;
   } | null>;
   findUsageLimitWait?: (scheduleId: string) => Promise<string | null>;
   acquirePendingAgentSwitch?: (
@@ -774,7 +775,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return null;
     }
     if (profile?.baselineIncomplete) {
-      const detail = 'baseline-incomplete';
+      const detail = profile.baselineError ? `baseline-incomplete: ${profile.baselineError}` : 'baseline-incomplete';
       if (this.runtimeProfileFailures.get(sessionId) !== detail) {
         this.runtimeProfileFailures.set(sessionId, detail);
         this.deps.logger.warn?.('[runner] session runtime profile read failed (non-fatal)', {
@@ -4711,13 +4712,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
                       );
                 }
               } else if (runtimeRoutingFailed) {
+                const liveProviderId = getSessionProvider(sessionId) ?? routingBaseline.providerId;
                 routingBaseline = {
                   ...routingBaseline,
                   model: live.model,
                   agentKind: live.agentKind,
                   agentDeviceId: live.agentDeviceId ?? null,
-                  providerId: getSessionProvider(sessionId) ?? routingBaseline.providerId,
+                  providerId: liveProviderId,
                 };
+                if (live.agentKind === 'pi') {
+                  preparedPiRoute = { model: live.model, providerId: liveProviderId };
+                }
               }
             }
             let acceptedProviderId = routingBaseline.resolvedSelection

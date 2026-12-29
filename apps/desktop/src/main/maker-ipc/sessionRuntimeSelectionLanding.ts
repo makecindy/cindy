@@ -12,6 +12,7 @@ import { getSessionEffort, getSessionFastMode } from '../maker-host/session-effo
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import type { Logger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { recoverRenamedSessionModelBeforeSend } from './renamedSessionModelRecovery';
 import type { MakerSessionAgentSwitchHandlerDeps, PendingAgentSwitchIntent, PendingAgentSwitchRegistry } from './sessionAgentSwitchHandler.js';
 import {
@@ -84,7 +85,7 @@ export function createReadSessionRuntimeProfiles(ports: {
       effort: meta.effort ?? null,
       fastMode: (meta.fastMode === 'ultrafast' ? 'ultrafast' : meta.fastMode === true),
     };
-    let baselineIncomplete = false;
+    let baselineError: string | undefined;
     try {
       const [row] = await getDbClient()
         .drizzle.select({
@@ -109,10 +110,10 @@ export function createReadSessionRuntimeProfiles(ports: {
         };
       }
     } catch (error) {
-      baselineIncomplete = true;
+      baselineError = describeErrorChain(error);
       log.debug('session runtime baseline lookup failed', {
         sessionId,
-        error: error instanceof Error ? error.message : String(error),
+        error: baselineError,
       });
     }
     const control = getSessionRuntimeControlSnapshot(sessionId);
@@ -136,8 +137,8 @@ export function createReadSessionRuntimeProfiles(ports: {
     const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, effective.agentDeviceId)
       ?? userStagedSelectionProjection(pendingIntent, control.generation, effective.agentDeviceId)
       ?? control.pending;
-    return baselineIncomplete
-      ? { baseline, effective, control, pendingMutation, baselineIncomplete: true }
+    return baselineError !== undefined
+      ? { baseline, effective, control, pendingMutation, baselineIncomplete: true, baselineError }
       : { baseline, effective, control, pendingMutation };
   };
   return readSessionRuntimeProfiles;

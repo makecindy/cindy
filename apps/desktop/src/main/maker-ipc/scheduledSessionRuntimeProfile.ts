@@ -1,6 +1,6 @@
 import type { SessionRuntimeProfile } from './sessionRuntimeControl.js';
 
-type Reader = (sessionId: string) => Promise<{ effective: SessionRuntimeProfile; baselineIncomplete?: boolean } | null>;
+type Reader = (sessionId: string) => Promise<{ effective: SessionRuntimeProfile; baselineIncomplete?: boolean; baselineError?: string } | null>;
 
 let reader: Reader | null = null;
 
