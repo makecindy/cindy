@@ -863,7 +863,8 @@
     "providerRateLimited": "The provider is rate-limiting requests. Wait a moment, then try again.",
     "providerQuotaExhausted": "Insufficient quota or balance on your model provider account. Check your provider account.",
     "providerQuotaExhaustedWithProvider": "Your {{provider}} account has insufficient quota or balance. Check your account.",
-    "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit"
+    "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit",
+    "acpPolicyRefusal": "The engine declined this turn under its access policy."
   },
   "row": {
     "markRead": "Mark as read",
