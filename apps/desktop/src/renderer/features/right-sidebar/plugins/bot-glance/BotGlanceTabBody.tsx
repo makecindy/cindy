@@ -642,9 +642,6 @@ function BotGlanceTabBodyInner({
     ...(activeTasks.length > 0
       ? [{ id: 'active', label: t('bots.glance.recentTasks'), hint: t('bots.glance.activeTasksHint'), items: activeTasks }]
       : []),
-    ...(data.silentTasks.length > 0
-      ? [{ id: 'silent', label: t('bots.glance.silentTasks'), items: data.silentTasks }]
-      : []),
     ...(idleChannelTasks.length > 0
       ? [{ id: 'channels', label: t('bots.glance.channelSessions'), items: idleChannelTasks }]
       : []),
