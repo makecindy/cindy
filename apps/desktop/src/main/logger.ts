@@ -220,6 +220,16 @@ export function isBrokenStdioError(err: unknown): boolean {
   return code === 'EIO' || code === 'EPIPE';
 }
 
+export function isMacConnectAddressUnavailable(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const error = err as NodeJS.ErrnoException;
+  return error.code === 'EADDRNOTAVAIL' && error.syscall === 'connect' &&
+    process.platform === 'darwin' && 'type' in process && process.type === 'browser';
+}
+
+const CONNECT_WARNING_INTERVAL_MS = 60_000;
+let nextConnectWarningAt = 0;
+
 export function isTransientNetworkError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as NodeJS.ErrnoException).code;
@@ -369,12 +379,25 @@ export function initLogger(opts?: InitOptions): void {
   }
 
   const fallback = createLogger('console');
+  const OVERFLOW_WARNING = /^\(node:\d+\)\s+(?:\[\w+\]\s+)?TimeoutOverflowWarning:/;
+  let nextOverflowWarningAt = 0;
+  let suppressedOverflows = 0;
   const NODE_PROC_WARNING_PREFIX = /^\(node:\d+\)\s/;
   console.log = (...args: unknown[]) => fallback.info(...args);
   console.info = (...args: unknown[]) => fallback.info(...args);
   console.warn = (...args: unknown[]) => fallback.warn(...args);
   console.error = (...args: unknown[]) => {
     if (typeof args[0] === 'string' && NODE_PROC_WARNING_PREFIX.test(args[0])) {
+      if (OVERFLOW_WARNING.test(args[0])) {
+        const now = performance.now();
+        if (now < nextOverflowWarningAt) {
+          suppressedOverflows++;
+          return;
+        }
+        nextOverflowWarningAt = now + 60_000;
+        if (suppressedOverflows) args.push(`suppressed=${suppressedOverflows}`);
+        suppressedOverflows = 0;
+      }
       fallback.warn(...args);
       return;
     }
@@ -385,6 +408,14 @@ export function initLogger(opts?: InitOptions): void {
 
   process.on('uncaughtException', (err) => {
     if (isBrokenStdioError(err)) return;
+    if (isMacConnectAddressUnavailable(err)) {
+      const now = Date.now();
+      if (now >= nextConnectWarningAt) {
+        nextConnectWarningAt = now + CONNECT_WARNING_INTERVAL_MS;
+        emit('warn', 'process', ['transient network error syscall=connect code=EADDRNOTAVAIL']);
+      }
+      return;
+    }
     emit('fatal', 'process', ['uncaughtException:', err?.stack || err?.message || err]);
   });
   process.on('unhandledRejection', (reason) => {

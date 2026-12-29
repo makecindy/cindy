@@ -83,7 +83,7 @@ function projectUtf8Output(data: Buffer, project: (text: string) => string): Buf
   return projected === text ? data : Buffer.from(projected, 'utf8');
 }
 
-function isInside(child: string, parent: string): boolean {
+export function isInside(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
@@ -368,10 +368,19 @@ function parseLiteralShellWords(segment: string, outerDoubleQuoted = false): Lit
   return words;
 }
 
-function evaluateIntegerComparison(left: string, operator: string, right: string): boolean | undefined {
+const INT64_MIN = -9223372036854775808n;
+const INT64_MAX = 9223372036854775807n;
+
+type TestStatus = boolean | 'invalid' | undefined;
+
+function evaluateIntegerComparison(left: string, operator: string, right: string, doubleBracket: boolean): TestStatus {
+  if (!['-eq', '-ne', '-gt', '-ge', '-lt', '-le'].includes(operator)) return undefined;
   if (!/^[+-]?(?:0|[1-9]\d*)$/.test(left) || !/^[+-]?(?:0|[1-9]\d*)$/.test(right)) return undefined;
-  const a = BigInt(left);
-  const b = BigInt(right);
+  const rawA = BigInt(left);
+  const rawB = BigInt(right);
+  if (!doubleBracket && (rawA < INT64_MIN || rawA > INT64_MAX || rawB < INT64_MIN || rawB > INT64_MAX)) return 'invalid';
+  const a = doubleBracket ? BigInt.asIntN(64, rawA) : rawA;
+  const b = doubleBracket ? BigInt.asIntN(64, rawB) : rawB;
   if (operator === '-eq') return a === b;
   if (operator === '-ne') return a !== b;
   if (operator === '-gt') return a > b;
@@ -381,7 +390,7 @@ function evaluateIntegerComparison(left: string, operator: string, right: string
   return undefined;
 }
 
-function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: boolean): boolean | undefined {
+function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: boolean): TestStatus {
   if (args.length === 0) return doubleBracket ? undefined : false;
   if (args.length === 1) {
     if (doubleBracket && !args[0].quoted && args[0].value === '!') return undefined;
@@ -391,7 +400,7 @@ function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: bool
     const [first, second] = args;
     if (first.value === '!' && (!doubleBracket || !first.quoted)) {
       const inner = evaluateTestArgs([second], doubleBracket);
-      return inner === undefined ? undefined : !inner;
+      return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
     }
     if (first.value === '-n' && (!doubleBracket || !first.quoted)) return second.value.length > 0;
     if (first.value === '-z' && (!doubleBracket || !first.quoted)) return second.value.length === 0;
@@ -402,18 +411,18 @@ function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: bool
     if (!doubleBracket || !operator.quoted) {
       if (operator.value === '=' || operator.value === '==') return left.value === right.value;
       if (operator.value === '!=') return left.value !== right.value;
-      const numeric = evaluateIntegerComparison(left.value, operator.value, right.value);
+      const numeric = evaluateIntegerComparison(left.value, operator.value, right.value, doubleBracket);
       if (numeric !== undefined) return numeric;
     }
     if (left.value === '!' && (!doubleBracket || !left.quoted)) {
       const inner = evaluateTestArgs([operator, right], doubleBracket);
-      return inner === undefined ? undefined : !inner;
+      return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
     }
     return undefined;
   }
   if (args.length === 4 && args[0].value === '!' && (!doubleBracket || !args[0].quoted)) {
     const inner = evaluateTestArgs(args.slice(1), doubleBracket);
-    return inner === undefined ? undefined : !inner;
+    return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
   }
   return undefined;
 }
@@ -430,7 +439,7 @@ function staticCommandStatus(simple: string, outerDoubleQuoted = false): boolean
   }
   if (offset >= words.length) return undefined;
   const head = words[offset];
-  let status: boolean | undefined;
+  let status: TestStatus;
   if (!head.quoted && (head.value === 'true' || head.value === ':')) {
     status = true;
   } else if (!head.quoted && head.value === 'false') {
@@ -446,6 +455,7 @@ function staticCommandStatus(simple: string, outerDoubleQuoted = false): boolean
     if (words.length - offset < 2 || closing?.quoted || closing?.value !== ']]') return undefined;
     status = evaluateTestArgs(words.slice(offset + 1, -1), true);
   }
+  if (status === 'invalid') status = false;
   return status === undefined ? undefined : negated ? !status : status;
 }
 
@@ -561,10 +571,10 @@ function variableSuffixReachesPathBoundary(
   return isBoundary(expansion, quoted);
 }
 
-function matchingExpansionClose(text: string, open: number): number {
+function matchingExpansionClose(text: string, open: number, limit = text.length): number {
   let depth = 0;
   let quote: '"' | "'" | null = null;
-  for (let position = open + 2; position < text.length; position += 1) {
+  for (let position = open + 2; position < limit; position += 1) {
     const char = text[position];
     if (char === '\\' && quote !== "'") { position += 1; continue; }
     if (quote) { if (char === quote) quote = null; continue; }
@@ -579,10 +589,11 @@ function matchingExpansionClose(text: string, open: number): number {
 }
 
 function closesParameterExpansion(text: string, index: number): boolean {
-  if (text[index] !== '}') return false;
-  let open = text.lastIndexOf('${', index);
+  if (index < 2 || text[index] !== '}') return false;
+  let open = text.lastIndexOf('${', index - 2);
   while (open >= 0) {
-    if (matchingExpansionClose(text, open) === index) return true;
+    if (matchingExpansionClose(text, open, index + 1) === index) return true;
+    if (open === 0) return false;
     open = text.lastIndexOf('${', open - 1);
   }
   return false;

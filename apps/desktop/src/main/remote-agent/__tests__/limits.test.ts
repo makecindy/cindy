@@ -30,6 +30,7 @@ afterEach(async () => {
 function makeHost(extra: Partial<RemoteAgentHostDeps> = {}, onStarted = () => {}) {
   const host = createRemoteAgentHost({
     readLimits: () => limits,
+    checkHostedReserve: async () => 'ok',
     isAgentAvailable: () => true,
     isControllerAuthorized: () => true,
     controllerTrust: c => isProviderSharePeer(c) ? 'guest' : 'owner',
@@ -91,7 +92,7 @@ describe('provider computer session limits', () => {
         state: 'ok' as const, reportedRunning: 0, view: { id: 'provider', connected: true,
           agents: ['claude-code'], models: { 'claude-code': [{ id: 'm' }] } } })) } as never,
     });
-    const relay = createProviderGroupGuestRelay({ scope: () => ({ router,
+    const relay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0,  scope: () => ({ router,
       externalLoad: createProviderGroupExternalLoad({ now: () => 1_000 }), isCurrent: () => true }),
       readGroup: () => config, connect: () => ({ invoke: args => host.handle('group-computer', args[0]), poller: {} as never }),
       now: () => 1_000, log: { warn() {} } });

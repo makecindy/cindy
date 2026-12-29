@@ -43,6 +43,7 @@ type Ports = ImRegionalReadPorts & Pick<HostDomesticSources, 'providers' | 'fetc
   isCompatibilityDisabled(): boolean;
   config: Turn['config'];
   publishExpiry: Turn['publishExpiry'];
+  connectionSignal?: AbortSignal;
   captureDocument?: ReturnType<typeof createRequestDocumentRegistry>['capture'];
   sendToDocument?: SendToDocument;
   canSendToDocument?(registration: DocumentRegistration, channel: string): boolean;
@@ -311,7 +312,7 @@ export function createImRegionalWechat(ports: Ports) {
     const failure = stopped.find(r => r.status === 'rejected');
     if (failure) throw failure.reason;
     for (const transport of running) {
-      if (grant.signal.aborted && !unconfirmed.has(transport)) continue;
+      if ((grant.signal.aborted || ports.connectionSignal?.aborted) && !unconfirmed.has(transport)) continue;
       await transport.notifyStop(grant.signal);
     }
     if (unconfirmed.size) throw Error('WeChat stop unconfirmed');
@@ -321,6 +322,7 @@ export function createImRegionalWechat(ports: Ports) {
     disposed = true;
     for (const claim of claims.values()) claim.releaseAfterClose();
     claims.clear();
+    running.clear();
     phase = 'closed';
   }
 
@@ -375,14 +377,21 @@ export function createImRegionalWechat(ports: Ports) {
           && (activeAuth.callerDocument !== callerDocument || activeAuth.registration !== docScope.registration)) {
           throwIpcError('PERMISSION_DENIED', 'Wrong WeChat authorization document');
         }
-        clearActiveAuth(undefined, true);
+        const targetAuth = activeAuth;
+        let entered = false;
         const cancelRequest = {
           operationId,
           signal: AbortSignal.any([lifetime, signal, grant.signal]),
-          assertCurrent() { docCheck(); writable(); },
+          assertCurrent() { docCheck(); writable(); entered = true; },
           assertDeliveryCurrent: docCheck,
         };
-        return track(requests.run(cancelRequest, () => current.invoke(channel, args, undefined, cancelRequest)));
+        return track(requests.run(cancelRequest, async () => {
+          try {
+            return await current.invoke(channel, args, undefined, cancelRequest);
+          } finally {
+            if (entered && targetAuth) clearActiveAuth(targetAuth, true);
+          }
+        }));
       }
       if (activeAuth && !activeAuth.registration.signal.aborted
         && (activeAuth.callerDocument !== callerDocument || activeAuth.registration !== docScope.registration)) {
@@ -394,10 +403,8 @@ export function createImRegionalWechat(ports: Ports) {
       )) {
         throwIpcError('PRECONDITION_FAILED', 'WECHAT_AUTHORIZATION_SCREEN_UNAVAILABLE');
       }
-      if (activeAuth) {
-        clearActiveAuth(activeAuth, true);
-        try { current.runtime.cancelAuthorization(); } catch {}
-      }
+      const previousAuth = activeAuth;
+      if (previousAuth) clearActiveAuth(previousAuth, false);
       wechatPush?.subscribe('wechatBot', docScope, current.runtime);
       const attemptAbort = new AbortController();
       const registration = docScope.registration;
@@ -458,6 +465,8 @@ export function createImRegionalWechat(ports: Ports) {
           signal.removeEventListener('abort', onReqAbort);
           if (!attempt.committed && activeAuth === attempt) clearActiveAuth(attempt, true);
           throw error;
+        } finally {
+          if (previousAuth && !previousAuth.abort.signal.aborted) previousAuth.abort.abort();
         }
       }));
     }

@@ -1,5 +1,5 @@
 import { shouldShowOpenPathError, type PluginFileOpener } from '../../../shared/openPathResult';
-import { isDangerousAttachmentName } from '../../../shared/attachmentSafety';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 
 import { lazy, Suspense, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
@@ -286,7 +286,7 @@ export function useFileChipContextMenu({
   const canOpenWithDefault =
     sidebarFileBrowserKind === 'file' &&
     !isCindyPackage &&
-    !(remoteOrigin && isDangerousAttachmentName(fileName));
+    !(remoteOrigin && isRemoteFileOpenBlocked(fileName));
   const hasOpenActions =
     canOpenInBrowser || isCindyPackage || canLocateInSidebar || canOpenWithDefault;
   const menu = (

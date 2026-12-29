@@ -3,6 +3,7 @@ import { Platform, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
+import { useMobileKeyboardState } from "@/session/useMobileKeyboardState";
 import { Host } from "@expo/ui";
 import {
   BottomSheet,
@@ -86,6 +87,7 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
   const fields = inputHandoffTextFields(snapshot);
   const { height, width, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const keyboard = useMobileKeyboardState(visible && mode === "fields");
   const [bodySize, setBodySize] = useState({ width: 0, height: 0 });
   const [headerSize, setHeaderSize] = useState({ width: 0, height: 0 });
   const [footerSize, setFooterSize] = useState({ width: 0, height: 0 });
@@ -100,11 +102,13 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
   const localHeight = (size: { width: number; height: number }) =>
     size.height *
     (bodySize.width && size.width ? bodySize.width / size.width : 1);
-  const inlineQrActions = mode === "qr" && Platform.OS === "ios" && (Platform.isPad || height < INPUT_HANDOFF_COMPACT_HEIGHT);
+  const inlineActions = mode === "qr"
+    ? Platform.OS === "ios" && (Platform.isPad || height < INPUT_HANDOFF_COMPACT_HEIGHT)
+    : keyboard.visible;
   const contentHeight =
     bodySize.height +
     localHeight(headerSize) +
-    (inlineQrActions ? 0 : localHeight(footerSize) + spacing.lg) +
+    (inlineActions ? 0 : localHeight(footerSize) + spacing.lg) +
     28 +
     spacing.md +
     spacing.lg;
@@ -128,7 +132,7 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
         };
   const quietPicture = !snapshot.accountVerification && !snapshot.command && !snapshot.agentPicture && (!snapshot.picture || mode === "qr");
   const footer = (
-    <VStack spacing={spacing.sm} modifiers={inlineQrActions ? [] : [layoutPriority(1), onGeometryChange(setFooterSize)]}>
+    <VStack spacing={spacing.sm} modifiers={inlineActions ? [] : [layoutPriority(1), onGeometryChange(setFooterSize)]}>
       {mode === "qr" && props.qr ? (
         <QrActions qr={props.qr} busy={busy} onClose={onClose} onDone={snapshot.agentPicture ? props.onDone : undefined} />
       ) : null}
@@ -204,7 +208,7 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
         <Group key={`${width}:${fontScale}`} modifiers={[presentationDragIndicator("visible"), presentationDetents([{ height: sheetHeight }])]}>
           <VStack spacing={spacing.lg} modifiers={[padding({ top: 28, leading: SIDE, trailing: SIDE, bottom: spacing.md })]}>
             <VStack modifiers={[frame({ maxWidth: Infinity }), layoutPriority(1), onGeometryChange(setHeaderSize)]}>
-              <SheetHeader snapshot={snapshot} compact={inlineQrActions || fields.length > 3 || width > height || height < INPUT_HANDOFF_COMPACT_HEIGHT || fontScale > 1.3} />
+              <SheetHeader snapshot={snapshot} compact={inlineActions || fields.length > 3 || width > height || height < INPUT_HANDOFF_COMPACT_HEIGHT || fontScale > 1.3} />
             </VStack>
             <ScrollView modifiers={[frame({ maxHeight: bodySize.height || Infinity }), scrollDismissesKeyboard("interactively"), ...(geometry ? [geometry] : [])]}>
               <VStack spacing={spacing.lg} modifiers={[frame({ maxWidth: Infinity }), padding({ bottom: spacing.sm })]}>
@@ -248,10 +252,10 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
                     {error}
                   </Text>
                 ) : null}
-                {inlineQrActions ? footer : null}
+                {inlineActions ? footer : null}
               </VStack>
             </ScrollView>
-            {inlineQrActions ? null : footer}
+            {inlineActions ? null : footer}
           </VStack>
         </Group>
       </BottomSheet>

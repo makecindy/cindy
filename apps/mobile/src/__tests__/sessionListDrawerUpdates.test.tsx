@@ -20,7 +20,7 @@ vi.mock('@/session/SessionOptionsExpoSheet', () => ({ SessionOptionsPresenter: (
 vi.mock('@/session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 // @vitest-environment jsdom
-import { act, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import { act, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rubberBand, SessionListDrawer, useSessionListDrawerMotion, useSessionListDrawerOpenGesture } from '@/session/SessionListDrawer';
@@ -468,7 +468,7 @@ describe('shared Home drawer host', () => {
         <SharedTaskListProvider>
           {isNew
             ? <NewSessionLayout creatingRef={creatingRef}><textarea /></NewSessionLayout>
-            : <SessionListDrawer {...props} persistent width={400} retainedHeight={669} />}
+            : <SessionListDrawer {...props} yieldsToBody persistent width={400} retainedHeight={669} />}
         </SharedTaskListProvider>
       </ResidentHomeListProvider>));
     };
@@ -488,6 +488,7 @@ describe('shared Home drawer host', () => {
     for (const isNew of [false, true, false]) {
       await show(isNew);
       expect(native.home?.currentSessionId).toBe(isNew ? '' : 's1');
+      expect(native.home?.yieldsToBody).toBe(isNew ? undefined : true);
       expect(container.querySelector('[data-testid="native.sharedSlot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="home.retainedSearch"]')).toBe(input);
       expect(input.value).toBe('kept search');
@@ -984,6 +985,28 @@ describe('shared Home drawer host', () => {
       expect(openings()).toHaveLength(0);
       expect(native.activeEffects).toBe(1);
     });
+    it('does not pause the list when the open drawer is resized', async () => {
+      function WidthScene() {
+        const [width, setWidth] = useState(320);
+        motion = useSessionListDrawerMotion();
+        return (
+          <SharedTaskListProvider>
+            <SessionListDrawer {...props} open width={width} motion={motion} aboveSystemBar retainedHeight={900}
+              resize={{ bounds: { min: 300, max: 648 }, onResize: setWidth }} />
+          </SharedTaskListProvider>
+        );
+      }
+      await act(async () => root.render(<WidthScene />));
+      await act(async () => native.modalOnShow?.());
+      await act(async () => openings()[0]!.done!(true));
+      expect(native.activeEffects).toBe(1);
+      native.uiQueue = [];
+      await act(async () => { native.divider.onResize(400); });
+      expect(native.home?.width).toBe(400);
+      expect(native.activeEffects).toBe(1);
+      await act(async () => { while (native.uiQueue!.length) native.uiQueue!.shift()!(); });
+      expect(native.activeEffects).toBe(1);
+    });
   });
   it('drops a queued open animation once the drawer is closed again and samples the exit on the UI thread', async () => {
     native.reduceMotion = false;
@@ -1410,6 +1433,29 @@ describe('shared Home drawer host', () => {
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
     await act(async () => native.modalOnShow?.());
     expect(native.modalVisible).toBe(false);
+  });
+  it('removes a rotation handoff Modal that iOS never presented, then hosts a new one on the next open', async () => {
+    native.handoffAvailable = true;
+    const render = (persistent: boolean, open: boolean) => root.render(<SessionListDrawer {...props}
+      open={open} persistent={persistent} aboveSystemBar={!persistent} retainedHeight={900} />);
+    await act(async () => render(false, false));
+    expect(native.modalMounts).toBe(0);
+    await act(async () => render(true, true));
+    expect(native.modalMounts).toBe(1);
+    expect(native.modalVisible).toBe(true);
+    await act(async () => native.dock!());
+    await act(async () => vi.advanceTimersByTime(600));
+    expect(native.modalVisible).toBe(false);
+    expect(native.modalUnmounts).toBe(0);
+    await act(async () => vi.advanceTimersByTime(600));
+    expect(native.modalUnmounts).toBe(1);
+    await act(async () => render(false, false));
+    expect(native.modalMounts).toBe(1);
+    await act(async () => render(false, true));
+    expect(native.modalMounts).toBe(2);
+    expect(native.modalVisible).toBe(true);
+    await act(async () => native.modalOnShow?.());
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
   });
   it('settles immediately when immediateExit is requested on a visible modal', async () => {
     native.reduceMotion = false;

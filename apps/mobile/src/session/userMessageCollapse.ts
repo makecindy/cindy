@@ -1,3 +1,10 @@
+import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
+
+export function canFoldPluginDirective(message: NormalizedRemoteMessage, companion = false): boolean {
+  return message.kind === 'user' && message.align === 'user'
+    && !companion && !message.hookSource && !message.systemCardType && message.draftBody === undefined;
+}
+
 export const LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD = 14;
 
 export const AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD = 4;

@@ -11,6 +11,7 @@ export interface HostGroupHeldPorts<Row, Terminal extends { orcaTerminal: unknow
   surface(sessionId: string, detail: HeldTurnErrorDetail): void;
   settleFailure(sessionId: string): void;
   releaseHold(sessionId: string, holdId: number): boolean;
+  runtime?(): object;
   deliverTerminal(sessionId: string, terminal: Terminal, restoredRecovery?: boolean): void;
   bookkeeping: {
     stashSuppressedError(sessionId: string, detail: HeldTurnErrorDetail, attemptToken: number): unknown;
@@ -27,26 +28,35 @@ export function createHostGroupHeldRecovery<Row, Terminal extends { orcaTerminal
   ports: HostGroupHeldPorts<Row, Terminal>,
 ) {
   const ownerKey = () => `${ports.ownerKey()}:${ports.holdGeneration()}`;
-  const stashed = new Map<string, Set<number>>();
-  const continuing = new Set<string>();
+  const NO_RUNTIME = {};
+  const runtime = () => ports.runtime?.() ?? NO_RUNTIME;
+  const stashed = new Map<string, Map<number, object>>();
+  const continuing = new Map<string, object>();
+  let retiring = false;
   const forget = (sessionId: string, holdId: number) => {
     const holds = stashed.get(sessionId);
     holds?.delete(holdId);
     if (holds?.size === 0) stashed.delete(sessionId);
   };
   const remember = (sessionId: string, holdId: number) => {
-    const holds = stashed.get(sessionId) ?? new Set<number>();
-    holds.add(holdId);
+    const holds = stashed.get(sessionId) ?? new Map<number, object>();
+    if (!holds.has(holdId)) holds.set(holdId, runtime());
     stashed.set(sessionId, holds);
   };
 
   const baseErrors = createProviderGroupHeldTurnErrors<Row>({
     capture: ports.capture, persist: ports.persist, surface: ports.surface, settleFailure: ports.settleFailure,
-    releaseHold: ports.releaseHold, ownerKey, log: ports.log.info,
+    releaseHold: (sessionId, holdId) => !retiring && ports.releaseHold(sessionId, holdId), ownerKey, log: ports.log.info,
   });
   const baseTerminals = createProviderGroupHeldWorkerTerminals<Terminal>({
     deliver: ports.deliverTerminal, ownerKey, log: ports.log.info,
   });
+  const retire = (sessionId: string, holdId: number) => {
+    forget(sessionId, holdId);
+    retiring = true;
+    try { recovery.release(sessionId, holdId); }
+    finally { retiring = false; }
+  };
   const errors: typeof baseErrors = {
     stash: (sessionId, holdId, data, agentMeta) => { remember(sessionId, holdId); return baseErrors.stash(sessionId, holdId, data, agentMeta); },
     takeForRecovery: (sessionId, holdId) => { forget(sessionId, holdId); return baseErrors.takeForRecovery(sessionId, holdId); },
@@ -74,7 +84,7 @@ export function createHostGroupHeldRecovery<Row, Terminal extends { orcaTerminal
     },
     held: {
       release: (sessionId: string, holdId: number) => recovery.release(sessionId, holdId),
-      discard: (sessionId: string, holdId: number) => { continuing.add(sessionId); recovery.discard(sessionId, holdId); },
+      discard: (sessionId: string, holdId: number) => { continuing.set(sessionId, runtime()); recovery.discard(sessionId, holdId); },
       adopt(sessionId: string, holdId: number, attemptToken: number) {
         const detail = errors.takeForRecovery(sessionId, holdId);
         if (detail) ports.bookkeeping.stashSuppressedError(sessionId, detail, attemptToken);
@@ -87,9 +97,20 @@ export function createHostGroupHeldRecovery<Row, Terminal extends { orcaTerminal
     },
     settleAll() {
       for (const [sessionId, holds] of [...stashed]) {
-        for (const holdId of [...holds]) recovery.release(sessionId, holdId);
+        for (const holdId of [...holds.keys()]) recovery.release(sessionId, holdId);
       }
-      for (const sessionId of [...continuing]) { continuing.delete(sessionId); recovery.settleContinuation(sessionId, false); }
+      for (const sessionId of [...continuing.keys()]) { continuing.delete(sessionId); recovery.settleContinuation(sessionId, false); }
+    },
+    settleStale() {
+      const current = runtime();
+      for (const [sessionId, holds] of [...stashed]) {
+        for (const [holdId, owner] of [...holds]) if (owner !== current) retire(sessionId, holdId);
+      }
+      for (const [sessionId, owner] of [...continuing]) {
+        if (owner === current) continue;
+        continuing.delete(sessionId);
+        recovery.settleContinuation(sessionId, false);
+      }
     },
     pendingCount: () => [...stashed.values()].reduce((sum, holds) => sum + holds.size, 0) + continuing.size,
   };

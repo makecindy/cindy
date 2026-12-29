@@ -65,6 +65,7 @@ interface BuildMobileStreamingRenderWindowInput {
   messageStructureToken?: object;
   options: MessageRenderOptions & {
     autoResumePending?: Record<string, unknown> | null;
+    retainSyntheticTriggers?: boolean;
     preserveSourceOrder?: boolean;
     sessionId?: string;
     sessionSource?: string | null;
@@ -113,9 +114,17 @@ export function buildMobileStreamingRenderWindow(
     previousPrefix = prefixCache?.current,
     taskUpdates,
   } = input;
-  const projectionKey = options.keepHiddenTurnBoundaries ? `${baseCacheKey}:hidden-turn-boundaries` : baseCacheKey;
-  const cacheKey = options.pendingQuestionIds === undefined ? projectionKey
+  const projectionKey = options.retainSyntheticTriggers
+    ? `${baseCacheKey}:synthetic-triggers`
+    : options.keepHiddenTurnBoundaries
+      ? `${baseCacheKey}:hidden-turn-boundaries`
+      : baseCacheKey;
+  const questionKey = options.pendingQuestionIds === undefined ? projectionKey
     : `${projectionKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
+  const cacheKey = options.partialWorkBySourceId?.size
+    ? `${questionKey}:partial-work:${JSON.stringify(Array.from(options.partialWorkBySourceId,
+      ([id, range]) => [id, range.key, range.endedAtMs]))}`
+    : questionKey;
   const sessionId = options.sessionId ?? messages[0]?.sessionId ?? '';
   const trustedPreviousBoundary = trustedStreamingBoundaryPrefix({
     changedIndexes: messageStructureChangedIndexes,

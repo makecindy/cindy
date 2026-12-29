@@ -855,6 +855,39 @@ describe('terminate ownership validation', () => {
     ]);
   });
 
+  it.each(['d:\\tools\\claude.exe', 'd:\\links\\claude.exe'])('本机 Claude 从 %s 启动时只允许终止身份仍匹配的任务进程', async (launchPath) => {
+    const executable = 'd:\\tools\\claude.exe';
+    const osIdentity = { start: 'start:995', executable, commandHash: 'hash' };
+    let executablePath = 'd:\\other.exe';
+    const killTreeAsync = vi.fn(async () => true);
+    const readIdentityAsync = vi.fn(async () => osIdentity);
+    const terminate = createAsyncWindowsAgentProcessTermination({
+      selfPid: SELF_PID,
+      classify: () => null,
+      isAcpHarnessCmd: () => false,
+      listLocalAgentProcesses: () => [{ pid: 995, kind: 'claude', executablePath: executable }],
+      resolveAgentRegistration: () => ({ kind: 'claude', role: 'task-host', sessionId: null, instanceId: 'local', osIdentity }),
+      ownershipScan: async () => ({
+        rows: [osRow({
+          pid: 995, ppid: SELF_PID, executablePath,
+          cmdLineLower: launchPath + ' --stdio', startIdentity: osIdentity.start,
+        })],
+        childrenByParent: new Map(),
+      }),
+      readIdentityAsync,
+      killTreeAsync,
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    await expect(terminate(terminateRequest(995, 'local'))).rejects.toThrow('NOT_FOUND');
+    expect(killTreeAsync).not.toHaveBeenCalled();
+    executablePath = executable;
+    readIdentityAsync.mockResolvedValueOnce({ ...osIdentity, commandHash: 'changed' });
+    await expect(terminate(terminateRequest(995, 'local'))).rejects.toThrow('NOT_FOUND');
+    expect(killTreeAsync).not.toHaveBeenCalled();
+    await expect(terminate(terminateRequest(995, 'local'))).resolves.toEqual({ pid: 995, kind: 'claude' });
+    expect(killTreeAsync).toHaveBeenCalledWith(995, osIdentity);
+  });
+
   it('terminates Windows agent processes asynchronously using off-thread scan, identity check, and pinned kill', async () => {
     const originalIdentity = {
       start: '133500000000000000',

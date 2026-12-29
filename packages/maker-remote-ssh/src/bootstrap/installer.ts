@@ -158,6 +158,15 @@ printf 'INSTALL_LOG sha256 ok\n'
 rm -rf "$TMP/extract"
 mkdir -p "$TMP/extract"
 tar xzf "$TMP/pi.tgz" -C "$TMP/extract" || { printf 'ERROR extract failed\n'; rm -rf "$TMP"; exit 7; }
+CANDIDATE="$TMP/extract/pi/pi"
+if ! chmod +x "$CANDIDATE" || ! V="$("$CANDIDATE" --version 2>/dev/null)"; then
+  printf 'ERROR pi startup failed\n'; rm -rf "$TMP"; exit 7
+fi
+V="$(printf '%s\n' "$V" | head -1)"
+V_LAST="${'$'}{V##* }"
+if [ "$V_LAST" != "$PI_VERSION" ] && [ "$V_LAST" != "v$PI_VERSION" ]; then
+  printf 'ERROR unexpected pi version\n'; rm -rf "$TMP"; exit 7
+fi
 # 原子换位(轮 42 P1 codex-connector):先删旧再 mv 会在 mv 失败时把正在用的
 # 旧版删掉, 远端 Pi 会话全挂。旧目录先改名保留(同 FS 瞬时), 新目录就位
 # 失败则回滚 —— 任何一步失败旧版都完好。
@@ -167,9 +176,7 @@ fi
 mv "$TMP/extract/pi" "$INSTALL_DIR/pi" || { printf 'ERROR move failed\n'; rm -rf "$TMP"; [ -d "$INSTALL_DIR/pi.old-$$" ] && mv "$INSTALL_DIR/pi.old-$$" "$INSTALL_DIR/pi"; exit 7; }
 rm -rf "$INSTALL_DIR/pi.old-$$"
 rm -rf "$TMP"
-chmod +x "$INSTALL_DIR/pi/pi"
 touch "$INSTALL_DIR/.installed-pi"
-V="$("$INSTALL_DIR/pi/pi" --version 2>/dev/null | head -1 || true)"
 printf 'INSTALL_DONE\n'
 printf 'READY %s\n' "$V"
 exit 0
@@ -491,7 +498,7 @@ if [ ! -f "$F" ]; then
   printf 'NOT_EXISTS\n'
   exit 0
 fi
-M=$(stat -f '%m' "$F" 2>/dev/null || stat -c '%Y' "$F" 2>/dev/null || echo '')
+M=$(stat -c '%Y' "$F" 2>/dev/null || stat -f '%m' "$F" 2>/dev/null || echo '')
 printf 'EXISTS %s\n' "$M"
 `;
   const result = await host.exec('bash -l -s', {
@@ -499,14 +506,17 @@ printf 'EXISTS %s\n' "$M"
     timeoutMs: 10_000,
     label: 'check codex auth',
   });
-  const line = result.stdout.trim().split(/\r?\n/).pop() ?? '';
-  if (line === 'NOT_EXISTS') return { remoteExists: false, remoteMtime: null };
-  if (line.startsWith('EXISTS ')) {
-    const epoch = parseInt(line.slice('EXISTS '.length).trim(), 10);
-    const mtime = Number.isFinite(epoch) && epoch > 0
-      ? new Date(epoch * 1000).toISOString()
-      : null;
-    return { remoteExists: true, remoteMtime: mtime };
+  const lines = result.stdout.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (line === 'NOT_EXISTS') return { remoteExists: false, remoteMtime: null };
+    if (line === 'EXISTS' || line.startsWith('EXISTS ')) {
+      const rawEpoch = line.slice('EXISTS'.length).trim();
+      const epoch = /^\d+$/.test(rawEpoch) ? Number(rawEpoch) : NaN;
+      const date = Number.isFinite(epoch) && epoch > 0 ? new Date(epoch * 1000) : null;
+      const mtime = date && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+      return { remoteExists: true, remoteMtime: mtime };
+    }
   }
   return { remoteExists: false, remoteMtime: null };
 }

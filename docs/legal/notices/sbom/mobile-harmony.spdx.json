@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-harmony",
-  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/ce126d1dab99ee5aa2ff1435437983059308496cac4458e06bc04d059c437908",
+  "documentNamespace": "https://cindy.app/spdx/mobile-harmony/8e41b7e6659bc5125e86cba1041e24b83d723a44a32dd82e8619317f9f3ba136",
   "creationInfo": {
-    "created": "2026-12-12T06:34:58Z",
+    "created": "2026-12-24T15:34:21Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -180,6 +180,40 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/%40mermaid-js/parser@1.2.0"
+        }
+      ]
+    },
+    {
+      "name": "@noble/curves",
+      "SPDXID": "SPDXRef-Package-a3f158ba6fd26723",
+      "versionInfo": "1.9.7",
+      "downloadLocation": "https://registry.npmjs.org/@noble/curves/-/curves-1.9.7.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40noble/curves@1.9.7"
+        }
+      ]
+    },
+    {
+      "name": "@noble/hashes",
+      "SPDXID": "SPDXRef-Package-25ee07bb1d0db01a",
+      "versionInfo": "1.8.0",
+      "downloadLocation": "https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40noble/hashes@1.8.0"
         }
       ]
     },
@@ -1490,6 +1524,16 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-d338c97019873b28"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-a3f158ba6fd26723"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-25ee07bb1d0db01a"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

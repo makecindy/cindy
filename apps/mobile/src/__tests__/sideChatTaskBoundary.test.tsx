@@ -51,6 +51,7 @@ const state = vi.hoisted(() => ({
   gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
   resolverCalls: [] as Array<{
     deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void; onBack: () => void;
+    sessionEntry?: string; taskListEntry?: string;
   }>,
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
@@ -200,6 +201,14 @@ describe('side chat task lifecycle', () => {
     expect(state.back).toHaveBeenCalledTimes(1);
     act(() => state.outboxListeners.forEach(listener => listener()));
     expect(state.back).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['local', true], ['bot', true], ['plugin-page', false]])('lets the sidebar wait for the conversation of a %s task: %s', (source, waits) => {
+    state.source = source;
+    act(() => root.render(<SessionTaskLayout>{() => null}</SessionTaskLayout>));
+    expect(state.sidebar!.yieldsToBody).toBe(waits);
+    act(() => root.render(<NewSessionLayout creatingRef={{ current: false }}>{null}</NewSessionLayout>));
+    expect(state.sidebar!.yieldsToBody).toBeUndefined();
   });
 
   it('blocks new-task sidebar navigation until a pending creation returns to editing', () => {
@@ -819,6 +828,7 @@ describe('side chat task lifecycle', () => {
     };
     act(() => root.render(<SessionTaskLayout>{() => null}</SessionTaskLayout>));
     expect(state.resolverCalls).toHaveLength(1);
+    expect(state.resolverCalls[0]!.sessionEntry).toBe(sessionEntry);
 
     act(() => state.resolverCalls[0]!.onBack());
 

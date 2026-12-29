@@ -15,7 +15,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { omitScheduleRemoteSource, ScheduleQueueInterruptedError, ScheduleRemoteSourceError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   classifyPersistentPrecheckHookFailure,
@@ -4694,6 +4694,32 @@ describe('Scheduler', () => {
     const after = await local.storage.get(sch.id);
     expect(after?.status).toBe('active');
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
+  });
+
+  it('records which remote source failed the run but keeps its name out of the log', async () => {
+    const warn = vi.fn();
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+    const local = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        throw new ScheduleRemoteSourceError(reason, 'Shared by\nAlex');
+      },
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    await local.scheduler.tick();
+    const [run] = await local.scheduler.listRuns(sch.id);
+    expect(run.errorMsg).toBe(`${reason}\nSource: Shared by Alex`);
+    expect(warn).toHaveBeenCalledWith('schedule fire failed', expect.objectContaining({ error: reason }));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('Alex');
+  });
+
+  it('only drops a trailing source line that follows a remote agent code', () => {
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] refused';
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office`)).toBe(reason);
+    expect(omitScheduleRemoteSource('disk full\nSource: Office')).toBe('disk full\nSource: Office');
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office\nmore`)).toBe(`${reason}\nSource: Office\nmore`);
+    expect(omitScheduleRemoteSource('[REMOTE_AGENT_A]'.repeat(50_000))).toHaveLength(16 * 50_000);
   });
 
   it("script 任务失败消息含 'abort' 字样不误判成 aborted:记 failed 且照常重排(codex review 966)", async () => {
@@ -11062,6 +11088,37 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
 
     await h.scheduler.stop();
   });
+
+  it('releases the skipped-prune in-flight lock after a failed prune and retries 6h later', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const pruneCalls: number[] = [];
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    h.clock.setTo(t0);
+    h.storage.pruneOldSkippedRuns = async (olderThanMs) => {
+      pruneCalls.push(olderThanMs);
+      throw new Error('db request timed out');
+    };
+    await h.scheduler.start();
+
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
+      'scheduler: pruneOldSkippedRuns failed (non-fatal)',
+      expect.anything(),
+    ));
+    expect(pruneCalls).toEqual([t0 - 8 * 24 * 60 * 60_000]);
+
+    h.clock.setTo(t0 + 3 * 3_600_000);
+    await h.scheduler.tick();
+    expect(pruneCalls.length).toBe(1);
+
+    h.clock.setTo(t0 + 6 * 3_600_000 + 1);
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(2));
+    expect(pruneCalls[1]).toBe(t0 + 6 * 3_600_000 + 1 - 8 * 24 * 60 * 60_000);
+
+    await h.scheduler.stop();
+  });
 });
 
 describe('persistent pre-run hook failure bounded exponential backoff', () => {
@@ -11866,6 +11923,9 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       expect(forcedNotifications[0]!.scheduleId).toBe(sch.id);
       expect(forcedNotifications[0]!.errorMsg).toContain('Auto-paused');
       expect(forcedNotifications[0]!.autoPaused).toBe(true);
+      expect(forcedNotifications[0]).toMatchObject({
+        permissionBlocks: { count: 2, tools: ['mcp__cindy__ghost_call', 'Shell'] },
+      });
       expect(forcedNotifications[0]!.errorMsg).toContain('mcp__cindy__ghost_call');
       expect(forcedNotifications[0]!.errorMsg).toContain('Shell');
 

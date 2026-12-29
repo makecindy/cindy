@@ -124,6 +124,7 @@ export function UpdateAllDialog({
                 <div className="flex items-center gap-3">
                   <GhostPluginIcon
                     iconDataUrl={iconByGhostId.get(row.ghostId)}
+                    iconAbsent={!iconByGhostId.get(row.ghostId)}
                     iconId={row.ghostId}
                     iconName={row.name}
                     size="sm"

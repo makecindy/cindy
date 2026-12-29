@@ -106,6 +106,7 @@ async function createHarness(context: TestContext, options: { withExecution?: bo
     held: false, generation: 0, current: true, drained: true,
     afterFetch: async () => {}, beforeReply: async () => {},
   };
+  let beforeFetch: (pathname: string) => Promise<void> | void = () => {};
   let instanceId = '', physicalRelId = '', installedDir = '';
   const boot = await bootContributionHostFixture({
     root, profile, importSource, tempDir, backendOrigin: backend.origin, ownerId,
@@ -114,6 +115,7 @@ async function createHarness(context: TestContext, options: { withExecution?: bo
     customFetch: async (url, init) => {
       const parsed = new URL(typeof url === 'string' || url instanceof URL ? url : url.url);
       assert.equal(parsed.origin, backend.origin);
+      await beforeFetch(parsed.pathname);
       const response = await fetch(url, init);
       await state.afterFetch(parsed.pathname);
       return response;
@@ -157,6 +159,7 @@ async function createHarness(context: TestContext, options: { withExecution?: bo
     commits: () => backend.hits.filter(hit => hit.path.endsWith('/commit')).length,
     prepares: () => backend.hits.filter(hit => hit.path.endsWith('/prepare')).length,
     hold: () => { state.held = true; state.generation++; },
+    setBeforeFetch: (fn: (pathname: string) => Promise<void> | void) => { beforeFetch = fn; },
   };
 }
 
@@ -817,6 +820,16 @@ test('post-dispatch network failure and unconfirmed partial commit keep anti-dup
   assert.equal(f.commits(), 1);
 });
 
+function isSubmissionAdmission(): boolean {
+  const previous = Error.stackTraceLimit;
+  try {
+    Error.stackTraceLimit = Math.max(previous, 32);
+    return (new Error().stack ?? '').includes('admitContributionSubmit');
+  } finally {
+    Error.stackTraceLimit = previous;
+  }
+}
+
 test('same-account auth refresh during submission admission succeeds while foreign switch, ABA switch, and sign-out abort before dispatch', async t => {
   const f = await createHarness(t);
   const a = await f.openWindow();
@@ -832,7 +845,7 @@ test('same-account auth refresh during submission admission succeeds while forei
   t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
     const target = String(args[0]);
     if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
-      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      && isSubmissionAdmission()) {
       gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;
@@ -929,7 +942,7 @@ test('cancel and pre-dispatch tamper during submission admission stop before pre
   t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
     const target = String(args[0]);
     if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
-      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      && isSubmissionAdmission()) {
       gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;
@@ -1021,7 +1034,7 @@ test('dead-window unconfirmed commit reconciles from same-account replacement wi
   t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
     const target = String(args[0]);
     if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
-      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      && isSubmissionAdmission()) {
       gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;
@@ -1105,4 +1118,182 @@ test('a submission stopped during upload, before commit, frees the plugin for th
   assert.equal(f.prepares(), 1, 'a commit whose receipt was lost is reconciled, never prepared again');
   assert.equal(f.backend.uploads.length, 1);
   assert.equal(f.commits(), 1);
+});
+
+function interceptEviction(t: TestContext) {
+  const evictionCallbacks: Array<() => void> = [];
+  const evictionScheduled = Promise.withResolvers<void>();
+  const origSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ms === 30 * 60_000 && typeof fn === 'function') {
+      evictionCallbacks.push(() => fn(...args));
+      evictionScheduled.resolve();
+      return { unref() { return this; }, ref() { return this; }, [Symbol.toPrimitive]() { return 0; } } as unknown as NodeJS.Timeout;
+    }
+    return origSetTimeout(fn, ms, ...args);
+  }) as typeof globalThis.setTimeout);
+
+  return async () => {
+    await evictionScheduled.promise;
+    assert.ok(evictionCallbacks.length >= 1, 'Expected completed submission to schedule 30-minute retention eviction');
+    for (const run of evictionCallbacks.splice(0)) run();
+  };
+}
+
+test('completed submission whose status was never polled past the 30-minute retention window does not lock out later submits', async t => {
+  const evict = interceptEviction(t);
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const id1 = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  assert.equal((await a.exec('plugin-contributions:submit', id1)).status, 200);
+
+  await f.waitTempEmpty();
+  await evict();
+
+  const b = await f.openWindow();
+  const id2 = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  const retry = await b.exec('plugin-contributions:submit', id2);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal((await f.waitComplete(b, id2)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 2);
+  assert.equal(f.commits(), 2);
+});
+
+for (const scenario of ['cancel upload', 'lost commit', 'lost prepare'] as const) {
+  test(`submission recovery after retention eviction: ${scenario}`, async t => {
+    const evict = interceptEviction(t);
+    const f = await createHarness(t);
+    const a = await f.openWindow();
+    const first = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId;
+    const upload = 'PUT /dev-local/member-upload';
+    const uploading = Promise.withResolvers<void>(), response = Promise.withResolvers<unknown>();
+    if (scenario === 'cancel upload') {
+      f.backend.hooks.set(upload, () => uploading.resolve());
+      f.backend.replies.set(upload, response.promise);
+    } else {
+      f.state.afterFetch = async route => {
+        if (route.endsWith(scenario === 'lost commit' ? '/commit' : '/prepare')) throw new Error('receipt lost');
+      };
+    }
+    assert.equal((await a.exec('plugin-contributions:submit', first)).status, 200);
+    if (scenario === 'cancel upload') {
+      await uploading.promise;
+      assert.equal((await a.exec('plugin-contributions:cancel', first)).status, 200);
+      response.resolve({});
+      f.backend.hooks.delete(upload);
+      f.backend.replies.delete(upload);
+    }
+    await f.waitTempEmpty();
+    f.state.afterFetch = async () => {};
+    assert.equal((await a.retire()).status, 200);
+    await evict();
+
+    const b = await f.openWindow();
+    const next = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId;
+    const retry = await b.exec('plugin-contributions:submit', next);
+    if (scenario === 'lost prepare') {
+      assert.equal(retry.body.error.code, 'PRECONDITION_FAILED');
+      assert.equal(f.prepares(), 1);
+      assert.equal(f.commits(), 0);
+      return;
+    }
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal((await f.waitComplete(b, next)).operation?.status, 'succeeded');
+    assert.equal(f.prepares(), scenario === 'cancel upload' ? 2 : 1);
+    if (scenario === 'lost commit') assert.equal(f.backend.uploads.length, 1);
+    assert.equal(f.commits(), 1);
+  });
+}
+
+test('prepare rejected with HTTP 429 clears the claim without polling and allows immediate retry', async t => {
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const id1 = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+
+  const prepareRoute = 'POST /api/plugin-contributions/prepare';
+  f.backend.statuses.set(prepareRoute, 429);
+  f.backend.replies.set(prepareRoute, { error: { code: 'RATE_LIMITED', message: 'rate limited' } });
+
+  assert.equal((await a.exec('plugin-contributions:submit', id1)).status, 200);
+  await f.waitTempEmpty();
+  assert.equal(f.prepares(), 1);
+  assert.equal(f.commits(), 0);
+
+  f.backend.statuses.delete(prepareRoute);
+  f.backend.replies.delete(prepareRoute);
+
+  const b = await f.openWindow();
+  const id2 = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  const retry = await b.exec('plugin-contributions:submit', id2);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal((await f.waitComplete(b, id2)).operation?.status, 'succeeded');
+  assert.equal(f.prepares(), 2);
+  assert.equal(f.commits(), 1);
+});
+
+for (const failure of [
+  { name: 'ECONNREFUSED', makeError: () => new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', syscall: 'connect' }) }) },
+  { name: 'ENOTFOUND', makeError: () => new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }) }) },
+  { name: 'ENETUNREACH', makeError: () => new TypeError('fetch failed', { cause: Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH', syscall: 'connect' }) }) },
+  {
+    name: 'AggregateError pre-connect',
+    makeError: () => new TypeError('fetch failed', {
+      cause: new AggregateError([
+        Object.assign(new Error('connect ECONNREFUSED ::1:443'), { code: 'ECONNREFUSED', syscall: 'connect' }),
+        Object.assign(new Error('connect ENETUNREACH 127.0.0.1:443'), { code: 'ENETUNREACH', syscall: 'connect' }),
+      ], 'connect failed'),
+    }),
+  },
+] as const) {
+  test(`prepare pre-connect network failure (${failure.name}) clears the claim and allows retry`, async t => {
+    const f = await createHarness(t);
+    const a = await f.openWindow();
+    const id1 = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+
+    f.setBeforeFetch(pathname => {
+      if (pathname.endsWith('/prepare')) throw failure.makeError();
+    });
+
+    assert.equal((await a.exec('plugin-contributions:submit', id1)).status, 200);
+    await f.waitTempEmpty();
+    assert.equal(f.prepares(), 0);
+    assert.equal(f.commits(), 0);
+
+    f.setBeforeFetch(() => {});
+
+    const b = await f.openWindow();
+    const id2 = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+    const retry = await b.exec('plugin-contributions:submit', id2);
+    assert.equal(retry.status, 200, JSON.stringify(retry.body));
+    assert.equal((await f.waitComplete(b, id2)).operation?.status, 'succeeded');
+    assert.equal(f.prepares(), 1);
+    assert.equal(f.commits(), 1);
+  });
+}
+
+test('prepare post-dispatch ECONNRESET keeps the anti-duplicate claim intact', async t => {
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const id1 = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+
+  f.state.afterFetch = async pathname => {
+    if (pathname.endsWith('/prepare')) {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+    }
+  };
+
+  assert.equal((await a.exec('plugin-contributions:submit', id1)).status, 200);
+  await f.waitTempEmpty();
+  assert.equal(f.prepares(), 1);
+  assert.equal(f.commits(), 0);
+
+  f.state.afterFetch = async () => {};
+
+  const b = await f.openWindow();
+  const id2 = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  const retry = await b.exec('plugin-contributions:submit', id2);
+  assert.notEqual(retry.status, 200);
+  assert.equal(retry.body.error?.code, 'PRECONDITION_FAILED', JSON.stringify(retry.body));
+  assert.equal(f.prepares(), 1);
+  assert.equal(f.commits(), 0);
 });
