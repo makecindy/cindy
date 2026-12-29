@@ -35,7 +35,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderShareMode() {
+function renderShareMode(onForward?: () => void, forwarding = false) {
   render(
     <div>
       {['m1', 'm2'].map((id) => (
@@ -45,7 +45,7 @@ function renderShareMode() {
         </div>
       ))}
       <input aria-label="Draft" />
-      <ShareSelectionBar sessionId={SESSION} getContentWidth={() => 600} barWidth={600} />
+      <ShareSelectionBar onForward={onForward} forwarding={forwarding} sessionId={SESSION} getContentWidth={() => 600} barWidth={600} />
     </div>,
   );
   return screen.getAllByRole('checkbox', { name: 'chat.shareImage.checkboxLabel' })[0]!;
@@ -73,5 +73,26 @@ it('still leaves Escape and ⌘/Ctrl+A to a text field', () => {
   expect(shareSelectionStore.count()).toBe(0);
 
   act(() => { fireEvent.keyDown(draft, { key: 'Escape' }); });
+  expect(shareSelectionStore.isActive(SESSION)).toBe(true);
+});
+
+it('opens forwarding only for a nonempty selection', () => {
+  const forward = vi.fn();
+  const checkbox = renderShareMode(forward);
+  const button = screen.getByRole('button', { name: 'chat.groupContext.forward' });
+  fireEvent.click(button);
+  expect(forward).not.toHaveBeenCalled();
+  fireEvent.click(checkbox);
+  fireEvent.click(button);
+  expect(forward).toHaveBeenCalledTimes(1);
+  expect(shareSelectionStore.getSelectedIds()).toEqual(['m1']);
+});
+
+it('does not change the selection while the group preview owns the keyboard', () => {
+  const checkbox = renderShareMode(vi.fn(), true);
+  fireEvent.click(checkbox);
+  fireEvent.keyDown(checkbox, { key: 'a', ctrlKey: true });
+  fireEvent.keyDown(checkbox, { key: 'Escape' });
+  expect(shareSelectionStore.getSelectedIds()).toEqual(['m1']);
   expect(shareSelectionStore.isActive(SESSION)).toBe(true);
 });

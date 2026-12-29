@@ -32,6 +32,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useImperativeHandle,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -461,6 +462,7 @@ import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
 type MessageStreamProps = {
+  groupContextRef?: React.Ref<() => readonly RenderItem[]>;
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   header?: ReactNode;
@@ -3282,6 +3284,7 @@ function sameGalleryImages(
 }
 
 export function MessageStream({
+  groupContextRef,
   header,
   footer,
   pendingMessages: tailPendingMessages,
@@ -3782,6 +3785,7 @@ export function MessageStream({
     messages,
     botTailReplyIds,
   ]);
+  useImperativeHandle(groupContextRef, () => () => allRenderItems, [allRenderItems]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const progressIds = useMemo(
     () => simplifiedBotConversation ? EMPTY_STRING_SET : collectProgressIds(renderMetadataItems, isSessionStreaming),

@@ -1,3 +1,4 @@
+import { continueGroupContext } from './continueGroupContext';
 import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
 import { BotGroupProcess, resolveOpenableBotGroupProcessOrigin } from './BotGroupProcess';
 import { ArrowUpRight, Bot, FileText } from 'lucide-react';
@@ -767,7 +768,24 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         },
       }
     : undefined;
+  const copyText = stripBotGroupAttachmentLinks((share ? share.authorKind : message.authorKind) === 'user'
+    ? botGroupSelectionQuoteDisplayText(share ? (share.status === 'available' ? share.content : '') : message.content)
+    : share ? (share.status === 'available' ? share.content : '') : message.content);
+  const continueAction = props.reactionGroupId && navigation && !message.pending && !message.deleted
+    && !message.outbox && copyText.trim()
+    ? {
+        key: 'continue-group-context',
+        label: t('chat.groupContext.continue'),
+        icon: <ArrowUpRight size={14} className="shrink-0 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          void continueGroupContext(copyText, (path, state) => navigation.navigator.push(path, state)).then(result => {
+            if (result === 'occupied') toast.warning(t('chat.groupContext.occupied'));
+          });
+        },
+      }
+    : undefined;
   const mergedMenuActions = [
+    ...(continueAction ? [continueAction] : []),
     ...(openOriginalSessionAction ? [openOriginalSessionAction] : []),
     ...(props.menuActions ?? []),
   ];
@@ -785,9 +803,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onEdit={!topicCard && props.onEdit ? () => props.onEdit!(message.id) : undefined}
         onReply={props.onOpenThread ? () => props.onOpenThread!(message.id) : undefined}
         controls={controls}
-        copyText={stripBotGroupAttachmentLinks((share ? share.authorKind : message.authorKind) === 'user'
-          ? botGroupSelectionQuoteDisplayText(share ? (share.status === 'available' ? share.content : '') : message.content)
-          : share ? (share.status === 'available' ? share.content : '') : message.content)}
+        copyText={copyText}
         replyCountShown={Boolean(threadPreview || topicCard)}
         menuActions={mergedMenuActions.length ? mergedMenuActions : undefined}
       />

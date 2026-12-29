@@ -31,6 +31,8 @@ import { CheckCircleMark } from '@/components/ui/checkbox';
 const log = createLogger('ShareSelectionBar');
 
 interface ShareSelectionBarProps {
+  onForward?: () => void;
+  forwarding?: boolean;
   sessionId: string;
   getContentWidth: () => number;
   barWidth: CSSProperties['width'];
@@ -39,6 +41,8 @@ interface ShareSelectionBarProps {
 type BusyKind = 'copy' | 'download';
 
 export function ShareSelectionBar({
+  onForward,
+  forwarding,
   sessionId,
   getContentWidth,
   barWidth,
@@ -62,14 +66,14 @@ export function ShareSelectionBar({
     const bar = barRef.current;
     if (!bar) return;
     const update = () => {
-      const nextCompact = bar.getBoundingClientRect().width < 640;
+      const nextCompact = bar.getBoundingClientRect().width < (onForward ? 800 : 640);
       setCompactLayout((current) => (current === nextCompact ? current : nextCompact));
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(bar);
     return () => observer.disconnect();
-  }, []);
+  }, [onForward]);
 
   const toggleAll = useCallback(() => {
     const messageIds = queryShareableMessageIds(sessionId);
@@ -152,7 +156,7 @@ export function ShareSelectionBar({
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.defaultPrevented) return;
+      if (forwarding || e.defaultPrevented) return;
       if (editableTargetConsumesKey(e.target, e.key)) return;
       if (busy) return;
       if (e.key === 'Escape') {
@@ -167,7 +171,7 @@ export function ShareSelectionBar({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, toggleAll]);
+  }, [busy, toggleAll, forwarding]);
 
   const disabled = count === 0 || busy !== null;
 
@@ -225,6 +229,11 @@ export function ShareSelectionBar({
         >
           {t('chat.shareImage.cancel')}
         </Button>
+        {onForward && (
+          <Button variant="primary" size="lg" type="button" onClick={onForward} disabled={disabled}>
+            {t('chat.groupContext.forward')}
+          </Button>
+        )}
         <Button
           variant="primary"
           size="lg"

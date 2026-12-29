@@ -42,6 +42,8 @@ import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 
 import {
   Profiler,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -258,6 +260,7 @@ import {
   tryRequestFollowLatest,
 } from '@/components/chat/autoFollowIntent';
 import { useComposerOverlayMetrics } from './useComposerOverlayMetrics';
+import type { GroupContextRequest } from '@/features/bots/GroupContextDialog';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import {
   shareSelectionStore,
@@ -882,6 +885,8 @@ export function createWritableDirRemovalQueue() {
 }
 
 const EMPTY_STRING_ARRAY: string[] = [];
+
+const GroupContextDialog = lazy(() => import('@/features/bots/GroupContextDialog'));
 
 type SessionMessageStreamProps = React.ComponentProps<typeof MessageStream> & {
   switchView?: 'task' | 'collaboration';
@@ -6884,6 +6889,19 @@ function CCAgentSessionContent({
   );
 
   const shareSelectionActive = useShareSelectionActive(sessionId);
+  const groupContextRef = useRef<() => GroupContextRequest['items']>(null);
+  const [groupContext, setGroupContext] = useState<GroupContextRequest | null>(null);
+  const allowGroupContext = ownsRoute && !readOnly && !botChatIdentity && !isSharedTaskPeer(remoteDeviceId)
+    && (!session || !isOrcaWorkerSession(session)) && !session?.remoteHostId;
+  const openGroupContext = useCallback((selectedIds?: string[]) => {
+    if (!sessionId || !groupContextRef.current) return;
+    setGroupContext({ sessionId, items: groupContextRef.current(), selectedIds, owner: getDataOwnerGeneration() });
+  }, [sessionId]);
+  const shareToGroup = useCallback(() => openGroupContext(), [openGroupContext]);
+  const forwardToGroup = useCallback(() => openGroupContext(shareSelectionStore.getSelectedIds()), [openGroupContext]);
+  useEffect(() => {
+    setGroupContext(null);
+  }, [sessionId]);
   const shareSelectionBlocked =
     Boolean(sessionBinding.attached || sessionBinding.unavailable) ||
     worktreePreparing ||
@@ -7512,6 +7530,7 @@ function CCAgentSessionContent({
     isLocalUserSend,
     ownsHardwareScrollActions: ownsHardwareTaskActions,
     onInlinePlanVisibilityChange: handleInlinePlanVisibilityChange,
+    groupContextRef: allowGroupContext ? groupContextRef : undefined,
   };
   const messageStreamEl = (
     <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
@@ -7680,6 +7699,7 @@ function CCAgentSessionContent({
             <BotSessionContentHeaderRegistration bot={botChatIdentity} />
           ) : (
             <SessionContentHeaderRegistration
+              onShareToGroup={allowGroupContext ? shareToGroup : undefined}
               session={session}
               remoteSessionUnavailable={remoteSessionUnavailable}
               remoteSyncing={remoteLoading === 'syncing'}
@@ -7687,6 +7707,14 @@ function CCAgentSessionContent({
             />
           )
         ) : null}
+        {allowGroupContext && groupContext && groupContext.sessionId === sessionId && (
+          <Suspense fallback={null}>
+            <GroupContextDialog request={groupContext} onClose={sent => {
+              if (sent && groupContext.selectedIds && shareSelectionStore.isActive(sessionId)) shareSelectionStore.exit();
+              setGroupContext(null);
+            }} />
+          </Suspense>
+        )}
         {showTaskActionBar && <TaskActionBar syncing={remoteLoading === 'inline-syncing'} />}
         {ownsRoute && session?.sideChatPromoted && (
           <LinkedSideChatOrigin
@@ -8110,6 +8138,8 @@ function CCAgentSessionContent({
                 />
               ) : shareSelectionActive && sessionId ? (
                 <ShareSelectionBar
+                  onForward={allowGroupContext ? forwardToGroup : undefined}
+                  forwarding={Boolean(groupContext)}
                   sessionId={sessionId}
                   barWidth={inputWidth}
                   getContentWidth={getMessageWidth}
