@@ -6541,6 +6541,7 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
       return {ok:true,result:{}};
     }};
   const guest=app.guestTasks;
+  t.after(() => guest.close());
   await assert.rejects(guest.join('https://foreign.invalid/shared-task/join#'+token));
   const nativeOnly = {v:2,kind:'shared-task',invitation:'A'.repeat(43),networkId:'test',rootPublicKey:'A'.repeat(43),
     resourceId:'project',hostDeviceId:'fixture-host',region:'cn'};
@@ -6577,6 +6578,38 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   const latest=await guest.history(), earlier=await guest.history(latest.before);
   assert.equal(latest.rows.length,30);assert.equal(earlier.rows.length,5);assert.equal(earlier.before,'');
   assert.equal(new Set([...earlier.rows,...latest.rows].map(r=>r.id)).size,35);
+  const currentGuest = guest.active;
+  const target = { ...app.guestTarget, message: 'page-0' };
+  const expanded = await guest.historyForLink(target, latest);
+  assert.equal(guest.active, currentGuest);
+  assert.equal(latest.rows.length, 30);
+  assert.equal(expanded.rows.length, 35);
+  assert.equal(expanded.rows.some(row => row.id === target.message), true);
+  assert.equal(expanded.before, '');
+  await assert.rejects(guest.historyForLink({ ...target, host: 'another-host' }, latest), { feedbackKey: 'guest_closed' });
+  const originalHistory = guest.history;
+  let reads = 0;
+  guest.history = async cursor => {
+    reads++;
+    return { rows: [{ id: 'older-' + reads, clientId: 'client-' + reads }], before: cursor + '-earlier' };
+  };
+  try {
+    assert.equal(await guest.historyForLink({ ...target, message: latest.rows[0].id }, latest), latest);
+    assert.equal(reads, 0);
+    const byClient = await guest.historyForLink({ ...target, message: 'client-1' }, latest);
+    assert.equal(byClient.rows[0].clientId, 'client-1');
+    assert.equal(reads, 1);
+    await guest.historyForLink({ ...target, message: 'unknown' }, latest);
+    assert.equal(reads, 3);
+    const blocked = Promise.withResolvers();
+    guest.history = () => blocked.promise;
+    const stale = guest.historyForLink(target, latest);
+    guest.close();
+    blocked.resolve(earlier);
+    await assert.rejects(stale, { feedbackKey: 'guest_closed' });
+  } finally {
+    guest.history = originalHistory;
+  }
   const anchored=await guest.open(entry.sharedTaskId,{...app.guestTarget,message:'page-0'});
   assert.equal(anchored.rows.length,35);
   assert.ok(anchored.rows.some(row=>row.id==='page-0'));

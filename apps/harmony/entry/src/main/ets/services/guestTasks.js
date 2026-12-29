@@ -234,6 +234,7 @@ export class GuestTasks {
       guest,
       client: this.app.client,
       task: listed.sessionId,
+      host: listed.hostDeviceId,
       owner: this.app.session.id,
       epoch: this.app.authEpoch,
       title: listed.title,
@@ -249,18 +250,10 @@ export class GuestTasks {
         { topics: ['session:' + active.task], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES },
       ]);
       active.subscribed = true;
-      const page = await this.history();
+      const latest = await this.history();
       if (this.active !== active) throw feedbackError('guest_closed');
-      const message = expected?.message;
-      for (let i = 0; i < 2 && message && page.before &&
-          !page.rows.some(row => row.id === message || row.clientId === message); i++) {
-        const older = await this.history(page.before);
-        if (this.active !== active) throw feedbackError('guest_closed');
-        if (page.before === older.before) break;
-        const known = new Set(page.rows.map(row => row.id));
-        page.rows = [...older.rows.filter(row => !known.has(row.id)), ...page.rows];
-        page.before = older.before;
-      }
+      const page = expected?.message ? await this.historyForLink(expected, latest) : latest;
+      if (this.active !== active) throw feedbackError('guest_closed');
       active.opened = true;
       this.watchAccess();
       return page;
@@ -268,6 +261,22 @@ export class GuestTasks {
       if (this.active === active) this.close();
       throw e;
     }
+  }
+  async historyForLink(target, page) {
+    const active = this.active;
+    if (!active || active.id !== target.id || active.host !== target.host || active.task !== target.task ||
+        active.client !== this.app.client || active.epoch !== this.app.authEpoch || active.owner !== this.app.session?.id) {
+      throw feedbackError('guest_closed');
+    }
+    for (let i = 0; i < 2 && target.message && page.before; i++) {
+      if (page.rows.some(row => row.id === target.message || row.clientId === target.message)) break;
+      const older = await this.history(page.before);
+      if (this.active !== active) throw feedbackError('guest_closed');
+      if (page.before === older.before) break;
+      const known = new Set(page.rows.map(row => row.id));
+      page = { ...page, rows: [...older.rows.filter(row => !known.has(row.id)), ...page.rows], before: older.before };
+    }
+    return page;
   }
   async invoke(active, channel, args) {
     const guard = () => {

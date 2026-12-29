@@ -37,6 +37,8 @@ export struct SharedGuestPage {
   @State private focused: string = '';
   private focusTimer: number = -1;
   private pendingRefresh: boolean = false;
+  private pendingLink?: GuestTarget = undefined;
+  private linkRevision: number = 0;
   private loadedEarlier: boolean = false;
   private generation: number = 0;
 
@@ -51,6 +53,7 @@ export struct SharedGuestPage {
   }
 
   private resetTask(): void {
+    this.pendingLink = undefined;
     this.generation++; clearTimeout(this.focusTimer); this.focused = ''; this.armedApprovalKey = '';
     this.workspace?.guestTasks.close();
     this.taskId = '';
@@ -73,8 +76,10 @@ export struct SharedGuestPage {
     if (this.workspace?.guestTarget) {
       const target = this.workspace.guestTarget;
       this.workspace.guestTarget = undefined;
+      this.linkRevision++;
       if (this.taskId === target.id) {
-        this.focusLink(target);
+        this.pendingLink = target.message ? target : undefined;
+        this.followLink();
         return;
       }
       if (this.busy || this.taskId) this.resetTask();
@@ -105,7 +110,9 @@ export struct SharedGuestPage {
     } finally {
       if (generation === this.generation) {
         this.busy = false;
-        if (this.pendingRefresh) {
+        if (this.pendingLink) {
+          this.followLink();
+        } else if (this.pendingRefresh) {
           this.pendingRefresh = false;
           this.refreshLive();
         }
@@ -120,13 +127,35 @@ export struct SharedGuestPage {
     });
   }
 
+  private followLink(): void {
+    if (this.busy || !this.pendingLink) return;
+    const target = this.pendingLink;
+    this.pendingLink = undefined;
+    if (!target.message) return;
+    const revision = this.linkRevision;
+    this.run(async generation => {
+      const page = await this.workspace!.guestTasks.historyForLink(target, {
+        title: this.title, rows: this.rows, before: this.before
+      });
+      if (generation !== this.generation || revision !== this.linkRevision) return;
+      this.loadedEarlier = true;
+      this.rows = questionHistoryLinks(page.rows);
+      this.before = page.before || '';
+      this.focusLink(target);
+    });
+  }
+
   private focusLink(target: GuestTarget): void {
     if (!target.message) return;
     const hit = this.rows.find((row: GuestRow) => row.clientId === target.message || row.id === target.message);
-    if (!hit) return;
+    if (!hit) {
+      this.problem = this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('feedback_action_unavailable');
+      return;
+    }
     const generation = this.generation;
+    const revision = this.linkRevision;
     setTimeout(() => {
-      if (this.generation === generation && this.taskId === target.id) this.jumpTo(hit.id);
+      if (this.generation === generation && this.linkRevision === revision && this.taskId === target.id) this.jumpTo(hit.id);
     }, 0);
   }
 
