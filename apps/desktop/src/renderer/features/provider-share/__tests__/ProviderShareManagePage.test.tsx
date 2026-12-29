@@ -976,7 +976,7 @@ describe('ProviderShareManagePage', () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith({ action: 'set-member', memberId: 'mem-1', status: 'remove' }),
     );
-    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }), expect.any(AbortSignal));
   });
 
   it.each([

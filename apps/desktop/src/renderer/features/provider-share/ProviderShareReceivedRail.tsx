@@ -380,8 +380,8 @@ export function ProviderShareInvitationDetail({
     let succeeded = false;
     try {
       const result = await command({ action: 'accept-invitation', memberId: invitation.memberId });
-      refreshProviderShareReceived();
       if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      refreshProviderShareReceived();
       succeeded = true;
       toast.success(
         result.status === 'paused' || result.ownerPaused
@@ -394,7 +394,7 @@ export function ProviderShareInvitationDetail({
       toast.error(t(mapIpcErrorToI18nKey(error)));
     } finally {
       if (!succeeded) onActionEnd?.(invitation);
-      if (mounted.current) setBusy(null);
+      if (mounted.current && isDataOwnerGenerationCurrent(ownerAtStart)) setBusy(null);
     }
   };
 
@@ -406,8 +406,8 @@ export function ProviderShareInvitationDetail({
     let succeeded = false;
     try {
       await command({ action: 'leave', memberId: invitation.memberId });
-      refreshProviderShareReceived();
       if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      refreshProviderShareReceived();
       succeeded = true;
       toast.info(t('providerShare.invitation.declinedToast', { name: owner, provider }));
       onDeclined?.(invitation);
@@ -416,7 +416,7 @@ export function ProviderShareInvitationDetail({
       toast.error(t(mapIpcErrorToI18nKey(error)));
     } finally {
       if (!succeeded) onActionEnd?.(invitation);
-      if (mounted.current) setBusy(null);
+      if (mounted.current && isDataOwnerGenerationCurrent(ownerAtStart)) setBusy(null);
     }
   };
 
@@ -500,7 +500,21 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [leaving, setLeaving] = useState(false);
+  const leaveMounted = useRef(true);
+  const leaveSeq = useRef(0);
+  const leaveConfirmAbortRef = useRef<AbortController | null>(null);
   const [configuringModel, setConfiguringModel] = useState<{ id: string; name: string } | null>(null);
+
+  useEffect(() => {
+    leaveMounted.current = true;
+    leaveSeq.current += 1;
+    return () => {
+      leaveMounted.current = false;
+      leaveSeq.current += 1;
+      leaveConfirmAbortRef.current?.abort();
+      leaveConfirmAbortRef.current = null;
+    };
+  }, [share.memberId]);
   const credentialConsent = useCredentialConsent(share.shareId, leaving);
   const source = useProviderShareSource();
   const status = receivedStatus(share);
@@ -532,22 +546,46 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   }, [isPluginEngine, pluginEngine, provider, catalog.modelVisibilityOverrides, t]);
 
   const leave = async () => {
-    const ok = await confirm({
-      title: t('providerShare.received.leaveConfirm.title', {
-        name: share.owner.displayName,
-        provider: share.providerLabel,
-      }),
-      description: t('providerShare.received.leaveConfirm.description'),
-      confirmText: t('providerShare.received.leaveConfirm.confirm'),
-      confirmVariant: 'destructive',
-    });
-    if (!ok) return;
+    const ownerAtStart = getDataOwnerGeneration();
+    const seq = leaveSeq.current;
+    leaveConfirmAbortRef.current?.abort();
+    const controller = new AbortController();
+    leaveConfirmAbortRef.current = controller;
+    let ok = false;
+    try {
+      ok = await confirm(
+        {
+          title: t('providerShare.received.leaveConfirm.title', {
+            name: share.owner.displayName,
+            provider: share.providerLabel,
+          }),
+          description: t('providerShare.received.leaveConfirm.description'),
+          confirmText: t('providerShare.received.leaveConfirm.confirm'),
+          confirmVariant: 'destructive',
+        },
+        controller.signal,
+      );
+    } finally {
+      if (leaveConfirmAbortRef.current === controller) {
+        leaveConfirmAbortRef.current = null;
+      }
+    }
+    if (
+      !ok
+      || controller.signal.aborted
+      || !leaveMounted.current
+      || seq !== leaveSeq.current
+      || !isDataOwnerGenerationCurrent(ownerAtStart)
+    ) {
+      return;
+    }
     setLeaving(true);
     try {
       await (source?.command ?? window.electronAPI.providerShare.command)({
         action: 'leave',
         memberId: share.memberId,
       });
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
       toast.success(
         t('providerShare.received.left', {
           name: share.owner.displayName,
@@ -555,9 +593,10 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
         }),
       );
     } catch (error) {
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
       toast.error(t(mapIpcErrorToI18nKey(error)));
     } finally {
-      setLeaving(false);
+      if (leaveMounted.current && isDataOwnerGenerationCurrent(ownerAtStart)) setLeaving(false);
     }
   };
 

@@ -5,6 +5,10 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderShareInvitation } from '@cindy/device-link';
 
 import { Button } from '@/components/ui/button';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import {
@@ -95,6 +99,7 @@ export function ProviderShareInvitationDialog({
 
   const accept = useCallback(async () => {
     if (busy) return;
+    const ownerAtStart = getDataOwnerGeneration();
     setBusy('accept');
     onPhaseChangeRef.current?.('submitting');
     try {
@@ -102,21 +107,23 @@ export function ProviderShareInvitationDialog({
         action: 'accept-invitation',
         memberId: invitation.memberId,
       });
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
       refreshProviderShareReceived();
       if (!mounted.current) return;
       onPhaseChangeRef.current?.('done');
       setView({ kind: 'done', ownerPaused: result.status === 'paused' || result.ownerPaused === true });
     } catch (error) {
-      if (!mounted.current) return;
+      if (!mounted.current || !isDataOwnerGenerationCurrent(ownerAtStart)) return;
       onPhaseChangeRef.current?.('idle');
       toast.error(t(mapIpcErrorToI18nKey(error)));
     } finally {
-      if (mounted.current) setBusy(null);
+      if (mounted.current && isDataOwnerGenerationCurrent(ownerAtStart)) setBusy(null);
     }
   }, [busy, invitation.memberId, t]);
 
   const decline = useCallback(async () => {
     if (busy) return;
+    const ownerAtStart = getDataOwnerGeneration();
     setBusy('decline');
     onPhaseChangeRef.current?.('submitting');
     try {
@@ -124,16 +131,17 @@ export function ProviderShareInvitationDialog({
         action: 'leave',
         memberId: invitation.memberId,
       });
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
       refreshProviderShareReceived();
       if (!mounted.current) return;
       toast.info(t('providerShare.invitation.declinedToast', { name: owner, provider }));
       onClose();
     } catch (error) {
-      if (!mounted.current) return;
+      if (!mounted.current || !isDataOwnerGenerationCurrent(ownerAtStart)) return;
       onPhaseChangeRef.current?.('idle');
       toast.error(t(mapIpcErrorToI18nKey(error)));
     } finally {
-      if (mounted.current) setBusy(null);
+      if (mounted.current && isDataOwnerGenerationCurrent(ownerAtStart)) setBusy(null);
     }
   }, [busy, invitation.memberId, onClose, owner, provider, t]);
 

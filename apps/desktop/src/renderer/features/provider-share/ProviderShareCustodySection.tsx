@@ -51,6 +51,8 @@ export function ProviderShareCustodySection({
   const currentView = isDataOwnerGenerationCurrent(viewOwner.current) ? view : null;
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
+  const confirmingRef = useRef(false);
+  const confirmAbortRef = useRef<AbortController | null>(null);
   const readingRef = useRef(false);
   const sequence = useRef(0);
   const writes = useRef(0);
@@ -96,6 +98,9 @@ export function ProviderShareCustodySection({
 
   useEffect(() => {
     if (!isOrgMember) {
+      sequence.current += 1;
+      confirmAbortRef.current?.abort();
+      confirmAbortRef.current = null;
       setView(null);
       setLoadFailed(false);
       return;
@@ -109,6 +114,8 @@ export function ProviderShareCustodySection({
     });
     return () => {
       sequence.current += 1;
+      confirmAbortRef.current?.abort();
+      confirmAbortRef.current = null;
       off();
     };
   }, [isOrgMember, load]);
@@ -171,20 +178,45 @@ export function ProviderShareCustodySection({
         : t('providerShare.custody.disabledHint');
 
   const toggle = async (nextEnabled: boolean) => {
-    if (isRemote || saving.current) return;
+    if (isRemote || saving.current || confirmingRef.current) return;
+    const toggleOwner = getDataOwnerGeneration();
+    if (!isDataOwnerGenerationCurrent(owner) || !isDataOwnerGenerationCurrent(toggleOwner)) return;
+    const generation = sequence.current;
     if (!nextEnabled) {
-      const ok = await confirm({
-        title: t('providerShare.custody.stopConfirm.title', { provider: providerName }),
-        description: t('providerShare.custody.stopConfirm.description'),
-        confirmText: t('providerShare.custody.stopConfirm.confirm'),
-        confirmVariant: 'destructive',
-      });
-      if (!ok) return;
+      confirmAbortRef.current?.abort();
+      const controller = new AbortController();
+      confirmAbortRef.current = controller;
+      confirmingRef.current = true;
+      let ok = false;
+      try {
+        ok = await confirm(
+          {
+            title: t('providerShare.custody.stopConfirm.title', { provider: providerName }),
+            description: t('providerShare.custody.stopConfirm.description'),
+            confirmText: t('providerShare.custody.stopConfirm.confirm'),
+            confirmVariant: 'destructive',
+          },
+          controller.signal,
+        );
+      } finally {
+        confirmingRef.current = false;
+        if (confirmAbortRef.current === controller) {
+          confirmAbortRef.current = null;
+        }
+      }
+      if (
+        !ok
+        || controller.signal.aborted
+        || generation !== sequence.current
+        || !isDataOwnerGenerationCurrent(toggleOwner)
+        || saving.current
+      ) {
+        return;
+      }
     }
     saving.current = true;
     writes.current += 1;
     setBusy(true);
-    const generation = sequence.current;
     let failed = false;
     try {
       const next = await window.electronAPI.providerShare.command({
@@ -192,22 +224,24 @@ export function ProviderShareCustodySection({
         providerId,
         enabled: nextEnabled,
       });
-      if (generation === sequence.current && isDataOwnerGenerationCurrent(owner)) {
-        viewOwner.current = owner;
+      if (generation === sequence.current && isDataOwnerGenerationCurrent(toggleOwner)) {
+        viewOwner.current = toggleOwner;
         setView(next);
         setLoadFailed(false);
         onCustodyChanged?.();
       }
     } catch (error) {
       failed = true;
-      if (generation === sequence.current && isDataOwnerGenerationCurrent(owner)) {
+      if (generation === sequence.current && isDataOwnerGenerationCurrent(toggleOwner)) {
         toast.error(t(mapIpcErrorToIpcAwareKey(error, nextEnabled ? 'enable' : 'disable')));
       }
     } finally {
       saving.current = false;
-      setBusy(false);
+      if (generation === sequence.current && isDataOwnerGenerationCurrent(toggleOwner)) {
+        setBusy(false);
+      }
     }
-    if (failed && generation === sequence.current && isDataOwnerGenerationCurrent(owner)) {
+    if (failed && generation === sequence.current && isDataOwnerGenerationCurrent(toggleOwner)) {
       void load(true);
     }
   };
@@ -218,13 +252,17 @@ export function ProviderShareCustodySection({
       toast.error(t('providerShare.custody.openConsoleFailed'));
       return;
     }
+    const generation = sequence.current;
+    const openOwner = getDataOwnerGeneration();
     try {
       const result = await window.electronAPI.openExternal(url);
-      if (result && result.success === false) {
+      if (result && result.success === false && generation === sequence.current && isDataOwnerGenerationCurrent(openOwner)) {
         toast.error(t('providerShare.custody.openConsoleFailed'));
       }
     } catch {
-      toast.error(t('providerShare.custody.openConsoleFailed'));
+      if (generation === sequence.current && isDataOwnerGenerationCurrent(openOwner)) {
+        toast.error(t('providerShare.custody.openConsoleFailed'));
+      }
     }
   };
 

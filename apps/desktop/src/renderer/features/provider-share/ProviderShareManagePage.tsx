@@ -117,6 +117,17 @@ export function ProviderShareManagePage({
   const remoteLoading = useRef(false);
   const historySeq = useRef(0);
   const historyLoading = useRef(false);
+  const removeConfirmSeq = useRef(0);
+  const removeConfirmAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    removeConfirmSeq.current += 1;
+    return () => {
+      removeConfirmSeq.current += 1;
+      removeConfirmAbortRef.current?.abort();
+      removeConfirmAbortRef.current = null;
+    };
+  }, [providerId, deviceId]);
 
   const load = useCallback(async () => {
     if (deviceId && remoteLoading.current) return;
@@ -334,16 +345,39 @@ export function ProviderShareManagePage({
 
   const removeMember = useCallback(
     async (member: ProviderShareMemberView) => {
-      const ok = await confirm({
-        title: t('providerShare.manage.removeConfirm.title', { name: providerShareMemberName(member) }),
-        description: t('providerShare.manage.removeConfirm.description', {
-          name: providerShareMemberName(member),
-          provider: providerName,
-        }),
-        confirmText: t('providerShare.manage.removeConfirm.confirm'),
-        confirmVariant: 'destructive',
-      });
-      if (ok) await setMember(member, 'remove');
+      const ownerAtStart = getDataOwnerGeneration();
+      const seq = removeConfirmSeq.current;
+      removeConfirmAbortRef.current?.abort();
+      const controller = new AbortController();
+      removeConfirmAbortRef.current = controller;
+      let ok = false;
+      try {
+        ok = await confirm(
+          {
+            title: t('providerShare.manage.removeConfirm.title', { name: providerShareMemberName(member) }),
+            description: t('providerShare.manage.removeConfirm.description', {
+              name: providerShareMemberName(member),
+              provider: providerName,
+            }),
+            confirmText: t('providerShare.manage.removeConfirm.confirm'),
+            confirmVariant: 'destructive',
+          },
+          controller.signal,
+        );
+      } finally {
+        if (removeConfirmAbortRef.current === controller) {
+          removeConfirmAbortRef.current = null;
+        }
+      }
+      if (
+        !ok
+        || controller.signal.aborted
+        || seq !== removeConfirmSeq.current
+        || !isDataOwnerGenerationCurrent(ownerAtStart)
+      ) {
+        return;
+      }
+      await setMember(member, 'remove');
     },
     [confirm, providerName, setMember, t],
   );

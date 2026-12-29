@@ -32,7 +32,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => authState.user,
 }));
 
-const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
+const confirmSpy = vi.hoisted(() => vi.fn<(options: unknown, signal?: AbortSignal) => Promise<boolean>>(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmSpy }),
 }));
@@ -394,5 +394,73 @@ describe('ProviderShareCustodySection', () => {
       />,
     );
     expect(screen.queryByTestId('provider-share-custody-existing-members-hint')).toBeNull();
+  });
+
+  it('aborts pending stop confirmation on unmount and skips set-custody if owner changed while awaiting confirmation', async () => {
+    const activeView: ProviderShareCustodyView = {
+      enabled: true,
+      legacyAllowed: true,
+      consoleUrl: 'https://auth.example.test/console/personal/provider-shares',
+      consoleUrlPath: '/personal/provider-shares',
+      item: {
+        custodyId: 'c-1',
+        providerId: 'anthropic',
+        providerLabel: 'Claude',
+        deviceLinkShareId: 'share-1',
+        status: 'active',
+        everHosted: true,
+        collaboratorsCount: 1,
+        collaboratorPreview: [{ membershipId: 'm-1', displayName: 'Chen Yu', departmentName: 'Eng' }],
+        updatedAt: '2026-12-28T00:00:00.000Z',
+      },
+    };
+    commandMock.mockResolvedValue(activeView);
+
+    let resolveFirstConfirm!: (value: boolean) => void;
+    let firstSignal: AbortSignal | undefined;
+    confirmSpy.mockImplementationOnce((_options, signal) => {
+      firstSignal = signal;
+      return new Promise<boolean>((resolve) => {
+        resolveFirstConfirm = resolve;
+      });
+    });
+
+    const first = render(
+      <ProviderShareCustodySection providerId="anthropic" providerName="Claude" gate="on" selfDeviceName="Mac Studio" />,
+    );
+    const firstSwitch = await screen.findByRole('switch');
+    fireEvent.click(firstSwitch);
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(firstSignal?.aborted).toBe(false);
+
+    setDataOwnerGeneration('user-2', 2);
+    resolveFirstConfirm(true);
+    await Promise.resolve();
+    expect(commandMock).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    setDataOwnerGeneration('user-2', 2);
+    let resolveSecondConfirm!: (value: boolean) => void;
+    let secondSignal: AbortSignal | undefined;
+    confirmSpy.mockImplementationOnce((_options, signal) => {
+      secondSignal = signal;
+      return new Promise<boolean>((resolve) => {
+        resolveSecondConfirm = resolve;
+      });
+    });
+
+    const second = render(
+      <ProviderShareCustodySection providerId="anthropic" providerName="Claude" gate="on" selfDeviceName="Mac Studio" />,
+    );
+    const secondSwitch = await screen.findByRole('switch');
+    fireEvent.click(secondSwitch);
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2));
+    expect(secondSignal?.aborted).toBe(false);
+
+    second.unmount();
+    expect(secondSignal?.aborted).toBe(true);
+    resolveSecondConfirm(true);
+    await Promise.resolve();
+    expect(commandMock).toHaveBeenCalledTimes(2);
   });
 });

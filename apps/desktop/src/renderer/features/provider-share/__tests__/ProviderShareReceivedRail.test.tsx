@@ -353,7 +353,7 @@ describe('ProviderShareReceivedDetail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /providerShare\.received\.leaveAria/ }));
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'leave', memberId: 'mem-1' }));
-    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }), expect.any(AbortSignal));
   });
 
   it('lists the shared models the owner left visible', async () => {
