@@ -1903,6 +1903,70 @@ test('home guide retains only a confirmed disabled computer and ignores a delete
   assert.deepEqual(calls, []);
 });
 
+test('home guide discovers a disabled computer while another computer is still usable', async t => {
+  const { app, home, roster, ports, calls } = await homeGuideFixture(t);
+  const active = { deviceId: 'a', name: 'Desk', online: true, remoteControlEnabled: true };
+  const disabled = { deviceId: 'b', name: 'Laptop', online: true, remoteControlEnabled: false };
+  roster.push(active);
+  await app.devices();
+  assert.equal(home().homeGuide, undefined);
+  const reads = t.mock.method(ports, 'request');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  roster.push(disabled);
+  app.homePresenceChanged(disabled);
+  app.homePresenceChanged(disabled);
+  t.mock.timers.tick(200);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['a']);
+  app.homePresenceChanged({ ...active, online: false });
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(home().homeGuide.devices.map(row => row.deviceId), ['b']);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'a']]);
+});
+
+test('home guide reuses an in-flight directory that confirms a newly disabled computer', async t => {
+  const { app, home, roster, ports, calls } = await homeGuideFixture(t);
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: true };
+  roster.push(host);
+  const reads = t.mock.method(ports, 'request');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = app.devices(false);
+  app.homePresenceChanged({ ...host, remoteControlEnabled: false });
+  t.mock.timers.tick(200);
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(app.state.devices, []);
+  assert.deepEqual(calls, []);
+});
+
+test('home guide refreshes a denied computer on reconnect without restoring remote access', async t => {
+  const { app, home, roster, calls } = await homeGuideFixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: true };
+  roster.push(host);
+  await app.devices(false);
+  await app.forgetHost('pc', 'REMOTE_DISABLED');
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  host.online = false;
+  host.lastSeenAt = new Date(Date.now() - 5 * 60_000).toISOString();
+  await app.recover();
+  assert.equal(home().homeGuide.reason, 'offline');
+  assert.equal(home().homeGuide.devices[0].statusDetail, '5 分钟前在线');
+  host.online = true;
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.equal(app.available('pc'), false);
+  assert.deepEqual(calls, []);
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['pc']);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'pc']]);
+});
+
 test('home guide waits for a confirmed directory before turning an online signal into a usable computer', async t => {
   const { app, home, roster, ports, calls } = await homeGuideFixture(t);
   const discovered = [];

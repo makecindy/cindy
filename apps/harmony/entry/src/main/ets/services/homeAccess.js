@@ -25,8 +25,8 @@ export class HomeAccess {
       const snapshot = { deviceId, name, online, remoteControlEnabled, lastSeenAt };
       if (removed.has(deviceId) || (suppressed?.has(deviceId) && !this.revoked.has(deviceId))) {
         const previous = this.computers.get(deviceId);
-        if (previous) { next.set(deviceId, previous); continue; }
-        if (this.pendingDisabled.has(deviceId)) snapshot.remoteControlEnabled = false;
+        if (previous) snapshot.remoteControlEnabled = previous.remoteControlEnabled;
+        else if (this.pendingDisabled.has(deviceId)) snapshot.remoteControlEnabled = false;
         else if (!this.revoked.has(deviceId)) continue;
       }
       next.set(deviceId, snapshot);

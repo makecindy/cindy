@@ -897,7 +897,7 @@ export class Workspace {
       if (wasDisabled && online && snapshot.remoteControlEnabled === true && !this.homeAccess.revoked.has(id)) {
         this.suppressedPeers?.delete(id);
       }
-      if (this.state.homeGuide && !known && snapshot.online && snapshot.remoteControlEnabled === false && !this.suppressedPeers.has(id)) {
+      if (this.home && !known && snapshot.online && snapshot.remoteControlEnabled === false && !this.suppressedPeers.has(id)) {
         if (this.homePresence.get(id) !== false) {
           this.homePresence.set(id, false);
           this.discoverHomePeer(id);
@@ -944,7 +944,9 @@ export class Workspace {
         if (this.discovery !== batch) return;
         pending = [...batch.ids];
         batch.ids.clear();
-        if (pending.some(host => !this.available(host))) await this.devices(false);
+        const needsDirectory = pending.some(host => this.homePresence.get(host) === false
+          ? !this.homeAccess.computers.has(host) : !this.available(host));
+        if (needsDirectory) await this.devices(false);
         if (this.discovery !== batch) return;
         for (const host of pending) if (!this.home.peers.get(host)?.loaded) this.requestPeerRecovery(host);
       } catch (error) {
