@@ -175,7 +175,7 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
     if (resolution.status === 'missing') missing();
     const physicalRoot = resolution.status === 'approved'
       ? resolution.configuredPhysicalPath
-      : path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
+      : options?.assertRoot ? path.resolve(root) : path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
     let pinned = physicalRoot;
     function openDirectory(name: string) {
       const entry = fs.lstatSync(name, { bigint: true });
@@ -191,17 +191,17 @@ export function pinDirectory(root: string, directory: string, options?: { allowC
       if (!sameFile(fs.statSync(anchor, { bigint: true }), stat)) changed();
       return anchor;
     }
-    if (options?.assertRoot && resolution.status !== 'approved') {
-      const volume = path.parse(path.resolve(root)).root;
+    if (options?.assertRoot) {
+      const volume = path.parse(physicalRoot).root;
       pinned = openDirectory(volume);
-      for (const segment of path.relative(volume, root).split(path.sep).filter(Boolean)) {
+      for (const segment of path.relative(volume, physicalRoot).split(path.sep).filter(Boolean)) {
         pinned = openDirectory(path.join(pinned, segment));
       }
     } else {
       pinned = openDirectory(physicalRoot);
     }
     if (resolution.status === 'approved') {
-      if (!sameFile(fs.fstatSync(descriptors[0], { bigint: true }), resolution.configuredPhysicalStat)
+      if (!sameFile(fs.fstatSync(descriptors[descriptors.length - 1], { bigint: true }), resolution.configuredPhysicalStat)
         || !sameApprovedResolution(resolution, resolveApprovedUserDataRoot(root))) {
         changed();
       }

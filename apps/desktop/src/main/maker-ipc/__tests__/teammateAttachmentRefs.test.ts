@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { renameSync } from 'node:fs';
+import { renameSync, symlinkSync, unlinkSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -120,6 +120,42 @@ describe('teammate PDF attachments', () => {
     expect(await issueAttachmentRef({
       ...target, source: { kind: 'workspace', workingDir: workspace, path: 'unmanaged.pdf' },
     })).toMatchObject({ ok: false });
+  });
+
+  it('rejects an unapproved linked ancestor and a new ordinary root with identical contents', async () => {
+    const home = path.join(root, 'ordinary-home');
+    const saved = path.join(root, 'ordinary-saved');
+    const other = path.join(root, 'other-home');
+    const workspace = path.join(home, 'workspace');
+    for (const dir of [home, other]) {
+      await fs.mkdir(path.join(dir, 'workspace', 'reports'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'workspace', 'reports', 'file.pdf'), pdf);
+    }
+    const create = () => issueAttachmentRef({
+      ...target, source: { kind: 'workspace', workingDir: workspace, path: 'reports/file.pdf' },
+    });
+    const issued = await create();
+    if (!issued.ok) throw new Error(issued.errorCode);
+    const resolve = () => resolveAttachmentRefs({ ...target, refs: [issued.ref] });
+    const original = directories.pinDirectory;
+    const pin = vi.spyOn(directories, 'pinDirectory').mockImplementation((base, dir, options) => {
+      if (base !== workspace) return original(base, dir, options);
+      renameSync(home, saved);
+      try {
+        symlinkSync(other, home, process.platform === 'win32' ? 'junction' : 'dir');
+        try { return original(base, dir, options); }
+        finally { unlinkSync(home); }
+      } finally { renameSync(saved, home); }
+    });
+    try {
+      expect.soft(await create()).toMatchObject({ ok: false });
+      expect.soft(await resolve()).toMatchObject({ ok: false });
+      expect(pin).toHaveBeenCalledTimes(2);
+    } finally { pin.mockRestore(); }
+    expect(await resolve()).toMatchObject({ ok: true });
+    await fs.rename(home, saved);
+    await fs.rename(other, home);
+    expect(await resolve()).toMatchObject({ ok: false });
   });
 
   it('pins the approved logical workspace on issue and resolve', async () => {
