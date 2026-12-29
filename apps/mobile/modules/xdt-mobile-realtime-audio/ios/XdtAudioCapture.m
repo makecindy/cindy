@@ -6,16 +6,31 @@
 // 4 MiB, allocated before engine.start. At a 10ms I/O period the ring tolerates
 // 2.56s of consumer starvation. Overflow is an explicit incomplete-capture error.
 enum { SlotCount = 256, MaxFrames = 4096 };
-typedef struct { float samples[MaxFrames]; UInt32 frames; uint64_t hostTime; } AudioSlot;
+typedef struct { float samples[MaxFrames]; UInt32 frames; uint64_t hostTime; uint64_t muteState; bool crossesMute; } AudioSlot;
 typedef struct {
   AudioSlot slots[SlotCount];
   _Atomic(uint32_t) written;
   _Atomic(uint32_t) read;
   _Atomic(bool) overflow;
+  _Atomic(uint64_t) muteState;
+  uint64_t capturedMuteState;
 } AudioRing;
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && sizeof(uint64_t) == sizeof(long long), "Mute state must stay lock-free.");
+
+static uint64_t PackMuteState(BOOL muted, int64_t round) { return ((uint64_t)round << 1) | (muted ? 1 : 0); }
+
+static void ResetRing(AudioRing *ring) {
+  atomic_store(&ring->written, 0);
+  atomic_store(&ring->read, 0);
+  atomic_store(&ring->overflow, false);
+  ring->capturedMuteState = atomic_load(&ring->muteState);
+}
 
 static OSStatus Capture(AudioRing *ring, const AudioTimeStamp *time,
                         AVAudioFrameCount frames, const AudioBufferList *input) {
+  UInt32 channels = 0;
+  for (UInt32 b = 0; b < input->mNumberBuffers; b++) channels += input->mBuffers[b].mNumberChannels;
+  if (channels == 0 || frames == 0) return noErr;
   uint32_t written = atomic_load_explicit(&ring->written, memory_order_relaxed);
   uint32_t read = atomic_load_explicit(&ring->read, memory_order_acquire);
   if (frames > MaxFrames || written - read >= SlotCount) {
@@ -23,9 +38,9 @@ static OSStatus Capture(AudioRing *ring, const AudioTimeStamp *time,
     return noErr;
   }
   AudioSlot *slot = &ring->slots[written % SlotCount];
-  UInt32 channels = 0;
-  for (UInt32 b = 0; b < input->mNumberBuffers; b++) channels += input->mBuffers[b].mNumberChannels;
-  if (channels == 0) return noErr;
+  slot->muteState = atomic_load_explicit(&ring->muteState, memory_order_acquire);
+  slot->crossesMute = slot->muteState != ring->capturedMuteState;
+  ring->capturedMuteState = slot->muteState;
   for (UInt32 f = 0; f < frames; f++) {
     float sample = 0;
     for (UInt32 b = 0; b < input->mNumberBuffers; b++) {
@@ -99,6 +114,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   uint64_t _outputFrames;
   NSMutableData *_pending;
   double _pendingCapturedAt;
+  uint64_t _pendingMuteState;
   NSInteger _chunkIndex;
   NSUInteger _playbackGeneration;
   NSString *_activePlaybackItemId;
@@ -126,6 +142,21 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
 }
 
 - (BOOL)overflowed { return atomic_load_explicit(&_ring->overflow, memory_order_acquire); }
+- (BOOL)captureMuted { return atomic_load_explicit(&_ring->muteState, memory_order_acquire) & 1; }
+- (int64_t)captureRound { return (int64_t)(atomic_load_explicit(&_ring->muteState, memory_order_acquire) >> 1); }
+
+- (void)resetCaptureMuted:(BOOL)muted round:(int64_t)round {
+  atomic_store_explicit(&_ring->muteState, PackMuteState(muted, round), memory_order_release);
+}
+
+- (BOOL)updateCaptureMuted:(BOOL)muted round:(int64_t)round {
+  const uint64_t current = atomic_load_explicit(&_ring->muteState, memory_order_acquire);
+  const uint64_t next = PackMuteState(muted, round);
+  if (next == current) return YES;
+  if (round <= (int64_t)(current >> 1)) return NO;
+  atomic_store_explicit(&_ring->muteState, next, memory_order_release);
+  return YES;
+}
 
 - (BOOL)startWithSampleRate:(double)sampleRate error:(NSError **)error {
   return [self startWithSampleRate:sampleRate
@@ -209,9 +240,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
       [self stop];
       return NO;
     }
-    atomic_store(&_ring->written, 0);
-    atomic_store(&_ring->read, 0);
-    atomic_store(&_ring->overflow, false);
+    ResetRing(_ring);
     _inputSampleRate = format.sampleRate;
     _targetRate = sampleRate;
     _playbackRate = (isfinite(playbackSampleRate) && playbackSampleRate >= 8000 && playbackSampleRate <= 48000)
@@ -221,7 +250,6 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     _pending = [NSMutableData new];
     _hostAnchor = mach_absolute_time();
     _wallAnchor = NSDate.date.timeIntervalSince1970 * 1000;
-    _captureMuted = NO;
     _activePlaybackItemId = nil;
     _activePlaybackStartMs = 0;
     _activePlaybackQueuedMs = 0;
@@ -450,7 +478,8 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   NSDictionary *packet = @{
     @"base64Pcm16": [_pending base64EncodedStringWithOptions:0],
     @"capturedAt": @(_pendingCapturedAt), @"chunkIndex": @(_chunkIndex++),
-    @"sampleRate": @(_targetRate), @"durationMs": @(frames / _targetRate * 1000)
+    @"sampleRate": @(_targetRate), @"durationMs": @(frames / _targetRate * 1000),
+    @"captureRound": @((int64_t)(_pendingMuteState >> 1))
   };
   [_pending setLength:0];
   return packet;
@@ -460,9 +489,13 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   NSMutableArray *packets = [NSMutableArray new];
   uint32_t read = atomic_load_explicit(&_ring->read, memory_order_relaxed);
   const uint32_t written = atomic_load_explicit(&_ring->written, memory_order_acquire);
-  const BOOL muted = _captureMuted;
+  const uint64_t muteState = atomic_load_explicit(&_ring->muteState, memory_order_acquire);
+  const BOOL muted = muteState & 1;
+  if (muteState != _pendingMuteState) [_pending setLength:0];
+  _pendingMuteState = muteState;
   while (read != written) {
     const AudioSlot *slot = &_ring->slots[read % SlotCount];
+    const BOOL keep = !muted && !slot->crossesMute && slot->muteState == muteState;
     uint64_t end = _sourceFrames + slot->frames;
     uint64_t outputEnd = (uint64_t)ceil(end * _targetRate / _inputSampleRate);
     for (; _outputFrames < outputEnd; _outputFrames++) {
@@ -473,7 +506,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
         _pendingCapturedAt = _wallAnchor + ((int64_t)(slot->hostTime - _hostAnchor)) * _hostTicksToMs
           + offset / _inputSampleRate * 1000;
       }
-      if (!muted) {
+      if (keep) {
         float value = fmaxf(-1, fminf(1, slot->samples[MIN(offset, slot->frames - 1)]));
         int16_t sample = (int16_t)(value * INT16_MAX);
         [_pending appendBytes:&sample length:sizeof(sample)];
@@ -487,8 +520,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     read++;
     atomic_store_explicit(&_ring->read, read, memory_order_release);
   }
-  if (muted && _pending.length) [_pending setLength:0];
-  if (!_engine.isRunning && !muted && _pending.length) [packets addObject:[self takePending]];
+  if (!_engine.isRunning && _pending.length) [packets addObject:[self takePending]];
   return packets;
 }
 

@@ -48,6 +48,8 @@ import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
 import { softFocusRingColor } from "./pluginFocusRing";
 
+export const PLUGIN_PAGE_LOAD_TIMEOUT_MS = 30_000;
+
 function pageColors(colors: ThemeColors) {
   const focusRingSoft = softFocusRingColor(colors.inputCaret);
   return {
@@ -147,12 +149,27 @@ export function PluginPage({
     let started = false;
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
+    let loadTimer: ReturnType<typeof setTimeout> | undefined;
+    let loadAbandoned = false;
     let page: PluginPageDocument | undefined;
     let generation = 0;
     let polling: number | undefined;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const visible = () =>
       current() && focusedRef.current && AppState.currentState === "active";
+    const clearLoadDeadline = () => {
+      if (loadTimer) clearTimeout(loadTimer);
+      loadTimer = undefined;
+    };
+    const armLoadDeadline = () => {
+      clearLoadDeadline();
+      loadTimer = setTimeout(() => {
+        loadTimer = undefined;
+        if (!visible()) return;
+        loadAbandoned = true;
+        setError(true);
+      }, PLUGIN_PAGE_LOAD_TIMEOUT_MS);
+    };
     const close = (document: PluginPageDocument) => {
       if (isMobileAuthOwnerCurrent(owner))
         void invokePlugin(invoke, deviceId, pluginId, "close", {
@@ -250,24 +267,32 @@ export function PluginPage({
       }
     };
     const load = async () => {
+      armLoadDeadline();
       try {
         const opened = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
-        if (!current()) {
+        if (!current() || loadAbandoned) {
           close(opened);
           return;
         }
         page = opened;
+        armLoadDeadline();
         const assets = await loadPluginPageAssets(
           page,
-          (path, offset) => call("asset", { path, offset }),
-          visible,
+          async (path, offset) => {
+            const chunk = await call<PluginPageAsset>("asset", { path, offset });
+            if (current() && !loadAbandoned) armLoadDeadline();
+            return chunk;
+          },
+          () => visible() && !loadAbandoned,
         );
-        if (!visible()) return;
+        if (!visible() || loadAbandoned) return;
+        clearLoadDeadline();
         documentRef.current = page;
         setContent({ document: page, assets, dispose, current });
         loadedCallback.current?.();
       } catch {
-        if (visible()) setError(true);
+        clearLoadDeadline();
+        if (visible() && !loadAbandoned) setError(true);
       }
     };
     const sync = () => {
@@ -304,6 +329,8 @@ export function PluginPage({
     const dispose = () => {
       if (request.current !== call) return;
       disposed = true;
+      loadAbandoned = true;
+      clearLoadDeadline();
       documentRef.current = undefined;
       request.current = null;
       syncPage.current = null;

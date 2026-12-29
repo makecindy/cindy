@@ -346,6 +346,27 @@ describe('sourceCooldown and same-account remote failover', () => {
     });
   });
 
+  it('can move to another model on the same account when only the current model is out of quota', async () => {
+    const opus: ModelGroupCandidate = { agentKind: 'cc', providerId: 'anthropic', accountId: 'a1', model: 'claude-opus-5-6' };
+    const haiku: ModelGroupCandidate = { ...opus, model: 'claude-haiku-5-5' };
+    const decision = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: 'mixed' }, pickedKey: modelGroupCandidateKey(opus), at: NOW }),
+        readTaskAccount: () => 'a1',
+        config: () => normalizeModelGroupsConfig({ routes: [{ id: 'mixed', name: 'Mixed', strategy: 'order', candidates: [opus, haiku] }] }),
+        candidateFacts: async () => [
+          { available: false, modelName: 'Opus', sourceName: 'Anthropic', windows: null, quotaLimit: { untilMs: NOW + HOUR_MS } },
+          { available: true, modelName: 'Haiku', sourceName: 'Anthropic', windows: null },
+        ],
+        now: () => NOW,
+      },
+      's-model-quota',
+      { source: 'desktop', agentKind: 'cc', providerId: 'anthropic', model: opus.model },
+      { hasImages: false },
+    );
+    expect(decision).toMatchObject({ action: 'switch', cause: 'preflight-unavailable', target: { accountId: 'a1', model: haiku.model } });
+  });
+
   it('scopes clearRouteScopeFailures by providerMatches, accountId, and local/remote location without dropping unrelated entries', () => {
     const scope = 'scoped-clear';
     const piBroke: ModelGroupCandidate = { agentKind: 'pi', providerId: 'pi-broke', model: 'm1' };

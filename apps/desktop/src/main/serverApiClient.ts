@@ -134,7 +134,22 @@ function raceWithAbort<T>(
   });
 }
 
-async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawResponse<T>> {
+interface RetryTiming {
+  budgetMs: number;
+  refreshMs?: number;
+  backoffMs?: number;
+}
+
+function timeoutFields(timing: RetryTiming, hopBudgetMs: number, headersMs: number | undefined): string[] {
+  const fields = ['phase=' + (headersMs === undefined ? 'fetch' : 'body'),
+    'budgetMs=' + timing.budgetMs, 'hopBudgetMs=' + hopBudgetMs];
+  if (headersMs !== undefined) fields.push('headersMs=' + headersMs);
+  if (timing.refreshMs !== undefined) fields.push('refreshMs=' + timing.refreshMs);
+  if (timing.backoffMs !== undefined) fields.push('backoffMs=' + timing.backoffMs);
+  return fields;
+}
+
+async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions, timing?: RetryTiming): Promise<RawResponse<T>> {
   opts.signal?.throwIfAborted();
   if (opts.prepareHop) {
     await opts.prepareHop();
@@ -172,6 +187,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     controller.abort();
   }, timeoutMs) : null;
   let fetchStarted = false;
+  let headersMs: number | undefined;
   let responseRetryAt: number | undefined;
   let responseStatus: number | undefined;
   try {
@@ -190,6 +206,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     const response = await raceWithAbort(fetchPromise, controller?.signal, () => {
       void fetchPromise.then(res => res.body?.cancel().catch(() => undefined), () => undefined);
     });
+    if (timing) headersMs = Math.max(0, Date.now() - startedAt);
     const retryAt =
       response.status === 429 || response.status === 503
         ? retryAfterDeadline(response)
@@ -260,6 +277,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
         'method=' + method,
         'code=' + code,
         'ms=' + Math.max(0, Date.now() - startedAt),
+        ...(timedOut && timing ? timeoutFields(timing, timeoutMs, headersMs) : []),
       );
     }
     opts.signal?.throwIfAborted();
@@ -331,7 +349,9 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
     deadlineAt !== undefined ? { ...opts, timeoutMs: Math.max(1, remainingTimeoutMs()) } : opts
   );
 
-  let result = await rawFetch<T>(apiPath, opts);
+  const timing: RetryTiming | undefined = opts.redactErrorDetails && (opts.method ?? 'GET') === 'GET'
+    && maxTransientRetries > 0 && totalTimeoutMs > 0 ? { budgetMs: totalTimeoutMs } : undefined;
+  let result = await rawFetch<T>(apiPath, opts, timing);
   opts.signal?.throwIfAborted();
   let refreshedAndRetried = false;
   let transientRetriesUsed = 0;
@@ -347,7 +367,9 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
       isRefreshableUnauthorizedCode(currentCode)
     ) {
       opts.signal?.throwIfAborted();
+      const refreshStart = timing ? Date.now() : 0;
       const refreshed = await waitForRefresh(ports.auth.refresh({ serverRejectedToken: true }), opts.signal);
+      if (timing) timing.refreshMs = Math.max(0, Date.now() - refreshStart);
       opts.signal?.throwIfAborted();
       if (refreshed) {
         if (maxTransientRetries > 0 && deadlineAt !== undefined && remainingTimeoutMs() <= 0) {
@@ -361,7 +383,7 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
           break;
         }
         refreshedAndRetried = true;
-        result = await rawFetch<T>(apiPath, maxTransientRetries > 0 ? hopOpts() : opts);
+        result = await rawFetch<T>(apiPath, maxTransientRetries > 0 ? hopOpts() : opts, timing);
         opts.signal?.throwIfAborted();
         continue;
       }
@@ -383,12 +405,14 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
         'status=' + result.status,
         'delayMs=' + delayMs,
       );
+      const backoffStart = timing ? Date.now() : 0;
       await waitWithAbort(delayMs, opts.signal);
+      if (timing) timing.backoffMs = Math.max(0, Date.now() - backoffStart);
       opts.signal?.throwIfAborted();
       if (deadlineAt !== undefined && remainingTimeoutMs() < TRANSIENT_RETRY_MIN_REMAINING_MS) {
         break;
       }
-      result = await rawFetch<T>(apiPath, hopOpts());
+      result = await rawFetch<T>(apiPath, hopOpts(), timing);
       opts.signal?.throwIfAborted();
       continue;
     }

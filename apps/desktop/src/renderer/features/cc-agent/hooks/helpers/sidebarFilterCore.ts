@@ -39,6 +39,7 @@ export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
 export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupCollapsed';
+export const WORKTREE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.worktreeGroupCollapsed';
 export const PINNED_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.pinnedSectionCollapsed';
 export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
 export type PinnedSortBy = 'manual' | 'recency';
@@ -56,11 +57,12 @@ export const DIALOGUE_FILTER_KEY = 'dialogue';
 export type FilterProjects = 'all' | string[];
 export type FilterVendor = 'all' | string[];
 export const BUILTIN_HARNESS_KEYS = ['cc', 'codex', 'pi'] as const;
-export type FilterGroupBy = 'project' | 'flat';
+export type FilterGroupBy = 'project' | 'worktree' | 'flat';
 export type FilterLastActivity = 'all' | '1d' | '3d' | '7d' | '30d';
 export type FilterSortBy = 'recency' | 'created' | 'priority';
 export type FilterProjectOrder = 'activity' | 'custom';
 export type TaskInfoField =
+  | 'unmerged'
   | 'time'
   | 'pr'
   | 'worktree'
@@ -395,7 +397,7 @@ export function harnessFilterPredicate(
   };
 }
 
-const GROUP_BY_VALUES: ReadonlySet<string> = new Set<FilterGroupBy>(['project', 'flat']);
+const GROUP_BY_VALUES: ReadonlySet<string> = new Set<FilterGroupBy>(['project', 'worktree', 'flat']);
 
 export function loadGroupBy(): FilterGroupBy {
   const storage = safeStorage();
@@ -724,6 +726,31 @@ export function persistDialogueGroupCollapsedKeys(keys: ReadonlySet<string>): vo
   }
 }
 
+export function loadWorktreeGroupCollapsedKeys(): ReadonlySet<string> {
+  const storage = safeStorage();
+  if (!storage) return new Set();
+  try {
+    const raw = storage.getItem(WORKTREE_GROUP_COLLAPSED_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read worktreeGroupCollapsed:', err);
+    return new Set();
+  }
+}
+
+export function persistWorktreeGroupCollapsedKeys(keys: ReadonlySet<string>): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(WORKTREE_GROUP_COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist worktreeGroupCollapsed:', err);
+  }
+}
+
 export function loadPinnedSectionCollapsed(): boolean {
   const storage = safeStorage();
   if (!storage) return false;
@@ -899,6 +926,7 @@ const LEGACY_V2_DEFAULT_SET: ReadonlySet<string> = new Set([
 ]);
 const LEGACY_V3_DEFAULT_SET: ReadonlySet<string> = new Set(['time', 'project']);
 const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
+  'unmerged',
   'time',
   'pr',
   'worktree',
@@ -906,7 +934,14 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'cost',
   ...ROW_IDENTITY_FIELDS,
 ]);
-export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time'];
+export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['unmerged', 'time'];
+const TASK_INFO_VERSION = 5;
+
+function withUnmergedField(fields: readonly TaskInfoField[]): TaskInfoField[] {
+  if (fields.length === 0 || fields.includes('unmerged')) return [...fields];
+  const position = Math.max(fields.indexOf('time'), 0);
+  return [...fields.slice(0, position), 'unmerged', ...fields.slice(position)];
+}
 
 function matchesFieldSet(fields: readonly TaskInfoField[], expected: ReadonlySet<string>): boolean {
   return fields.length === expected.size && fields.every((field) => expected.has(field));
@@ -927,7 +962,7 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
     const parsed = JSON.parse(raw);
     const legacy = Array.isArray(parsed);
     const version = legacy ? 0 : parsed?.version;
-    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
+    if (![0, 1, 2, 3, 4, TASK_INFO_VERSION].includes(version)) {
       return [...DEFAULT_TASK_INFO_FIELDS];
     }
     const values = legacy ? parsed : parsed.fields;
@@ -945,7 +980,7 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
     ) {
       return [...DEFAULT_TASK_INFO_FIELDS];
     }
-    return cleaned;
+    return version === TASK_INFO_VERSION ? cleaned : withUnmergedField(cleaned);
   } catch (err) {
     log.warn('[useSidebarFilter] failed to parse taskInfo JSON:', err);
     return [...DEFAULT_TASK_INFO_FIELDS];
@@ -956,7 +991,7 @@ export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: Ta
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 4, fields }));
+    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: TASK_INFO_VERSION, fields }));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist taskInfo:', err);
   }

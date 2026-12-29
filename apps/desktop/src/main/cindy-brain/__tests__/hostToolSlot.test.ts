@@ -156,6 +156,7 @@ const serviceSamples: Record<string, Record<string, unknown>> = {
   click: pointer, double_click: pointer, right_click: pointer, scroll: pointer,
   drag: { pid: 1, window_id: 2, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
   set_value: { pid: 1, window_id: 2, element_index: 0 },
+  run_steps: { pid: 1, window_id: 2, steps: [{ tool: 'click', args: pointer }] },
   hotkey: { keys: ['cmd', 'c'] },
   verify_state: { pid: 1, window_id: 2, expect: [{ window: { exists: true } }] },
   start_recording: { output_dir: 'output' },
@@ -501,6 +502,7 @@ describe('plugin Host tool entry', () => {
     const noop = () => {};
     const retire = vi.fn(async () => {});
     const cancelMediaPreferences = vi.fn();
+    const invocationState = vi.fn();
     const gate = { admit: () => null, retire };
     const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
@@ -522,7 +524,7 @@ describe('plugin Host tool entry', () => {
       GhostRuntime, retirement: gate, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
-      dispatcher: { onRuntimeState: noop },
+      dispatcher: { onRuntimeState: noop }, invocations: { runtimeState: invocationState },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
       routineEvents: { stateChanged: noop },
@@ -537,7 +539,10 @@ describe('plugin Host tool entry', () => {
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
-      if (environment === 'host') expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+      if (environment === 'host') {
+        expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+        expect(invocationState).toHaveBeenCalledWith('dashboard', action === 'crash' ? 'crashed' : 'stopping');
+      }
       expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);
@@ -625,6 +630,20 @@ describe('plugin Host tool entry', () => {
   it('rejects a self-reported plugin identity outside the gateway scope', async () => {
     expect(await authorizePluginHostToolCall({ sessionId: undefined, caller: { kind: 'plugin', pluginId: 'dashboard', dataOwnerId: 'owner', ownerGeneration: 1 },
       server: 'cindy_helper', tool: 'archive_sessions', args: {} })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  });
+
+  it('counts each authorized product operation, including execution failures, without counting discovery or denial', async () => {
+    const f = fixture();
+    const record = vi.fn();
+    f.ports.onActionAdmitted = record;
+    await f.call('list_sessions');
+    await f.call('schedule_list');
+    await f.call('inaccessible');
+    expect(record).not.toHaveBeenCalled();
+    await f.call('archive_sessions');
+    f.invoke.mockRejectedValueOnce(new Error('execution failed'));
+    await f.call('archive_sessions');
+    expect(record.mock.calls).toEqual([['dashboard'], ['dashboard']]);
   });
 
   it('binds existing write and queued-delivery guards to the plugin approval without a task identity', async () => {

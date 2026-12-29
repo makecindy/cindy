@@ -25,6 +25,7 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayConnected, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   outgoingAgentNetClient, outgoingAgentNetClientForRelay, setAgentNetScopedSessionRoute } from './agentNetRuntime.js';
 import { currentOfficialAgentNetClient, officialAgentNetBase, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { agentNetMediaPeerUnavailable, type AgentNetMediaFailureReason } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { relayDataPath, secureStorageAvailable, readRelayConfig } from './selfHostedRelayConfig.js';
@@ -929,6 +930,13 @@ function mediaSlot(route: AgentNetSharingRoute, memberId = route.memberId): stri
     route.kind === 'provider-share' ? memberId ?? null : null])).digest('hex').slice(0, 32);
   return [bytes.slice(0, 8), bytes.slice(8, 12), bytes.slice(12, 16), bytes.slice(16, 20), bytes.slice(20)].join('-');
 }
+function sharingTargetMissingReason(route: AgentNetSharingRoute, live: ReturnType<Session['sockets']['get']>): AgentNetMediaFailureReason {
+  const scopedConnection = live?.socket.relayConnected?.() === true && live.socket.closing?.() !== true;
+  const primaryConnection = binding?.via.get(keyOf(route.kind, route.resourceId)) === 'primary' && agentNetRelayConnected() === true;
+  if (!scopedConnection && !primaryConnection) return 'SHARE_SOCKET_MISSING';
+  const grant = live?.api.delegation;
+  return grant && Math.min(grant.expiresAt, grant.issuerCertificate.expiresAt) <= Date.now() ? 'SHARE_GRANT_EXPIRED' : 'SHARE_TARGET_MISSING';
+}
 export function agentNetSharingMediaTarget(peer: string) {
   const task = parseSharedTaskPeer(peer), provider = parseProviderSharePeer(peer);
   if (!task && !provider) return null;
@@ -937,8 +945,13 @@ export function agentNetSharingMediaTarget(peer: string) {
   if (route.retired) throw new Error('AGENT_NET_SHARING_RETIRED');
   const state = owner(), live = state.sockets.get(connectionKey(route));
   const api = live?.api ?? hostClient(route), target = live?.socket.scopedPeerTarget(peer) ?? (!route.memberId ? currentAgentNetScopedTarget(peer) : null);
-  if (!api || !target || target.delegation.resourceId !== route.resourceId || target.delegation.networkId !== route.networkId
-    || !verifyDelegation(route.rootPublicKey, target.delegation)) throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+  if (!api) throw agentNetMediaPeerUnavailable('SHARE_CLIENT_MISSING');
+  if (!target) throw agentNetMediaPeerUnavailable(sharingTargetMissingReason(route, live));
+  if (target.delegation.resourceId !== route.resourceId || target.delegation.networkId !== route.networkId) throw agentNetMediaPeerUnavailable('SHARE_TARGET_MISMATCH');
+  const { expiresAt } = target.delegation;
+  if (!verifyDelegation(route.rootPublicKey, target.delegation)) {
+    throw agentNetMediaPeerUnavailable(expiresAt <= Date.now() ? 'SHARE_GRANT_EXPIRED' : 'SHARE_GRANT_INVALID');
+  }
   const slot = mediaSlot(route, target.delegation.scope!.memberId);
   return { api, recipient: target.relayId, transportKey: target.transportKey, slot, grantId: target.delegation.id, binding: agentNetMediaBinding(slot) };
 }
@@ -1835,6 +1848,40 @@ export function takePendingAgentNetProviderShareDiscovery(): boolean {
   return pending === JSON.stringify([agentNetSelectionKey(), getClientEndpoint('deviceLinkApiBaseUrl')]);
 }
 
+function providerListOrigins(state: Session, received: boolean, selected: AgentNetSharingRoute | null,
+  known = state.vault.routes.filter(r => r.kind === 'provider-share')): Map<string, AgentNetSharingRoute> {
+  const origins = new Map<string, AgentNetSharingRoute>();
+  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'provider-share' as const }))]) {
+    if (isRemovedPrivateHostRoute(route)) continue;
+    if (received || !route.memberId && hostClient(route)) origins.set(listIdentityKey(route), route);
+  }
+  return origins;
+}
+function providerShareSource(route: AgentNetSharingRoute | null): string {
+  if (!route) return JSON.stringify(['legacy', getActiveAuthRealm()]);
+  return JSON.stringify([route.v, route.networkId, route.rootPublicKey, ...(route.networkId.startsWith('private:') ? [] : [route.region])]);
+}
+export function ownedProviderShareSource(shareId: string): string {
+  return providerShareSource(agentNetSharingRoute('provider-share', shareId));
+}
+export function newProviderShareSource(): string {
+  return providerShareSource(selectedAgentNetSharingRoute('provider-share'));
+}
+export function legacyProviderShareSource(): string {
+  return providerShareSource(null);
+}
+function reachableProviderShareLists(): { source: string; key: string }[] {
+  const selected = selectedAgentNetSharingRoute('provider-share');
+  const routes = [...providerListOrigins(owner(), false, selected).values(), ...(agentNetAllowsLegacy() ? [null] : [])];
+  return routes.map(route => ({ source: providerShareSource(route), key: providerListKey(false, route) }));
+}
+export function reachableProviderShareSources(): string[] {
+  return [...new Set(reachableProviderShareLists().map(list => list.source))];
+}
+export function providerShareSourceConfirmed(source: string, confirmed: (listKey: string) => boolean): boolean {
+  const lists = reachableProviderShareLists().filter(list => list.source === source);
+  return lists.length > 0 && lists.every(list => confirmed(list.key));
+}
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
   const requested = providerListTime(received);
   let state: Session;
@@ -1862,11 +1909,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const known = state.vault.routes.filter(r => r.kind === 'provider-share');
   const requestedAdmissions = new Map(known.map(r => [keyOf('provider-share', r.resourceId), routeAdmission(state, r)]));
   const providerListSeq = received ? ++state.providerShareListSequence : 0;
-  const origins = new Map<string, AgentNetSharingRoute>();
-  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'provider-share' as const }))]) {
-    if (isRemovedPrivateHostRoute(route)) continue;
-    if (received || !route.memberId && hostClient(route)) origins.set(listIdentityKey(route), route);
-  }
+  const origins = providerListOrigins(state, received, selected, known);
   const path = '/api/device-link/provider-shares' + (received ? '/received' : '');
   const sources = [...origins.values()].map(route => ({ route, key: providerListKey(received, route), departedMembers: new Set<string>(),
     work: (signal: AbortSignal) => business(state, route).request(path, { method: 'GET', signal }) }));
@@ -2237,7 +2280,21 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   let incomplete = values.some(value => value.status === 'rejected');
   for (let i = 0; i < values.length; i++) {
     const value = values[i], source = sources[i];
-    if (value.status === 'rejected') { for (const id of source.ids) unavailable.add(id); continue; }
+    if (value.status === 'rejected') {
+      for (const id of source.ids) unavailable.add(id);
+      if (source.route) {
+        for (const route of known) {
+          if (route.retired || listIdentityKey(route) !== listIdentityKey(source.route)) continue;
+          const taskKey = keyOf('shared-task', route.resourceId);
+          const latest = agentNetSharingRoute('shared-task', route.resourceId);
+          if (!latest || latest.retired || routeAdmission(state, latest) !== requestedAdmissions.get(taskKey)) continue;
+          const retained = latest.memberId ? state.listedGuestTasks.get(route.resourceId) : undefined;
+          if (retained !== undefined) retainedRows.set(route.resourceId, retained);
+          else if (latest.memberId) pendingGuestPeers.add(sharedTaskHostPeer(route.resourceId, latest.hostDeviceId));
+        }
+      }
+      continue;
+    }
     const page = value.value as { sharedTasks?: unknown; unavailableSharedTaskIds?: unknown; authorityIncomplete?: unknown } | null;
     const rows = page?.sharedTasks;
     if (!Array.isArray(rows) || rows.length > 10_000) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');

@@ -15,10 +15,11 @@ import {
   providerGroupLocalAccountKey,
   providerGroupMemberKey,
 } from '../../shared/providerGroup.js';
+import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
-import type { ModelGroupCandidateFacts, ModelGroupCandidateFactsOptions } from './pick.js';
+import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupCandidateFactsOptions } from './pick.js';
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
@@ -91,8 +92,18 @@ export interface ModelGroupRecoveryRequest {
   providerGroupMemberBlocked?: true;
   turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
+  discardUnavailableOnNull?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
+  diagnostics?: {
+    failureReason: RecoveryCandidateReason;
+    failures: Map<string, RecoveryCandidateReason>;
+    recordStop(result: ModelGroupRecoveryStop): void;
+  };
+  recordExhaustion?(result: {
+    stop: 'candidates-exhausted';
+    candidates: readonly string[];
+  }): void;
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
   current: {
     agentKind: ModelGroupAgentKind;
@@ -250,12 +261,34 @@ export async function computeModelGroupSwitchOffer(
           .filter((model): model is string => Boolean(model)),
       ])
     : null;
+  const diagnostics = recovery?.diagnostics;
+  const failureReasonFor = (key: string, { failures, failureReason }: NonNullable<typeof diagnostics>) => {
+    if (key === currentKey) return failureReason;
+    return failures.get(key) ?? (failureReason === 'retryLimit' ? 'unavailable' : failureReason);
+  };
+  const pendingUnavailable: ModelGroupRoute['candidates'] = [];
+  const markFailed = (candidate: ModelGroupRoute['candidates'][number]) => {
+    if (diagnostics && !candidate.off) {
+      const key = modelGroupCandidateKey(candidate);
+      diagnostics.failures.set(key, failureReasonFor(key, diagnostics));
+    }
+    recovery?.recordUnavailable(candidate);
+  };
+  const recordUnavailable = (candidate: ModelGroupRoute['candidates'][number]) => {
+    if (recovery?.discardUnavailableOnNull) {
+      pendingUnavailable.push(candidate);
+      return;
+    }
+    markFailed(candidate);
+  };
+  const skipReasons: Array<string | undefined> = [];
   const eligible: ModelGroupRoute = {
     ...route,
-    candidates: route.candidates.map((candidate) => {
+    candidates: route.candidates.map((candidate, index) => {
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
       if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSamePolicyEngine(candidate, current)) {
+        skipReasons[index] = 'turn-policy-unsupported';
         return { ...candidate, off: true };
       }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
@@ -276,16 +309,38 @@ export async function computeModelGroupSwitchOffer(
       );
       const failed = failedCurrent || failedOrigin || sameGroup || sameModel
         || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
-      if (failed) recovery?.recordUnavailable(candidate);
+      if (failed) recordUnavailable(candidate);
       const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
         || (!!sshHostId && !isSameEngine(candidate, current))
         || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
-      return locationBlocked || failed || recovery?.visited.has(key)
-        ? { ...candidate, off: true }
-        : candidate;
+      const skip = candidate.off ? 'off' : failed ? 'failed'
+        : locationBlocked ? 'location-blocked' : recovery?.visited.has(key) ? 'visited' : undefined;
+      skipReasons[index] = skip;
+      return skip && !candidate.off ? { ...candidate, off: true } : candidate;
     }),
   };
-  if (!eligible.candidates.some((candidate) => !candidate.off)) return null;
+  const recordExhaustion = (reasons: string[], facts?: ModelGroupCandidateFacts[]) => {
+    recovery?.recordExhaustion?.({ stop: 'candidates-exhausted', candidates: reasons });
+    if (!diagnostics) return;
+    diagnostics.recordStop({
+      stop: 'candidates-exhausted',
+      candidates: route.candidates.map((candidate, index) => {
+        const modelName = facts?.[index]?.modelName || candidate.model;
+        const why = reasons[index];
+        const key = modelGroupCandidateKey(candidate);
+        const reason = why === 'failed' ? failureReasonFor(key, diagnostics)
+          : why === 'visited' ? diagnostics.failures.get(key) ?? 'visited'
+          : why === 'location-blocked' ? 'location'
+          : why === 'off' || why === 'limited' || why === 'belowReserve' || why === 'noVision' ? why
+          : 'unavailable';
+        return { modelName, reason };
+      }),
+    });
+  };
+  if (!eligible.candidates.some((candidate) => !candidate.off)) {
+    recordExhaustion(skipReasons.map(reason => reason ?? 'off'));
+    return null;
+  }
 
   const context = recoveryContext(bindingMatchesCurrent ? storedBinding : null, recovery?.current ?? row, recovery);
   const factsOptions = sshHostId || failoverCovers?.size
@@ -311,7 +366,15 @@ export async function computeModelGroupSwitchOffer(
     allowCreditsFallback: true,
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });
-  if (!picked || picked.index === null) return null;
+  if (!picked || picked.index === null) {
+    if (recovery?.recordExhaustion || diagnostics) {
+      const { trace } = pickModelGroupCandidate(eligible, facts, { now, lastPickedKey, needsImage: context?.hasImages, context });
+      recordExhaustion(trace.map((entry, index) => skipReasons[index]
+        ?? ('limitedUntilMs' in entry ? 'limited' : entry.state === 'picked' ? 'ineligible' : entry.why)), facts);
+    }
+    return null;
+  }
+  for (const failedCandidate of pendingUnavailable) markFailed(failedCandidate);
   const entry = picked.trace[picked.index];
   const candidate = route.candidates[picked.index];
   const fromKey = blockedDelegatedOrigin && groupOriginBaseKey ? groupOriginBaseKey : currentKey;

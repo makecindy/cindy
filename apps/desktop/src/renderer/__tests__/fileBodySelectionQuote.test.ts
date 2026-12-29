@@ -241,6 +241,41 @@ it.each([
   expect(screen.getByRole('alert').textContent).toContain(`ccAgent.workdirBrowse.fileBody.${reason}`);
 });
 
+it.each([
+  { result: 'succeeds', receipt: { ok: true, size: 8, mtimeMs: 2, resolvedPath: 'a.txt' } },
+  { result: 'fails', receipt: { ok: false, message: 'disk full' } },
+])('leaves the next file alone when the save of the previous one $result late', async ({ receipt }) => {
+  const pending = Promise.withResolvers<unknown>();
+  preloadMocks.writeFile.mockReset().mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({ ok: true, size: 8, mtimeMs: 3 });
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  const onSaved = vi.fn();
+  const props = (relPath: string, text: string) => ({
+    workdir, relPath, ref, onSaved,
+    content: { kind: 'text' as const, relPath, content: text, size: 1, mtimeMs: 1, truncated: false, resolvedPath: relPath },
+  });
+  const { container, rerender } = render(createElement(FileBodyView, props('a.txt', 'A')));
+  const editorOf = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  act(() => { editorOf().dispatch({ changes: { from: 1, insert: ' edited' } }); });
+  let saved!: Promise<boolean>;
+  act(() => { saved = ref.current!.save(); });
+  rerender(createElement(FileBodyView, props('b.txt', 'B')));
+  act(() => { editorOf().dispatch({ changes: { from: 1, insert: ' draft' } }); });
+  await act(async () => { pending.resolve(receipt); });
+  expect(await saved).toBe(false);
+  expect(onSaved.mock.calls).toEqual(receipt.ok
+    ? [[{ content: 'A edited', size: 8, mtimeMs: 2, truncated: false, resolvedPath: 'a.txt' }]]
+    : []);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(editorOf().state.doc.toString()).toBe('B draft');
+  expect(ref.current!.isDirty()).toBe(true);
+  await act(async () => { expect(await ref.current!.save()).toBe(true); });
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({
+    relPath: 'b.txt', content: 'B draft', expectedResolvedPath: 'b.txt',
+  }));
+  expect(ref.current!.isDirty()).toBe(false);
+});
+
 it.each(['ssh', 'device'])('preserves the dirty editor when %s retargets to a large file', async (transport) => {
   const remoteHostId = transport === 'ssh' ? 'test-host' : null;
   const deviceId = transport === 'device' ? 'test-device' : null;
@@ -351,4 +386,83 @@ it.each(['changed', 'unchanged', 'unreadable'])('resumes Markdown autosave only 
     expect(preloadMocks.writeFile).not.toHaveBeenCalled();
     if (outcome === 'changed') expect(screen.getByRole('alert').textContent).toContain('externalChangeBlocked');
   }
+});
+
+it('explains in the interface language why a non-UTF-8 file cannot be saved', async () => {
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  const { container } = render(createElement(FileBodyView, {
+    workdir, relPath: 'list.csv', ref,
+    content: { kind: 'text', relPath: 'list.csv', content: 'A', size: 1, mtimeMs: 1, truncated: false },
+  }));
+  const editor = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  act(() => { editor.dispatch({ changes: { from: 1, insert: ' edited' } }); });
+  preloadMocks.writeFile.mockResolvedValueOnce({
+    ok: false, message: 'Error: FILE_NOT_UTF8: refusing to overwrite list.csv',
+  });
+  await act(async () => { expect(await ref.current!.save()).toBe(false); });
+  expect(screen.getByRole('alert').textContent).toContain('ccAgent.workdirBrowse.fileBody.notUtf8');
+  expect(editor.state.doc.toString()).toBe('A edited');
+});
+
+it('shows a file that is not UTF-8 read-only and never writes it', async () => {
+  const relPath = 'legacy.md';
+  const data = { relPath, content: '\uFFFD\uFFFD body', size: 9, mtimeMs: 1, truncated: false, notUtf8: true };
+  preloadMocks.readFile.mockReset().mockResolvedValueOnce({ ok: true, data })
+    .mockResolvedValue({ ok: true, data: { ...data, content: 'converted', notUtf8: false } });
+  preloadMocks.writeFile.mockReset();
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  function Preview() {
+    const file = useFileContent(workdir, relPath);
+    return createElement(FileBodyView, { workdir, relPath, ref, content: file.content, onSaved: file.setLocal });
+  }
+  const { container } = render(createElement(Preview));
+  await act(async () => {});
+  const notice = 'ccAgent.workdirBrowse.fileBody.notUtf8Notice';
+  const editor = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  expect(screen.getByText(notice)).toBeTruthy();
+  expect(editor.state.facet(EditorView.editable)).toBe(false);
+  act(() => { editor.dispatch({ changes: { from: 0, insert: 'x' } }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { expect(await ref.current!.save()).toBe(false); });
+  expect(preloadMocks.writeFile).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toContain('ccAgent.workdirBrowse.fileBody.notUtf8');
+  await act(async () => {
+    for (const listener of preloadMocks.fileEvents) listener({ workdir, relPath });
+  });
+  expect(screen.queryByText(notice)).toBeNull();
+  expect(editor.state.doc.toString()).toBe('converted');
+  expect(editor.state.facet(EditorView.editable)).toBe(true);
+});
+
+it.each([false, true])('stops editing when the open file changes to another encoding (dirty=%s)', async dirty => {
+  preloadMocks.writeFile.mockReset();
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  const content = { kind: 'text' as const, relPath: 'note.txt', content: 'A', size: 1, mtimeMs: 1, truncated: false, notUtf8: false };
+  const props = { workdir, relPath: 'note.txt', ref, content };
+  const { container, rerender } = render(createElement(FileBodyView, props));
+  const editor = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  expect(editor.state.facet(EditorView.editable)).toBe(true);
+  if (dirty) act(() => { editor.dispatch({ changes: { from: 1, insert: ' draft' } }); });
+  rerender(createElement(FileBodyView, { ...props, content: { ...content, content: 'A\uFFFD', notUtf8: true } }));
+  expect(editor.state.facet(EditorView.editable)).toBe(false);
+  expect(editor.state.doc.toString()).toBe(dirty ? 'A draft' : 'A\uFFFD');
+  await act(async () => { expect(await ref.current!.save()).toBe(!dirty); });
+  expect(preloadMocks.writeFile).not.toHaveBeenCalled();
+});
+
+it.each([
+  { notUtf8: true, cached: 0 },
+  { notUtf8: false, cached: 1 },
+])('keeps a local copy of remote text only when it is exact (notUtf8=$notUtf8)', async ({ notUtf8, cached }) => {
+  const relPath = `copy-${notUtf8}.txt`;
+  preloadMocks.readFile.mockReset().mockResolvedValue({ ok: true,
+    data: { relPath, content: 'A', size: 1, mtimeMs: 1, truncated: false, notUtf8 } });
+  const cachePut = vi.fn();
+  vi.stubGlobal('electronAPI', { ...window.electronAPI, fileBrowser: { ...window.electronAPI.fileBrowser, cachePut } });
+  function Preview() {
+    return createElement(FileBodyView, { workdir, relPath, content: useFileContent(workdir, relPath, 'test-host').content });
+  }
+  render(createElement(Preview));
+  await act(async () => {});
+  expect(cachePut).toHaveBeenCalledTimes(cached);
 });

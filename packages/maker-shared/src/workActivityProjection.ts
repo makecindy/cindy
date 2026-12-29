@@ -35,6 +35,7 @@ export interface ProjectedToolActivity<
   key: string;
   message: TMessage;
   toolResult?: string;
+  toolResultIsError?: boolean;
   status: 'running' | 'done';
   intentOverride?: CommandIntent;
   exploration?: ExplorationActivity;
@@ -68,9 +69,11 @@ export function resolveWorkStepState(step: WorkStep, descriptor?: ToolUseDescrip
   if ('message' in step) {
     const toolName = step.message.toolName ?? '';
     const result = step.toolResult;
-    if (!result?.trim() || shouldHideToolResult(toolName, result)) return 'empty';
+    if (!result?.trim() || shouldHideToolResult(toolName, result)) {
+      return step.toolResultIsError === true ? 'error' : 'empty';
+    }
     const tool = descriptor ?? describeToolUse(toolName, step.message.toolInput, step.message);
-    return isToolResultFailureLike(tool, result) ? 'error' : 'completed';
+    return isToolResultFailureLike(tool, result, step.toolResultIsError) ? 'error' : 'completed';
   }
   if (step.hasError) return 'error';
   return step.emptyResult ? 'empty' : 'completed';
@@ -109,6 +112,7 @@ export interface ProjectableWorkChild<
   key: string;
   toolCalls?: TMessage[];
   resultMap?: Map<string, string>;
+  resultIsErrorMap?: Map<string, boolean>;
   settledIds?: Set<string>;
   message?: TMessage;
   childItems?: readonly ProjectableWorkChild<TMessage>[];
@@ -217,6 +221,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
     || child.settledIds?.has(message.clientId) === true;
   const status = isStreaming && !done ? 'running' : 'done';
   const toolResult = child.resultMap?.get(message.clientId);
+  const toolResultIsError = child.resultIsErrorMap?.get(message.clientId);
 
   if (canSplit) {
     return intents.map((intent, index) => ({
@@ -224,6 +229,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
       key: `${message.clientId}:action:${index}`,
       message,
       ...(toolResult !== undefined ? { toolResult } : {}),
+      ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
       status,
       intentOverride: intent,
       exploration: explorationForDescriptor(descriptor, intent, true),
@@ -235,6 +241,7 @@ function projectToolMessage<TMessage extends WorkActivityMessageLike>(
     key: message.clientId,
     message,
     ...(toolResult !== undefined ? { toolResult } : {}),
+    ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
     status,
     exploration: explorationForDescriptor(descriptor, undefined, commandProjectionIsComplete, message.acp?.path),
   }];
@@ -276,10 +283,11 @@ export function getCollapsibleCollabWaitKey(
   toolName: string,
   toolInput: unknown,
   toolResult?: string | null,
+  toolResultIsError?: boolean,
 ): string | null {
   const descriptor = describeToolUse(toolName, toolInput);
   if (descriptor.kind !== 'collab' || descriptor.action !== 'wait') return null;
-  if (toolResult && isToolResultFailureLike(descriptor, toolResult)) return null;
+  if (isToolResultFailureLike(descriptor, toolResult ?? '', toolResultIsError)) return null;
   if (descriptor.targets?.length) {
     const normalized = Array.from(
       new Set(descriptor.targets.map((target) => target.trim().toLowerCase()).filter(Boolean)),
@@ -311,6 +319,7 @@ function getCollapsibleCollabWaitActivityKey<TMessage extends WorkActivityMessag
     activity.message.toolName ?? '',
     activity.message.toolInput,
     activity.toolResult,
+    activity.toolResultIsError,
   );
 }
 
@@ -579,7 +588,7 @@ export function summarizeTeammateWork<T extends WorkActivityMessageLike>(
       latestTool = { ...latestTool, toolLabel: humanizeToolToken(input.name.trim()) };
     }
     if (activity.status === 'running') runningTool = latestTool;
-    if (activity.toolResult && isToolResultFailureLike(descriptor, activity.toolResult)) failed.add(message.clientId);
+    if (activity.toolResult && isToolResultFailureLike(descriptor, activity.toolResult, activity.toolResultIsError)) failed.add(message.clientId);
     if (activity.exploration) kinds.add(activity.exploration.kind === 'search' ? 'search' : 'read');
     else switch (descriptor.kind) {
       case 'file': kinds.add(descriptor.action === 'read' ? 'read' : 'edit'); break;

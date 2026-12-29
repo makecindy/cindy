@@ -216,6 +216,31 @@ describe("local diagnostic privacy boundary", () => {
         [
           "native crash",
           {
+            source: "exit_info",
+            reason: "low_memory",
+            status: 9,
+            foreground: false,
+            processClass: "webview",
+          },
+        ],
+        42,
+      ),
+    ).toEqual({
+      at: 42,
+      event: "native crash",
+      fields: {
+        source: "exit_info",
+        reason: "low_memory",
+        status: 9,
+        foreground: "false",
+        processClass: "webview",
+      },
+    });
+    expect(
+      projectDiagnostic(
+        [
+          "native crash",
+          {
             source: "unknown",
             reason: "invalid",
             errorName: "Bad Class With Spaces",

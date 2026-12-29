@@ -1,4 +1,5 @@
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
+import { convergeFastMode, offersFastMode } from '@cindy/maker-shared/agent-capabilities';
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 
@@ -62,7 +63,8 @@ export type SendToSessionExecutionConfigResult =
       errorCode:
         | 'INVALID_ARGS'
         | 'BUDGET_MODEL_REQUIRES_API_MODE'
-        | 'PROVIDER_ROUTE_UNAVAILABLE';
+        | 'PROVIDER_ROUTE_UNAVAILABLE'
+        | 'MODEL_CATALOG_UNCONFIRMED';
       message: string;
       modelMissing?: true;
     };
@@ -314,6 +316,7 @@ export function resolveSendToSessionPluginEngineConfig(params: {
     agentKind: EngineKind;
     model: string;
     effort?: Effort;
+    fastMode?: boolean | 'ultrafast';
     providerId?: string | null;
     permissionMode?: string | null;
   };
@@ -323,16 +326,9 @@ export function resolveSendToSessionPluginEngineConfig(params: {
   locationChanged: boolean;
   hostCatalog?: PluginEngineHostCatalog;
   validateLocalHostRoutes?: boolean;
+  localPluginEngineSettingsOf?: (provider: { key: string }) => { disabledModels?: readonly string[] };
 }): SendToSessionCreateConfigResult {
   const { source, overrides, engines, agentDeviceId, locationChanged } = params;
-  if (overrides.fastMode) {
-    return {
-      ok: false,
-      errorCode: 'INVALID_ARGS',
-      message: 'fast mode is not supported by plugin engine (acp)',
-    };
-  }
-
   let providerId: string;
   if (overrides.providerId !== undefined) {
     const trimmed = overrides.providerId.trim();
@@ -433,6 +429,21 @@ export function resolveSendToSessionPluginEngineConfig(params: {
   const listedModel = routedModel ?? engine.models.find((item) => item.id === model);
   if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !listedModel) {
     if (engine.defaultModelAllowed === false) {
+      if (agentDeviceId === null && !engine.models.length && !engine.disabledModels?.length) {
+        const disabledModels = params.localPluginEngineSettingsOf?.({ key })?.disabledModels;
+        if (disabledModels?.includes(model)) {
+          return {
+            ok: false,
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+            message: `${engine.name} 的这个模型已在「设置 → 模型供应商」中关闭。请重新选择模型。`,
+          };
+        }
+        return {
+          ok: false,
+          errorCode: 'MODEL_CATALOG_UNCONFIRMED',
+          message: '模型列表暂无法确认，已保留所选模型，稍后刷新重试。',
+        };
+      }
       return {
         ok: false,
         errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
@@ -453,6 +464,16 @@ export function resolveSendToSessionPluginEngineConfig(params: {
 
   const offered = listedModel?.efforts ?? [];
   const saved = engine.modelEfforts?.[model];
+  const speeds = pluginEngineHostProviderIdFromProviderId(providerId)
+    ? undefined : engine.models.find((item) => item.id === model)?.speeds;
+  if (overrides.fastMode !== undefined && !offersFastMode(speeds, overrides.fastMode)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      message: `fast "${overrides.fastMode}" not supported by model "${model}". valid speeds: ${speeds?.join(', ') ?? 'standard'}`,
+    };
+  }
+  const fastMode = convergeFastMode(speeds, overrides.fastMode ?? (samePluginEngine && source.fastMode));
   let effort: Effort | undefined;
   if (overrides.effort !== undefined) {
     if (!isPluginEngineEffort(overrides.effort) || !offered.includes(overrides.effort)) {
@@ -493,7 +514,7 @@ export function resolveSendToSessionPluginEngineConfig(params: {
       agentKind: 'acp',
       model,
       effort,
-      fastMode: false,
+      fastMode,
       providerId,
       ...(permissionMode ? { permissionMode } : {}),
     },
@@ -513,8 +534,9 @@ export async function resolveSendToSessionCreateRoute(
     readLocalRouting: (agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
     readDeviceRouting: (deviceId: string, agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
     readLocalPluginHostCatalog?: () => Promise<PluginEngineHostCatalog>;
-    readLocalPluginEngines?: (providerId?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
+    readLocalPluginEngines?: (providerId?: string | null, model?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
     readDevicePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+    readLocalPluginEngineSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
   },
 ): Promise<SendToSessionCreateRouteResult> {
   const location = resolveRequestedAgentDeviceId({
@@ -565,13 +587,13 @@ export async function resolveSendToSessionCreateRoute(
       };
     }
     if (!locationChanged && !hasOverrides && agentDeviceId !== null) {
-      return { ok: true, agentDeviceId, config: { ...params.source, fastMode: false } };
+      return { ok: true, agentDeviceId, config: params.source };
     }
     let engines: readonly PluginEngineView[];
     if (agentDeviceId === null) {
       if (!deps.readLocalPluginEngines) {
         if (!locationChanged && !hasOverrides) {
-          return { ok: true, agentDeviceId, config: { ...params.source, fastMode: false } };
+          return { ok: true, agentDeviceId, config: params.source };
         }
         return {
           ok: false,
@@ -579,7 +601,9 @@ export async function resolveSendToSessionCreateRoute(
           message: 'plugin engines are unavailable in this host',
         };
       }
-      engines = await deps.readLocalPluginEngines((overrides.providerId ?? params.source.providerId)?.trim());
+      const providerId = (overrides.providerId ?? params.source.providerId)?.trim();
+      const { model } = resolvePluginEngineModel(params.source, providerId, overrides.model);
+      engines = await deps.readLocalPluginEngines(providerId, model);
     } else {
       if (!deps.readDevicePluginEngines) {
         return {
@@ -614,6 +638,9 @@ export async function resolveSendToSessionCreateRoute(
       engines,
       agentDeviceId,
       locationChanged,
+      ...(deps.readLocalPluginEngineSettings
+        ? { localPluginEngineSettingsOf: deps.readLocalPluginEngineSettings }
+        : {}),
     });
     return resolved.ok ? { ok: true, agentDeviceId, config: resolved.config } : resolved;
   }

@@ -1,6 +1,7 @@
 
 export const GHOST_CARD_PENDING_LABEL_ATTR = 'data-ghost-pending-label';
 export const GHOST_CARD_PENDING_LABEL_MAX_LEN = 32;
+export const GHOST_CARD_RESTORE_WORKSPACE_ATTR = 'data-ghost-restore-workspace';
 export const PLUGIN_CARD_PENDING_PRIMITIVE = 'plugin-card-pending';
 export const GHOST_CARD_ACTION_ACK_TYPE = 'card-action-ack';
 export const GHOST_CARD_ACTION_ACK_NOTE_MAX_LEN = 200;
@@ -299,6 +300,16 @@ export function readGhostCardPendingLabel(html: string, actionId: string): strin
     return normalizeGhostCardPendingLabel(decodeAttr(raw));
   }
   return undefined;
+}
+
+export function ghostCardActionRestoresWorkspace(html: string, actionId: string): boolean {
+  if (!ACTION_ID_RE.test(actionId)) return false;
+  for (const match of html.matchAll(/<button\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    if (/(?:^|\s)data-ghost-action="([^"]*)"/.exec(attrs)?.[1] !== actionId) continue;
+    if (/(?:^|\s)data-ghost-restore-workspace=""/.test(attrs)) return true;
+  }
+  return false;
 }
 
 function decodeAttr(value: string): string {

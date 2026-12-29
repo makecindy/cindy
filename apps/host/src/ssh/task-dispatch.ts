@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { reconcileSessionRefsForText, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.js';
+import { throwRemoteTargetUnavailable } from '../agent/remoteTargetCore.js';
 
 export type SshTaskSelection = { remoteHostId: string; workingDir: string; model: string; providerId: string | null };
 export interface TaskAuthority extends SshTaskSelection {
@@ -42,7 +43,7 @@ export function requireSshTaskDispatch(id: string, facts: {
 }) {
   const scope = checkSshDispatch(id, facts);
   if (!scope) {
-    throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host requires an authorized SSH task send');
+    throwRemoteTargetUnavailable('ssh', 'Host requires an authorized SSH task send');
   }
   if (facts.workingDir !== scope.workingDir) {
     throw createIpcError('PRECONDITION_FAILED', 'The stored SSH task directory changed');

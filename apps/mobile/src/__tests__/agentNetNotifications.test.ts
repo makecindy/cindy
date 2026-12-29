@@ -194,3 +194,54 @@ it('shortens the notification body before dropping sender.avatar when sealing hi
   expect(accepted.body.length).toBeGreaterThan(0);
   expect(accepted.body.length).toBeLessThan(240);
 });
+
+it('keeps rejecting registration with the cached 401 auth failure instead of resolving as success until the certificate changes', async () => {
+  const push = await import('@/notifications/pushNotifications');
+  await push.unregisterPushTokenBestEffort(null, 'global');
+  const { identity, self, remote, guard, request } = start();
+  const authError = Object.assign(new Error('PROOF_INVALID'), { status: 401, code: 'PROOF_INVALID' });
+  request.mockRejectedValueOnce(authError);
+
+  await expect(mutateMobileAgentNetNotificationRegistration('PUT', body)).rejects.toMatchObject({
+    status: 401,
+    code: 'PROOF_INVALID',
+  });
+  await expect(mutateMobileAgentNetNotificationRegistration('PUT', body)).rejects.toMatchObject({
+    status: 401,
+    code: 'PROOF_INVALID',
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+
+  automaticPush.enabled = true;
+  automaticPush.permission = 'granted';
+  const beforeRefreshCalls = native.configure.mock.calls.length;
+  updateMobileAgentNetNotificationTrust(identity, [self], guard);
+  await vi.waitFor(() => expect(native.configure.mock.calls.length).toBeGreaterThan(beforeRefreshCalls));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(request).toHaveBeenCalledTimes(1);
+
+  const rotated = {
+    ...self,
+    certificate: { ...self.certificate, signature: `${self.certificate.signature}-rotated` },
+  };
+  request.mockResolvedValueOnce({ deliveryConfigured: true, notificationKeys: true });
+  const rotatedIdentity = {
+    ...identity,
+    api: { ...identity.api, certificate: rotated.certificate },
+  } as unknown as PreparedMobileAgentNetIdentity;
+  updateMobileAgentNetNotificationTrust(rotatedIdentity, [rotated, remote], guard);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+  clearMobileAgentNetNotificationDelivery();
+  const thirdError = Object.assign(new Error('PROOF_INVALID'), { status: 401, code: 'PROOF_INVALID' });
+  request.mockRejectedValueOnce(thirdError);
+  await expect(mutateMobileAgentNetNotificationRegistration('PUT', body)).rejects.toMatchObject({
+    status: 401,
+    code: 'PROOF_INVALID',
+  });
+  expect(request).toHaveBeenCalledTimes(3);
+  clearMobileAgentNetNotificationDelivery();
+  request.mockResolvedValueOnce({ deliveryConfigured: true, notificationKeys: true });
+  await expect(mutateMobileAgentNetNotificationRegistration('PUT', body)).resolves.toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(4);
+});

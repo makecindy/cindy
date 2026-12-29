@@ -68,6 +68,10 @@ class FakeAppServerTransport implements Transport {
     const line = JSON.stringify(value);
     for (const handler of this.lineHandlers) handler(line);
   }
+
+  emitClose(reason = 'fixture transport lost'): void {
+    for (const handler of this.closeHandlers) handler({ reason });
+  }
 }
 
 function installRealAppServerReplacement(fixture: Awaited<ReturnType<typeof startHosted>>) {
@@ -132,6 +136,7 @@ interface Fixture {
   mcpProviders?: AgentDeps['mcpProviders'];
   makerMemoryEnabled?: boolean;
   controllerManagedSkills?: boolean;
+  manualStart?: boolean;
 }
 
 const FEATURE_PAGES: Record<string, { data: Array<{ name: string; stage: string; enabled: boolean }>; nextCursor: string | null }> = {
@@ -324,7 +329,7 @@ async function startHosted(fixture: Fixture) {
   if (!fixture.prepareCodexExtraSpawnConfig) Object.defineProperty(agent, 'getHost', { value: getHost });
   if (fixture.createCodexAuthTokenReader) {
     reportedHome = path.join(guestHome!, 'codex');
-    vi.mocked(createStdioTransport).mockImplementationOnce(() => new FakeAppServerTransport(request));
+    vi.mocked(createStdioTransport).mockImplementation(() => new FakeAppServerTransport(request));
   }
 
   const deviceHosted: DeviceHostedSession = {
@@ -343,7 +348,7 @@ async function startHosted(fixture: Fixture) {
     ...(fixture.linkActivity ? { linkActivity: fixture.linkActivity } : {}),
     ...(fixture.controllerManagedSkills ? { controllerManagedSkills: { claudePluginRoots: [] } } : {}),
   };
-  const started = agent.startSession({
+  const started = fixture.manualStart ? Promise.resolve(null as never) : agent.startSession({
     sessionId: 'hosted-session',
     model: fixture.guestProvider?.modelIds[0] ?? 'gpt-5.5',
     ...(fixture.guest ? { providerId: fixture.providerId ?? SHARED_PROVIDER.providerId } : {}),
@@ -383,6 +388,135 @@ afterEach(async () => {
 });
 
 describe('Codex device-hosted guest sessions', () => {
+  it('starts a fresh guest host with the new lease after transport loss instead of reusing the old lease-bound host', async () => {
+    const tokens = { accessToken: 'fixture-guest-token', chatgptAccountId: 'fixture-guest-account' };
+    const account: NativeSubscriptionAccount = {
+      id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
+      sharedProviderId: 'openai-sub-test', assertCurrent() {},
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => tokens,
+    };
+    let spawnGeneration = 0;
+    const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => {
+      spawnGeneration += 1;
+      return {
+        extraArgs: ['-c', `fixture_generation=${spawnGeneration}`],
+        extraEnv: {},
+        codexProxyActive: true,
+      };
+    });
+    const fixture = await startHosted({
+      guest: true, guestHome: true, providerId: 'openai',
+      guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: account,
+      createCodexAuthTokenReader: () => { throw new Error('unexpected owner account lookup'); },
+      prepareCodexExtraSpawnConfig: prepare,
+    });
+    const first = await fixture.started;
+    const firstTransport = vi.mocked(createStdioTransport).mock.results[0]?.value as FakeAppServerTransport;
+    expect(firstTransport).toBeInstanceOf(FakeAppServerTransport);
+    firstTransport.emitClose('fixture app-server exited');
+    for await (const _event of first.events()) { void _event; }
+    await Promise.resolve();
+
+    const second = await fixture.agent.startSession({
+      sessionId: 'hosted-session',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      workingDir: fixture.workingDir,
+      permissionMode: 'acceptEdits',
+      deviceHosted: {
+        workingDir: fixture.workingDir,
+        extraDirs: [],
+        writableDirs: [],
+        platform: 'darwin',
+        shell: 'zsh',
+        isGitRepo: false,
+        tunnelUrl: 'http://127.0.0.1:4000/',
+        tunnelToken: 'tok',
+        mcpServers: ['cindy_contacts'],
+        mirrorRoot: path.dirname(fixture.workingDir),
+        guest: true,
+        guestHome: fixture.guestHome,
+        guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      },
+      [NATIVE_SUBSCRIPTION_ACCOUNT]: { ...account },
+    });
+    try {
+      expect(prepare).toHaveBeenCalledTimes(2);
+      const spawnCalls = vi.mocked(createStdioTransport).mock.calls;
+      expect(spawnCalls.length).toBeGreaterThanOrEqual(2);
+      expect(spawnCalls[1]?.[0]?.extraArgs).toContain('fixture_generation=2');
+    } finally {
+      await second.close().catch(() => undefined);
+      await first.close().catch(() => undefined);
+    }
+  });
+
+  it('does not hand an in-flight guest host to a caller with a different lease', async () => {
+    const tokens = { accessToken: 'fixture-guest-token', chatgptAccountId: 'fixture-guest-account' };
+    const configDir = await makeTempDir('maker-core-split-account-');
+    const makeLease = (): NativeSubscriptionAccount => ({
+      id: 'leased-account', configDir, sharedProviderId: 'openai-sub-test', assertCurrent() {},
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => tokens,
+    });
+    const leaseA = makeLease();
+    const leaseB = makeLease();
+    let markFirstPrepareStarted!: () => void;
+    const firstPrepareStarted = new Promise<void>((resolve) => { markFirstPrepareStarted = resolve; });
+    let releaseFirstPrepare!: () => void;
+    const firstPrepareGate = new Promise<void>((resolve) => { releaseFirstPrepare = resolve; });
+    let prepareGeneration = 0;
+    const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => {
+      prepareGeneration += 1;
+      const generation = prepareGeneration;
+      const config = {
+        extraArgs: ['-c', `fixture_generation=${generation}`],
+        extraEnv: {},
+        codexProxyActive: true,
+      };
+      if (generation === 1) {
+        markFirstPrepareStarted();
+        await firstPrepareGate;
+      }
+      return config;
+    });
+    const fixture = await startHosted({
+      guest: true, guestHome: true, providerId: 'openai',
+      guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: leaseA,
+      createCodexAuthTokenReader: () => { throw new Error('unexpected owner account lookup'); },
+      prepareCodexExtraSpawnConfig: prepare,
+      manualStart: true,
+    });
+    const agentAny = fixture.agent as unknown as {
+      getHost(remoteHostId: string | undefined, credentialMode: string | undefined, opts: Record<string, unknown>): Promise<object>;
+    };
+    const guestOptions = {
+      keyOverride: 'local-guest:hosted-session',
+      historyHome: path.join(fixture.guestHome!, 'codex'),
+      sqliteHome: path.join(fixture.guestHome!, 'codex'),
+      deviceHostedGuestProviderId: 'openai-sub-test',
+      deviceHostedGuestSessionId: 'hosted-session',
+      deviceHostedGuestModelIds: ['gpt-5.5'],
+    };
+    const first = agentAny.getHost(undefined, 'oauth-bearer', {
+      ...guestOptions,
+      nativeSubscriptionAccount: leaseA,
+    });
+    await firstPrepareStarted;
+    const second = agentAny.getHost(undefined, 'oauth-bearer', {
+      ...guestOptions,
+      nativeSubscriptionAccount: leaseB,
+    });
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    releaseFirstPrepare();
+    const [firstHost, secondHost] = await Promise.all([first, second]);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(secondHost).not.toBe(firstHost);
+  });
+
   it.each([
     { resume: false, budget: undefined, expected: 536_000 },
     { resume: true, budget: 268_000, expected: 268_000 },
@@ -696,7 +830,10 @@ describe('Codex device-hosted guest sessions', () => {
       .filter(([key]) => key.startsWith('mcp_servers.cindy_memory.')));
     expect(memoryConfig).toEqual(tunnelMemory ? {
       'mcp_servers.cindy_memory.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_memory',
+      'mcp_servers.cindy_memory.http_headers': { Authorization: 'Bearer tok' },
       'mcp_servers.cindy_memory.enabled': true,
+      'mcp_servers.cindy_memory.startup_timeout_sec': 600,
+      'mcp_servers.cindy_memory.tool_timeout_sec': 600,
     } : {});
     await handle.close();
   });
@@ -774,6 +911,26 @@ describe('Codex device-hosted guest sessions', () => {
     expect(fixture.request.mock.calls.some(([method]) => method === Method.ExperimentalFeatureList)).toBe(false);
     expect(config['features.image_generation']).toBeUndefined();
     expect(config['shell_environment_policy.set.CINDY_INPUT_HANDOFF_ROUTE']).toBeUndefined();
+    await handle.close();
+  });
+
+  it.each([false, true])('configures hosted MCP Authorization headers and remote timeouts (guest: %s)', async (guest) => {
+    const fixture = await startHosted({ guest, mcpServers: ['cindy_contacts', 'cindy_helper'] });
+    const handle = await fixture.started;
+    const config = threadParams(fixture.request, Method.ThreadStart).config as Record<string, unknown>;
+
+    expect(config).toMatchObject({
+      'mcp_servers.cindy_contacts.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_contacts',
+      'mcp_servers.cindy_contacts.http_headers': { Authorization: 'Bearer tok' },
+      'mcp_servers.cindy_contacts.enabled': true,
+      'mcp_servers.cindy_contacts.startup_timeout_sec': 600,
+      'mcp_servers.cindy_contacts.tool_timeout_sec': 600,
+      'mcp_servers.cindy_helper.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_helper',
+      'mcp_servers.cindy_helper.http_headers': { Authorization: 'Bearer tok' },
+      'mcp_servers.cindy_helper.enabled': true,
+      'mcp_servers.cindy_helper.startup_timeout_sec': 600,
+      'mcp_servers.cindy_helper.tool_timeout_sec': 3720,
+    });
     await handle.close();
   });
 

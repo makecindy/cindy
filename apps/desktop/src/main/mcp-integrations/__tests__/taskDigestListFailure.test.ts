@@ -48,9 +48,9 @@ function setup(options: {
 }) {
   const sqlite = new Database(':memory:');
   databases.push(sqlite);
-  sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
+  sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER)');
   for (const [role, at, content = '{}'] of options.messages ?? [['user', 100], ['error', 105]]) {
-    sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL)').run('task', role, content, at);
+    sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, NULL, ?, NULL)').run('task', role, content, at);
   }
   state.db = drizzle(sqlite);
   const startedAt = options.startedAt ?? 100;
@@ -158,7 +158,6 @@ describe('get_task_digest when the remote active list cannot be read', () => {
   });
 
   it.each([
-    { name: 'empty queue', options: { queued: 0 }, calls: BASE },
     { name: 'paused queue', options: { paused: true }, calls: BASE },
     { name: 'shared task', options: { shared: true }, calls: BASE },
     { name: 'watched task', options: { watched: true }, calls: QUEUED },
@@ -170,6 +169,17 @@ describe('get_task_digest when the remote active list cannot be read', () => {
       const f = setup({ ...options, list });
       expect(await f.digest(caller)).toMatchObject({ ok: true, phase: 'idle' });
       expect(f.calls).toEqual(calls);
+    }
+  });
+
+  it('reuses the runtime instead of reporting idle when the active list fails and the queue is empty', async () => {
+    const runtime = { phase: 'error', source: 'persisted', currentTurnActive: false, attention: true, startedAtMs: 100, lastActivityAtMs: 105 };
+    for (const list of [timeout(), { ok: true, result: null }]) {
+      const f = setup({ queued: 0, list, messages: [['user', 100]], runtime });
+      const digest = await f.digest();
+      expect(digest).toMatchObject({ ok: true, phase: 'errored', queued_count: 0 });
+      expect(digest.error ?? null).toBeNull();
+      expect(f.calls).toEqual(QUEUED);
     }
   });
 

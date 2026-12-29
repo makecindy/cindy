@@ -13,7 +13,7 @@ import type { LocalPluginEngineAccountSource } from '../../plugin-engine-account
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
-import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver, toModelGroupWindows } from '../desktopResolver.js';
 import type { AutoUsageSample } from '../autoUsageProfile.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
@@ -452,6 +452,7 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
     { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
   ];
   host.coolingAccounts.add('openai:default');
+  host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': Date.now() + 3 * 3_600_000 });
   host.route = {
     ...route,
     id: 'flat-cooling-test',
@@ -464,8 +465,14 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   };
   const flatResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
   expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
-  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'limited' });
+  expect(flatResolved.trace[0]).toHaveProperty('limitedUntilMs');
 
+  host.coolingAccountScopes.set('openai:default', { '': Date.now() + 2 * 60_000 });
+  const failureResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
+  expect(failureResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+
+  host.coolingAccountScopes.delete('openai:default');
   host.coolingAccounts.clear();
   host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
     const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);
@@ -1000,6 +1007,43 @@ it('skips single-account local pools when cooling, live-cached exhausted, empty,
   const pluginUnavailable = await resolver.resolve({ selection: { type: 'route', id: 'single-plugin-pool' }, dryRun: true });
   expect(pluginUnavailable).toMatchObject({ outcome: 'routed', route: { providerId: 'second-source' } });
   expect(pluginUnavailable.trace[0]).toMatchObject({ providerId: engine.providerId, state: 'skipped', why: 'unavailable' });
+});
+
+it.each([
+  { source: 'account pool', windowsTruncated: undefined, expected: 'second-source' },
+  { source: 'account pool', windowsTruncated: true as const, expected: 'acp-plugin:agy:agy' },
+  { source: 'single account', windowsTruncated: undefined, expected: 'second-source' },
+  { source: 'single account', windowsTruncated: true as const, expected: 'acp-plugin:agy:agy' },
+])('routes on $source usage only when the report is complete (shortened $windowsTruncated)', async ({ source, windowsTruncated, expected }) => {
+  const now = Date.now();
+  const resetsAt = now + 3_600_000;
+  const providerId = 'acp-plugin:agy:agy';
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  host.route = {
+    id: 'shortened-usage', name: 'Auto', strategy: 'order',
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'gemini-4-neon' },
+      { agentKind: 'codex', providerId: 'second-source', model: 'gpt-6' },
+    ],
+  };
+  if (source === 'account pool') {
+    host.pluginPoolSources.set(providerId, [{
+      id: 'a1', label: 'A1', paused: false, usable: true, admissible: true, running: 0,
+      usage: { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt }], windowsTruncated },
+    }]);
+  } else {
+    host.quotaSources = [{
+      kind: 'subscription', id: providerId, providerId, family: 'plugin', logoSvg: '', brand: 'Antigravity',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now, windowsTruncated,
+      windows: [{ kind: 'week', label: 'Weekly', usedPercent: 100, resetsAtMs: resetsAt, windowMinutes: 10_080 }],
+    }];
+  }
+  const resolved = await resolver.resolve({ selection: { type: 'route', id: host.route.id }, dryRun: true });
+  expect(resolved).toMatchObject({ outcome: 'routed', route: { providerId: expected } });
 });
 
 it('skips unflattened local plugin engines whose account pool has no usable account while keeping non-pooled engines', async () => {
@@ -1922,4 +1966,18 @@ it.each([
     expect(exhausted).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
     expect(exhausted.trace[1]).toMatchObject({ state: 'skipped', why: 'limited' });
   } finally { reader.setOpen(false); }
+});
+
+it('preserves short session classification when windowMinutes is 0 while keeping period windows long in toModelGroupWindows', () => {
+  const now = Date.UTC(2026, 11, 25, 10, 0, 0);
+  const windows = toModelGroupWindows([
+    { kind: 'session', label: 'Gemini Models · 5h', usedPercent: 100, resetsAtMs: now + 3_600_000, windowMinutes: 0 },
+    { kind: 'week', label: 'Gemini Models · weekly', usedPercent: 20, resetsAtMs: now + 3 * 86_400_000, windowMinutes: 0 },
+    { kind: 'period', label: 'monthly', usedPercent: 100, resetsAtMs: now + 16 * 3_600_000, windowMinutes: 0 },
+  ]);
+  expect(windows.map((w) => [w.label, w.windowMs])).toEqual([
+    ['Gemini Models · 5h', 5 * 3_600_000],
+    ['Gemini Models · weekly', 0],
+    ['monthly', 0],
+  ]);
 });

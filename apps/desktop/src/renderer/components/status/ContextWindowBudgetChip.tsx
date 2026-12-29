@@ -27,7 +27,7 @@ import {
   normalizeContextWindowBudget,
   resolveContextWindowBudgetTiers,
 } from '../../../shared/sessionContextWindowBudget';
-import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
+import { resolveRouteContextWindowBounds, resolveShareClientDefaultWindow } from '../../../shared/sessionContextWindow';
 import {
   normalizeSessionContextWindowBounds,
   type SessionContextWindowBounds,
@@ -40,7 +40,10 @@ import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { PROVIDER_SHARE_RECEIVED_PARAM } from '@/features/provider-share/providerShareNavigation';
 
 export interface ContextWindowBudgetChipProps {
-  children: React.ReactNode;
+  children: React.ReactNode | ((sharedWindow: number | null) => {
+    ringContent: React.ReactNode;
+    details: React.ReactNode;
+  });
   details?: React.ReactNode;
   onInspect?: () => void;
   onCompact?: () => void;
@@ -68,7 +71,7 @@ function inputPriceAtTokens(quote: ModelPriceQuote | undefined, tokens: number):
 
 export function ContextWindowBudgetChip({
   children,
-  details,
+  details: staticDetails,
   onInspect,
   onCompact,
   sessionId,
@@ -248,7 +251,7 @@ export function ContextWindowBudgetChip({
     options,
     selectedTokens,
   } = useMemo(() => resolveContextWindowBudgetTiers({
-    defaultWindow: clientRemoteLimit ?? defaultWindow,
+    defaultWindow: resolveShareClientDefaultWindow(clientRemoteLimit, defaultWindow, maxWindow),
     maxWindow,
     modelLimit,
     effectiveWindowsReported,
@@ -341,8 +344,9 @@ export function ContextWindowBudgetChip({
   };
 
   const isDisabled = disabled || committing || remoteUnsupported;
-
-
+  const { ringContent, details } = typeof children === 'function'
+    ? children(sharedProviderId ? selectedTokens : null)
+    : { ringContent: children, details: staticDetails };
 
   return (
     <Popover
@@ -389,7 +393,7 @@ export function ContextWindowBudgetChip({
             isDisabled && 'cursor-default opacity-50',
           )}
         >
-          {children}
+          {ringContent}
         </button>
       </PopoverTrigger>
       <div ref={setCardPortalHost} className="contents" />
