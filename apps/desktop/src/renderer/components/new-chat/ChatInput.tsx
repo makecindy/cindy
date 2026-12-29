@@ -2479,65 +2479,66 @@ export function ChatInput({
           });
         }
 
-        if (moveToPreviousBlankLine(view, event)) return true;
-
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
           const history = userHistoryRef.current.entries;
-          if (history.length === 0) return false;
-
           const editorInstance = view.state.doc;
           const idx = historyIndexRef.current;
+          const isEmpty = composerDocIsEmpty(editorInstance);
           const isUnmodifiedHydratedHistory =
             idx >= 0 && hydratedHistoryDocumentRef.current?.eq(editorInstance) === true;
-          if (!isUnmodifiedHydratedHistory && !composerDocIsEmpty(editorInstance)) return false;
-          const isEmpty = composerDocIsEmpty(editorInstance);
-          const replaceWithHistoryEntry = (entry: ComposerHistoryEntry) => {
-            const historyDocument = view.state.schema.nodeFromJSON(
-              composerHistoryEntryToDocument(entry),
-            );
-            const tr = view.state.tr.replaceWith(
-              0,
-              view.state.doc.content.size,
-              historyDocument.content,
-            );
-            view.dispatch(tr);
-            hydratedHistoryDocumentRef.current = tr.doc;
-          };
 
-          if (event.key === 'ArrowUp') {
-            if (idx === -1 && !isEmpty) return false;
-            if (idx === -1) {
-              draftRef.current = view.state.doc.toJSON();
-            }
-            const next = Math.min(idx + 1, history.length - 1);
-            if (next === idx) return false;
-            historyIndexRef.current = next;
-            replaceWithHistoryEntry(history[next]);
-            event.preventDefault();
-            return true;
-          }
-
-          if (event.key === 'ArrowDown' && idx >= 0) {
-            const next = idx - 1;
-            historyIndexRef.current = next;
-            const tr = view.state.tr;
-            if (next === -1) {
-              const draft = draftRef.current;
-              if (draft) {
-                const draftDocument = view.state.schema.nodeFromJSON(draft);
-                tr.replaceWith(0, view.state.doc.content.size, draftDocument.content);
-              } else {
-                tr.delete(0, view.state.doc.content.size);
-              }
+          if (history.length > 0 && (isUnmodifiedHydratedHistory || isEmpty)) {
+            const replaceWithHistoryEntry = (entry: ComposerHistoryEntry) => {
+              const historyDocument = view.state.schema.nodeFromJSON(
+                composerHistoryEntryToDocument(entry),
+              );
+              const tr = view.state.tr.replaceWith(
+                0,
+                view.state.doc.content.size,
+                historyDocument.content,
+              );
               view.dispatch(tr);
-              hydratedHistoryDocumentRef.current = null;
-              draftRef.current = null;
-            } else {
-              replaceWithHistoryEntry(history[next]);
+              hydratedHistoryDocumentRef.current = tr.doc;
+            };
+
+            if (event.key === 'ArrowUp' && (idx !== -1 || isEmpty)) {
+              const next = Math.min(idx + 1, history.length - 1);
+              if (next !== idx) {
+                if (idx === -1) {
+                  draftRef.current = view.state.doc.toJSON();
+                }
+                historyIndexRef.current = next;
+                replaceWithHistoryEntry(history[next]);
+                event.preventDefault();
+                return true;
+              }
             }
-            event.preventDefault();
-            return true;
+
+            if (event.key === 'ArrowDown' && idx >= 0) {
+              const next = idx - 1;
+              historyIndexRef.current = next;
+              const tr = view.state.tr;
+              if (next === -1) {
+                const draft = draftRef.current;
+                if (draft) {
+                  const draftDocument = view.state.schema.nodeFromJSON(draft);
+                  tr.replaceWith(0, view.state.doc.content.size, draftDocument.content);
+                } else {
+                  tr.delete(0, view.state.doc.content.size);
+                }
+                view.dispatch(tr);
+                hydratedHistoryDocumentRef.current = null;
+                draftRef.current = null;
+              } else {
+                replaceWithHistoryEntry(history[next]);
+              }
+              event.preventDefault();
+              return true;
+            }
           }
+
+          if (moveToPreviousBlankLine(view, event)) return true;
+          return false;
         }
 
         if (
