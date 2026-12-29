@@ -913,6 +913,8 @@ let _disposeGeneration = 0;
 let dumpSeq = 0;
 
 const CODEX_RESPONSE_OBSERVER_MAX_BYTES = 2 * 1024 * 1024;
+const CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS = 16 * 1024;
+const CODEX_RESPONSE_OBSERVER_SEED_RESPONSE_ID_MAX_CHARS = 2048;
 
 const isSilentEncryptedRetryEnabled = () => readSilentEncryptedRetrySettings().enabled;
 const encryptedContentRecoveryRule = createEncryptedContentRecoveryRule({
@@ -3101,6 +3103,19 @@ function tryReadSseEvent(line: string): { event: string | null; data: Record<str
   return { event: frame.event, data: frame.data };
 }
 
+function readSseSeedSignal(head: string): { terminalEvent: string | null; responseId: string | null } {
+  const eventLabel = /(?:^|\r?\n)event:\s*([^\r\n]+)/.exec(head)?.[1]?.trim() ?? null;
+  const typeLabel = /"type"\s*:\s*"([^"]+)"/.exec(head)?.[1] ?? null;
+  const terminalEvent = eventLabel && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(eventLabel)
+    ? eventLabel
+    : typeLabel && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(typeLabel) ? typeLabel : null;
+  const responsePattern = new RegExp(
+    `"response"\\s*:\\s*\\{[\\s\\S]{0,${CODEX_RESPONSE_OBSERVER_SEED_RESPONSE_ID_MAX_CHARS}}?"id"\\s*:\\s*"([^"]+)"`,
+  );
+  const responseId = responsePattern.exec(head)?.[1] ?? null;
+  return { terminalEvent, responseId };
+}
+
 function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
   try {
     const origin = new URL(upstreamBase).origin;
@@ -3141,6 +3156,7 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     let done = false;
     let skippedOversized = false;
     let seenTerminalEvent = false;
+    let observedResponseId: string | null = null;
     let total = 0;
     let text = '';
     let frameCount = 0;
@@ -3214,6 +3230,8 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         return;
       }
       parsedJsonFrameCount += 1;
+      const responseId = readProviderResponseMeta(evt.data).responseId;
+      if (responseId) observedResponseId = responseId;
       const type = responseStringField(evt.data, 'type');
       lastEventType = sanitizeObserverEventLabel(type);
       lastFrameKeys = Object.keys(evt.data).slice(0, MAX_OBSERVER_FRAME_KEYS);
@@ -3224,7 +3242,7 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
       if (terminalEvent) {
         seenTerminalEvent = true;
         if (terminalEvent === 'response.completed' || terminalEvent === 'response.incomplete') {
-          seededHistory.accept(ctx.reqId, readProviderResponseMeta(evt.data).responseId ?? null);
+          seededHistory.accept(ctx.reqId, responseId ?? observedResponseId);
         }
         if (terminalEvent === 'response.completed') {
           done = logProviderServiceTier(ctx, evt.data);
@@ -3269,10 +3287,26 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
       });
     };
 
+    const acceptOversizedFrameSeed = () => {
+      if (!frameHead) return;
+      const signal = readSseSeedSignal(frameHead);
+      if (signal.responseId) observedResponseId = signal.responseId;
+      if (!signal.terminalEvent) return;
+      seenTerminalEvent = true;
+      if (signal.terminalEvent === 'response.completed' || signal.terminalEvent === 'response.incomplete') {
+        seededHistory.accept(ctx.reqId, observedResponseId);
+      }
+      done = true;
+    };
+
     let frameBytes = 0;
+    let frameHead = '';
     let separatorPrefix = '';
     const appendFrame = (part: string) => {
       if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) return;
+      if (frameHead.length < CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS) {
+        frameHead += part.slice(0, CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS - frameHead.length);
+      }
       frameBytes += Buffer.byteLength(part);
       if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
         text = '';
@@ -3288,7 +3322,9 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
       for (const boundary of input.matchAll(/\r?\n\r?\n/g)) {
         appendFrame(input.slice(start, boundary.index));
         if (frameBytes <= CODEX_RESPONSE_OBSERVER_MAX_BYTES) processSseFrame(text);
+        else acceptOversizedFrameSeed();
         text = '';
+        frameHead = '';
         frameBytes = 0;
         if (done) return;
         start = boundary.index + boundary[0].length;
@@ -3321,7 +3357,9 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         if (done) return;
         if (isSse) {
           appendFrame(separatorPrefix + utf8Decoder.end());
-          if (text.trim()) {
+          if (frameBytes > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
+            acceptOversizedFrameSeed();
+          } else if (text.trim()) {
             hadTrailingIncompleteFrame = true;
             processSseFrame(text);
           }

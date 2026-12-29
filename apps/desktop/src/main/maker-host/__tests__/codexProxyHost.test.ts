@@ -24,8 +24,15 @@ type Registry = {
   readonly size: number;
 };
 
+type SeededHistoryProbe = {
+  stage(reqId: number, productInstructions: string, conversationKey: string | null): void;
+  hasConversationSeed(conversationKey: string, productInstructions: string): boolean;
+  hasResponseSeed(responseId: string, productInstructions: string): boolean;
+};
+
 const mockState = vi.hoisted(() => {
   let capturedRegistry: Registry | null = null;
+  let capturedSeededHistory: SeededHistoryProbe | null = null;
   const state = {
     gatewayBaseUrl: '',
     reportCindyGatewayKeyRejected: vi.fn(),
@@ -49,15 +56,20 @@ const mockState = vi.hoisted(() => {
     injectionTransform: vi.fn<(body: unknown, ctx: unknown) => unknown | null>(() => null),
     stripNonAnthropicFields: vi.fn<(body: unknown, ctx: unknown) => unknown | null>(() => null),
     recordXaiRateLimitSnapshot: vi.fn(),
-    createInstructionsInjectionTransform: vi.fn((opts: { registry: Registry }) => {
+    createInstructionsInjectionTransform: vi.fn((opts: { registry: Registry; seededHistory?: SeededHistoryProbe }) => {
       capturedRegistry = opts.registry;
+      capturedSeededHistory = opts.seededHistory ?? null;
       return (body: unknown, ctx: unknown) => state.injectionTransform(body, ctx);
     }),
     get capturedRegistry() {
       return capturedRegistry;
     },
+    get capturedSeededHistory() {
+      return capturedSeededHistory;
+    },
     resetCapturedRegistry() {
       capturedRegistry = null;
+      capturedSeededHistory = null;
     },
   };
   return state;
@@ -10261,6 +10273,53 @@ describe('codex proxy host', () => {
     jsonSink?.onEnd?.();
     expect(mockState.logger.warn).toHaveBeenCalledWith(expect.stringContaining('skipped oversized response'));
     expect(mockState.logger.info).not.toHaveBeenCalledWith(expect.stringContaining('service tier observed'));
+  });
+
+  it('accepts seed history for oversized SSE terminal frames with or without a prior response.created frame', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+    const seededHistory = mockState.capturedSeededHistory;
+    expect(seededHistory).not.toBeNull();
+    const request = {
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://api.openai.com/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-seeded' },
+      responseHeaders: { 'content-type': 'text/event-stream' },
+      requestBody: Buffer.from('{}'),
+    };
+    const padding = 'x'.repeat(2 * 1024 * 1024 + 32);
+    try {
+      seededHistory!.stage(61, 'PRODUCT_PROMPT', 'conversation:conv-created');
+      const createdSink = proxy.responseObserver({ ...request, reqId: 61 });
+      createdSink?.onData?.(Buffer.from('data: {"type":"response.created","response":{"id":"resp_created"}}\n\n'));
+      createdSink?.onData?.(Buffer.from(`data: {"type":"response.completed","response":{"id":"resp_created","output":[{"type":"image_generation_call","result":"${padding}"}]}}\n\n`));
+      createdSink?.onEnd?.();
+      expect(seededHistory!.hasResponseSeed('resp_created', 'PRODUCT_PROMPT')).toBe(true);
+      expect(seededHistory!.hasConversationSeed('conversation:conv-created', 'PRODUCT_PROMPT')).toBe(true);
+
+      seededHistory!.stage(62, 'PRODUCT_PROMPT', 'conversation:conv-raw');
+      const rawSink = proxy.responseObserver({ ...request, reqId: 62 });
+      rawSink?.onData?.(Buffer.from(`event: response.completed\ndata: {"response":{"id":"resp_raw","output":[{"type":"image_generation_call","result":"${padding}"}]}}\n\n`));
+      rawSink?.onEnd?.();
+      expect(seededHistory!.hasResponseSeed('resp_raw', 'PRODUCT_PROMPT')).toBe(true);
+      expect(seededHistory!.hasConversationSeed('conversation:conv-raw', 'PRODUCT_PROMPT')).toBe(true);
+
+      seededHistory!.stage(63, 'PRODUCT_PROMPT', 'conversation:conv-rejected');
+      const rejectedSink = proxy.responseObserver({ ...request, reqId: 63 });
+      rejectedSink?.onData?.(Buffer.from(`event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_failed","error":{"code":"server_error","message":"${padding}"}}}\n\n`));
+      rejectedSink?.onEnd?.();
+      expect(seededHistory!.hasResponseSeed('resp_failed', 'PRODUCT_PROMPT')).toBe(false);
+      expect(seededHistory!.hasConversationSeed('conversation:conv-rejected', 'PRODUCT_PROMPT')).toBe(false);
+    } finally {
+      await host.disposeCodexProxy();
+    }
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {
