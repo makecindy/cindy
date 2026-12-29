@@ -111,7 +111,17 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   }, []);
 
   const documentPath = preview?.kind === 'document' ? preview.filePath : null;
-  const documentWorkingDir = preview?.kind === 'document' ? preview.file.workingDir : hostFileContext.workingDir;
+  const documentFileContext = useMemo<ChatSessionFileContextValue | null>(() => {
+    if (preview?.kind !== 'document') return null;
+    if (preview.file.sessionId === undefined || preview.file.sessionId !== hostFileContext.sessionId) {
+      return preview.file;
+    }
+    return {
+      ...hostFileContext,
+      disableFileSidebar: preview.file.disableFileSidebar ?? hostFileContext.disableFileSidebar,
+    };
+  }, [preview, hostFileContext]);
+  const documentWorkingDir = documentFileContext?.workingDir ?? hostFileContext.workingDir;
 
   useEffect(() => {
     const sessionId = preview?.sessionId;
@@ -181,7 +191,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
           </AttachmentCollectionContext.Provider>
         </ChatSessionFileProvider>
       ) : preview ? (
-        <ChatSessionFileProvider value={preview.file}>
+        <ChatSessionFileProvider value={documentFileContext ?? preview.file}>
           <TextLightbox
             filePath={preview.filePath}
             fileName={preview.fileName}

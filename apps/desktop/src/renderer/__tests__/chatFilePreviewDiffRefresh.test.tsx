@@ -257,6 +257,75 @@ it('keeps the child task file context when a reply link opens the shared documen
   }));
 });
 
+it('keeps an in-flight child reply link opening when the child context rerenders with equal fields', async () => {
+  const parentSession = 'parent-diff-refresh';
+  const childSession = 'child-diff-refresh';
+  const parentDir = '/parent-repo';
+  const childDir = '/child-repo';
+  const childFile = `${childDir}/child.txt`;
+  const slowPath = Promise.withResolvers<Awaited<ReturnType<typeof window.electronAPI.resolvePath>>>();
+  const resolvePath = vi.fn(async ({ href, workingDir: cwd }: { href: string; workingDir: string }) =>
+    cwd === childDir && href === childFile
+      ? slowPath.promise
+      : { status: 'none' as const, candidates: [] });
+  const readTextFilePreview = vi.fn(async ({ filePath }: { filePath: string }) => {
+    if (filePath !== childFile) throw new Error(`Unexpected preview path ${filePath}`);
+    const data = 'child preview';
+    return { success: true, data, size: data.length };
+  });
+  vi.stubGlobal('electronAPI', {
+    resolvePath,
+    resolvePathBatch: async ({ hrefs }: { hrefs: string[] }) =>
+      Object.fromEntries(hrefs.map(href => [href, { status: 'none', candidates: [] }])),
+    readTextFilePreview,
+    fileBrowser: { stat: async () => ({ type: 'file' }) },
+    gitReview: { fileDiff: vi.fn() },
+  });
+  const renderTree = () => (
+    <ChatSessionFileProvider value={{ sessionId: parentSession, workingDir: parentDir, localConfirmed: true, origin: LOCAL_FILE_ORIGIN }}>
+      <FilePreviewLightboxProvider>
+        <ChatSessionFileProvider value={{ sessionId: childSession, workingDir: childDir, localConfirmed: true, origin: LOCAL_FILE_ORIGIN }}>
+          <MarkdownRenderer content={`[child.txt](file://${childFile})`} currentSessionId={childSession} workingDir={childDir} />
+        </ChatSessionFileProvider>
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>
+  );
+  const view = render(renderTree());
+  fireEvent.click(screen.getByRole('link', { name: 'child.txt' }));
+  await waitFor(() => expect(resolvePath).toHaveBeenCalledWith(expect.objectContaining({ href: childFile, workingDir: childDir })));
+  view.rerender(renderTree());
+  await act(async () => slowPath.resolve({ status: 'unique', kind: 'file', candidates: [childFile] }));
+  await screen.findByText('child preview');
+  expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: childFile });
+});
+
+it('subscribes to edits after the same-session working directory arrives while a read preview is open', async () => {
+  mockLocalFile();
+  const renderRead = (dir: string) => (
+    <ChatSessionFileProvider value={{ sessionId, workingDir: dir, localConfirmed: true, origin: LOCAL_FILE_ORIGIN }}>
+      <FilePreviewLightboxProvider>
+        <AgentActionRow
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={{
+            clientId: 'read', role: 'tool_use', content: '', toolUseId: 'read',
+            toolName: 'Read', toolInput: { file_path: path },
+          }}
+        />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>
+  );
+  const view = render(renderRead(''));
+  await act(async () => {
+    fireEvent.click(await screen.findByRole('button', { name: name => name.includes(filename) }));
+  });
+  await screen.findByText(`tracked base\n${versions[0]}`, { normalizer: text => text.trim() });
+  view.rerender(renderRead(workingDir));
+  act(() => emitEdit('edit-after-workdir', 'start'));
+  expect(screen.queryByRole('button', { name: changedLabel() })).toBeNull();
+  await act(async () => emitEdit('edit-after-workdir', 'finish'));
+  expect(await screen.findByRole('button', { name: changedLabel() })).toBeTruthy();
+});
+
 it('preserves the source line when a reply link opens a file preview', async () => {
   mockLocalFile();
   await renderTask('reply link', 2);

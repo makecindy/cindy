@@ -1907,17 +1907,19 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
     && workingDir === sessionFileCtx.workingDir && !remoteMediaOrigin && !onPreviewOpenChange
     ? previewHost : null;
   const activeFileOpener = useRef<((file: typeof textLightboxFile) => void) | null>(null);
+  const sessionFileCtxRef = useRef(sessionFileCtx);
+  sessionFileCtxRef.current = sessionFileCtx;
   const setTextLightboxFile = useCallback((file: typeof textLightboxFile): void => {
     if (activeFileOpener.current !== setTextLightboxFile) return;
     if (file && sharedPreviewHost && toWorkdirRel(workingDir ?? '', file.path)) {
       sharedPreviewHost.open({
         kind: 'document', sessionId: currentSessionId, filePath: file.path,
-        fileName: file.name, initialLine: file.line, file: sessionFileCtx,
+        fileName: file.name, initialLine: file.line, file: sessionFileCtxRef.current,
       });
     } else {
       setLocalTextLightboxFile(file);
     }
-  }, [sharedPreviewHost, currentSessionId, workingDir, sessionFileCtx]);
+  }, [sharedPreviewHost, currentSessionId, workingDir]);
   useLayoutEffect(() => {
     activeFileOpener.current = setTextLightboxFile;
     return () => { activeFileOpener.current = null; };
