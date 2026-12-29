@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EditorState, type Text as CodeMirrorText } from '@codemirror/state';
 import { EditorView, type DecorationSet, type WidgetType } from '@codemirror/view';
 import { SearchCursor } from '@codemirror/search';
@@ -7,6 +7,7 @@ import { SearchCursor } from '@codemirror/search';
 import {
   collectMarkdownTableBlocks,
   collectMarkdownTableHiddenRanges,
+  findMarkdownTableAtLine,
   markdownTableDecorationField,
 } from '@/components/markdown/markdownTableLivePreview';
 import {
@@ -229,7 +230,86 @@ describe('search only matches text the user can see', () => {
     expect(visibleMatches('y', doc)).toHaveLength(1);
     expect(visibleMatches('c', doc)).toHaveLength(1);
     expect(visibleMatches('e', doc)).toHaveLength(1);
-    expect(visibleMatches('\\|', doc)).toHaveLength(1);
+    expect(visibleMatches('\\|', doc)).toEqual([]);
+    expect(visibleMatches('\\', doc)).toEqual([]);
+    expect(visibleMatches('|', doc)).toHaveLength(1);
+  });
+
+  it('highlights visible pipes and text after them without showing the table escapes', ({ onTestFinished }) => {
+    const source = [
+      '| left\\|right | Note |',
+      '| --- | --- |',
+      '| **X\\|Y** and `one\\|two` | path\\\\\\|end |',
+      '| **A\\\\\\|B** and `c\\\\\\|d` | dir\\\\\\\\\\|end |',
+    ].join('\n');
+    const view = mountView(source);
+    onTestFinished(() => view.destroy());
+    const doc = view.state.doc;
+    const marks = () => Array.from(view.dom.querySelectorAll('.cm-md-table-widget .cm-doc-search-match'), node => node.textContent);
+    const cells = view.dom.querySelectorAll('td');
+    expect(view.dom.querySelector('th')?.textContent).toBe('left|right');
+    expect(cells[0].querySelector('strong')?.textContent).toBe('X|Y');
+    expect(cells[0].querySelector('code')?.textContent).toBe('one|two');
+    expect(cells[1].textContent).toBe('path\\|end');
+    expect(cells[2].querySelector('strong')?.textContent).toBe('A\\|B');
+    expect(cells[2].querySelector('code')?.textContent).toBe('c\\|d');
+    expect(cells[3].textContent).toBe('dir\\\\|end');
+    expect(visibleMatches('\\', doc)).toHaveLength(5);
+    dispatchRanges(view, visibleMatches('\\', doc));
+    expect(marks()).toEqual(['\\', '\\', '\\', '\\', '\\']);
+    dispatchRanges(view, visibleMatches('\\\\', doc));
+    expect(marks()).toEqual(['\\\\']);
+    expect(visibleMatches('\\\\\\', doc)).toEqual([]);
+    dispatchRanges(view, visibleMatches('path\\', doc));
+    expect(marks()).toEqual(['path\\']);
+    dispatchRanges(view, visibleMatches('dir\\\\', doc));
+    expect(marks()).toEqual(['dir\\\\']);
+    dispatchRanges(view, visibleMatches('|', doc));
+    expect(marks()).toEqual(['|', '|', '|', '|', '|', '|', '|']);
+    dispatchRanges(view, visibleMatches('two', doc));
+    expect(marks()).toEqual(['two']);
+    dispatchRanges(view, visibleMatches('end', doc));
+    expect(marks()).toEqual(['end', 'end']);
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
+  it('matches non-overlapping multi-backslash queries only across visible leading backslashes', ({ onTestFinished }) => {
+    const source = [
+      '| Cell | Note |',
+      '| --- | --- |',
+      '| raw\\\\\\\\\\\\\\|tail | ok |',
+    ].join('\n');
+    const view = mountView(source);
+    onTestFinished(() => view.destroy());
+    const doc = view.state.doc;
+    const marks = () => Array.from(view.dom.querySelectorAll('.cm-md-table-widget .cm-doc-search-match'), node => node.textContent);
+    expect(view.dom.querySelector('td')?.textContent).toBe('raw\\\\\\|tail');
+    expect(visibleMatches('\\', doc)).toHaveLength(3);
+    dispatchRanges(view, visibleMatches('\\\\', doc));
+    expect(marks()).toEqual(['\\\\']);
+    dispatchRanges(view, visibleMatches('\\\\\\', doc));
+    expect(marks()).toEqual(['\\\\\\']);
+    expect(visibleMatches('\\\\\\\\', doc)).toEqual([]);
+    dispatchRanges(view, visibleMatches('raw\\\\\\', doc));
+    expect(marks()).toEqual(['raw\\\\\\']);
+    dispatchRanges(view, visibleMatches('|tail', doc));
+    expect(marks()).toEqual(['|tail']);
+  });
+
+  it('stays linear on cells with long backslash runs not followed by pipes', ({ onTestFinished }) => {
+    const longBackslashes = '\\'.repeat(40_000);
+    const source = [
+      '| Key | Value |',
+      '| --- | --- |',
+      `| ${longBackslashes}x | ${longBackslashes}x\\|y |`,
+    ].join('\n');
+    const view = mountView(source);
+    onTestFinished(() => view.destroy());
+    const cells = view.dom.querySelectorAll('td');
+    expect(cells[0].textContent).toBe(`${longBackslashes}x`);
+    expect(cells[1].textContent).toBe(`${longBackslashes}x|y`);
+    expect(visibleMatches('x', view.state.doc)).toHaveLength(2);
+    expect(visibleMatches('|', view.state.doc)).toHaveLength(1);
   });
 
   it('leaves non-mermaid fenced code alone', () => {
@@ -245,11 +325,31 @@ describe('search only matches text the user can see', () => {
     expect(visibleMatches('b', doc)).toHaveLength(1);
   });
 
-  it('stays linear on documents full of pipes that are not tables', () => {
+  it.each(['```', '~~~'])('keeps table examples inside %s fences literal and searchable', (fence) => {
+    const example = '| A | B |\n| --- | --- |\n| x | y |';
+    const view = mountView([fence + 'markdown', example, fence, example].join('\n'));
+    onTestFinished(() => view.destroy());
+    const doc = view.state.doc;
+    expect(view.dom.querySelectorAll('.cm-md-table-widget')).toHaveLength(1);
+    expect(findMarkdownTableAtLine(view, 3)).toBeNull();
+    expect(findMarkdownTableAtLine(view, 8)?.from).toBe(doc.line(6).from);
+    expect(visibleMatches('---', doc).map(hit => doc.lineAt(hit.from).number)).toEqual([3, 3]);
+    view.dispatch({ changes: [
+      { from: 0, to: doc.line(2).from },
+      { from: doc.line(5).from, to: doc.line(5).to },
+    ] });
+    expect(findMarkdownTableAtLine(view, 1)?.from).toBe(0);
+    expect(view.dom.querySelectorAll('.cm-md-table-widget')).toHaveLength(2);
+  });
+
+  it('stays linear on documents full of pipes that are not tables', ({ onTestFinished }) => {
     const lines: string[] = [];
     for (let index = 0; index < 200; index++) lines.push(`| pipe line ${index} | tail`);
     const doc = docOf(lines.join('\n'));
+    const readLine = vi.spyOn(doc, 'line');
+    onTestFinished(() => readLine.mockRestore());
     expect(collectMarkdownTableBlocks(doc)).toEqual([]);
+    expect(readLine.mock.calls.length).toBeLessThan(6 * doc.lines);
     expect(visibleMatches('pipe', doc)).toHaveLength(200);
   });
 

@@ -31,8 +31,10 @@ export interface RegionalImHandoffInput {
   drain(): Promise<void>;
 }
 
+export type RegionalWecomPublisher = (markdown: string, check: () => void, beforeSend?: () => Promise<void>) => Promise<void>;
+
 export interface RegionalImHandoffClaim {
-  markActive(dispatch?: RegionalImChannelDispatcher, whenTeamReady?: () => Promise<void>): void;
+  markActive(dispatch?: RegionalImChannelDispatcher, whenTeamReady?: () => Promise<void>, publishWecom?: RegionalWecomPublisher): void;
   markDraining(draining: Promise<void>): void;
   markUnconfirmed(): void;
   release(): void;
@@ -47,6 +49,7 @@ interface RegionalClaimRecord {
   state: RegionalClaimState;
   dispatch: RegionalImChannelDispatcher | undefined;
   whenTeamReady: (() => Promise<void>) | undefined;
+  publishWecom?: RegionalWecomPublisher | undefined;
   draining: Promise<void> | undefined;
 }
 
@@ -163,6 +166,9 @@ export function resolveActiveRegionalImOperation(
   return activeRegionalClaim(profileDir, owner)?.dispatch?.(request, channel) ?? null;
 }
 
+export const activeRegionalWecomPublisher = (profileDir: string, owner: Owner | null | undefined) =>
+  activeRegionalClaim(profileDir, owner)?.publishWecom ?? null;
+
 export async function waitForRegionalImTeamReady(
   profileDir: string,
   owner: Owner | null | undefined,
@@ -233,9 +239,10 @@ export async function acquireRegionalImHandoff(input: RegionalImHandoffInput): P
     }
     const isCurrent = () => regionalClaimsByKey.get(key) === record;
     return {
-      markActive(dispatch?: RegionalImChannelDispatcher, whenTeamReady?: () => Promise<void>) {
+      markActive(dispatch, whenTeamReady, publishWecom) {
         if (!isCurrent()) return;
         record.state = 'active';
+        record.publishWecom = publishWecom;
         record.dispatch = dispatch;
         record.whenTeamReady = whenTeamReady;
         record.draining = undefined;

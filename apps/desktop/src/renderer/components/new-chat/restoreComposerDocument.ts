@@ -1,6 +1,21 @@
 import type { Editor, JSONContent } from '@tiptap/core';
-import { undoDepth, redoDepth } from '@tiptap/pm/history';
+import { history, undoDepth, redoDepth } from '@tiptap/pm/history';
 import { Selection } from '@tiptap/pm/state';
+
+const historyPluginKey = history().spec.key;
+
+function resetComposerHistory(editor: Editor): void {
+  if (editor.isDestroyed) return;
+  const { state } = editor;
+  if (undoDepth(state) === 0 && redoDepth(state) === 0) return;
+  const historyPlugin = historyPluginKey?.get(state);
+  if (!historyPlugin) return;
+  const { plugins } = state;
+  const withoutHistory = state.reconfigure({
+    plugins: plugins.filter((plugin) => plugin !== historyPlugin),
+  });
+  editor.view.updateState(withoutHistory.reconfigure({ plugins }));
+}
 
 export function restoreComposerDocument(
   editor: Editor,
@@ -20,4 +35,5 @@ export function restoreComposerDocument(
   }
   if (content) editor.commands.setContent(content);
   else editor.commands.clearContent();
+  resetComposerHistory(editor);
 }

@@ -211,12 +211,16 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
 }
 
-test('the twelve market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 12);
+  assert.equal(ipcKeys.length, 17);
+  assert.ok(ipcKeys.includes('plugin-market:reviews:v4'));
+  assert.ok(ipcKeys.includes('plugin-market:feedback'));
+  assert.ok(ipcKeys.includes('plugin-market:feedback-write'));
+  assert.ok(ipcKeys.includes('plugin-market:organization-previews'));
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
     const root = runtime.root();
@@ -228,11 +232,14 @@ test('the twelve market commands read an admitted profile without ledger recover
   };
   await fs.mkdir(runtime.root(), { recursive: true });
   const before = await inventory();
+  assert.deepEqual(await commands['plugin-market:pending-updates'](open().request), []);
+  assert.equal(sent.length, 0);
   const snapshot = await commands['plugin-market:snapshot'](open().request);
   assert.equal(snapshot.items[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:query'](open().request, { counts: false })).items[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:recommendations'](open().request))[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:lookup'](open().request, [ghostId])).items[0]?.pluginId, id);
+  assert.deepEqual(await commands['plugin-market:organization-previews'](open().request, [id]), []);
   const detail = await commands['plugin-market:detail'](open().request, id);
   assert.equal(detail.pluginId, id);
   assert.equal(detail.readme, null);

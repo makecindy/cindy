@@ -71,7 +71,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { notificationPreview } from '../notificationPreview.js';
 import { createChatMessageNotifications, selectChatAttentionMessage } from './chatMessageNotifications.js';
 import WebSocket from 'ws';
-import { CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS, chatReconnectDelayMs, watchChatSocketLiveness, type ChatSocketLiveness } from './chatSocketLiveness.js';
+import { createChatReconnectBackoff } from '@cindy/maker-shared/chat-reconnect';
+import { CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS, watchChatSocketLiveness, type ChatSocketLiveness } from './chatSocketLiveness.js';
 import { z } from 'zod';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
@@ -903,7 +904,7 @@ function createChatServer(
   };
   let socket: WebSocket | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
-  let reconnectDelay = 500;
+  const reconnectBackoff = createChatReconnectBackoff({ baseMs: 500, maxMs: 15_000 });
   let socketLiveness: ChatSocketLiveness | undefined;
   const groupIdentity = createChatIdentityCache<void>();
   let authRefresh: { promise: Promise<boolean>; background: boolean } | undefined;
@@ -1054,7 +1055,7 @@ function createChatServer(
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  async function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, guard?: GroupMessageWriteGuard): Promise<T> {
+  async function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, guard?: GroupMessageWriteGuard, replay?: { onErrorHandled?: () => void; callSite?: Error }): Promise<T> {
     if (!current()) throw new Error('OWNER_CHANGED');
     if (guard?.prepare) {
       await guard.prepare();
@@ -1068,7 +1069,7 @@ function createChatServer(
     const token = getAccessToken();
     if (!token) return Promise.reject(new Error('AUTH_REQUIRED'));
     const started = Date.now();
-    const callSite = new Error();
+    const callSite = replay?.callSite ?? new Error();
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -1087,6 +1088,8 @@ function createChatServer(
       if (operation && operation.pendingSelfLeaveRoom === room) operation.selfLeaveRoom = room;
     }
     const body = data === undefined ? undefined : JSON.stringify(data);
+    let replayedAfterRefresh = false;
+    let replayedErrorHandled = false;
     return performChatHttpRequest({ url, method, headers, body }).then(async res => {
       if (!current() && !guard?.acceptResponse?.()) throw new Error('OWNER_CHANGED');
       checkRoomAccess(false, room);
@@ -1105,16 +1108,30 @@ function createChatServer(
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         checkRoomAccess(write, room);
         if (await refreshRejectedToken(token, !!gate) && current()) {
-          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard);
+          replayedAfterRefresh = true;
+          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard, {
+            onErrorHandled: () => {
+              replayedErrorHandled = true;
+            },
+            callSite,
+          });
         }
       }
       if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
       if (successStatus && status !== successStatus) throw new Error('CHAT_RESPONSE_INVALID');
       return value as T;
     }).catch(error => {
-      if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
-        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard);
+      if (replayedErrorHandled) {
+        replay?.onErrorHandled?.();
+        throw error;
       }
+      if (!replayedAfterRefresh && method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
+        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard, {
+          onErrorHandled: replay?.onErrorHandled,
+          callSite,
+        });
+      }
+      replay?.onErrorHandled?.();
       if (!isSlowmodeLimitedError(error)) gate?.observe(error);
       if (error instanceof ChatResponseError && error.status === 429 && !isSlowmodeLimitedError(error)) backgroundGate.observe(error);
       if (error instanceof WorkRequestDeferred || error instanceof ChatOfflineError) throw error;
@@ -1683,6 +1700,8 @@ function createChatServer(
     }));
     let frames = Promise.resolve();
     let listRetry: ReturnType<typeof setTimeout> | undefined;
+    let readyAt: number | undefined;
+    let listSynced = false;
     interface RoomReset { timer?: ReturnType<typeof setTimeout> }
     const resetRetries = new Map<string, RoomReset>();
     function resetRoom(roomId: string, reset: RoomReset) {
@@ -1732,6 +1751,7 @@ function createChatServer(
         }
         changed('');
         for (const roomId of subscribed) scheduleGroupAttention(roomId);
+        listSynced = true;
       }).catch(error => {
         if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
         if (workError(error).status !== 429 && !(error instanceof WorkRequestDeferred)) { ws.close(); return; }
@@ -1750,7 +1770,7 @@ function createChatServer(
           messageReaders.reset(); threadFailures.reset(); othersRead.clear();
           workPolling.reset(!connected);
           for (const cache of histories.values()) cache.reconnect();
-          reconnectDelay = 500; connected = true;
+          readyAt ??= Date.now(); connected = true;
           threads.reset();
           snapshotConnection += 1;
           snapshots.clear();
@@ -1982,7 +2002,7 @@ function createChatServer(
       } catch { ws.close(); }
     }).catch(() => ws.close()); }));
     ws.on('error', () => roomOperation.exit(() => ws.close()));
-    ws.on('close', () => roomOperation.exit(() => {
+    ws.on('close', (code?: number) => roomOperation.exit(() => {
       liveness?.dispose();
       if (socketLiveness === liveness) socketLiveness = undefined;
       clearTimeout(listRetry);
@@ -1993,8 +2013,7 @@ function createChatServer(
       connected = false;
       workPolling.shortenIdle();
       if (wasConnected) for (const cache of histories.values()) cache.reconnect();
-      reconnect = setTimeout(() => { reconnect = undefined; connect(); }, chatReconnectDelayMs(reconnectDelay));
-      reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+      reconnect = setTimeout(() => { reconnect = undefined; connect(); }, reconnectBackoff.nextDelay({ closeCode: code, healthySince: listSynced ? readyAt : undefined }));
     }));
   }
   function connectivityChanged(): void {
@@ -2003,7 +2022,7 @@ function createChatServer(
     if (reconnect) {
       clearTimeout(reconnect);
       reconnect = undefined;
-      reconnectDelay = 500;
+      reconnectBackoff.reset();
       connect();
       return;
     }
@@ -2138,6 +2157,23 @@ function createChatServer(
     return api<T>('/conversations', 'POST', body, undefined, false, undefined, undefined, {
       acceptResponse: () => lifetime !== undefined && deps.ownerLifetime?.() === lifetime && config.isEndpointCurrent(),
     });
+  };
+  const uploadAvatarImage = async (image: { type: 'set'; data: Uint8Array; mimeType: string }, check?: () => void, signal?: AbortSignal) => {
+    validateAvatarUpload(image, ({ buffer }) => {
+      const decoded = nativeImage.createFromBuffer(Buffer.from(buffer));
+      return decoded.isEmpty() ? null : decoded.getSize();
+    });
+    if (!current()) throw new Error('OWNER_CHANGED');
+    check?.();
+    const uploaded = await uploadPublicAsset({ fetchImpl: (input, init) => {
+      check?.();
+      return net.fetch(input, signal ? { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal } : init);
+    },
+      getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: () => current() ? getAccessToken() : null },
+    { scene: 'avatar', contentType: image.mimeType, body: image.data });
+    if (!current()) throw new Error('OWNER_CHANGED');
+    if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
+    return uploaded.publicUrl;
   };
   const groupManagement = createChatGroupManagement({
     request: (route, method, body, ...rest) => route === '/conversations' && method === 'POST'
@@ -2811,6 +2847,7 @@ function createChatServer(
     };
     await ensureRegistered();
     const cache = writableHistory(i.groupId);
+    if (cache && !i.before && othersRead.stale(i.groupId, OTHERS_READ_RECHECK_MS)) cache.invalidate(i.groupId, true);
     let bypassQueue = false;
     try {
       let s: Snapshot;
@@ -3575,19 +3612,6 @@ function createChatServer(
         changed(target);
         return {};
       }
-      const uploadAvatarImage = async (image: { type: 'set'; data: Uint8Array; mimeType: string }) => {
-        validateAvatarUpload(image, ({ buffer }) => {
-          const decoded = nativeImage.createFromBuffer(Buffer.from(buffer));
-          return decoded.isEmpty() ? null : decoded.getSize();
-        });
-        if (!current()) throw new Error('OWNER_CHANGED');
-        const uploaded = await uploadPublicAsset({ fetchImpl: (input, init) => net.fetch(input, init),
-          getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: () => current() ? getAccessToken() : null },
-        { scene: 'avatar', contentType: image.mimeType, body: image.data });
-        if (!current()) throw new Error('OWNER_CHANGED');
-        if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
-        return uploaded.publicUrl;
-      };
       if (action.type === 'avatar') {
         if (!supportsMemberAvatar) throw new Error('CHAT_UNAVAILABLE');
         const snapshot = await groupSnapshot(target);
@@ -3884,6 +3908,11 @@ function createChatServer(
     return key === null ? loadSummary() : pendingSummaries.run(`${room.id}:${canWriteRoom(room.id)}:${key}`, loadSummary);
   }
   const agentTools = createChatServerAgentTools({
+    groupAvatar: {
+      upload: uploadAvatarImage,
+      patch: (route, method, body, actor, guard) =>
+        request(route, method, body, actor, false, undefined, undefined, false, guard),
+    },
     async ensureReady() {
       await ensureRegistered();
       await syncPersonalList();

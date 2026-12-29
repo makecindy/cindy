@@ -54,7 +54,8 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { device?: string }) =>
       key === 'settings.ghosts.remote.updateRequired'
-        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.` : key,
+        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.`
+        : key.startsWith('settings.ghosts.remote.accountReconnect') ? `${key}: ${options?.device}` : key,
     i18n: { language: 'en' },
   }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -65,14 +66,16 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 vi.mock('../PluginShareButton', () => ({ PluginShareButton: () => null }));
 vi.mock('../GhostPluginPage', () => ({
-  GhostPluginCard: ({ item, onManage, updateVersion, onUpdate }: {
+  GhostPluginCard: ({ item, accountNotice, onManage, updateVersion, onUpdate }: {
     item: { name: string };
+    accountNotice?: string;
     onManage(): void;
     updateVersion?: string;
     onUpdate?: () => void;
   }) => (
     <>
       <button onClick={onManage}>{item.name}</button>
+      {accountNotice ? <span data-testid="card-account-notice">{accountNotice}</span> : null}
       {updateVersion && onUpdate ? <button onClick={onUpdate}>Update to {updateVersion}</button> : null}
     </>
   ),
@@ -85,6 +88,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     onToggle(value: boolean): void;
     remoteConfiguration: React.ReactNode;
     remoteFileUpdate?: boolean;
+    remoteAccountNotice?: string;
     onUpdateFromFile(): void;
     onUninstall?: () => void;
     onBack(): void;
@@ -96,6 +100,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
         Disable
       </button>
       {props.remoteConfiguration}
+      {props.remoteAccountNotice ? <span data-testid="detail-account-notice">{props.remoteAccountNotice}</span> : null}
       <button onClick={props.onBack}>Back</button>
       {props.remoteFileUpdate ? <button onClick={props.onUpdateFromFile}>settings.ghosts.detail.updateFromFile</button> : null}
       {props.onUninstall ? <button onClick={props.onUninstall}>Uninstall</button> : null}
@@ -1012,6 +1017,15 @@ describe('selected plugin host', () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));
     fireEvent.click(screen.getByText('Uninstall'));
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'settings.ghosts.remote.uninstallOn',
+        description: 'settings.ghosts.uninstallConfirm.description',
+        confirmText: 'settings.ghosts.remote.uninstall',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
     await waitFor(() =>
       expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(true),
     );
@@ -1038,6 +1052,35 @@ describe('selected plugin host', () => {
     });
     expect(localGhosts).not.toHaveBeenCalled();
   });
+  it.each([['here', 'accountReconnect'], ['source', 'accountReconnectInSource']])(
+    'names the computer whose account may need to be reconnected and follows its changes (%s)', async (accountReconnect, key) => {
+      const text = `settings.ghosts.remote.${key}: Study Mac`;
+      let current: string | undefined;
+      let push!: (value: unknown) => void;
+      window.electronAPI.deviceLink.onRemotePush = ((listener: typeof push) => { push = listener; return () => {}; }) as never;
+      const normal = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (device, channel, args) => {
+        if (args[0]?.actionId !== 'management:snapshot') return normal(device, channel, args);
+        const data = snapshot(device);
+        return { effects: [], result: { ...data, ghosts: data.ghosts.map(ghost => ({ ...ghost, ...(current ? { accountReconnect: current } : {}) })) } };
+      });
+      const device = { deviceId: 'computer-a', name: 'Study Mac' };
+      const changed = () => act(async () => push({ deviceId: 'computer-a', channel: 'maker:remote-resources:changed', payload: { collectionId: 'plugins' } }));
+      const ui = render(<RemotePluginPage device={device} online />);
+      await screen.findByText('computer-a');
+      expect(screen.queryByTestId('card-account-notice')).toBeNull();
+      current = accountReconnect;
+      await changed();
+      expect((await screen.findByTestId('card-account-notice')).textContent).toBe(text);
+      fireEvent.click(screen.getByText('computer-a'));
+      expect(screen.getByTestId('detail-account-notice').textContent).toBe(text);
+      ui.rerender(<RemotePluginPage device={device} online={false} />);
+      expect(screen.queryByTestId('detail-account-notice')).toBeNull();
+      ui.rerender(<RemotePluginPage device={device} online />);
+      current = undefined;
+      await changed();
+      await waitFor(() => expect(screen.queryByTestId('detail-account-notice')).toBeNull());
+    });
   it('keeps offline target data, disables writes and never falls back to local APIs', async () => {
     const ui = render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));
@@ -1838,7 +1881,7 @@ it.each([[120, 50], [-50, 0]])('switches a remote source without forcing an unpi
   fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  expect(sourceChoice('settings.ghosts.market.publisherKind.official').getAttribute('aria-checked')).toBe('true');
+  expect(sourceChoice('settings.ghosts.page.filterAll').getAttribute('aria-checked')).toBe('true');
   const option = sourceChoice('settings.ghosts.market.publisherKind.community');
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));

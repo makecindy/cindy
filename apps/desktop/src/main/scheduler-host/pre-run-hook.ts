@@ -12,6 +12,7 @@ import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import { awakeNow, createSleepTimeoutGate, getPowerSleepTime } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
@@ -523,9 +524,21 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let aborted = false;
     let stdoutTruncated = false;
     let stderrTruncated = false;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const appendStdout = (text: string) => {
+      if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
+      stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+    };
+    const appendStderr = (text: string) => {
+      if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
+      stderr = capAppendBase(stderr, text, OUTPUT_CAP);
+    };
     let settled = false;
     let child: ReturnType<typeof spawn>;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let forceSettleTimer: ReturnType<typeof setTimeout> | undefined;
+    let killInitiated = false;
     let unsubscribeAwake: (() => void) | undefined;
     const cancelTimeout = (): void => {
       if (timer) clearTimeout(timer);
@@ -538,7 +551,13 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       if (settled) return;
       settled = true;
       cancelTimeout();
+      if (forceSettleTimer) {
+        clearTimeout(forceSettleTimer);
+        forceSettleTimer = undefined;
+      }
       input.signal?.removeEventListener('abort', onAbort);
+      appendStdout(stdoutDecoder.end());
+      appendStderr(stderrDecoder.end());
       const exitCode = partial.exitCode;
       const status = aborted
         ? 'aborted'
@@ -595,7 +614,22 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     };
 
     const armForceSettle = (): void => {
-      setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
+      if (settled || forceSettleTimer) return;
+      forceSettleTimer = setTimeout(() => {
+        forceSettleTimer = undefined;
+        settle({ exitCode: null });
+      }, 1_000);
+      forceSettleTimer.unref?.();
+    };
+
+    const killHookChild = (): void => {
+      if (!child) {
+        settle({ exitCode: null });
+        return;
+      }
+      if (killInitiated) return;
+      killInitiated = true;
+      killProcessTree(child.pid, child, armForceSettle);
     };
 
     const armTimeout = (delayMs: number): void => {
@@ -616,16 +650,14 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       timedOut = true;
-      if (child) killProcessTree(child.pid, child, armForceSettle);
-      else settle({ exitCode: null });
+      killHookChild();
     };
     if (remainingTimeoutMs !== undefined) armTimeout(remainingTimeoutMs);
 
     const onAbort = (): void => {
       aborted = true;
       cancelTimeout();
-      if (child) killProcessTree(child.pid, child, armForceSettle);
-      else settle({ exitCode: null });
+      killHookChild();
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -671,9 +703,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       }
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
-        if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
-        stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+        appendStdout(stdoutDecoder.write(chunk));
 
         const lines = chunk.toString('latin1').split('\n');
         for (const [index, part] of lines.entries()) {
@@ -690,9 +720,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         }
       });
       child.stderr?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8');
-        if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
-        stderr = capAppendBase(stderr, text, OUTPUT_CAP);
+        appendStderr(stderrDecoder.write(chunk));
       });
       child.on('error', (err) => {
         spawnErrorPending = true;

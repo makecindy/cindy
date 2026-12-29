@@ -110,7 +110,8 @@ export const SEVERE_JS_STALL_THRESHOLD_MS = 5_000;
 
 export const SEVERE_JS_STALL_COOLDOWN_MS = 60_000;
 
-export type RuntimeHealthSignal = { code: 'JS_STALL_BURST'; durationMs: number; stallCount: number; foregroundElapsedMs: number; longTaskMs?: number } & Partial<StallWork>;
+export type StallTiming = StallWork & { longTaskMs?: number };
+export type RuntimeHealthSignal = { code: 'JS_STALL_BURST'; durationMs: number; stallCount: number; foregroundElapsedMs: number } & Partial<StallTiming>;
 
 const readLongTaskMs = createLongTaskReader();
 
@@ -121,7 +122,7 @@ export function createSevereJsStallMonitor(deps: {
   now(): number;
   wallNow?(): number;
   isActive(): boolean;
-  report(stalledMs: number): void;
+  report(stalledMs: number, timing?: StallTiming): void;
   thresholdMs?: number;
   cooldownMs?: number;
 }) {
@@ -173,13 +174,14 @@ export function createSevereJsStallMonitor(deps: {
       if (stalledMs < threshold || stalledMs < JS_STALL_REPORT_THRESHOLD_MS) return;
       if (now - lastReportAt < cooldown) return;
       lastReportAt = now;
-      deps.report(stalledMs);
+      if (work) deps.report(stalledMs, { ...work, longTaskMs: deps.readLongTaskMs?.(now - stalledMs, now) });
+      else deps.report(stalledMs);
     },
   };
 }
 
 export function startSevereJsStallMonitor(
-  report: (stalledMs: number) => void,
+  report: (stalledMs: number, timing?: StallTiming) => void,
   deps: JsStallLifecycleDeps = defaultLifecycleDeps,
   health?: { reportHealth(signal: RuntimeHealthSignal): void },
 ): () => void {

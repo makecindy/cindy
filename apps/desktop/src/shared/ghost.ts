@@ -1138,6 +1138,9 @@ export interface InstalledGhost {
   oauthAuthorizationExpired?: {
     expiredAccountCount: number;
   };
+  oauthReauthorizationSuggested?: {
+    sourcePluginName?: string;
+  };
 }
 
 export type GhostTrustLevel = 'cindy-official' | 'reviewed' | 'verified-publisher' | 'unverified';
@@ -1308,8 +1311,12 @@ export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermis
 
 export function allowsRemotePluginStatus(ghost: InstalledGhost, item: NonNullable<GhostHostUi['contributions']>[number]): boolean {
   return ghost.enabled && ghost.approval.state === 'approved' && item.remoteSessions === true &&
-    item.kind === 'status' && (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
-    declaredGhostHostToolGroups(ghost.manifest).includes('history');
+    (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
+    declaredGhostHostToolGroups(ghost.manifest).includes('history') &&
+    (item.kind === 'status' || item.kind === 'button' && (
+      typeof item.tool === 'string' && item.tool.length > 0 ||
+      item.presentation === 'popover' && typeof item.view === 'string' && item.view.length > 0
+    ));
 }
 
 export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | undefined {
@@ -6802,6 +6809,19 @@ export interface GhostPipeBadge {
   type: 'badge';
   unread: boolean;
   summary?: string;
+  needsAction?: boolean;
+}
+
+export interface GhostUnreadEntry {
+  ghostId: string;
+  summary?: string;
+  needsAction?: boolean;
+  at: number;
+}
+
+export interface GhostBadgePush extends Partial<GhostUnreadEntry> {
+  ghostId: string;
+  unread: boolean;
 }
 
 export type GhostPipeBadgeResult = { ok: true } | { ok: false; message: string };

@@ -9,8 +9,12 @@ const native = vi.hoisted(() => ({
   resourceRequest: vi.fn(),
   network: new Set<(state: { isConnected: boolean }) => void>(),
   replaceRoute: vi.fn(),
+  pushRoute: vi.fn(),
+  segments: ['index'],
+  alert: vi.fn(),
   closeAccount: undefined as (() => void) | undefined,
   storage: new Map<string, string>(),
+  asyncStorage: new Map<string, string>(),
   chatFiles: new Map<string, string>(),
   removeChatFile: vi.fn(),
   readSecure: vi.fn(),
@@ -19,6 +23,8 @@ const native = vi.hoisted(() => ({
   logoutCleanup: vi.fn(),
   unregisterPush: vi.fn(),
   clearAnalyticsConsent: vi.fn(async () => {}),
+  clearOutbox: vi.fn(async () => {}),
+  clearComposerDrafts: vi.fn(async () => {}),
   clearSpeaker: vi.fn(),
   retrySpeaker: vi.fn(),
   prepareBeta: vi.fn(),
@@ -42,12 +48,20 @@ const native = vi.hoisted(() => ({
   state: 0,
 }));
 
-vi.mock('expo-router', () => ({ useRouter: () => ({ replace: native.replaceRoute }) }));
+vi.mock('expo-router', () => ({
+  useRouter: () => ({ replace: native.replaceRoute, push: native.pushRoute }),
+  useSegments: () => native.segments,
+}));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string, values?: { name: string }) => values ? `${key}[${values.name}]` : key }),
+}));
 vi.mock('@/session/projectIconDiskCacheExpo', () => ({ clearProjectIconDiskCache: async () => {} }));
 vi.mock('../../../app/(auth)/login', () => ({
   LoginScreen: ({ onClose }: { onClose?: () => void }) => { native.closeAccount = onClose; return null; },
 }));
 vi.mock('react-native', () => ({
+  Alert: { alert: native.alert },
   Platform: { get OS() { return native.platform; } },
   AppState: {
     addEventListener: (_: string, listener: (state: string) => void) => {
@@ -108,6 +122,7 @@ vi.mock('@cindy/auth-client', async (importOriginal) => {
       selectAccount = native.selectAccount;
       requestBindingCode = native.requestBinding;
       requestSsoVerificationCode = native.requestVerification;
+      logout = async () => {};
     },
   };
 });
@@ -152,6 +167,24 @@ vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
 vi.mock('@/session/cacheWriteNotice', () => ({ notifyCacheWriteFailure: vi.fn() }));
 vi.mock('@/session/mobileSessionMessageCache', () => ({ clearCachedSessionMessages: async () => {} }));
 vi.mock('@/session/remoteHistoryDiskCache', () => ({ clearHistoryDisk: async () => {} }));
+vi.mock('@/session/mobileDurableOutbox', () => ({ clearAllMobileDurableOutbox: native.clearOutbox }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => native.asyncStorage.get(key) ?? null,
+    setItem: async (key: string, value: string) => { native.asyncStorage.set(key, value); },
+    removeItem: async (key: string) => { native.asyncStorage.delete(key); },
+    getAllKeys: async () => [...native.asyncStorage.keys()],
+    multiRemove: async (keys: readonly string[]) => {
+      for (const key of keys) native.asyncStorage.delete(key);
+    },
+    multiGet: async (keys: readonly string[]) => keys.map((key) => [key, native.asyncStorage.get(key) ?? null] as const),
+    multiSet: async (entries: readonly (readonly [string, string])[]) => {
+      for (const [key, value] of entries) native.asyncStorage.set(key, value);
+    },
+    clear: async () => { native.asyncStorage.clear(); },
+  },
+}));
+vi.mock('@/session/composerDraftStore', () => ({ clearComposerDrafts: native.clearComposerDrafts }));
 vi.mock('@/session/mobileVoiceCredentialStore', () => ({ clearAllMobileVoiceCredentials: async () => {} }));
 vi.mock('@/session/mobileSpeakerFilterStorage', () => ({
   clearMobileSpeakerFilterForAccount: native.clearSpeaker,
@@ -169,16 +202,24 @@ vi.mock('@/update/canaryChannelStore', () => ({ clearCanaryChannel: async () => 
 vi.mock('@/update/betaChannelStore', () => ({ prepareBetaChannelForDevice: native.prepareBeta }));
 vi.mock('@/update/fetchLatestRelease', () => ({}));
 
-import { AuthApiError, accountVaultKey } from '@cindy/auth-client';
+import { AuthApiError, accountVaultKey, encodeQrLoginUrl } from '@cindy/auth-client';
 import { ApiError } from '@/api/client';
 import { MOBILE_ACCOUNT_VAULT_KEY } from '../mobileAccountVault';
 import { AuthProvider, useAuth } from '../AuthContext';
 import * as authOwner from '../authOwnerGeneration';
 import {
+  hasSyncedComposerDraft,
+  readSyncedComposerDraft,
+  resetSyncedComposerDraftStoreForTest,
+  writeSyncedComposerDraft,
+} from '@/session/syncedComposerDraftStore';
+import {
   clearQrAddAccountSession,
+  clearQrLoginIntent,
   getQrAddAccountSessionId,
   startQrAddAccountSession,
 } from '../qrLoginIntent';
+import { useQrLoginLinkNavigation } from '../useQrLoginLinkNavigation';
 import AddAccountScreen from '../../../app/add-account';
 import { redirectSystemPath } from '../../../app/+native-intent';
 
@@ -242,6 +283,9 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.platform = 'android';
     clearQrAddAccountSession();
     native.replaceRoute.mockReset();
+    native.pushRoute.mockReset();
+    native.segments = ['index'];
+    native.alert.mockReset();
     native.closeAccount = undefined;
     native.crossRealm = false;
     native.refresh.mockReset();
@@ -253,12 +297,15 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.providers.mockReset().mockResolvedValue({ social: ['wechat'], emailCode: true, smsCode: false });
     native.initialUrl.mockReset().mockResolvedValue(null);
     native.requestCode.mockReset().mockResolvedValue(undefined);
-    native.storage.clear(); native.chatFiles.clear();
+    native.storage.clear(); native.asyncStorage.clear(); native.chatFiles.clear();
+    resetSyncedComposerDraftStoreForTest();
     native.removeChatFile.mockReset().mockImplementation(async (key: string) => { native.chatFiles.delete(key); });
     native.writeSecure.mockReset().mockImplementation(async (key: string, value: string) => { native.storage.set(key, value); });
     native.logoutCleanup.mockReset();
     native.unregisterPush.mockReset();
     native.clearAnalyticsConsent.mockClear();
+    native.clearOutbox.mockReset().mockResolvedValue(undefined);
+    native.clearComposerDrafts.mockReset().mockResolvedValue(undefined);
     native.clearSpeaker.mockReset().mockResolvedValue(undefined);
     native.retrySpeaker.mockReset().mockResolvedValue(undefined);
     native.prepareBeta.mockReset().mockResolvedValue(undefined);
@@ -463,11 +510,120 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await act(async () => { await auth[action](); });
     expect(native.clearSpeaker).toHaveBeenCalledWith(owner.accountKey);
+    expect(native.clearOutbox).toHaveBeenCalledTimes(1);
+    expect(native.clearComposerDrafts).toHaveBeenCalledTimes(1);
     expect(native.chatFiles.size).toBe(0);
     expect(native.storage.has('cindy.mobile.auth.session.v1')).toBe(false);
     expect(native.storage.has('cindy.mobile.auth.userProfile')).toBe(false);
     expect(getMobileAuthOwner().accountKey).toBe('');
     expect(warn).toHaveBeenCalledWith('[auth] speaker filter cleanup pending; will retry');
+  });
+
+  it.each(['logout', 'terminateSession'] as const)('clears unsent synced composer drafts on %s so re-login reads empty', async action => {
+    const loginPayload = {
+      status: 'ok' as const,
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      expiresIn: 3600,
+      membership: {
+        id: 'fixture-org-user',
+        kind: 'organization' as const,
+        role: 'member' as const,
+        displayName: 'Fixture',
+        email: 'user@example.invalid',
+        orgId: 'fixture-org',
+        orgName: 'Fixture Organization',
+      },
+    };
+    native.exchange.mockResolvedValue(loginPayload);
+    await start();
+    await emitLink(callbackUrl());
+    expect(auth.isAuthenticated).toBe(true);
+
+    writeSyncedComposerDraft('desktop-b', 'session-b', {
+      deviceId: 'desktop-b',
+      sessionKey: 'session-b',
+      text: 'offline unsent draft',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1000,
+      dirtyText: true,
+    }, { immediate: true });
+    writeSyncedComposerDraft('desktop-b', 'session-debounced', {
+      deviceId: 'desktop-b',
+      sessionKey: 'session-debounced',
+      text: 'debounced unsent draft',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1001,
+      dirtyText: true,
+    });
+    await Promise.resolve();
+    expect((await readSyncedComposerDraft('desktop-b', 'session-b'))?.text).toBe('offline unsent draft');
+    expect([...native.asyncStorage.keys()].some((key) => key.startsWith('@cindy/synced-composer-drafts'))).toBe(true);
+
+    await act(async () => { await auth[action](); });
+    expect([...native.asyncStorage.keys()].some((key) => key.startsWith('@cindy/synced-composer-drafts'))).toBe(false);
+
+    await act(async () => { await auth.dispatchLoginAction({ type: 'reset' }); });
+    await start();
+    await emitLink(callbackUrl());
+    expect(auth.isAuthenticated).toBe(true);
+    expect(await readSyncedComposerDraft('desktop-b', 'session-b')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('session-b')).toBe(false);
+    expect(await readSyncedComposerDraft('desktop-b', 'session-debounced')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('session-debounced')).toBe(false);
+  });
+
+  it('preserves persisted synced composer drafts when switching between saved accounts', async () => {
+    const accountA = { ...membership, id: 'account-a', displayName: 'Account A' };
+    const accountB = { ...membership, id: 'account-b', displayName: 'Account B' };
+    const keyA = accountVaultKey('cn', accountA.id);
+    const keyB = accountVaultKey('cn', accountB.id);
+    native.storage.set(MOBILE_ACCOUNT_VAULT_KEY, JSON.stringify({
+      version: 1,
+      activeAccountKey: keyA,
+      passports: {},
+      resources: {
+        [keyA]: { realm: 'cn', metadata: { ...accountA, membershipId: accountA.id }, lastUsedAt: 2, refreshToken: 'refresh-a' },
+        [keyB]: { realm: 'cn', metadata: { ...accountB, membershipId: accountB.id }, lastUsedAt: 1, refreshToken: 'refresh-b' },
+      },
+    }));
+    native.storage.set(profileKey, JSON.stringify({
+      version: 1,
+      accountKey: keyA,
+      user: { id: accountA.id, name: accountA.displayName, membershipKind: 'personal' },
+    }));
+    native.refresh.mockImplementation(async (refreshToken: string) => (
+      refreshToken === 'refresh-b'
+        ? { membership: accountB, accessToken: 'access-b', refreshToken: 'refresh-b' }
+        : { membership: accountA, accessToken: 'access-a', refreshToken: 'refresh-a' }
+    ));
+
+    await restartProvider();
+    expect(auth.user?.id).toBe(accountA.id);
+
+    writeSyncedComposerDraft('desktop-b', 'session-b', {
+      deviceId: 'desktop-b',
+      sessionKey: 'session-b',
+      text: 'keep across switch',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1000,
+      dirtyText: true,
+    }, { immediate: true });
+    await Promise.resolve();
+    expect((await readSyncedComposerDraft('desktop-b', 'session-b'))?.text).toBe('keep across switch');
+
+    await act(async () => { await auth.switchAccount(keyB); });
+    expect(auth.user?.id).toBe(accountB.id);
+    expect(await readSyncedComposerDraft('desktop-b', 'session-b')).toBeUndefined();
+    expect([...native.asyncStorage.keys()].some((key) => key.startsWith('@cindy/synced-composer-drafts:v1:'))).toBe(true);
+
+    await act(async () => { await auth.switchAccount(keyA); });
+    expect(auth.user?.id).toBe(accountA.id);
+    expect((await readSyncedComposerDraft('desktop-b', 'session-b'))?.text).toBe('keep across switch');
+    expect(await hasSyncedComposerDraft('session-b')).toBe(true);
   });
 
   it('retries failed logout chat cleanup before a fresh login can persist or activate its identity', async () => {
@@ -1947,6 +2103,119 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('computer sign-in links opened while signed in', () => {
+    const payload = {
+      kind: 'handoff', region: 'cn', id: 'fixture-handoff-0020', scanToken: 'fixture-scan-token-0000000000000020', deviceName: 'Fixture Mac',
+    } as const;
+    const webLink = encodeQrLoginUrl('https://cindy.cn/app/login', payload);
+    const appLink = `cindy://qr-login${new URL(webLink).search}`;
+    const nextMembership = { ...membership, id: 'next', passportId: 'passport-next', displayName: 'Next' };
+
+    function LinkNavigation() {
+      useQrLoginLinkNavigation();
+      return null;
+    }
+
+    async function openLink(path: string, initial = false) {
+      if (initial) {
+        await act(async () => root.unmount());
+        root = createRoot(document.createElement('div'));
+        redirectSystemPath({ path, initial });
+        await act(async () => { root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>); });
+        return;
+      }
+      await act(async () => { redirectSystemPath({ path, initial }); });
+    }
+
+    const press = (index: number) => act(async () => { native.alert.mock.lastCall![2][index].onPress?.(); });
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      seedSession(membership.id);
+      native.refresh.mockRejectedValue(new AuthApiError('NETWORK_ERROR', 0, 'offline'));
+      await act(async () => root.unmount());
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>); });
+      expect(auth.user?.id).toBe(membership.id);
+      native.claimQrHandoff.mockClear();
+      native.pollQrHandoff.mockResolvedValue({
+        status: 'approved',
+        outcome: { status: 'ok', accessToken: 'access-next', refreshToken: 'refresh-next', expiresIn: 3600, membership: nextMembership },
+      });
+    });
+    afterEach(() => { clearQrLoginIntent(); vi.useRealTimers(); });
+
+    it.each([
+      ['web', 'running', webLink, false],
+      ['web', 'cold start', webLink, true],
+      ['app', 'running', appLink, false],
+      ['app', 'cold start', appLink, true],
+    ] as const)('asks before switching accounts from a %s link (%s)', async (_kind, _state, link, initial) => {
+      await openLink(link, initial);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(native.alert).toHaveBeenCalledOnce();
+      expect(native.alert.mock.lastCall![1]).toBe('settings.qrLogin.switchMessage\n\nsettings.qrLogin.switchDevice[Fixture Mac]');
+      expect(native.pushRoute).not.toHaveBeenCalled();
+
+      await press(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(getQrAddAccountSessionId()).toBe(0);
+      expect(auth.user?.id).toBe(membership.id);
+
+      await openLink(link);
+      await press(1);
+      expect(native.claimQrHandoff).toHaveBeenCalledOnce();
+      expect(native.pushRoute).toHaveBeenCalledExactlyOnceWith('/add-account');
+      expect(auth.user?.id).toBe(membership.id);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.user?.id).toBe(nextMembership.id);
+      expect(native.alert).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the edition switch as the only question when editions differ', async () => {
+      await openLink(encodeQrLoginUrl('https://cindy.app/app/login', { ...payload, region: 'global' }));
+      expect(native.alert).not.toHaveBeenCalled();
+      expect(auth.loginState).toEqual({ step: 'qr-region-switch', targetRegion: 'global' });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['add-account', 'sessions', 1],
+      ['index', 'add-account', 0],
+    ])('uses the page shown when confirming (%s to %s)', async (before, after, pushes) => {
+      const show = (segment: string) => act(async () => {
+        native.segments = [segment];
+        root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>);
+      });
+      await show(before);
+      await openLink(webLink);
+      await show(after);
+      await press(1);
+      expect(native.claimQrHandoff).toHaveBeenCalledOnce();
+      expect(native.pushRoute).toHaveBeenCalledTimes(pushes);
+    });
+
+    it('ignores a late confirmation after the account has signed out', async () => {
+      await openLink(webLink);
+      await act(async () => { await auth.logout(); });
+      await press(1);
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(native.pushRoute).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['A\n\nB\u0000\u202eC\u2028D', '\n\nsettings.qrLogin.switchDevice[A B C D]'],
+      ['名'.repeat(64), `\n\nsettings.qrLogin.switchDevice[${'名'.repeat(32)}…]`],
+      ['\n\u200b ', ''],
+      [undefined, ''],
+    ])('shows the computer name from the link as one short line: %j', async (deviceName, line) => {
+      await openLink(encodeQrLoginUrl('https://cindy.cn/app/login', { ...payload, deviceName }));
+      expect(native.alert.mock.lastCall![1]).toBe(`settings.qrLogin.switchMessage${line}`);
+    });
   });
 
   it('keeps add-account initialization and cancellation as explicit lifecycle boundaries', async () => {

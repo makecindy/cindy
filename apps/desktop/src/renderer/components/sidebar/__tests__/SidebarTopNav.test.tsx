@@ -39,7 +39,10 @@ vi.mock('react-i18next', () => ({
     t: (key: string, vars?: { name?: string }) => (vars?.name ? `${key}: ${vars.name}` : key),
   }),
 }));
-const reviewMock = vi.hoisted(() => ({ updates: [] as Array<{ unread: boolean; status: string }> }));
+const reviewMock = vi.hoisted(() => ({
+  updates: [] as Array<{ unread: boolean; status: string }>,
+  feedback: [] as Array<{ kind: 'reply' | 'review' }>,
+}));
 vi.mock('@/contexts/PluginReviewUpdatesContext', () => ({ usePluginReviewUpdates: () => reviewMock }));
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
   useGhostMainViews: () => ({
@@ -85,6 +88,7 @@ beforeEach(() => {
   authMock.owner = 'owner-1';
   installedMock.ghosts = [{ manifest: { id: 'bundled' } }];
   reviewMock.updates = [];
+  reviewMock.feedback = [];
   localStorage.removeItem('sidebar-navigation:apps:v1');
   navigationTesting.resetArrivals();
   setSidebarNavigationPrefs(OWNER, {
@@ -232,6 +236,49 @@ describe('Sidebar navigation rows and More', () => {
     });
   };
   const activateSearch = () => fireEvent.click(screen.getByRole('button', { name: 'Search row' }));
+
+  it.each(['row', 'rail'])('summarizes only hidden plugin badges on the %s More button', (placement) => {
+    const apps = ['feed', 'inbox', 'visible'].map((id) => ({
+      ...SITES, ghostId: id, instanceId: id, title: id,
+    }));
+    mainViewsMock.sidebarVisible = apps;
+    mainViewsMock.routeCapable = apps;
+    seedKnownPlugins(apps.map(app => app.instanceId));
+    setSidebarNavigationPrefs(OWNER, {
+      order: ['automations', 'plugins', 'search'],
+      visible: ['automations', 'plugins', 'search'],
+      appsAtTop: ['app:visible'],
+    });
+    render(
+      <MainViewHistoryProvider>
+        <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
+          {placement === 'rail' ? <SidebarRailNavigation renderSearch={() => null} /> : <SidebarTopNav />}
+        </SidebarTestRouter>
+      </MainViewHistoryProvider>,
+    );
+    const more = screen.getByRole('button', { name: 'sidebar.navigation.more' });
+    const green = '[class*="--card-status-done"]';
+    const red = '[class*="--card-status-error"]';
+    act(() => __ingestGhostBadgeForTest('visible', { unread: true, needsAction: true }));
+    expect(more.querySelector(red)).toBeNull();
+    act(() => __ingestGhostBadgeForTest('feed', { unread: true }));
+    expect(more.querySelector(green)).toBeTruthy();
+    act(() => __ingestGhostBadgeForTest('inbox', { unread: true, needsAction: true }));
+    expect(more.querySelector(red)).toBeTruthy();
+    expect(more.querySelector(green)).toBeNull();
+    openMore();
+    const inbox = screen.getByRole('menuitem', { name: /inbox/ });
+    expect(inbox.querySelector(red)).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /feed/ }).querySelector(green)).toBeTruthy();
+    expect(more.querySelector(red)).toBeTruthy();
+    act(() => __ingestGhostBadgeForTest('inbox', { unread: false }));
+    expect(inbox.querySelector(red)).toBeNull();
+    expect(more.querySelector(red)).toBeNull();
+    expect(more.querySelector(green)).toBeTruthy();
+    act(() => __ingestGhostBadgeForTest('feed', { unread: false }));
+    expect(more.querySelector(green)).toBeNull();
+    expect(more.getAttribute('aria-description')).toBeNull();
+  });
 
   it('shows a hidden main view badge in More while Plugins still aggregates unread', () => {
     const hiddenSite = { ...SITES, instanceId: '_ns__team__xd-sites' };
@@ -883,6 +930,13 @@ describe('Plugins joining the sidebar', () => {
     expect(getSidebarNavigationPrefs('owner-2').visible).toEqual(['automations']);
     expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['automations', 'plugins', 'search']);
   });
+});
+
+it.each(['reply', 'review'] as const)('shows the plugin sidebar dot only for author feedback (kind: %s)', kind => {
+  reviewMock.feedback = [{ kind }];
+  render(<Harness initialPath="/cc-agent/session-1" />);
+  const entry = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+  expect(Boolean(entry.querySelector('[class*="--card-status-done"]'))).toBe(kind === 'review');
 });
 
 it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the result tone for an unread %s event', status => {

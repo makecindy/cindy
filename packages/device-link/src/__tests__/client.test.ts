@@ -5,9 +5,10 @@ import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-prot
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, it, expect, vi } from 'vitest';
 import { REMOTE_AGENT_CHANNEL, REMOTE_AGENT_READ_WAIT_MS } from '../remoteAgent.js';
-import { DeviceLinkClient, LINK_OPEN_LOST, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
+import { DeviceLinkClient, LINK_OPEN_LOST, PEER_UNREACHABLE, DeviceLinkUnsentInvokeError, DeviceLinkRegistrationRemovedError, SERVER_RETRY_MAX_WAIT_MS, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, computeReconnectDelayMs, type WsLike, type WsWireGuard } from '../client.js';
 import {
   PROTOCOL_VERSION,
+  SERVER_CAPABILITY_NOTIFY,
   DeviceLinkError,
   sharedTaskHostPeer,
   SHARED_TASK_RELAY_CAPABILITY,
@@ -176,6 +177,152 @@ function makeHarness(opts?: {
 const tick = (ms = 0): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('host transport policy', () => {
+  it.each(['new patch', 'retry timer'])('drops stale Agent-Net presence rejected on a %s without replaying it', async (trigger) => {
+    vi.useFakeTimers();
+    const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const h = makeHarness({ logger, timing: { pingIntervalMs: 60_000, presenceRetryIntervalMs: 50 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      const timers = vi.getTimerCount();
+      const sent = ws.sent.length;
+      ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      h.client.sendPresence({ busy: true });
+      expect(vi.getTimerCount()).toBe(timers + 1);
+
+      ws.bufferedAmount = 0;
+      const rejectStale = () => { throw new Error('AGENT_NET_OWNER_CHANGED'); };
+      const send = vi.spyOn(ws, 'send').mockImplementationOnce(rejectStale).mockImplementationOnce(rejectStale);
+      if (trigger === 'new patch') h.client.sendPresence({ remoteControlEnabled: false });
+      else await vi.advanceTimersByTimeAsync(50);
+      expect(vi.getTimerCount()).toBe(timers);
+      h.client.sendPresence({ remoteDesktopEnabled: false });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('AGENT_NET_OWNER_CHANGED'));
+      expect(ws.sent).toHaveLength(sent);
+      expect(h.client.getStatus()).toBe('online');
+
+      h.client.sendPresence({ remoteControlEnabled: true });
+      expect(ws.sent.slice(sent)).toEqual([
+        { v: PROTOCOL_VERSION, kind: 'presence-set', payload: { remoteControlEnabled: true } },
+      ]);
+      send.mockImplementationOnce(rejectStale);
+      h.client.sendPresence({ busy: false });
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('limits stale owner handling to the exact presence socket rejection', async () => {
+    vi.useFakeTimers();
+    const transportAllowed = vi.fn(() => true);
+    const h = makeHarness({ transportAllowed });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack([SERVER_CAPABILITY_NOTIFY]);
+      const send = vi.spyOn(ws, 'send');
+      const changed = new Error('AGENT_NET_OWNER_CHANGED');
+      transportAllowed.mockImplementationOnce(() => { throw changed; });
+      expect(() => h.client.sendPresence({ busy: true })).toThrow(changed);
+      expect(send).not.toHaveBeenCalled();
+      for (const error of [
+        new DeviceLinkError('CHANNEL_NOT_ALLOWED', changed.message),
+        new Error('AGENT_NET_OWNER_CHANGED: unrelated'),
+        new Error('AGENT_NET_SOCKET_CLOSED'),
+      ]) {
+        send.mockImplementationOnce(() => { throw error; });
+        expect(() => h.client.sendPresence({ busy: false })).toThrow(error);
+      }
+      send.mockImplementationOnce(() => { throw changed; });
+      expect(() => h.client.sendNotify({
+        category: 'session-done', title: 'Done', deepLink: 'cindy://session/test', collapseId: 'test',
+      })).toThrow(changed);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['new patch', 'retry timer'])('discards pending presence when policy denies a %s', async (trigger) => {
+    vi.useFakeTimers();
+    let allowed = true;
+    const transportAllowed = vi.fn(() => allowed);
+    const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const h = makeHarness({ transportAllowed, logger, timing: { pingIntervalMs: 60_000, presenceRetryIntervalMs: 50 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      const sent = ws.sent.length;
+      const timers = vi.getTimerCount();
+      ws.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      h.client.sendPresence({ busy: true });
+      expect(vi.getTimerCount()).toBe(timers + 1);
+
+      allowed = false;
+      ws.bufferedAmount = 0;
+      transportAllowed.mockClear();
+      logger.warn.mockClear();
+      if (trigger === 'new patch') h.client.sendPresence({ remoteControlEnabled: false });
+      else await vi.advanceTimersByTimeAsync(50);
+      expect(vi.getTimerCount()).toBe(timers);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(transportAllowed).toHaveBeenCalledTimes(1);
+      h.client.sendPresence({ remoteDesktopEnabled: false });
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(ws.sent).toHaveLength(sent);
+      expect(h.client.getStatus()).toBe('online');
+
+      allowed = true;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(ws.sent).toHaveLength(sent);
+      h.client.sendPresence({ remoteControlEnabled: true });
+      expect(ws.sent.slice(sent)).toEqual([
+        { v: PROTOCOL_VERSION, kind: 'presence-set', payload: { remoteControlEnabled: true } },
+      ]);
+      allowed = false;
+      h.client.sendPresence({ busy: false });
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(ws.sent).toHaveLength(sent + 1);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles a last-moment presence denial but propagates unrelated socket errors', async () => {
+    vi.useFakeTimers();
+    const transportAllowed = vi.fn(() => true);
+    const h = makeHarness({ transportAllowed });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+      const sent = ws.sent.length;
+      transportAllowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
+      h.client.sendPresence({ busy: true });
+      expect(ws.sent).toHaveLength(sent);
+      const send = vi.spyOn(ws, 'send');
+      for (const error of [new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'unrelated'), new Error('socket failed')]) {
+        send.mockImplementationOnce(() => { throw error; });
+        expect(() => h.client.sendPresence({ busy: false })).toThrow(error);
+      }
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('blocks an already open socket immediately, including late inbound frames', async () => {
     let allowed = true;
     const h = makeHarness({ transportAllowed: () => allowed, timing: { pingIntervalMs: 60_000 } });
@@ -14257,6 +14404,59 @@ describe('repeated link-open on the controlled device', () => {
       h.client.stop();
       expect(h.client.getInboundSessionToken('phone')).toBeUndefined();
     } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+describe('a computer that is listed online but not reached yet', () => {
+  const unreachable = (h: Harness, id: string, src?: string) => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', id,
+    ...(src ? { src } : {}), payload: { code: PEER_UNREACHABLE, message: 'dialing', dst: 'dev-b' } } as unknown as Envelope);
+  const opens = (h: Harness) => h.current().sent.filter(e => e.kind === 'link-open');
+
+  it('fails the request as not connected and lets the next one try again at once', async () => {
+    const h = makeHarness({ backoffOfflineLinkOpen: true });
+    const states: string[] = [];
+    h.client.onPeerRouteStateChanged(change => { states.push(change.state); });
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const first = h.client.openLink('dev-b', {});
+      unreachable(h, opens(h)[0]!.id!);
+      await expect(first).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      const second = h.client.openLink('dev-b', {});
+      expect(opens(h)).toHaveLength(2);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[1]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(second).resolves.toMatchObject({ allowlistHash: 'hash' });
+      expect(states).not.toContain('offline');
+    } finally { h.client.stop(); }
+  });
+
+  it('closes an open link without announcing the computer as offline', async () => {
+    const h = makeHarness();
+    const states: string[] = [];
+    h.client.onPeerRouteStateChanged(change => { states.push(change.state); });
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const opened = h.client.openLink('dev-b', {});
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'remote-stream' } });
+      await opened;
+      expect(h.client.isLinkReady('dev-b')).toBe(true);
+      const invoke = h.client.invoke('dev-b', { channel: 'maker:list', args: [] });
+      unreachable(h, h.current().sent.find(e => e.kind === 'invoke')!.id!);
+      await expect(invoke).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(h.client.isLinkReady('dev-b')).toBe(false);
+      expect(states).not.toContain('offline');
+    } finally { h.client.stop(); }
+  });
+
+  it('ignores the local-only code when another computer sends it', async () => {
+    const h = makeHarness();
+    h.client.start(); await tick(); h.current().ack();
+    try {
+      const opened = h.client.openLink('dev-b', {});
+      unreachable(h, opens(h)[0]!.id!, 'dev-b');
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(h)[0]!.id, src: 'dev-b', payload: { appVersion: '1', allowlistHash: 'hash' } });
+      await expect(opened).resolves.toMatchObject({ allowlistHash: 'hash' });
+    } finally { h.client.stop(); }
   });
 });
 
