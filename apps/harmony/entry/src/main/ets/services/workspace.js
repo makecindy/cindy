@@ -444,6 +444,7 @@ export class Workspace {
     }
     this.cache = this.localCache = await openCache(context);
     this.id = await deviceIdentity(context);
+    await this.settings.speaker.cleanup();
     const saved = await readSession('cn.account-list');
     this.savedAccounts = Array.isArray(saved) ? saved.filter(row => row && typeof row.id === 'string' && typeof row.title === 'string') : [];
     const session = await readSession();
@@ -609,7 +610,12 @@ export class Workspace {
         const saved=await readSession('cn.parked.'+target);
         if(saved?.id!==target || !saved.refresh)throw feedbackError('login_again');
         try{ reply=await request(accountUrl+'/api/auth/refresh',{refreshToken:saved.refresh,deviceId:this.id}); }
-        catch(e){if(epoch===this.authEpoch && [401,403].includes(e.httpStatus))await this.forgetParked(target);throw e;}
+        catch(e){
+          if(epoch===this.authEpoch && [401,403].includes(e.httpStatus)){
+            await Promise.all([this.settings.speaker.cleanup(target),this.forgetParked(target)]);
+          }
+          throw e;
+        }
         if(reply?.membership?.id!==target || !reply.refreshToken || !reply.accessToken)throw feedbackError('login_response');
         if (epoch !== this.authEpoch || this.session?.id !== owner?.id) throw feedbackError('login_signed_out');
         await this.saveParked({...saved,refresh:reply.refreshToken});
@@ -4223,6 +4229,7 @@ export class Workspace {
       this.storeSession(null),
       this.settings.relays.reset(owner, keepLocal),
       owner && !keepLocal && this.cache.forget(owner),
+      owner && !keepLocal && this.settings.speaker.cleanup(owner),
       this.context && this.native?.cleanExpiredShares?.(this.context, Date.now(), 0).catch(() => {}),
     ]);
     if (owner && this.native) {

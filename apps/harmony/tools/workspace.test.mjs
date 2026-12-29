@@ -6926,17 +6926,25 @@ test('park accounts and restore across restarts without exposing tokens or delet
     }};
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#parked-accounts');
   const make=async()=>{const w=new Workspace(()=>{});w.start=()=>{};await w.init({config:{language:'en'}});return w;};
+  const removed=[];
+  const native={speaker:{write:async(id,value)=>{assert.equal(value,undefined);removed.push(id);}},disablePush:async()=>{}};
   const a=await make();
+  a.native=native;
   await a.accept({membership:{id:'A',displayName:'A'},refreshToken:'Ar',accessToken:'fixture'});
   const draft=['A','fixture-host','fixture-task','draft'];await a.cache.write(draft,'keep me');
   await a.switchAccount();assert.equal(a.session,null);assert.equal(await a.cache.read(draft),'keep me');
   await a.accept({membership:{id:'B',displayName:'B'},refreshToken:'Br',accessToken:'fixture'});
   const b=await make();assert.equal(b.session.id,'B');assert.deepEqual(b.state.savedAccounts,[{id:'A',title:'A'}]);
+  b.native=native;
   await b.switchAccount('A');assert.equal(b.session.id,'A');assert.deepEqual(refreshes,['Ar']);
   assert.deepEqual(b.state.savedAccounts,[{id:'B',title:'B'}]);assert.equal(await b.cache.read(draft),'keep me');
+  assert.deepEqual(removed,[]);
   invalid.add('Br');await assert.rejects(b.switchAccount('B'),/expired/);
   assert.equal(b.session.id,'A');assert.deepEqual(b.state.savedAccounts,[]);
   assert.equal(vault.get('active').refresh,'Arx');
+  assert.deepEqual(removed,['B']);
+  await b.logout();
+  assert.deepEqual(removed,['B','A']);
 });
 
 test('manage devices, usage, automations and advertised resources using the confirmed owner and computer',async t=>{

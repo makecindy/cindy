@@ -82,6 +82,80 @@ test('short input, cancellation, account replacement and late recording never re
   assert.equal(saved.size,0);
 });
 
+test('sign-out removes only that profile after the last in-flight write, even if the editor has closed', async () => {
+  const {filter,app,port,saved}=fixture();
+  const before={embedding:new Float32Array(192).fill(.25),level:'standard',enabled:true};
+  saved.set('one',before);
+  saved.set('two',before);
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  const write=port.write;
+  port.write=async (owner,value)=>{
+    if(value){entered.resolve();await release.promise;}
+    await write(owner,value);
+  };
+  const session=filter.begin();
+  await session.run('load');
+  const saving=session.run('toggle','off');
+  await entered.promise;
+  filter.cancel();
+  app.session=null;
+  const removed=filter.cleanup('one');
+  release.resolve();
+  await assert.rejects(saving,/cancelled/);
+  await removed;
+  assert.equal(saved.has('one'),false);
+  assert.equal(saved.get('two'),before);
+});
+
+test('a failed profile removal is retried after restart and blocks reuse until it succeeds', async()=>{
+  const {filter,app,port,saved}=fixture();
+  const profile={embedding:new Float32Array(192).fill(.25),level:'standard',enabled:true};
+  saved.set('one',profile);
+  saved.set('two',profile);
+  let marker=[], denied=true;
+  port.readCleanup=async()=>marker;
+  port.saveCleanup=async ids=>{marker=ids;};
+  const write=port.write;
+  port.write=async (id,value)=>{
+    if(denied && !value)throw Error('store unavailable');
+    await write(id,value);
+  };
+  await filter.cleanup('one');
+  assert.deepEqual(marker,['one']);
+  const restored=new SpeakerFilter(app);
+  await restored.cleanup();
+  assert.equal(await restored.gate(),undefined);
+  await assert.rejects(restored.begin().run('load'));
+  assert.equal(saved.get('two'),profile);
+  denied=false;
+  assert.equal((await restored.begin().run('load')).enrolled,false);
+  assert.deepEqual(marker,[]);
+  assert.equal(saved.has('one'),false);
+  assert.equal(saved.get('two'),profile);
+});
+
+test('a locked cleanup list is never overwritten, and is checked before loading a profile', async()=>{
+  const {filter,port,saved}=fixture();
+  const profile={embedding:new Float32Array(192).fill(.25),level:'standard',enabled:true};
+  saved.set('one',profile);
+  saved.set('two',profile);
+  let marker=['one'], locked=true, reads=0;
+  port.readCleanup=async()=>{ if (locked) throw Error('locked'); return marker; };
+  port.saveCleanup=async ids=>{ marker=ids; };
+  const read=port.read;
+  port.read=async id=>{ reads++; return read(id); };
+  await filter.cleanup('two');
+  assert.deepEqual(marker,['one']);
+  assert.equal(saved.has('two'),false);
+  assert.equal(await filter.gate(),undefined);
+  await assert.rejects(filter.begin().run('load'),/unavailable/);
+  assert.equal(reads,0);
+  locked=false;
+  assert.equal((await filter.begin().run('load')).enrolled,false);
+  assert.equal(saved.size,0);
+  assert.deepEqual(marker,[]);
+});
+
 test('dictation forwards gated audio only, flushes the filter before finishing and drops late frames', async t=>{
   const calls=[];
   let push,write,emit,listener,active;

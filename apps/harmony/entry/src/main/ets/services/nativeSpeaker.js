@@ -5,6 +5,7 @@ import audio from '@ohos.multimedia.audio';
 import http from '@ohos.net.http';
 import util from '@ohos.util';
 import { callPermission } from './callAudio';
+import { readSession, saveSession } from './platform';
 import { openSpeakerRunner } from './speakerRunner';
 import { cdnBaseUrl, speakerModelCdnPath, SPEAKER_MODEL_ASSETS } from './protocol.generated';
 
@@ -123,4 +124,9 @@ async function record(context,operation,started) {
     data.fill(0);
   }
 }
-export const speaker={read,write,ensureModels,record,open:openSpeakerRunner};
+const cleanupKey='cn.speaker.cleanup.1';
+export const speaker={
+  read,write,ensureModels,record,open:openSpeakerRunner,
+  readCleanup:()=>readSession(cleanupKey),
+  saveCleanup:owners=>saveSession(owners.length ? owners : null,cleanupKey)
+};

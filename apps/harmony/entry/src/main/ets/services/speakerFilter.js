@@ -2,7 +2,48 @@ import { SpeakerGate, SPEAKER_GATE_STRICTNESS_THRESHOLDS, isSpeakerGateStrictnes
   createOnnxSpeakerGateEngine, createOnnxSpeakerEnrollmentEngine, buildSpeakerEnrollment } from './protocol.generated';
 
 export class SpeakerFilter {
-  constructor(app) { this.app=app; this.pending=Promise.resolve(); }
+  constructor(app) {
+    this.app=app;
+    this.pending=Promise.resolve();
+    this.removals=new Set();
+    this.retryCleanup=false;
+  }
+  // Serialize deletion behind profile writes, including writes started by a now closed editor.
+  cleanup(owner) {
+    const port=this.app.native?.speaker;
+    if (!port) return Promise.resolve();
+    this.pending=this.pending.then(async()=>{
+      if (owner) this.removals.add(owner);
+      try {
+        const saved=await port.readCleanup?.() ?? [];
+        if (!Array.isArray(saved) || saved.some(id=>typeof id!=='string' || !id)) throw Error('INVALID_CLEANUP');
+        for (const id of saved) this.removals.add(id);
+        this.retryCleanup=false;
+      } catch {
+        // Never replace an unreadable queue with an incomplete list.
+        this.retryCleanup=true;
+      }
+      if (!this.removals.size) return;
+      if (owner && !this.retryCleanup) {
+        try { await port.saveCleanup?.([...this.removals]); } catch { /* Still attempt deletion. */ }
+      }
+      for (const id of this.removals) {
+        try {
+          await port.write(id,undefined);
+          this.removals.delete(id);
+        } catch { /* Keep this profile blocked until removal succeeds. */ }
+      }
+      if (!this.retryCleanup) {
+        try { await port.saveCleanup?.([...this.removals]); } catch { this.retryCleanup=true; }
+      }
+    });
+    return this.pending;
+  }
+  async ready(owner) {
+    await this.pending;
+    if (this.retryCleanup || this.removals.has(owner)) await this.cleanup();
+    return !this.retryCleanup && !this.removals.has(owner);
+  }
   cancel() {
     const session=this.page;
     this.page=undefined;
@@ -17,7 +58,11 @@ export class SpeakerFilter {
     }};
     this.page=session;
     const save=async value=>{
-      const write=this.pending.then(async()=>{ session.guard(); await port.write(owner,value); });
+      const write=this.pending.then(async()=>{
+        session.guard();
+        if (this.retryCleanup || this.removals.has(owner)) throw Error('unavailable');
+        await port.write(owner,value);
+      });
       this.pending=write.catch(()=>{});
       await write;
       session.guard();
@@ -34,7 +79,7 @@ export class SpeakerFilter {
         session.busy=true;
         try {
           if (action==='load') {
-            await this.pending;
+            if (!await this.ready(owner)) throw Error('unavailable');
             session.guard();
             session.profile=await port.read(owner);
             session.guard();
@@ -79,7 +124,7 @@ export class SpeakerFilter {
     const app=this.app, port=app.native?.speaker, owner=app.session?.id, epoch=app.authEpoch;
     const current=()=>owner && owner===app.session?.id && app.authEpoch===epoch && !app.backgrounded;
     if (!port || !current()) return;
-    await this.pending;
+    if (!await this.ready(owner) || !current()) return;
     const profile=await port.read(owner);
     if (!profile?.enabled || !current()) return;
     const models=await port.ensureModels(app.context);
