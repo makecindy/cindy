@@ -8000,10 +8000,10 @@ describe('on-demand official project runner', () => {
   }
 
   function querySession(requestCheckout: boolean, workDir = 'D:/dialogue/2026-01-01/sess-new') {
+    const session = makeFakeSession('sess-new');
+    session.workDir = workDir;
     fakeMaker.createSession.mockImplementationOnce(async opts => {
       const query = (opts as { imProjectQuery: { requested: boolean } }).imProjectQuery;
-      const session = makeFakeSession('sess-new');
-      session.workDir = workDir;
       const send = session.send.getMockImplementation()!;
       session.send.mockImplementation(async (...args) => {
         query.requested = requestCheckout;
@@ -8011,6 +8011,7 @@ describe('on-demand official project runner', () => {
       });
       return Object.assign(session, { imProjectQuery: query });
     });
+    return session;
   }
 
   it('starts read only in a scratch directory and passes the repo as a read grant', async () => {
@@ -8023,6 +8024,76 @@ describe('on-demand official project runner', () => {
       imProjectQuery: expect.objectContaining({ allowGroupHistory: false, imLazyWorktree: true }),
     }));
     expect(projectAccess.prepare).not.toHaveBeenCalled();
+  });
+
+  it.each((['pi', 'codex', 'claude-code'] as const).flatMap(agentKind =>
+    (['direct', 'group'] as const).map(conversation => ({ agentKind, conversation })),
+  ))('includes the bound Git project rules in the first read-only $agentKind $conversation turn', async ({ agentKind, conversation }) => {
+    h.useActualDefaults = true;
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind,
+      agents: { ...IM_DEFAULT_SETTINGS.agents, [agentKind]: { providerId: null, model: 'test-model', effort: 'high' } },
+    });
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-im-project-rules-'));
+    try {
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, 'dialogue', 'sess-new');
+      const projectRule = 'PROJECT_RULE_CANARY: Use the public API names.';
+      await fs.mkdir(path.join(repo, '.git'), { recursive: true });
+      await fs.mkdir(scratch, { recursive: true });
+      await fs.writeFile(path.join(repo, 'AGENTS.md'), projectRule);
+      const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+
+      const session = querySession(false, scratch);
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+        ...(conversation === 'group' ? group : { source: { im: 'slack' } }),
+        agentKind, workingDir: repo, projectAccess,
+      }));
+
+      expect(result.status, JSON.stringify(result)).toBe('ok');
+      expect(session.send).toHaveBeenCalledOnce();
+      const options = fakeMaker.createSession.mock.calls.at(-1)?.[0];
+      expect(options).toMatchObject({ agentKind, readOnlyTools: true });
+      expect(projectAccess.prepare).not.toHaveBeenCalled();
+      const sent = JSON.stringify([options, session.send.mock.calls[0]?.[0]]);
+      expect(sent.includes(projectRule), 'first turn is missing the bound project rule').toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not load project rules from ancestor directories or an out-of-root symlink', async () => {
+    h.useActualDefaults = true;
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'pi',
+      agents: { ...IM_DEFAULT_SETTINGS.agents, pi: { providerId: null, model: 'test-model', effort: 'high' } },
+    });
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-im-project-rule-boundary-'));
+    try {
+      const repo = path.join(root, 'repo');
+      const scratch = path.join(root, 'dialogue', 'sess-new');
+      await fs.mkdir(path.join(repo, '.git'), { recursive: true });
+      await fs.mkdir(scratch, { recursive: true });
+      await fs.writeFile(path.join(root, 'AGENTS.md'), 'ANCESTOR_RULE_CANARY: should not load.');
+      await fs.writeFile(path.join(root, 'outside.md'), 'OUTSIDE_LINK_RULE_CANARY: should not load.');
+      await fs.symlink(path.join(root, 'outside.md'), path.join(repo, 'AGENTS.md'));
+      const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+
+      const session = querySession(false, scratch);
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'slack' }, agentKind: 'pi', workingDir: repo, projectAccess,
+      }));
+
+      expect(result.status, JSON.stringify(result)).toBe('ok');
+      expect(session.send).toHaveBeenCalledOnce();
+      const sent = JSON.stringify([fakeMaker.createSession.mock.calls.at(-1)?.[0], session.send.mock.calls[0]?.[0]]);
+      expect(sent).not.toContain('ANCESTOR_RULE_CANARY');
+      expect(sent).not.toContain('OUTSIDE_LINK_RULE_CANARY');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it.each([false, true])('starts a group with explicit project full access in an isolated checkout (shared provider %s)', async shared => {

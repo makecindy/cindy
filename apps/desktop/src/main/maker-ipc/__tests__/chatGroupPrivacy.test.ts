@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 const state = vi.hoisted(() => ({ rows: [] as unknown[][], ownerRoot: '' }));
@@ -14,6 +14,7 @@ vi.mock('../../ownerContext.js', async (importOriginal) => ({
   ownerScopedPath: () => state.ownerRoot,
 }));
 import { hydrateBotProfileRuntime } from '../botProfileRuntime';
+import { prepareBotWorkspaceRuntime } from '../botWorkspaceRuntime.js';
 import { chatGroupLaneRouteKey, groupLaneGuestPolicy, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../../shared/botGroupChat';
 import { DEFAULT_GROUP_BOT_SETTINGS } from '../../../shared/groupBotSettings';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
@@ -339,4 +340,57 @@ describe('group project lane companion continuity', () => {
     expect(allowed.opts.makerMemoryEnabled).toBe(true);
     expect(allowed.opts.makerMemoryIndexSnapshot).toContain('PRIVATE_MEMORY');
   });
+});
+
+describe('bound group project instructions', () => {
+  beforeEach(async () => { state.ownerRoot = await mkdtemp(path.join(tmpdir(), 'cindy-group-project-rules-')); });
+  afterEach(async () => { await rm(state.ownerRoot, { recursive: true, force: true }); });
+
+  const lanes = [
+    { name: 'read-only guest', mode: 'tools', guestPolicy: 'ro', capabilities: { projectMode: true } },
+    { name: 'legacy owner, projectMode unset', mode: 'owner', guestPolicy: undefined, capabilities: {} },
+    { name: 'legacy owner, projectMode false', mode: 'owner', guestPolicy: undefined, capabilities: { projectMode: false } },
+    { name: 'chat-only guest', mode: 'chat', guestPolicy: undefined, capabilities: { projectMode: true } },
+  ] as const;
+
+  it.each((['pi', 'codex', 'claude-code'] as const).flatMap(agentKind => lanes.map(lane => ({ agentKind, ...lane }))))(
+    'scopes project rules to the $name lane on $agentKind', async ({ agentKind, mode, guestPolicy, capabilities }) => {
+      const project = path.join(state.ownerRoot, 'bound-project');
+      const projectRule = 'PROJECT_RULE_CANARY: Use the public API names.';
+      await mkdir(project);
+      await writeFile(path.join(project, 'AGENTS.md'), projectRule);
+      const routeKey = chatGroupLaneRouteKey('test', { mode, guestPolicy, revision: 1 });
+      const link = { botId: 'bot', role: 'group', routeKey, profileVersion: 1 };
+      state.rows = [
+        [link],
+        [{ workingDir: project, workspaceKind: 'project', projectDir: project }],
+        [link],
+        [{ status: 'active', displayName: 'Companion', description: 'Support bot' }],
+        [{ identitySource: 'COMPANION_SOUL', capabilitiesJson: JSON.stringify({ memory: false, ...capabilities }) }],
+        [],
+      ];
+      const opts: MakerSessionCreateOpts = { id: 'lane', agentKind, workingDir: project, model: 'fixture', permissionMode: 'bypassPermissions' };
+      await prepareBotWorkspaceRuntime(opts, { ownerUserDataPath: () => state.ownerRoot });
+      await hydrateBotProfileRuntime(opts, {
+        readProfileFolder: async () => ({ homeDir: path.join(state.ownerRoot, 'companion'), systemPromptOverride: '' }),
+        readGroupBotSettings: () => ({
+          ...DEFAULT_GROUP_BOT_SETTINGS, projectMode: 'project', projectDir: project,
+          guestPermission: guestPolicy === 'ro' ? 'read-only-project' : 'chat',
+        }),
+      }, { persistSnapshot: false });
+
+      const context = [opts.botProfilePrompt, opts.botProfileContextPrompt, opts.botUserProfilePrompt].join('\n');
+      expect(context).toContain('COMPANION_SOUL');
+      if (mode === 'chat') {
+        expect(opts.workingDir).not.toBe(project);
+        expect(context).not.toContain(projectRule);
+      } else {
+        expect(opts).toMatchObject({ projectDir: project, workingDir: project });
+        if (guestPolicy === 'ro') {
+          expect(opts).toMatchObject({ readOnlyTools: true, permissionMode: 'ask', writableDirs: [] });
+        }
+        expect(context.includes(projectRule), 'session context is missing the bound project rule').toBe(true);
+      }
+    },
+  );
 });

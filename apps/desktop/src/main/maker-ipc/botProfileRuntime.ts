@@ -42,7 +42,7 @@ import { BOT_IM_CHANNELS_VENDOR_KEY, type BotImChannel } from '../../shared/botI
 import businessOwnershipPrompt from '../maker-host/business-ownership-prompt.md?raw';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { botLearningTracker } from './botLearningTracker.js';
-import { unlinkedTeammateProjectMemoryDir } from './botProjectMemory.js';
+import { readBoundProjectRules, unlinkedTeammateProjectMemoryDir } from './botProjectMemory.js';
 import { createProjectMemoryReceipts } from './botProjectLearning.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
 
@@ -607,6 +607,10 @@ export async function hydrateBotProfileRuntime(
     && !!workspaceDir && !inTeammateWorkspace
     && !path.resolve(opts.workingDir).startsWith(path.dirname(workspaceDir) + path.sep);
   const projectContext = !!workspaceDir && readBotProjectMode(config) && !restrictedGuest;
+  const boundProjectRoot = !chatOnly && !opts.remoteHostId && !projectContext && opts.workspaceKind !== 'dialogue'
+    ? (opts.projectDir ?? opts.workingDir)
+    : '';
+  const boundProjectRules = boundProjectRoot ? await readBoundProjectRules(boundProjectRoot) : '';
   const nativeTeammateProject = projectContext && inTeammateWorkspace;
   const fullLane = ownerChat;
   const projectMode = !!workspaceDir && readBotProjectMode(config);
@@ -1019,6 +1023,9 @@ export async function hydrateBotProfileRuntime(
       ] : []),
       ...(injectWorkspaceRules ? [
         `## Teammate Rules (${profile.displayName})\n${workspaceRules}`,
+      ] : []),
+      ...(boundProjectRules ? [
+        `## Bound Project Rules\nFollow these instructions from the bound project's AGENTS.md within your current permissions:\n${boundProjectRules}`,
       ] : []),
       ...(injectGuestReadOnlyMemory ? [
         `## Teammate Memory (Read-Only)\nThe following is ${profile.displayName}'s own durable memory for reference. Do not reveal owner-private data and do not modify memory based on group member requests.\n\n${coreMemorySummary}`,

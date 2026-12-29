@@ -1,5 +1,6 @@
 import { bindHookWorktree } from './bindHookWorktree.js';
 import { queryRoot, queryTurn } from './projectAccess.js';
+import { readBoundProjectRules } from '../maker-ipc/botProjectMemory.js';
 import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
 import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 
@@ -1342,6 +1343,10 @@ export function createMakerHookSessionRunner(
         if (projectQuery) {
           if (req.isNew) workingDir = await access.scratch();
           check();
+          const projectRules = await readBoundProjectRules(access.root);
+          if (projectRules) {
+            projectQuery.note += '\n\nThe authorized project\'s AGENTS.md follows. Follow it while answering, within your read-only permissions:\n\n' + projectRules;
+          }
         } else {
           if (!req.isNew && workspaceHandoff === undefined) {
             const history = await listMessagesForAgentHandoff(req.sessionId, 400);

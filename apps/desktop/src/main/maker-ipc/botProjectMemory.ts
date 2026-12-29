@@ -110,6 +110,31 @@ export async function readTeammateMemory(dirs: string[], filename: string): Prom
 
 const BOT_WORKSPACE_RULES_MAX_BYTES = 16 * 1024;
 
+export async function readBoundProjectRules(root: string): Promise<string> {
+  try {
+    if (!root.trim()) return '';
+    const realRoot = await fs.realpath(path.resolve(root));
+    const rulesPath = path.join(realRoot, 'AGENTS.md');
+    const st = await fs.lstat(rulesPath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size === 0) return '';
+    if (!samePath(await fs.realpath(rulesPath), rulesPath)) return '';
+    const handle = await fs.open(rulesPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile()) return '';
+      const buffer = Buffer.alloc(Math.min(opened.size, BOT_WORKSPACE_RULES_MAX_BYTES));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      let raw = buffer.subarray(0, bytesRead).toString('utf8');
+      if (bytesRead < opened.size) raw = raw.replace(/\uFFFD+$/, '');
+      return raw.trim();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return '';
+  }
+}
+
 export async function readBotWorkspaceRules(
   userDataDir: string,
   botId: string,
