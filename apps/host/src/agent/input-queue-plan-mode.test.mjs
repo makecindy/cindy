@@ -378,3 +378,32 @@ test('Host enqueue forwards preservePlanMode for trusted desktop and owner devic
   assert.equal(guestSession.sendOptions[0].planMode, true);
   assert.equal(guestSession.sendOptions[0].preservePlanMode, undefined);
 });
+
+test('Host enqueue ignores per-message planMode and preservePlanMode overrides for ACP sessions', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(async id => ({
+    id,
+    status: 'active',
+    agentKind: 'acp',
+    model: 'stored-model',
+    workingDir: '/tmp',
+    providerId: 'plugin-acp',
+    permissionMode: 'ask',
+    planModeEnabled: true,
+  }));
+  t.after(() => h.queue.dispose());
+
+  await h.queue.enqueue(
+    'acp-no-override',
+    {
+      clientId: 'acp-retry-1',
+      text: 'retried normal acp message',
+      createOpts: { planMode: false, preservePlanMode: true },
+    },
+    undefined,
+    { [DEVICE_INPUT_ORIGIN]: 'local' },
+  );
+  const session = await waitForSend(h.maker, 'acp-no-override', 1);
+  assert.equal(session.sendOptions[0].planMode, true);
+  assert.equal(session.sendOptions[0].preservePlanMode, undefined);
+});

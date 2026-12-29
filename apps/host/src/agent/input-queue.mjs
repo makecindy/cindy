@@ -159,7 +159,11 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   const displayContent = typeof item.chatMessage?.content === 'string' ? item.chatMessage.content : text;
   const fromApp = typeof item[MCP_APP_MESSAGE_GUARD] === 'function';
   const allowPlanModeOverride =
-    !handoff && !remoteAssignment && !fromApp && !getDeviceLinkInvokeContext()?.sharedTask;
+    agentKind !== 'acp' &&
+    !handoff &&
+    !remoteAssignment &&
+    !fromApp &&
+    !getDeviceLinkInvokeContext()?.sharedTask;
   const explicitPlanMode =
     allowPlanModeOverride && typeof item.createOpts?.planMode === 'boolean'
       ? item.createOpts.planMode

@@ -1754,4 +1754,44 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     expect(retriedQueued.createOpts.preservePlanMode).toBe(true);
     expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
   });
+
+  it('falls back to clearing one-shot plan mode without preservePlanMode when resending a blocked message in an ACP session', async () => {
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'acp',
+      remoteHostId: null,
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'acp',
+      planModeEnabled: false,
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'blocked normal acp', MODEL, EFFORT, PERM, WD);
+    const initialQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    onUserMessageBlocked?.({
+      sessionId: SESSION_ID,
+      clientId: initialQueued.clientId,
+      ghostId: 'guard',
+      ghostName: 'Guard',
+      reason: 'Blocked',
+      text: 'blocked normal acp',
+    });
+
+    await makerChatStore.setPlanMode(SESSION_ID, true);
+    enqueueMock.mockClear();
+
+    await makerChatStore.resendBlockedMessage(SESSION_ID, initialQueued.clientId, 'fixed acp normal');
+    const resent = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(resent.createOpts.preservePlanMode).toBeUndefined();
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+  });
 });

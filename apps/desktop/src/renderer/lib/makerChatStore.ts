@@ -16044,7 +16044,7 @@ export function buildCreateOptsForCurrentSession(
     permissionMode,
     fastMode: current.fastMode,
     planMode: opts?.planMode ?? current.planModeEnabled,
-    ...(opts?.planMode !== undefined ? { preservePlanMode: true } : {}),
+    ...(opts?.planMode !== undefined && current.agentKind !== 'acp' ? { preservePlanMode: true } : {}),
     displayReasoning: 'summarized',
     userPrompt: getUserPrompt(),
     ...(deviceLinkRemote ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() }),
@@ -17709,7 +17709,10 @@ async function resendBlockedMessage(
       messages: s.messages.filter((m) => m.clientId !== clientId),
     }));
     try {
-      const retryPlanMode = resolveMessageRetryPlanMode(sessionId, msg);
+      const retryPlanMode =
+        dbAgentKindToMakerKind(row.agentKind, state.agentKind) === 'acp'
+          ? undefined
+          : resolveMessageRetryPlanMode(sessionId, msg);
       const sendOpts: SendMessageOpts = {
         ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
         ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),

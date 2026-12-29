@@ -9652,6 +9652,83 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       rmSync(projectDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects conflicting preservePlanMode overrides on a Plan-capable ACP session while allowing matching or non-plan sends', async () => {
+    const configOptions = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    let currentMode = 'default';
+    const agent = createFakeAgent({
+      configOptions,
+      handlers: {
+        'session/set_config_option': (params) => {
+          if (params.configId === 'mode' && typeof params.value === 'string') {
+            currentMode = params.value;
+          }
+          return {
+            configOptions: configOptions.map((opt) =>
+              opt.id === 'mode' ? { ...opt, currentValue: currentMode } : opt,
+            ),
+          };
+        },
+      },
+    });
+    const { session } = await open(agent);
+    try {
+      await session.setPlanMode(true);
+      expect(session.getPlanMode()).toBe(true);
+      await expect(
+        session.send(
+          { type: 'user', content: 'blocked normal retry' },
+          { planMode: false, preservePlanMode: true },
+        ),
+      ).rejects.toBeInstanceOf(NotSupportedError);
+      expect(agent.prompts).toHaveLength(0);
+
+      await session.setPlanMode(false);
+      expect(session.getPlanMode()).toBe(false);
+      await expect(
+        session.send(
+          { type: 'user', content: 'blocked plan retry' },
+          { planMode: true, preservePlanMode: true },
+        ),
+      ).rejects.toBeInstanceOf(NotSupportedError);
+      expect(agent.prompts).toHaveLength(0);
+
+      await session.send(
+        { type: 'user', content: 'matching normal send' },
+        { planMode: false, preservePlanMode: true },
+      );
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+
+    const nonPlanAgent = createFakeAgent({});
+    const { session: nonPlanSession } = await open(nonPlanAgent);
+    try {
+      expect(nonPlanSession.getPlanMode()).toBeNull();
+      await nonPlanSession.send(
+        { type: 'user', content: 'non-plan acp send' },
+        { planMode: false, preservePlanMode: true },
+      );
+      await vi.waitFor(() => expect(nonPlanAgent.prompts).toHaveLength(1));
+      nonPlanAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await nonPlanSession.close();
+    }
+  });
 });
 
 describe('AcpSession auto-review and MCP approval policy', () => {
