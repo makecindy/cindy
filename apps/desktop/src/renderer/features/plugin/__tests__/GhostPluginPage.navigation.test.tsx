@@ -633,7 +633,7 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.some(([input]) => input.counts)).toBe(true);
-  expect(query.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.scope)).toEqual(['public']);
+  expect(query.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.scope, input.sort])).toEqual([['all', 'trending']]);
   const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
   const pages = memory.browser.current.pages;
   warm.unmount();
@@ -654,13 +654,18 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   const reads = query.mock.calls.length;
   fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   expect(screen.getByRole('button', { name: detail.name })).toBeTruthy();
+  expect(selectedSource()).toContain('settings.ghosts.page.filterAll');
+  expect(query).toHaveBeenCalledTimes(reads);
   expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/1$/);
   const community = sourceChoice(/publisherKind.community/);
   expect(community.textContent).toMatch(/0$/);
   fireEvent.click(community);
   expect(selectedSource()).toBe('settings.ghosts.market.publisherKind.community0');
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  expect(query).toHaveBeenCalledTimes(reads);
+  expect(query.mock.calls.slice(reads).map(([input]) => input.scope)).toEqual(['public']);
+  fireEvent.click(sourceChoice(/publisherKind.official/));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(query).toHaveBeenCalledTimes(reads + 1);
 });
 
 it('reopens the installed list with a clean view while retaining catalog data after leaving the plugin route', async () => {
@@ -771,6 +776,8 @@ it.each(['official', 'community'])('starts search across all plugins after brows
   render(page('/plugins'));
   fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   await screen.findByRole('button', { name: detail.name });
+  expect(selectedSource()).toContain('settings.ghosts.page.filterAll');
+  expect(screen.getByRole('button', { name: community.name })).toBeTruthy();
   fireEvent.click(sourceChoice(new RegExp(`publisherKind\\.${source}`)));
   let input = openPluginSearch();
   fireEvent.change(input, { target: { value: 'Navigation' } });
@@ -1157,6 +1164,7 @@ describe('plugin page return navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.page.browseMarket' }));
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('');
     expect(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }).getAttribute('aria-selected')).toBe('true');
+    expect(selectedSource()).toContain('settings.ghosts.page.filterAll');
     expect(await screen.findByRole('button', { name: detail.name })).toBeTruthy();
   });
 
@@ -3658,7 +3666,7 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
   await screen.findByRole('button', { name: detail.name });
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  expect(sourceChoice(/publisherKind\.official/).getAttribute('aria-checked')).toBe('true');
+  expect(sourceChoice(/page\.filterAll/).getAttribute('aria-checked')).toBe('true');
   const option = sourceChoice(/publisherKind\.community/);
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
