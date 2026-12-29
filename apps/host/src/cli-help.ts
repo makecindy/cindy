@@ -67,7 +67,10 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
     name: 'stop',
     group: 'run',
     summary: 'Stop the running Host',
-    usage: [['stop', 'Ask the running Host to stop']],
+    usage: [['stop', 'Ask the running Host to stop'],
+      ['stop --for=upgrade|uninstall [--check | --if-idle]', 'Windows: stop safely before the installed files are replaced or removed']],
+    options: [['--check', 'Only report whether the Host is running and busy'],
+      ['--if-idle', 'Do not stop while a task is running']],
   },
   {
     name: 'login',

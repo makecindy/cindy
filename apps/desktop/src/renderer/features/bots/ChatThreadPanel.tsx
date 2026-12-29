@@ -1009,6 +1009,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const rowMenuActions = [renameAction, postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
+        pluginShares
         mentionReadGroupId={!editingMessageId && paneFocused && visible && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         mentionReadThreadRootId={isRoot ? undefined : rootId}
         firstRow={isRoot}

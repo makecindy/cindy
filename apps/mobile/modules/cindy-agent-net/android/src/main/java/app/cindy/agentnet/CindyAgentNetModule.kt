@@ -152,6 +152,7 @@ class CindyAgentNetModule : Module() {
       UUID.randomUUID().toString().also { id -> lan[id] = AgentNetLan(context, id, port, txt) { sendEvent("onLanService", it) } }
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("updateLan") { id: String, raw: String -> lan[id]?.update(lanText(raw)); Unit }.runOnQueue(Queues.MAIN)
+    AsyncFunction("withdrawLan") { id: String -> lan[id]?.withdraw(); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopLan") { id: String -> lan.remove(id)?.close(); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("localIpAddresses") { promise: Promise ->
       submitWaitTask(

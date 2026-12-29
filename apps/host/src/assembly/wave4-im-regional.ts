@@ -90,7 +90,7 @@ declare module './family-ports.js' {
   interface HostFamilySources {
     readonly captureRegionalImChannel: (request: HostIpcHandlerContext, channel: Channel) => (args: readonly unknown[]) => Promise<unknown>;
     readonly imRegionalProduction?: HostImRegionalProductionLifecycle;
-    readonly publishWecomNotification: (markdown: string, check: () => void) => Promise<void>;
+    readonly publishWecomNotification: (markdown: string, check: () => void, beforeSend?: () => Promise<void>) => Promise<void>;
   }
 }
 
