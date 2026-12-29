@@ -1560,13 +1560,25 @@ export function createResponsesCumulativeAudioRecoveryRule(): RecoveryRule {
   };
 }
 
+const RESPONSES_AUDIO_INPUT_UNSUPPORTED_RE =
+  /\baudio inputs? (?:is|are) (?:not (?:available|supported)|unsupported)\b|\b(?:does not|doesn't) (?:support|accept) (?:audio inputs?\b|['"`]?input_audio['"`]?(?=$|[\s.,;)\]"'`]))/i;
+
+const RESPONSES_INPUT_AUDIO_PART_UNSUPPORTED_RE =
+  /(?:^|[\s:(["'`])input_audio['"`]?(?: (?:content (?:type|part)s?|inputs?))? (?:is|are) (?:not (?:available|supported)|unsupported)\b|\bunsupported (?:input )?(?:content )?(?:type|part)\s*(?::\s*|\s+)['"`]?input_audio['"`]?(?=$|[\s.,;)\]"'`])/i;
+
+function matchesResponsesToolAudioRejection(text: string): boolean {
+  const normalized = text.replace(/\\+(?=["'])/g, '');
+  return RESPONSES_AUDIO_INPUT_UNSUPPORTED_RE.test(normalized)
+    || RESPONSES_INPUT_AUDIO_PART_UNSUPPORTED_RE.test(normalized);
+}
+
 export function createResponsesToolAudioRecoveryRule(opts: {
   onRetry?: RecoveryRule['onRetry'];
 } = {}): RecoveryRule {
   return {
     id: 'responses_tool_audio',
     enabled: () => true,
-    matches: text => /\bAudio input is not available\./i.test(text),
+    matches: matchesResponsesToolAudioRejection,
     strip: stripResponsesToolAudioFromBody,
     useUpstreamModel: true,
     applyOnUnmatchedRetry: false,

@@ -1113,14 +1113,49 @@ describe('Responses tool audio recovery', () => {
     expect(stripResponsesToolAudioFromBody(rewritten)).toBeNull();
   });
 
-  it('matches only the observed rejection and leaves non-tool or malformed content alone', () => {
+  it('matches only explicit audio-input rejections and leaves non-tool or malformed content alone', () => {
     const rule = createResponsesToolAudioRecoveryRule();
-    expect(rule.matches(JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } }))).toBe(true);
-    for (const error of ['Invalid audio format.', 'Audio output is not available.', 'invalid_encrypted_content', 'rate limit exceeded']) {
+    for (const error of [
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'unsupported_parameter', message: 'Audio input is not supported for this request.' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'Audio input is not supported by this model.' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'This model does not support audio input.' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'This channel does not accept input_audio.' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: "This model does not support 'input_audio'." } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: "'input_audio' is not supported for this channel." } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'Unsupported input content type: "input_audio".' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'input_audio content part is not supported.' } }),
+    ]) {
+      expect(rule.matches(error)).toBe(true);
+    }
+    for (const error of [
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'This channel does not support the requested capability.' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'Image input is not supported for this request.' } }),
+      JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', code: 'codex_unsupported_capability', message: 'Audio output is not supported for this request.' } }),
+      'Invalid audio format.',
+      'Unsupported audio format.',
+      'Unsupported format for input_audio.',
+      'Audio output is not available.',
+      'The combined audio input is too large. Please shorten the recordings or send fewer recordings together.',
+      'input_audio_buffer is not supported.',
+      'invalid_encrypted_content',
+      'rate limit exceeded',
+    ]) {
       expect(rule.matches(error)).toBe(false);
     }
     expect(rule.applyOnUnmatchedRetry).toBe(false);
     expect(rule.allowExtraRules).toBe(false);
+    const structuredAudio = { type: 'input_audio', input_audio: { data: 'SUQz', format: 'mp3' } };
+    const rewrittenStructured = JSON.parse(rule.strip(buf({
+      input: [
+        { type: 'function_call_output', call_id: 'call-structured', output: [structuredAudio] },
+        { role: 'user', content: [structuredAudio] },
+      ],
+    }))!.toString());
+    expect(rewrittenStructured.input).toEqual([
+      { type: 'function_call_output', call_id: 'call-structured', output: [{ type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' }] },
+      { role: 'user', content: [structuredAudio] },
+    ]);
     for (const body of [Buffer.from('invalid'), buf(null), buf({ input: 'text' }),
       buf({ input: [{ type: 'message', role: 'user', content: [{ type: 'input_audio' }] }] }),
       buf({ input: [{ type: 'custom_tool_call_output', output: 'input_audio' }] })]) {

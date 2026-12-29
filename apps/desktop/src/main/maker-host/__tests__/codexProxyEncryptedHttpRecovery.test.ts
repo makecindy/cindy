@@ -238,6 +238,70 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       await new Promise<void>(resolve => upstream.close(() => resolve()));
     }
   });
+
+  it('recovers explicit unsupported audio rejections with codex_unsupported_capability and ignores generic capability errors (#28299)', async () => {
+    const explicitAudioError = {
+      error: {
+        type: 'invalid_request_error',
+        code: 'codex_unsupported_capability',
+        param: 'input',
+        message: 'Audio input is not supported for this request.',
+      },
+    };
+    const genericCapabilityError = {
+      error: {
+        type: 'invalid_request_error',
+        code: 'codex_unsupported_capability',
+        param: 'input',
+        message: 'This channel does not support the requested capability.',
+      },
+    };
+    const sent: typeof AUDIO_HISTORY[] = [];
+    let rejection = genericCapabilityError;
+    const upstream = createServer(async (req, res) => {
+      const body = JSON.parse(await readBody(req));
+      sent.push(body);
+      const hasAudio = JSON.stringify(body.input).includes('input_audio');
+      res.writeHead(hasAudio ? 400 : 200, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(hasAudio ? rejection : { id: 'resp_ok', output: [] }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    try {
+      setCodexProxyAuthInjection('oauth-bearer');
+      await ensureCodexProxyReady();
+      registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
+
+      const generic = await postReplay(AUDIO_HISTORY);
+      expect(generic.status).toBe(400);
+      expect(JSON.parse(generic.body)).toEqual(genericCapabilityError);
+      expect(sent).toHaveLength(1);
+
+      rejection = explicitAudioError;
+      expect((await postReplay({ model: AUDIO_HISTORY.model, input: [{ role: 'user', content: [AUDIO_PART] }] })).status).toBe(400);
+      expect(sent).toHaveLength(2);
+
+      expect((await postReplay(AUDIO_HISTORY)).status).toBe(200);
+      expect(sent).toHaveLength(4);
+      expect(sent[2]!.input).toEqual(AUDIO_HISTORY.input);
+      const expected = structuredClone(AUDIO_HISTORY.input);
+      expected[1]!.output![1] = { type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' };
+      expect(sent[3]!.input).toEqual(expected);
+
+      expect((await postReplay(AUDIO_HISTORY)).status).toBe(200);
+      expect(sent).toHaveLength(5);
+      expect(sent[4]!.input).toEqual(expected);
+
+      expect(armCodexHttpRecovery({
+        sessionId: 'session-audio',
+        threadId: 'thread-audio',
+        message: JSON.stringify(genericCapabilityError),
+      })).toBeNull();
+    } finally {
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
 });
 
 describe('Codex cumulative tool audio recovery (#22104)', () => {
@@ -430,6 +494,21 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
   it.each([
     { reason: 'encrypted_content', history: HISTORY, error: ENCRYPTED_ERROR, rejectedField: 'encrypted_content' },
     { reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true }, error: { type: 'error', status: 400, ...AUDIO_ERROR }, rejectedField: 'input_audio' },
+    {
+      reason: 'responses_tool_audio',
+      history: { ...AUDIO_HISTORY, stream: true },
+      error: {
+        type: 'error',
+        status: 400,
+        error: {
+          type: 'invalid_request_error',
+          code: 'codex_unsupported_capability',
+          param: 'input',
+          message: 'Audio input is not supported for this request.',
+        },
+      },
+      rejectedField: 'input_audio',
+    },
   ])('repairs $reason on the first HTTP replay instead of waiting for an upstream 400', async ({ reason, history, error, rejectedField }) => {
     const httpBodies: string[] = [];
     const upstream = createServer(async (req, res) => {
