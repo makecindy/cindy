@@ -175,6 +175,7 @@ async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null>
 
 const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
   captureBillingRecovery: () => captureScheduledBillingRecovery('xai'),
+  hasCredentials: () => hasGrokOAuthLogin(),
   readCredentials: readXaiCredentialsInfo,
   fetchSnapshot: (credentials) =>
     fetchXaiSubscriptionUsageSnapshot({
@@ -209,16 +210,26 @@ export function triggerXaiSubscriptionUsageRefresh(
   );
 }
 
-export async function readXaiSubscriptionUsageSnapshotForDeviceLink(providerId?: string): Promise<XaiSubscriptionUsageSnapshot | null> {
-  if (!providerId || providerId === 'xai') return xaiSubscriptionUsageReader.read();
+export async function readXaiSubscriptionUsageSnapshotForDeviceLink(
+  providerId?: string,
+  options?: { fresh?: boolean; cacheOnly?: boolean },
+): Promise<XaiSubscriptionUsageSnapshot | null> {
+  const readOptions = options?.cacheOnly ? { cacheOnly: true } : undefined;
+  if (!providerId || providerId === 'xai') return xaiSubscriptionUsageReader.read(readOptions);
   if (subscriptionAccountKind(providerId) !== 'xai') return null;
-  return await readSubscriptionAccountUsage(providerId) as XaiSubscriptionUsageSnapshot | null;
+  return await readSubscriptionAccountUsage(providerId, readOptions) as XaiSubscriptionUsageSnapshot | null;
 }
 
-export async function readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId?: string, options?: { fresh?: boolean; background?: boolean }): Promise<import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null> {
+export async function readClaudeSubscriptionUsageSnapshotForDeviceLink(
+  providerId?: string,
+  options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
+): Promise<import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null> {
   if (!providerId || providerId === 'anthropic') return claudeSubscriptionUsageReader.read(options);
   if (subscriptionAccountKind(providerId) !== 'claude') return null;
-  return await readSubscriptionAccountUsage(providerId) as import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null;
+  return await readSubscriptionAccountUsage(
+    providerId,
+    options?.cacheOnly ? { cacheOnly: true } : undefined,
+  ) as import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot | null;
 }
 
 export function syncXaiSubscriptionUsageForAuthChange(providerId?: string): Promise<void> {

@@ -486,15 +486,20 @@ test('disconnected primary and empty account pools never reuse standalone window
   assert.equal(f.count(), 1);
 });
 
-test('accounts() forwards cacheOnly to Claude background, Codex cache, plugin engines, and enterprise XD without triggering live refreshes', async () => {
+test('accounts() forwards cacheOnly to Claude, xAI, Codex cache, plugin engines, and enterprise XD without triggering live refreshes', async () => {
   const f = fixture();
   const pluginOptions: Array<{ cacheOnly?: boolean } | undefined> = [];
-  const claudeOptions: Array<{ fresh?: boolean; background?: boolean } | undefined> = [];
+  const claudeOptions: Array<{ fresh?: boolean; background?: boolean; cacheOnly?: boolean } | undefined> = [];
+  const xaiOptions: Array<{ fresh?: boolean; cacheOnly?: boolean } | undefined> = [];
   let codexLiveCalls = 0;
   let codexCacheCalls = 0;
   f.inputs.usageService.readClaudeSubscription = async (_id, options) => {
     claudeOptions.push(options);
     return subscription();
+  };
+  f.inputs.usageService.readXaiSubscription = async (_id, options) => {
+    xaiOptions.push(options);
+    return { updatedAt: Date.now(), creditUsagePercent: 30, resetsAt: Math.floor(Date.now() / 1000) + 900 };
   };
   f.inputs.usageService.readCodexRateLimits = async () => {
     codexLiveCalls += 1;
@@ -512,7 +517,12 @@ test('accounts() forwards cacheOnly to Claude background, Codex cache, plugin en
   const claudeCached = await f.quota.accounts('anthropic', { cacheOnly: true });
   assert.equal(claudeCached.length, 1);
   assert.equal(claudeCached[0]?.windows[0]?.remainingPercent, 80);
-  assert.deepEqual(claudeOptions, [{ background: true }]);
+  assert.deepEqual(claudeOptions, [{ cacheOnly: true }]);
+
+  const xaiCached = await f.quota.accounts('xai', { cacheOnly: true });
+  assert.equal(xaiCached.length, 1);
+  assert.equal(xaiCached[0]?.windows[0]?.remainingPercent, 70);
+  assert.deepEqual(xaiOptions, [{ cacheOnly: true }]);
 
   const codexCached = await f.quota.accounts('openai', { cacheOnly: true });
   assert.equal(codexCached.length, 1);

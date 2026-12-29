@@ -56,12 +56,14 @@ function createReader(providerId: string) {
   const persistKey = () => usagePersistenceKey('xai-account', [providerId, grokAccountIdentity(providerId) ?? null]);
   let snapshot: Snapshot | null = null;
   let hydrated = false;
+  let cachedIdentity: string | undefined;
   let recordSeq = 0;
   const record = async (value: Snapshot | null) => {
     if (!current()) return;
     recordSeq += 1;
     snapshot = value;
     hydrated = true;
+    cachedIdentity = value === null ? undefined : grokAccountIdentity(providerId);
     if (value && 'creditUsagePercent' in value) {
       observeXaiCapacityQuota(providerId, value, value.updatedAt ?? Date.now());
     } else if (value === null) {
@@ -79,6 +81,7 @@ function createReader(providerId: string) {
   return createXaiSubscriptionUsageReader({
     captureBillingRecovery: () => captureScheduledBillingRecovery(providerId),
     ...common,
+    hasCredentials: () => current() && hasGrokOAuthLogin(providerId),
     readCredentials: async () => {
       if (!current() || !hasGrokOAuthLogin(providerId)) return null;
       const accessToken = await getGrokAccessToken(providerId);
@@ -93,16 +96,23 @@ function createReader(providerId: string) {
           }),
     readCachedSnapshot: async () => {
       if (!current()) return null;
+      const identity = grokAccountIdentity(providerId);
+      if (cachedIdentity !== undefined && identity !== cachedIdentity) {
+        snapshot = null;
+        hydrated = false;
+        cachedIdentity = undefined;
+      }
       if (snapshot !== null || hydrated) return snapshot as XaiSubscriptionUsageSnapshot | null;
       hydrated = true;
-      if (!hasGrokOAuthLogin(providerId) || !grokAccountIdentity(providerId)) return null;
+      if (!hasGrokOAuthLogin(providerId) || !identity) return null;
       const hydrateSeq = recordSeq;
       const persisted = await readPersistedUsageSnapshot<XaiSubscriptionUsageSnapshot>(persistKey(), {
         validate: (value) => (isPersistedXaiSnapshot(value) ? value : null),
       });
-      if (!current()) return null;
+      if (!current() || grokAccountIdentity(providerId) !== identity) return null;
       if (snapshot === null && recordSeq === hydrateSeq && persisted) {
         snapshot = persisted.data;
+        cachedIdentity = identity;
         if ('creditUsagePercent' in persisted.data) {
           observeXaiCapacityQuota(providerId, persisted.data, persisted.data.updatedAt ?? persisted.savedAt);
         }
@@ -123,10 +133,13 @@ function reader(providerId: string) {
   }
   return value;
 }
-export function readSubscriptionAccountUsage(providerId: string) {
+export function readSubscriptionAccountUsage(
+  providerId: string,
+  options?: { cacheOnly?: boolean },
+) {
   if (isProviderRouteMutationInProgress(providerId))
     throw new Error('Provider credentials are being updated');
-  return reader(providerId)?.read() ?? Promise.resolve(null);
+  return reader(providerId)?.read(options) ?? Promise.resolve(null);
 }
 export function triggerSubscriptionAccountUsage(
   providerId: string,

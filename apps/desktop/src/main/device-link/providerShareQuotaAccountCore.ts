@@ -286,7 +286,7 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
       const now = ports.now();
       if (source === 'claude') {
         const snapshot = cacheOnly
-          ? await ports.claudeSubscriptionUsage(provider.id, { background: true })
+          ? await ports.claudeSubscriptionUsage(provider.id, { cacheOnly: true })
           : await ports.claudeSubscriptionUsage(provider.id);
         let value = claudeSource(provider, snapshot, now);
         if (!cacheOnly && value.windows.length === 0) {
@@ -296,7 +296,13 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
       }
       const value =
         source === 'xai'
-          ? xaiSource(provider, await ports.xaiSubscriptionUsage(provider.id), now)
+          ? xaiSource(
+              provider,
+              cacheOnly
+                ? await ports.xaiSubscriptionUsage(provider.id, { cacheOnly: true })
+                : await ports.xaiSubscriptionUsage(provider.id),
+              now,
+            )
           : codexSource(
               provider,
               cacheOnly

@@ -789,14 +789,26 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
     });
   });
 
-  it('passes cacheOnly to plugin engines and background without fresh retry to Claude in local-only reads', async () => {
+  it('passes cacheOnly to Claude, xAI, plugin engines, and uses cached Codex in local-only reads', async () => {
     state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
     readers.claude.mockReset().mockResolvedValue(null);
     const claudeAccounts = await readProviderShareQuotaAccounts('anthropic', { cacheOnly: true });
     expect(claudeAccounts).toHaveLength(1);
     expect(claudeAccounts[0].state).toBe('unavailable');
     expect(readers.claude).toHaveBeenCalledTimes(1);
-    expect(readers.claude).toHaveBeenCalledWith('anthropic', { background: true });
+    expect(readers.claude).toHaveBeenCalledWith('anthropic', { cacheOnly: true });
+
+    state.providers = [{ id: 'xai', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'xai' } }];
+    const xaiNow = Date.now();
+    readers.xai.mockReset().mockResolvedValue({
+      updatedAt: xaiNow,
+      creditUsagePercent: 35,
+      resetsAt: Math.floor(xaiNow / 1000) + 3_600,
+    });
+    const xaiAccounts = await readProviderShareQuotaAccounts('xai', { cacheOnly: true });
+    expect(readers.xai).toHaveBeenCalledTimes(1);
+    expect(readers.xai).toHaveBeenCalledWith('xai', { cacheOnly: true });
+    expect(xaiAccounts[0]).toMatchObject({ state: 'ready', windows: [{ remainingPercent: 65 }] });
 
     state.pluginPool = [{ usage: { updatedAt: 1_700_000_000_000, windows: [{ label: '5h', remainingPercent: 88 }] } }];
     const pluginAccounts = await readProviderShareQuotaAccounts('acp-plugin:ag:main', { cacheOnly: true });

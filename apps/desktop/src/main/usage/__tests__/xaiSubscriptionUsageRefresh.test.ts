@@ -384,4 +384,27 @@ describe('createXaiSubscriptionUsageReader', () => {
     expect(fetchSnapshot).toHaveBeenCalledTimes(3);
     expect(recordSnapshot).toHaveBeenCalledTimes(1);
   });
+
+  it('returns cached snapshot in cacheOnly mode without fetching or refreshing credentials', async () => {
+    let loggedIn = true;
+    const cached = makeSnapshot(12);
+    const { deps, fetchSnapshot, clearSnapshot } = makeDeps({ cached });
+    const reader = createXaiSubscriptionUsageReader({
+      ...deps,
+      hasCredentials: () => loggedIn,
+    });
+
+    await expect(reader.read({ cacheOnly: true })).resolves.toBe(cached);
+    await settle();
+    expect(deps.readCredentials).not.toHaveBeenCalled();
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+    expect(clearSnapshot).not.toHaveBeenCalled();
+
+    loggedIn = false;
+    await expect(reader.read({ cacheOnly: true })).resolves.toBeNull();
+    await settle();
+    expect(deps.readCredentials).not.toHaveBeenCalled();
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+    expect(clearSnapshot).not.toHaveBeenCalled();
+  });
 });

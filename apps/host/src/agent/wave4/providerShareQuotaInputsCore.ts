@@ -179,7 +179,7 @@ export function createShareQuotaInputs(inputs: ShareQuotaInputs) {
       pluginEnginePoolUsages: (id, options) => guarded(() => inputs.pluginEnginePoolUsages(id, options)),
       subscriptionPoolUsages,
       claudeSubscriptionUsage: (id, options) => subscription(() => usage.readClaudeSubscription(id, options)),
-      xaiSubscriptionUsage: id => subscription(() => usage.readXaiSubscription(id)),
+      xaiSubscriptionUsage: (id, options) => subscription(() => usage.readXaiSubscription(id, options)),
       codexRateLimits: id => subscription(() => usage.readCodexRateLimits(id)),
       ...(inputs.codexCachedUsage ? { codexCachedUsage: id => subscription(() => inputs.codexCachedUsage!(id)) } : {}),
       personalCloudMember() {

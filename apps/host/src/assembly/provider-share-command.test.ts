@@ -727,7 +727,7 @@ test('command start syncs active custodies and schedules quota reports through c
   assert.equal(snapshot.accounts.length, 1);
   assert.equal(snapshot.accounts[0]!.state, 'ready');
   assert.equal(snapshot.accounts[0]!.windows[0]!.remainingPercent, 80);
-  assert.deepEqual(claudeReadOptions, [{ background: true }]);
+  assert.deepEqual(claudeReadOptions, [{ cacheOnly: true }]);
   assert.ok(await until(() => scheduled.length === 2), 'completed quota report reschedules next interval timer');
   await f.command.stop();
   assert.equal(scheduled[1]!.cancelled, true);

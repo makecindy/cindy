@@ -1236,6 +1236,36 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     held = null;
   }
 
+  let cacheOnlyFp = 'fp-claude-a';
+  let cacheOnlySyncs = 0;
+  const cacheOnlyLiveOptions = [];
+  const cacheOnlyPort = createHostDefaultClaudeSubscriptionUsagePort({
+    activeOwnerScopeKey,
+    isProfileHeld: () => false,
+    hasClaudeNativeLogin: () => true,
+    currentAccountFingerprint: () => cacheOnlyFp,
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    readLive: async (options) => {
+      cacheOnlyLiveOptions.push(options);
+      return snapshotA;
+    },
+    syncForCredentialChange: async () => {
+      cacheOnlySyncs += 1;
+    },
+    markActivity: () => {},
+    triggerRefresh: () => {},
+  });
+  cacheOnlyPort.noteRecorded();
+  const cacheOnlySame = await cacheOnlyPort.readSnapshot('anthropic', { cacheOnly: true });
+  assert.equal(cacheOnlySame?.accountFingerprint, 'fp-claude-a');
+  assert.deepEqual(cacheOnlyLiveOptions, [{ cacheOnly: true }]);
+  assert.equal(cacheOnlySyncs, 0);
+  cacheOnlyFp = 'fp-claude-b';
+  const cacheOnlyChanged = await cacheOnlyPort.readSnapshot('anthropic', { cacheOnly: true });
+  assert.equal(cacheOnlyChanged, null, 'cacheOnly must return null on switched account without triggering sync');
+  assert.equal(cacheOnlySyncs, 0);
+  assert.equal(cacheOnlyLiveOptions.length, 1);
+
   const midWriteAcctId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000033`;
   await updatePool('openai', pool => ({
     ...pool,
