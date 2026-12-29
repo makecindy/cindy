@@ -329,8 +329,9 @@ export function ErrorBanner({
     agentKind === 'codex' &&
     !isRemoteCompactEncryptedContentError(error, errorReason) &&
     !isAnyRemoteSession &&
-    !silentEncryptedRetryEnabled &&
+    !agentDeviceId &&
     isInvalidEncryptedContentError(error);
+  const hideRetryForEncryptedRecovery = showInvalidEncryptedContentRecovery && !silentEncryptedRetryEnabled && Boolean(onForkStripEncrypted);
   const showHistoryRecovery = Boolean(onForkStripEncrypted) && !isSharedTaskPeer(deviceLinkDeviceId) && canOfferCodexHistoryRecovery({
     message: error, agentKind, remoteHostId, agentDeviceId, running: isRecoverable,
   });
@@ -565,7 +566,7 @@ export function ErrorBanner({
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
     isCodexThreadStale ||
-    showInvalidEncryptedContentRecovery ||
+    hideRetryForEncryptedRecovery ||
     isOversizedHistoryError ||
     isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
