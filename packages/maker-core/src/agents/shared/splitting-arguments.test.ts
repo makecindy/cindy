@@ -271,6 +271,104 @@ describe('选项结束之后的参数', () => {
   });
 });
 
+describe('here-string 操作数不参与命令行参数展开检查', () => {
+  it.each([
+    'sort <<< $TEXT',
+    'sed -n 1p <<< $TEXT',
+    'base64 <<< $TEXT',
+    'rg foo <<< $TEXT',
+    'sort <<<$TEXT',
+    'sort in.txt<<<$TEXT',
+    'sort 0<<< $TEXT',
+    'sort -r <<< ${TEXT}',
+    'sort <<< "$@"',
+    'sort <<< $@',
+    'sort <<< a$TEXT',
+    'sort <<< "a b"$TEXT',
+    'sort <<< $TEXT 2>/dev/null',
+    'sort <<< $TEXT <<< $OTHER',
+    'sort -- $FILE <<< $TEXT',
+    'LC_ALL=$LANG sort <<< $TEXT',
+    '(sort <<< $TEXT)',
+    '! sort <<< $TEXT',
+    '(LC_ALL=$LANG sort <<< $TEXT)',
+    'sort <<< $TEXT | head -5',
+  ])('%s 只把展开作为标准输入,保持放行', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('auto-approve');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(true);
+  });
+
+  it.each([
+    "watch 'sort <<< $TEXT'",
+    'watch "sort <<< \\$TEXT"',
+    "flock lock.txt -c 'sort <<< $TEXT'",
+    'flock lock.txt -c "sort <<< \\$TEXT"',
+  ])('%s 包装命令里的 here-string 保持放行', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('auto-approve');
+  });
+
+  it.each([
+    'sort <<< $TEXT $FILE',
+    'sort <<<$TEXT $FILE',
+    'sort <<< "$TEXT" $FILE',
+    'sort <<< "a b" $FILE',
+    "sort <<< 'a b' $FILE",
+    "sort <<< 'a\\' $FILE",
+    'sort <<< "a\\\\" $FILE',
+    "sort <<< $'a\\'' $FILE",
+    "sort <<< $$'a\\' $FILE",
+    'sort <<< "" $FILE',
+    'sort <<< $TEXT {a,-x}',
+    'sort $FD<<< $TEXT',
+    'sed -n $SCRIPT <<< $TEXT',
+    'sed -n -- $SCRIPT <<< $TEXT',
+    "sort '<<<' $FILE",
+    'sort "<<<" $FILE',
+    "sort $'<<<' $FILE",
+    'sort \\<<< $FILE',
+    'sort <\\<< $FILE',
+    'sort <<\\< $FILE',
+    "sort $$'<<<' $FILE",
+    'sort <<<< $FILE',
+    'sort << $FILE',
+    'sort <<- $FILE',
+    'sort <<< "unclosed $FILE',
+    "sort <<< 'unclosed $FILE",
+    "sort <<< $'unclosed\\' $FILE",
+    'sort <<< $(pwd)',
+    'sort <<< "$(pwd)"',
+    'sort <<< `pwd`',
+    'sort <<< "`pwd`"',
+    'sort <<< ${TEXT:-x}',
+    'sort <<< "${TEXT:-x}"',
+    'sort <<< ${TEXT:=x}',
+    'sort <<< <(pwd)',
+    'sort <<< $TEXT -o out.txt',
+    'sort <<< $TEXT > out.txt',
+    'uniq <<< $TEXT',
+    'sort <<< {a,-o}',
+    'sort <<< $TEXT-o',
+  ])('%s 含其他参数展开、命令替换或非常规写法时仍送审', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).not.toBe('auto-approve');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(false);
+  });
+
+  it('here-string 内高危命令替换与包装命令里的其他展开保持从严', () => {
+    for (const command of ['sort <<< $(sudo id)', 'sort <<< "$(sudo id)"']) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
+    }
+    for (const command of [
+      "watch 'sort <<< $TEXT $FILE'",
+      "watch 'sort <<< $(pwd)'",
+      'watch "sort <<< $TEXT"',
+      'flock lock.txt -c "sort <<< $TEXT"',
+      'watch sort \'<<<\' "$FILE"',
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+    }
+  });
+});
+
 describe('参数展开不会多出选项时保持直接放行', () => {
   it.each([
     'ls "$HOME/x"', 'cat "$FILE"', 'ls $HOME/x', 'grep foo $HOME/a.txt', 'cat $FILE', 'grep $PATTERN notes.txt',

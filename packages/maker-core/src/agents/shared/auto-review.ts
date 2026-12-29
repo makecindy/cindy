@@ -3551,9 +3551,141 @@ function withoutLeadingAssignments(segment: string): string {
   return start > 0 ? words.slice(start).join(' ') : segment;
 }
 
+function hereStringWordEnd(segment: string, start: number): number {
+  if (start >= segment.length) return -1;
+  if (segment[start] === '#' && /[ \t]/.test(segment[start - 1] ?? '')) return -1;
+  let cursor = start;
+  let quote: "'" | '"' | null = null;
+  while (cursor < segment.length) {
+    const char = segment[cursor]!;
+    if (quote) {
+      if (char === quote) {
+        quote = null;
+        cursor += 1;
+        continue;
+      }
+      if (quote === '"' && char === '\\') {
+        if (cursor + 1 >= segment.length) return -1;
+        cursor += 2;
+        continue;
+      }
+      if (quote === '"' && (char === '`' || (char === '$' && segment[cursor + 1] === '('))) {
+        return -1;
+      }
+      cursor += 1;
+      continue;
+    }
+    if (char === '\\') {
+      if (cursor + 1 >= segment.length || segment[cursor + 1] === '\n') return -1;
+      cursor += 2;
+      continue;
+    }
+    if (char === '$' && segment[cursor + 1] === '$') {
+      cursor += 2;
+      continue;
+    }
+    if (char === '$' && segment[cursor + 1] === "'") {
+      cursor += 2;
+      while (cursor < segment.length && segment[cursor] !== "'") {
+        cursor += segment[cursor] === '\\' ? 2 : 1;
+      }
+      if (cursor >= segment.length) return -1;
+      cursor += 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      cursor += 1;
+      continue;
+    }
+    if (char === '`' || ((char === '$' || char === '<' || char === '>') && segment[cursor + 1] === '(')) {
+      return -1;
+    }
+    if (/\s/.test(char) || /[;&|()<>]/.test(char)) break;
+    cursor += 1;
+  }
+  return quote === null && cursor > start ? cursor : -1;
+}
+
+function withoutHereStrings(segment: string): string {
+  if (!segment.includes('<<<')) return segment;
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  for (let index = 0; index < segment.length;) {
+    const char = segment[index]!;
+    if (quote) {
+      if (quote === '"' && char === '\\' && index + 1 < segment.length) {
+        out += segment.slice(index, index + 2);
+        index += 2;
+        continue;
+      }
+      out += char;
+      if (char === quote) quote = null;
+      index += 1;
+      continue;
+    }
+    if (char === '\\' && index + 1 < segment.length) {
+      out += segment.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (char === '$' && segment[index + 1] === '$') {
+      out += '$$';
+      index += 2;
+      continue;
+    }
+    if (char === '$' && segment[index + 1] === "'") {
+      let end = index + 2;
+      while (end < segment.length && segment[end] !== "'") {
+        end += segment[end] === '\\' ? 2 : 1;
+      }
+      end = Math.min(end + 1, segment.length);
+      out += segment.slice(index, end);
+      index = end;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      out += char;
+      index += 1;
+      continue;
+    }
+    if (char === '#' && (index === 0 || /[\s;&|()]/.test(segment[index - 1] ?? ''))) {
+      const newline = segment.indexOf('\n', index);
+      if (newline < 0) {
+        out += segment.slice(index);
+        break;
+      }
+      out += segment.slice(index, newline + 1);
+      index = newline + 1;
+      continue;
+    }
+    if (char === '<') {
+      let opEnd = index;
+      while (segment[opEnd] === '<') opEnd += 1;
+      if (opEnd - index === 3) {
+        let cursor = opEnd;
+        while (cursor < segment.length && /[ \t]/.test(segment[cursor]!)) cursor += 1;
+        const wordEnd = hereStringWordEnd(segment, cursor);
+        if (wordEnd > cursor) {
+          out += ' ';
+          index = wordEnd;
+          continue;
+        }
+      }
+      out += segment.slice(index, opEnd);
+      index = opEnd;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
+}
+
 function argumentsMayGainOptions(segment: string, commandTokens: readonly string[]): boolean {
   const command = withoutLeadingAssignments(segment);
-  return expansionMayAddOptions(executableName(commandTokens[0] ?? ''), command)
+  return expansionMayAddOptions(executableName(commandTokens[0] ?? ''), withoutHereStrings(command))
     && !expansionsAreInputs(command, commandTokens);
 }
 
