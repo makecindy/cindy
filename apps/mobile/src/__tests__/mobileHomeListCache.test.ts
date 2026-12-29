@@ -15,6 +15,7 @@ import {
 } from '@/session/mobileHomeListCache';
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
+import { resolveMobileSessionRightStatus } from '@/session/sessionRightStatus';
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSessionScheduleInfo } from '@cindy/maker-shared/session-list';
 import type { RemoteSession } from '@/session/types';
@@ -578,14 +579,25 @@ describe('mobileHomeListCache', () => {
     const sessions = Array.from({ length: 205 }, (_, index) => makeSession(`s-${index}`, 'dev-a', {
       updatedAt: isoAt(index), createdAt: isoAt(index),
       ...(index % 5 ? { createdBySession } : {}),
-      ...(index === 1 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9, lastTurnEndedAt: 3 } : {}),
-      ...(index === 2 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9, lastTurnEndedAt: 12 } : {}),
+      ...(index === 1 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9, lastTurnEndedAt: 3, interruptedAwaitingAnswer: true } : {}),
+      ...(index === 2 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9, lastTurnEndedAt: 12, interruptedAwaitingAnswer: true } : {}),
     }));
     await cacheHomeListSnapshot(USER_ID, sessions);
 
     const [device] = await getCachedHomeListSnapshot(USER_ID);
     expect(device.sessions.map((s) => s.id).sort()).toEqual(sessions.map((s) => s.id).sort());
     expect(device.sessions.filter((s) => hasPendingSessionInterruption(s)).map((s) => s.id)).toEqual(['s-1']);
+    expect(device.sessions.find((s) => s.id === 's-1')?.interruptedAwaitingAnswer).toBe(true);
+    expect(device.sessions.find((s) => s.id === 's-2')?.interruptedAwaitingAnswer).toBeUndefined();
+    const restored = device.sessions.find((s) => s.id === 's-1')!;
+    expect(resolveMobileSessionRightStatus({
+      interruption: restored,
+      livePhase: undefined,
+      liveAttention: false,
+      pendingInteractionCount: 0,
+      running: false,
+      scheduleUnreadCount: 0,
+    })).toBe('awaiting');
   });
 
   it('gives up tasks created by other tasks first when many computers exceed the byte cap', async () => {

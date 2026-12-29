@@ -85,4 +85,24 @@ describe('persisted interruption on remote Desktop', () => {
       awaitingAnswer.clear();
     }
   });
+
+  it('trusts the host awaiting-answer marker on remote sessions without the local attention store', () => {
+    const marked = { ...interruption, interruptedAwaitingAnswer: true };
+    expect(resolveSidebarRightStatus(projectSidebarSessionActivity({
+      sessionId: 'remote-asking',
+      interruption: marked,
+      attentionKind: undefined,
+      isUrgentFromContext: false,
+      isRunning: false,
+      hasAttentionNotification: false,
+    }))).toBe('awaiting');
+    expect(resolveCollapsedAttention({
+      sessions: [{ id: 'remote-asking', ...marked }],
+      runningSessionIds: new Set<string>(),
+      notifications: new Set<string>(),
+      attentionKinds: new Map(),
+      urgentSessionIds: new Set<string>(),
+      remotePhaseOf: () => undefined,
+    })).toEqual({ tone: null, errorSessionIds: [] });
+  });
 });

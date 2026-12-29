@@ -174,6 +174,7 @@ export interface SessionActivityProjectionInput {
 
 export interface SessionInterruptionState {
   interruptedTurnStartedAt?: number | null;
+  interruptedAwaitingAnswer?: boolean;
   activeTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
   clearedAt?: string | null;
@@ -253,16 +254,19 @@ export function projectSessionActivity(
   input: SessionActivityProjectionInput,
 ): SessionActivitySnapshot {
   const interrupted = hasPendingSessionInterruption(input.interruption);
+  const awaitingInterruptedAnswer = interrupted && input.interruption?.interruptedAwaitingAnswer === true;
   return {
     sessionId: input.sessionId,
-    phase: interrupted ? 'error' : resolvePhase(input),
+    phase: interrupted && !awaitingInterruptedAnswer
+      ? 'error'
+      : resolvePhase(awaitingInterruptedAnswer ? { ...input, waitingForUser: true } : input),
     currentTurnActive: input.running === true || input.livePhase === 'running',
     ...(input.recordStatus ? { recordStatus: input.recordStatus } : {}),
     startedAtMs: input.startedAtMs ?? null,
     lastActivityAtMs: input.lastActivityAtMs ?? null,
     currentActionSummary: input.currentActionSummary?.trim() || null,
     ...(input.interactionKind ? { interactionKind: input.interactionKind } : {}),
-    attention: interrupted || input.attention === true,
+    attention: (interrupted && !awaitingInterruptedAnswer) || input.attention === true,
     workflow: sessionWorkflowFromTitle(input.title),
     turnGeneration: input.turnGeneration ?? null,
     gracefulStopState: input.gracefulStopState ?? 'none',

@@ -4,6 +4,7 @@ import {
   resolveMobileCollapsedGroupStatus,
   resolveMobileSessionRightStatus,
   resolveMobileSessionRowRightSlots,
+  resolveMobileSessionRowStatus,
   type MobileSessionRightStatus,
 } from '../session/sessionRightStatus';
 
@@ -45,6 +46,47 @@ it('shows the host interruption without live activity, survives read ACK and cle
 });
 
 describe('resolveMobileSessionRightStatus', () => {
+  it('中断停在未答阻塞提问上时显示等待处理，普通中断仍显示失败', () => {
+    const interruption = {
+      status: 'active',
+      activeTurnStartedAt: 1000,
+      interruptedTurnStartedAt: 1000,
+      lastTurnEndedAt: 900,
+    };
+    expect(resolveMobileSessionRightStatus({
+      ...base,
+      interruption: { ...interruption, interruptedAwaitingAnswer: true },
+    })).toBe('awaiting');
+    expect(resolveMobileSessionRightStatus({ ...base, interruption })).toBe('error');
+    expect(resolveMobileSessionRightStatus({
+      ...base,
+      interruption: { ...interruption, interruptedAwaitingAnswer: false },
+    })).toBe('error');
+    expect(resolveMobileSessionRightStatus({
+      ...base,
+      interruption: { ...interruption, interruptedAwaitingAnswer: true, lastTurnEndedAt: 1000 },
+    })).toBe('time');
+    expect(resolveMobileSessionRightStatus({
+      ...base,
+      interruption: {
+        ...interruption,
+        interruptedAwaitingAnswer: true,
+        activeTurnStartedAt: 2000,
+      },
+      running: true,
+    })).toBe('running');
+    const row = {
+      session: { id: 'asking', ...interruption, interruptedAwaitingAnswer: true },
+      title: 'asking',
+      subtitle: '',
+      detail: '',
+      lastActivityAt: '2026-10-01T00:00:00.000Z',
+      pendingInteractionCount: 0,
+      scheduleInfo: null,
+    } as unknown as import('@cindy/maker-shared/session-list').RemoteSessionListItem;
+    expect(resolveMobileSessionRowStatus(row, false).status).toBe('awaiting');
+  });
+
   it('error 未读压过一切(含 running 与待处理交互)', () => {
     expect(resolveMobileSessionRightStatus({
       ...base,

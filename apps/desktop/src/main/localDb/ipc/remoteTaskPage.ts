@@ -1,4 +1,5 @@
 import { projectRemoteSessionResult } from '../../device-link/remoteBotSessionBoundary.js';
+import { markInterruptedAwaitingAnswerSessions } from '../interruptedResumeCandidates.js';
 import { isProvisionalSession } from '../provisionalSessions.js';
 import { flattenSessionReadRow, projectSessionReadResult, type SessionListRow } from '../sessionQueries.js';
 
@@ -22,7 +23,9 @@ export async function readRemoteTaskPage(input: {
     const ordinary = rows.filter(row => row.session.pinnedAt == null);
     const projected = rows.filter(row => !isProvisionalSession(row.session.id))
       .map(row => projectSessionReadResult(flattenSessionReadRow(row), input.resolveContextWindow));
-    const visible = await projectRemoteSessionResult('local-db:sessions:list', projected) as Task[];
+    const visible = await markInterruptedAwaitingAnswerSessions(
+      await projectRemoteSessionResult('local-db:sessions:list', projected) as Task[],
+    );
     input.assertCurrent();
     for (const task of visible) {
       if (task.pinnedAt != null) pinned.push(task);

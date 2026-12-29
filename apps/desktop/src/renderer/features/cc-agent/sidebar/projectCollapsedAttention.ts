@@ -43,7 +43,8 @@ export function resolveCollapsedAttention({
   const errorSessionIds: string[] = [];
 
   for (const session of sessions) {
-    if (hasPendingSessionInterruption(session) && !isInterruptedAwaitingAnswer(session.id)) {
+    if (hasPendingSessionInterruption(session) && !isInterruptedAwaitingAnswer(session.id)
+      && session.interruptedAwaitingAnswer !== true) {
       errorSessionIds.push(session.id);
       continue;
     }

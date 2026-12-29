@@ -731,3 +731,36 @@ describe('exact-subset task pagination', () => {
       () => list({}, 200, 'archived', { ids: ['target'] }))).rejects.toThrow();
   });
 });
+
+describe('interrupted awaiting answer marker', () => {
+  it('sends the marker for task pages and legacy lists only to unanswered blocking questions', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const { getSessionInterruptionBootAt } = await import('../../sessionInterruptionBoot.js');
+    const channel = 'local-db:sessions:list';
+    const startedAt = getSessionInterruptionBootAt() - 10_000;
+    const insertSession = h.sqlite!.prepare(`INSERT INTO sessions
+      (id, status, source, active_turn_started_at, last_turn_ended_at, created_at, updated_at, list_preview, list_message_count)
+      VALUES (?, 'active', 'desktop', ?, ?, 1, ?, '', 0)`);
+    for (const id of ['asking', 'plain', 'answered', 'new-turn']) {
+      insertSession.run(id, startedAt, startedAt - 100, startedAt);
+    }
+    const insertMessage = h.sqlite!.prepare(`INSERT INTO messages
+      (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`);
+    insertMessage.run('ask', 'ask', 'asking', 'ask_user', JSON.stringify({ status: 'pending', requestId: 'r' }), startedAt + 10);
+    insertMessage.run('plain-msg', 'plain-msg', 'plain', 'tool_use', JSON.stringify({ toolName: 'Bash', input: {} }), startedAt + 10);
+    insertMessage.run('answered-msg', 'answered-msg', 'answered', 'ask_user', JSON.stringify({ status: 'answered', requestId: 'r' }), startedAt + 10);
+    insertMessage.run('new-turn-msg', 'new-turn-msg', 'new-turn', 'ask_user', JSON.stringify({ status: 'pending', requestId: 'r' }), startedAt + 20);
+    h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?').run(getSessionInterruptionBootAt() + 60_000, 'new-turn');
+    const page = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+      h.handlers.get(channel)!({}, 50, 'active', { taskPage: true })) as { sessions: Array<Record<string, unknown>> };
+    const legacy = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+      h.handlers.get(channel)!({}, 50, 'active')) as Array<Record<string, unknown>>;
+    for (const rows of [page.sessions, legacy]) {
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      expect(byId.get('asking')).toMatchObject({ interruptedTurnStartedAt: startedAt, interruptedAwaitingAnswer: true });
+      for (const id of ['plain', 'answered', 'new-turn']) {
+        expect(byId.get(id)).not.toHaveProperty('interruptedAwaitingAnswer');
+      }
+    }
+  });
+});

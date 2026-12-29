@@ -1,4 +1,5 @@
 import { and, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { hasPendingSessionInterruption, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 
 import { getDbClient } from './client/current';
 import type { DbClient } from './client/DbClient';
@@ -108,6 +109,23 @@ export async function listInterruptedAwaitingAnswer(client: DbClient): Promise<I
   const rows = await listInterruptedPendingRows({ client, includeBotTasks: true });
   const cards = await findInterruptedAwaitingAnswerCards(rows, client);
   return Array.from(cards, ([sessionId, askClientId]) => ({ sessionId, askClientId }));
+}
+
+export async function markInterruptedAwaitingAnswerSessions<
+  T extends { id: string; interruptedAwaitingAnswer?: boolean } & SessionInterruptionState,
+>(sessions: readonly T[], client?: DbClient): Promise<T[]> {
+  const interrupted = sessions.flatMap((session) => {
+    const startedAt = session.interruptedTurnStartedAt;
+    return typeof startedAt === 'number' && hasPendingSessionInterruption(session)
+      ? [{ sessionId: session.id, startedAt }]
+      : [];
+  });
+  if (interrupted.length === 0) return [...sessions];
+  const awaiting = await findInterruptedAwaitingAnswerCards(interrupted, client);
+  if (awaiting.size === 0) return [...sessions];
+  return sessions.map((session) => (awaiting.has(session.id)
+    ? { ...session, interruptedAwaitingAnswer: true }
+    : session)) as T[];
 }
 
 export async function listInterruptedResumeCandidateRows(

@@ -155,6 +155,7 @@ import {
 import {
   listInterruptedAwaitingAnswer,
   listInterruptedResumeCandidateRows,
+  markInterruptedAwaitingAnswerSessions,
 } from '../interruptedResumeCandidates';
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
@@ -1222,7 +1223,7 @@ export function registerSessionIpc(
       } else {
         log.debug(fields);
       }
-      return result;
+      return markInterruptedAwaitingAnswerSessions(result);
     },
   );
 
