@@ -24,6 +24,10 @@ import { relayConnId, relayErrorInfoFrom, relayKeyFor, relaySessionIdFor, reshar
 import { startHostedAfterFastPolicy } from '../host/hostedStartOptions';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
+import type { Delegation } from '@cindy/agent-net-protocol';
+import {
+  agentNetPoolGuest, beginPoolTurn, capturePoolExecution, configureAgentNetPoolGuests, poolModelAllowed, setAgentNetPoolGuests,
+} from '../../device-link/agentNetPoolGuest';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
 import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalculation';
 import {
@@ -57,6 +61,8 @@ interface Started {
 
 function fakeAgentHost(name: string, started: Started[], options: {
   trust: (controller: string) => 'guest' | 'owner';
+  captureGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['captureGuestExecution'];
+  capturePoolGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['capturePoolGuestExecution'];
   settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
   guestRelayCapable?: boolean;
   purge?: (hostSessionIds: readonly string[], nativeIds: readonly string[]) => Promise<void>;
@@ -152,6 +158,8 @@ function fakeAgentHost(name: string, started: Started[], options: {
     isControllerAuthorized: () => true,
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     controllerTrust: options.trust,
+    captureGuestExecution: options.captureGuestExecution,
+    capturePoolGuestExecution: options.capturePoolGuestExecution,
     providerAccess: {
       resolve: options.resolveProvider ?? (async (_kind, _model, providerId) => providerId ?? 'shared-provider'),
       isAllowed: () => true,
@@ -356,7 +364,7 @@ function runId(): string {
   return `11111111-${runSeq.toString(16).padStart(4, '0')}-4111-8111-${String(runSeq).padStart(12, '0')}`;
 }
 
-async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
+async function openAsGuest(env: Pick<ReturnType<typeof setup>, 'owner'>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
   const poller = new RemoteAgentPoller(async (args) => {
     const request = jsonRoundTrip(args[0]) as { op: string };
     return jsonRoundTrip(await env.owner.handle(guest, request, request.op === 'open' ? startupSignal : undefined));
@@ -1519,6 +1527,53 @@ describe('provider group relay for shared users', () => {
     } finally {
       await host.abortAll();
       host.dispose();
+    }
+  });
+
+  it('opens and sends as a scoped pool guest, bills the source member and refuses a revoked approval', async () => {
+    const resourceId = 'pool-00000000-0000-4000-8000-000000000000';
+    const controller = providerShareGuestPeer(resourceId, 'C', 'C1');
+    const upstream = providerShareGuestPeer('share-b', 'A', 'A1');
+    const record = vi.fn();
+    const decision = { id: 'approval', decidedAt: 1, key: 'consent', shareId: 'share-b', memberId: 'A', deviceId: 'A1', state: 'approved' };
+    const scope = { memberId: 'C', memberVersion: 2, guestSubject: 'c-subject' };
+    configureAgentNetPoolGuests({
+      owner: () => 'B', host: () => 'B1', network: () => 'network-b', approvals: () => [decision],
+      source: peer => peer === upstream ? { shareId: 'share-b', memberId: 'A', providerId: 'served-by-b' } : null,
+      proof: () => ({ kind: 'provider-share', resourceId, guestDeviceId: 'C1', networkId: 'network-b',
+        hostDeviceId: 'B1', scope, expiresAt: Date.now() + 60_000 } as Delegation),
+      revoke: () => {},
+    });
+    setAgentNetPoolGuests('share-b', [{ ...scope, resourceId, sourceMemberId: 'A', sourceDeviceId: 'A1',
+      generation: 'approval-1', key: decision.key, limit: 1, models: ['claude-opus'] }]);
+    const started: Started[] = [];
+    const owner = fakeAgentHost('pool-source', started, {
+      trust: () => 'guest',
+      capturePoolGuestExecution: peer => capturePoolExecution(peer, record),
+      resolveProvider: async (_, model, _id, peer) => poolModelAllowed(peer, model) ? agentNetPoolGuest(peer)?.access.providerId ?? null : null,
+      directGuestExecution: {
+        ownerScope: () => 'B', allocate: async () => null, status: () => {}, release: async () => {},
+        switch: async () => ({}), usage: () => {}, delegate: async () => false, forget: () => false,
+        sessionAllowed: peer => !!agentNetPoolGuest(peer), sessionDelegated: peer => !!agentNetPoolGuest(peer),
+        beginDelegatedTurn: async (peer, _session, _execution, complete) => beginPoolTurn(peer, complete),
+      },
+    });
+    try {
+      const { client } = await openAsGuest({ owner }, controller, openPayload('isolated'));
+      await client.call('send', [{ content: 'a scoped message', attachments: [] }, {}]);
+      expect(started[0].input.hostSessionId).toBe(hostSessionIdFor(controller, 'isolated'));
+      expect(started[0].input.hostSessionId).not.toBe(hostSessionIdFor(upstream, 'isolated'));
+      expect(started[0].sends).toHaveLength(1);
+      started[0].emit({ type: 'done', source: 'claude-code', data: {} } as AgentEvent);
+      await waitFor(() => record.mock.calls.length > 0);
+      expect(record).toHaveBeenCalledWith('share-b', 'A', expect.objectContaining({ providerId: 'served-by-b' }));
+      decision.state = 'rejected';
+      await expect(client.call('send', [{ content: 'blocked', attachments: [] }, {}])).rejects.toThrow();
+      expect(started[0].sends).toHaveLength(1);
+      await client.close('close', 'navigation');
+    } finally {
+      await owner.dispose();
+      configureAgentNetPoolGuests(null);
     }
   });
 
@@ -3309,7 +3364,7 @@ describe('provider group "switch to another computer" for shared users', () => {
       expect(!!token).toBe(mode === 'available');
       if (mode === 'unconfirmed') expect(probe).not.toHaveBeenCalled();
       else expect(probe).toHaveBeenCalledWith({ providerId: 'shared-provider', ...(assigned ? { trust: 'guest' } : {}),
-        hostSessionId: hostSessionIdFor(GUEST_A, SESSION), model: 'claude-opus' });
+        hostSessionId: hostSessionIdFor(GUEST_A, SESSION), nativeSessionId: nativeId, model: 'claude-opus' });
       if (mode === 'available') {
         const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, acceptsGroupSwitch: true, groupSwitchToken: token }));
         expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
@@ -3368,6 +3423,47 @@ describe('provider group "switch to another computer" for shared users', () => {
     } finally {
       release();
       await task.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it.each([true, false])('probes the assigned Claude pool on a live weekly limit before reconnect (spare=%s)', async spare => {
+    const message = '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1798668000000';
+    const probe = vi.fn(async () => spare);
+    const env = setup({ owner: {
+      canSwitchLocalAccount: probe,
+      onSend: () => { throw new Error(message); },
+      beforeStart: async input => {
+        if (input.options.resumeSessionId) throw new AgentStartupStoppedError(new Error(message));
+      },
+    } });
+    const placement = { groupAssigned: true, acceptsGroupSwitch: true };
+    try {
+      const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, placement));
+      const nativeId = task.started.id as string;
+      await expect(task.client.call('send', [{ content: 'continue', attachments: [] }, {}])).rejects.toThrow(message);
+      expect(probe).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'shared-provider', trust: 'guest', hostSessionId: hostSessionIdFor(GUEST_A, SESSION),
+        nativeSessionId: nativeId, model: 'claude-opus',
+      });
+      const token = switchTokenIn(task.stream);
+      expect(Boolean(token)).toBe(spare);
+      expect(task.stream.some(item => item.t === 'event' && item.event.type === 'error')).toBe(false);
+      await task.client.close('close', 'navigation');
+      const states: Record<string, unknown>[] = [];
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        ...placement, options: { resumeSessionId: nativeId },
+      }), { onState: state => { states.push(state); } })).rejects.toThrow(message);
+      expect(states.map(state => state.providerGroupSwitch).find(Boolean)).toBe(token);
+      expect(probe).toHaveBeenCalledTimes(2);
+      if (token) {
+        const next = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, groupSwitchToken: token }));
+        expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
+        await next.client.close('close', 'navigation');
+      }
+      expect(env.relay.plan).not.toHaveBeenCalled();
+    } finally {
       await env.owner.dispose();
       await Promise.all(Object.values(env.members).map(member => member.dispose()));
     }

@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
@@ -161,6 +162,17 @@ let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_
 
 export const sessionMetaWriteGuard = createLatestWriteGuard();
 export const sessionMetaWriteQueue = createSessionWriteQueue();
+
+function noteModelEffortSnapshot(
+  incoming: RemoteSession,
+  local: RemoteSession,
+  pendingFields: readonly string[],
+): void {
+  if (!pendingFields.includes('model') || pendingFields.includes('effort')) return;
+  if (incoming.effort !== local.effort || (incoming.model === local.model && typeof incoming.effort === 'string')) {
+    sessionMetaWriteGuard.advanceSnapshotFences(incoming.id, ['modelEffortSnapshot']);
+  }
+}
 
 export function resolveSessionWriteDevices(
   sessionId: string,
@@ -1975,6 +1987,7 @@ const SESSION_METADATA_FIELDS = new Set([
   'lastActivityAt',
   'activeTurnStartedAt',
   'interruptedTurnStartedAt',
+  'interruptedAwaitingAnswerAt',
   'lastTurnEndedAt',
   'clearedAt',
   'sdkSessionId',
@@ -2194,7 +2207,7 @@ let publishedHomeSessions = homeSessions;
 let publishedHomeStatusVersion = homeStatusVersion;
 let backgroundUpdateDepth = 0;
 
-function publishHomeList(): void {
+const publishHomeList = timedStallWork('store_notify', function (): void {
   if (homeListPublishTimer !== null) {
     clearTimeout(homeListPublishTimer);
     homeListPublishTimer = null;
@@ -2205,7 +2218,7 @@ function publishHomeList(): void {
   homeListUpdates = [];
   for (const update of updates) update();
   for (const sub of homeListSubs) sub();
-}
+});
 
 function publishHomeListSoon(): void {
   homeListPublishTimer ??= setTimeout(publishHomeList,
@@ -2221,7 +2234,7 @@ function updateInBackground<T>(work: () => T): T {
   }
 }
 
-function emitNow(): void {
+const emitNow = timedStallWork('store_notify', function (): void {
   if (runningActivityEmitTimer !== null) {
     clearTimeout(runningActivityEmitTimer);
     runningActivityEmitTimer = null;
@@ -2322,7 +2335,7 @@ function emitNow(): void {
     }
   }
   for (const sub of previewCallbacks) sub();
-}
+});
 
 function emit(): void {
   if (emitBatchDepth > 0) {
@@ -4676,6 +4689,7 @@ export const remoteSessionStore = {
       if (pendingFields.length === 0) return [s];
       const local = existing?.sessions.find((row) => row.id === s.id);
       if (!local) return [];
+      noteModelEffortSnapshot(s, local, pendingFields);
       const overlay: Record<string, unknown> = {};
       for (const field of pendingFields) {
         const localValue = (local as unknown as Record<string, unknown>)[field];
@@ -4836,6 +4850,7 @@ export const remoteSessionStore = {
       if (!existing) {
         if (pendingFields.includes('status')) return;
       } else {
+        if (!preserveFields.includes('effort')) noteModelEffortSnapshot(stamped, existing, pendingFields);
         const overlay: Record<string, unknown> = {};
         for (const field of preserveFields) {
           overlay[field] = (existing as unknown as Record<string, unknown>)[field];
@@ -5282,6 +5297,9 @@ export const remoteSessionStore = {
         { ...shard.sessions[idx], ...patch } as RemoteSession,
         shard.sessions[idx],
       );
+      if ('effort' in patch) {
+        noteModelEffortSnapshot(patched, shard.sessions[idx], sessionPendingWrites.pendingFields(sessionId));
+      }
       if (patched.orcaHasPendingQuestion === true && shard.sessions[idx].orcaHasPendingQuestion !== true
         && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
         && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();

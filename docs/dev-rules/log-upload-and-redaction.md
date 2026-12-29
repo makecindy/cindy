@@ -36,20 +36,27 @@
 | `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
 | `MOBILE_VIDEO_START_SLOW` | 可见的本地转发视频请求自动播放、累计前台时长达到 10 秒时仍在起点加载就记一次（也可能恰在切到后台的那一刻记录），首帧和开始播放分开计量。`durationMs` 是达到 10 秒时累计的前台时长，可超过门限，不是实际起播耗时。`action` 只记上报那一刻能直接读到的事实，不推断是否调用过播放：`frame`/`no_frame` 表示当前播放器在可见期间是否收到过首帧回调。隐藏期间到达的回调不计，所以 `no_frame` 不能证明原生层从未出帧；重新显示或重播不清零，所以 `frame` 不能证明本轮已出帧。`phase` 只描述本次观察期间看到的、已交给手机本地播放地址的连续数据范围。「交出」指原生层已接受这段数据的回包，不保证已写入连接，也不保证播放器已读到；不区分数据来自电脑还是手机缓存，也不据此判断慢在链路还是播放器。取值：`none` 还没交出任何数据、`opening` 只交出了开头预取的那一段、`beyond` 交出的连续范围已超过开头、`complete` 已交出全部数据、`gap` 观察到不连续的范围后停止观察、`ended` 起播判断已满足并停止观察（后两种在停止之后的交出情况不再观察）；`unknown` 本次观察之前这条流已有数据交出、同一条流先后或同时有多个观察（例如隐藏再显示、播放器重建、两个播放器共用一条流），无法确定本次观察完整；`unwatched` 这条流不上报交出进度（安卓或未走分段快读的流），或这条流已关闭。`phase` 为 `unknown` 或 `unwatched` 时，不单凭 `action` 下结论 |
 
-卡顿和内存事件附带记录当时的运行状态，用来区分是谁占着内存：
+卡顿事件的 `durationMs` 是心跳超期时长。`JS_STALL_SEVERE` 取当次，`JS_STALL_BURST` 的所有耗时都取三次中超期最久的那次。前台时长和资源快照取上报时刻，连续卡顿时可能晚于最慢区间。
 
-- 卡顿和内存事件都带：`heapSizeMiBTotal` 是 JS 堆已向系统申请的容量，`externalMiBTotal` 是堆外由 JS 对象持有的内存，`historyConsumerCount` 是正在使用历史窗口的任务页数，`storeSubscriberCount` 是任务数据的订阅数。
-- 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
-- `JS_STALL_BURST` 另带四项用时，取自最长的那次卡顿，用来缩小排查范围。因字段数上限，它不带 `heapSizeMiBTotal`、`externalMiBTotal`、`gcCount` 和 `storeSubscriberCount`：
-  - `longTaskMs` 是心跳超期那段时间里，被 React Native 长任务覆盖的时长，不会超过 `durationMs`。长任务指连续至少 50 毫秒没有检查是否该让出线程的任务。
+- 两类卡顿都保留 `heapMiBTotal`（JS 已分配量）。严重卡顿另带 `storeSubscriberCount`（任务数据的订阅数）。字段预算有限，带阶段计时的事件省略堆容量、堆外内存、回收次数、历史窗口使用页数和网页视图数。旧事件的 `gcCount` 是 Hermes 启动以来的累计值。
+- `longTaskMs` 是心跳超期那段时间里，被 React Native 长任务覆盖的时长，不会超过 `durationMs`。长任务指连续至少 50 毫秒没有检查是否该让出线程的任务。
     - 接近 `durationMs`：这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。
     - 接近 0：已结束并记录下来的长任务只覆盖了很少的超期时间。优先查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起或短任务连续占用，但不能排除频繁检查让出的长渲染：只要每次检查的间隔都短于 50 毫秒，它就不会被记为长任务。
     - 没有这个字段：未知，不等于 0。系统不支持、读取失败或缓冲记录可能不完整时都不带。
-  - `frameHandleMs` 是分发设备连接消息的用时。它不含传输帧解码，也不含请求结果返回后的后续处理，但分发过程中的同步数据转换仍计入。
-  - `messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时，不含 React 渲染。
-  - `cryptoMs` 是设备连接签名和验签的用时。
-  - 后三项互不重叠，统计的是两次心跳之间的整段时间，短任务也算，所以不能用 `longTaskMs` 减去它们来推算其他工作的用时。`longTaskMs` 高而三项都低，只说明耗时在没有单独计时的地方，例如 React 渲染。
-- 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
+- `frameHandleMs` 是分发设备连接消息的用时，不含传输帧解码和请求结果返回后的后续处理。`messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时。`cryptoMs` 是设备连接签名和验签的用时。
+- `phase` 和 `phaseMs` 给出下表各阶段中累计耗时最大的一项及其毫秒数。并列取表中靠前的一项。全部为零报 `none`，未采到完整计时则两项都省略。各阶段和上述三项同步计时互斥，嵌套工作只计入最内层，范围是两次心跳之间的整段时间（含正常的首秒和短任务）。不能从 `longTaskMs` 直接扣减。长任务覆盖多而这些计时都低时，继续查 React 渲染、原生布局和其他未覆盖的同步调用。
+
+| 阶段 | 计时范围 |
+| --- | --- |
+| `home_restore` | 首页列表缓存解析和规整 |
+| `home_build` | 首页分组、排序、展示数据和筛选索引构建 |
+| `store_notify` | 任务数据和首页列表的同步更新通知，不含之后调度的渲染 |
+| `code_lex` | 代码块分词，不含着色文本的排版 |
+| `history_fit` | 历史快照写盘前的裁剪、消息整理，含读取待写快照时的整理 |
+| `history_json` | 历史视图与会话磁盘缓存主体的 JSON 解析和序列化 |
+| `history_fs` | 历史和消息缓存同步检查文件、列目录、建目录、移动和删除，含等待同步原生调用的时间，不含异步读写等待 |
+
+内存事件另带 `heapSizeMiBTotal`（JS 堆已向系统申请的容量）、`externalMiBTotal`（JS 对象持有的堆外内存）、`historyConsumerCount`（使用历史窗口的任务页数）、`storeSubscriberCount`、`historyMessageCount`（所有历史窗口和展开详情里保留的消息条数）和 `detachedCount`（没有页面在用的历史窗口数）。
 
 `JS_RENDER_ERROR` 与 `JS_UNCAUGHT_ERROR` 的 `stack` 只含打包后的行列号，不含函数名、文件名和报错原文。默认保留 3 帧；`meta.reason` 为 `react_error_185`（更新层数超限）时保留 16 帧，因为前几帧通常是 React 和列表库内部，发起更新的调用方在更后面。`meta.component` 是错误冒出处最内层的页面边界，不等于循环起点；群聊页的 `group-latest` 是最新消息列表，`group-reading` 是从未读处开始的列表。布局回调、定时器里抛出的错误不经过页面边界，所以缺少这个字段不能排除列表。
 
@@ -99,6 +106,14 @@
 - 不上报「电脑是否回过其他请求」。手机本地生成的错误和真实回复在这一层分不清，直连通道的回复也不经过这里。
 
 新增事件沿用原有开关、同意状态、账号隔离、脱敏及重试机制。同一错误码每分钟最多记录一次。事件只带受控码、固定说明和数值或状态摘要，排查时不补传聊天正文、设备名、文件名和媒体地址。
+
+电脑的 `SYNC_NOT_CONNECTED` 先看 `meta.code`，不要按 `reason` 筛：经过文案映射的同类失败没有 `reason`。没有 `meta.code` 的是其他链路错误（如 `reason=LINK_NOT_OPEN`）或旧版本。`LOCAL_LINK_DOWN` 是本机连接断开，`PEER_UNREACHABLE` 是没有确认对方离线、且拨不通（本机到中继断开时无法确认对方是否离线，也归在这里，因此 `disposition=relay-down` 时不能当作对方在线的证据），`OTHER` 是其余情况。只有 `PEER_UNREACHABLE` 带下列字段，取值都来自固定清单：
+
+- `phase`：最近 120 秒内最后一次失败拨号的原因。对方连进来或拨通后记录即清除。`NO_RECENT_DIAL_FAILURE` 表示没有这样的记录，`unknown` 表示取不到拨号状态，两者都不能当作拨号正常。`NATIVE_CONNECT_TIMEOUT` 只说明拨号没有成功完成：期限内没有应答、连接已建立但本机初始化超时，或期限未到但连接已从本机引擎消失，都会报它，不能据此判断问题在哪一侧。`NATIVE_CONNECTION_CLOSED` 也包括本机不再接受该对端的情况。`CONNECTION_LIMIT`、`STREAM_LIMIT`、`PEER_NOT_ADMITTED`、`CONNECT_FAILED` 等由本机引擎直接返回，先查本机。`OTHER` 是清单外的原因。
+- `disposition`：本机到中继的状态。`relay-down` 表示那次拨号失败时已断开；`relay-udp`／`relay-websocket` 是当时主进程最近收到的通路，切换前后可能差一拍，刚连上中继、还没收到通路状态时也会记成 `relay-websocket`，要看多次失败是否一致，不能凭单条判断。没有近期失败记录时取上报时的状态。它只描述本机一侧，不代表对方到中继的通路，也不代表那次拨号实际走了这条通路（可能先试局域网，或在本机就被拒绝）。
+- `connection`：上报时本机是否还连着别的设备。`no-other-peer-linked` 也可能只是没有别的设备在线，不能单独说明本机有问题；`other-peer-linked` 也可能只是局域网直连，不能排除本机外网断开或对这一台的连接出错。
+- `attempt`：那次失败时未成功拨号的累计次数，取分档下界（1、5、20、100），不是严格的连续失败次数：拨号途中已由其他连接接通的也计入；连接建立或目录不再显示对方在线时清零。
+- 10 秒内相邻的同类记录会合并，只更新时间和 `repeatCount`，`attempt` 和 `connection` 沿用第一条的取值；`phase` 或 `disposition` 不同的不会合并。
 
 手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
 

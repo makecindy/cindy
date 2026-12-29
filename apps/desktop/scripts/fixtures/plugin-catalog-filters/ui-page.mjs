@@ -8,7 +8,7 @@ export default {
     'src/renderer/contexts/AuthContext': `export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', dataOwnerGeneration: 1, isAuthenticated: true, user: { id: 'fixture-user', membershipKind: 'org' } }); export const useOptionalAuthUser = () => null; export const useOptionalAuthDeviceId = () => 'fixture'; export const useOptionalDataOwnerGeneration = () => ({ dataOwnerId: 'fixture', generation: 1 });`,
   },
   cases: {
-    default: { about: 'Enterprise market: Official selected among All, Official, Community and Team.' },
+    default: { about: 'Enterprise market opens with all sources sorted by recent popularity.' },
     'enterprise-team': { about: 'Enterprise market with Team selected.' },
     'enterprise-team-added': { about: 'Team lists marketplace plugins the organization added next to its own, and counts them together.' },
     'enterprise-narrow': { about: 'Enterprise filters at a narrow content width.', viewport: { width: 560, height: 640 } },
@@ -99,7 +99,9 @@ export default {
       assert.equal(await page.locator('[data-plugin-id="team-0"]').count(), 1);
     }
     if (ui.case !== 'default') return;
-    assert.equal(await (await choice('settings.ghosts.market.publisherKind.official')).getAttribute('aria-checked'), 'true');
+    assert.equal(await (await choice('settings.ghosts.page.filterAll')).getAttribute('aria-checked'), 'true');
+    assert.equal(await page.getByRole('combobox', { name: await ui.t('settings.ghosts.page.marketSort.label') }).innerText(), '最近热门');
+    assert.ok(await page.locator('[data-plugin-id="community-0"]').isVisible());
     await (await choice('settings.ghosts.market.publisherKind.community')).hover();
     await ui.capture('hover-community');
     await page.mouse.move(0, 0);
