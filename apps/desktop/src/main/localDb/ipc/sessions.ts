@@ -1223,7 +1223,7 @@ export function registerSessionIpc(
       } else {
         log.debug(fields);
       }
-      return markInterruptedAwaitingAnswerSessions(result);
+      return settleSessionRead(ownerScope, markInterruptedAwaitingAnswerSessions(result));
     },
   );
 
@@ -1397,7 +1397,8 @@ export function registerSessionIpc(
           loadSession,
         )
       : loadSession());
-    return { ...result };
+    const [annotated] = await settleSessionRead(ownerScope, markInterruptedAwaitingAnswerSessions([result]));
+    return { ...annotated };
   });
 
   ipcMain.handle('local-db:sessions:resolve-references', async (_e, value: unknown) => {

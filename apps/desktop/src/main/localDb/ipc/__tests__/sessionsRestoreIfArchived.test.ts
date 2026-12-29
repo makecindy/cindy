@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   tapWindowBroadcast: vi.fn(),
   captureOwner: false,
   ownerCurrent: true,
+  flipOwnerOnAskCard: false,
   resourceLock: vi.fn(async (_resources: readonly string[], task: () => Promise<unknown>) => task()),
   routeLock: vi.fn(async <T>(_sessionId: string, task: () => Promise<T>): Promise<T> =>
     task(),
@@ -69,6 +70,16 @@ vi.mock('../../../worktree/resourceLock', () => ({
   withWorktreeResourceLocks: h.resourceLock,
 }));
 vi.mock('../../../worktree/recycleEvents', () => ({ notifyWorktreeRecycleOpportunity: vi.fn() }));
+vi.mock('../../../../shared/interruptedTurn', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../../../shared/interruptedTurn')>();
+  return {
+    ...original,
+    interruptedAskCardState: (content: Parameters<typeof original.interruptedAskCardState>[0]) => {
+      if (h.flipOwnerOnAskCard) h.ownerCurrent = false;
+      return original.interruptedAskCardState(content);
+    },
+  };
+});
 
 import { registerSessionIpc } from '../sessions';
 import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
@@ -208,6 +219,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.captureOwner = false;
   h.ownerCurrent = true;
+  h.flipOwnerOnAskCard = false;
   h.routeLock.mockImplementation(async (_sessionId, task) => task());
   h.resourceLock.mockImplementation(async (_resources, task) => task());
   h.handlers.clear();
@@ -762,5 +774,35 @@ describe('interrupted awaiting answer marker', () => {
         expect(byId.get(id)).not.toHaveProperty('interruptedAwaitingAnswer');
       }
     }
+  });
+
+  it('keeps the waiting marker on the detail read so opening the task does not flip it back to failed', async () => {
+    const { getSessionInterruptionBootAt } = await import('../../sessionInterruptionBoot.js');
+    const startedAt = getSessionInterruptionBootAt() - 10_000;
+    h.sqlite!.prepare(`INSERT INTO sessions
+      (id, status, source, active_turn_started_at, last_turn_ended_at, created_at, updated_at, list_preview, list_message_count)
+      VALUES ('asking', 'active', 'desktop', ?, ?, 1, ?, '', 0)`).run(startedAt, startedAt - 100, startedAt);
+    h.sqlite!.prepare(`INSERT INTO messages
+      (id, client_id, session_id, role, content, created_at) VALUES ('ask', 'ask', 'asking', 'ask_user', ?, ?)`)
+      .run(JSON.stringify({ status: 'pending', requestId: 'r' }), startedAt + 10);
+    const detail = await h.handlers.get('local-db:sessions:get')!({}, 'asking') as Record<string, unknown>;
+    expect(detail).toMatchObject({ id: 'asking', interruptedAwaitingAnswer: true });
+  });
+
+  it('rejects the list when the account owner changes while the marker is being looked up', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const { getSessionInterruptionBootAt } = await import('../../sessionInterruptionBoot.js');
+    const channel = 'local-db:sessions:list';
+    const startedAt = getSessionInterruptionBootAt() - 10_000;
+    h.sqlite!.prepare(`INSERT INTO sessions
+      (id, status, source, active_turn_started_at, last_turn_ended_at, created_at, updated_at, list_preview, list_message_count)
+      VALUES ('asking', 'active', 'desktop', ?, ?, 1, ?, '', 0)`).run(startedAt, startedAt - 100, startedAt);
+    h.sqlite!.prepare(`INSERT INTO messages
+      (id, client_id, session_id, role, content, created_at) VALUES ('ask', 'ask', 'asking', 'ask_user', ?, ?)`)
+      .run(JSON.stringify({ status: 'pending', requestId: 'r' }), startedAt + 10);
+    h.captureOwner = true;
+    h.flipOwnerOnAskCard = true;
+    await expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel }, () =>
+      h.handlers.get(channel)!({}, 50, 'active'))).rejects.toThrow(/Session owner changed/);
   });
 });

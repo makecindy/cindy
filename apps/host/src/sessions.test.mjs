@@ -462,6 +462,26 @@ test('Host list marks interrupted sessions that stopped on an unanswered blockin
   }
 });
 
+test('Host detail read marks interrupted sessions that stopped on an unanswered blocking question', async (t) => {
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  setCurrentDbClient(client, 'isolated');
+  t.after(() => clearCurrentDbClient(client));
+  const startedAt = getSessionInterruptionBootAt() - 10_000;
+  const insertSession = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, active_turn_started_at, last_turn_ended_at, created_at, updated_at)
+    VALUES (?, 'desktop', 'active', ?, ?, 1, ?)`);
+  for (const id of ['asking', 'plain']) insertSession.run(id, startedAt, startedAt - 100, startedAt);
+  const insertMessage = sqlite.prepare(`INSERT INTO messages
+    (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`);
+  insertMessage.run('ask', 'ask', 'asking', 'ask_user', JSON.stringify({ status: 'pending', requestId: 'r' }), startedAt + 10);
+  insertMessage.run('plain-msg', 'plain-msg', 'plain', 'tool_use', JSON.stringify({ toolName: 'Bash', input: {} }), startedAt + 10);
+  const asking = await readHostSession(db, 'asking');
+  assert.equal(asking.interruptedAwaitingAnswer, true);
+  const plain = await readHostSession(db, 'plain');
+  assert.equal('interruptedAwaitingAnswer' in plain, false);
+});
+
 test('Host list propagates a database failure instead of returning an empty list', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.close();

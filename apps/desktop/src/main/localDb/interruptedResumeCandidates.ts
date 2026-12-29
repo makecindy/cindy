@@ -18,7 +18,12 @@ export interface InterruptedResumeCandidateRow {
   lastToolUse: InterruptedTurnToolUse | null;
 }
 
+export interface AwaitingAnswerDbSource {
+  drizzle: DbClient['drizzle'];
+}
+
 const messageRowid = sql<number>`rowid`;
+const AWAITING_ANSWER_LOOKUP_CONCURRENCY = 8;
 
 function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
   if (!raw) return null;
@@ -68,17 +73,19 @@ async function hasAgentWorkAfter(db: DbClient['drizzle'], sessionId: string, aft
 
 export async function findInterruptedAwaitingAnswerCards(
   rows: readonly { sessionId: string; startedAt: number }[],
-  client?: DbClient,
+  client?: DbClient | AwaitingAnswerDbSource,
 ): Promise<Map<string, string>> {
   if (rows.length === 0) return new Map();
-  const db = (client ?? getDbClient()).drizzle;
+  const db = client ? client.drizzle : getDbClient().drizzle;
   const isBlockingAskCard = sql`CASE WHEN json_valid(${messages.content}) THEN
     COALESCE(json_extract(${messages.content}, '$.delivery') <> 'async', 1)
     AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'async-question:*', 1)
     AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
     ELSE 0 END`;
-  const matches = await Promise.all(
-    rows.map(async ({ sessionId, startedAt }) => {
+  const matches: (readonly [string, string] | null)[] = [];
+  for (let offset = 0; offset < rows.length; offset += AWAITING_ANSWER_LOOKUP_CONCURRENCY) {
+    const batch = rows.slice(offset, offset + AWAITING_ANSWER_LOOKUP_CONCURRENCY);
+    matches.push(...await Promise.all(batch.map(async ({ sessionId, startedAt }) => {
       const [card] = await db
         .select({ clientId: messages.clientId, content: messages.content, agentMeta: messages.agentMeta })
         .from(messages)
@@ -100,8 +107,8 @@ export async function findInterruptedAwaitingAnswerCards(
       const resolvedAt = readAskResolvedAt(card.agentMeta);
       if (resolvedAt !== null && (await hasAgentWorkAfter(db, sessionId, resolvedAt))) return null;
       return [sessionId, card.clientId] as const;
-    }),
-  );
+    })));
+  }
   return new Map(matches.filter((match) => match !== null));
 }
 
@@ -113,7 +120,7 @@ export async function listInterruptedAwaitingAnswer(client: DbClient): Promise<I
 
 export async function markInterruptedAwaitingAnswerSessions<
   T extends { id: string; interruptedAwaitingAnswer?: boolean } & SessionInterruptionState,
->(sessions: readonly T[], client?: DbClient): Promise<T[]> {
+>(sessions: readonly T[], client?: DbClient | AwaitingAnswerDbSource): Promise<T[]> {
   const interrupted = sessions.flatMap((session) => {
     const startedAt = session.interruptedTurnStartedAt;
     return typeof startedAt === 'number' && hasPendingSessionInterruption(session)

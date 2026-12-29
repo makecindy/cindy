@@ -82,5 +82,9 @@ export async function readHostSession(db: DbClient['drizzle'], sessionId: string
     if (ordinaryOnly) return null;
     throw new Error('session not found');
   }
-  return { ...projectSessionDetail(row), imAttached };
+  const [detail] = await markInterruptedAwaitingAnswerSessions(
+    [{ ...projectSessionDetail(row), imAttached }],
+    { drizzle: db },
+  );
+  return detail;
 }
