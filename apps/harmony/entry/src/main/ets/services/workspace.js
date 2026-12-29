@@ -1,7 +1,7 @@
 import { GroupManagement } from './groupManagement';
 import { roomMentionRoster } from './roomMentions';
 import { CONTROLLER_CAPABILITIES, getControllerAppVersion, openControllerLink, setControllerAppVersion } from './controllerLink';
-import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL, SPEAKER_FILTER_NOTICE_MS } from './protocol.generated';
+import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
 import { resolveHomeAvatarConnection } from './protocol.generated';
 import { HomeManagement, managementText } from './homeManagement';
 import { GuestTasks } from './guestTasks';
@@ -34,6 +34,7 @@ import { buildFavoriteMutation, buildUnifiedPickerCatalog, computeModelWarning, 
 import { messageMedia } from './media';
 import { openCache } from './cache';
 import { prepareSpeakerGate } from './speakerGateStartup';
+import { SPEAKER_FILTER_NOTICE_MS } from './protocol.generated';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
