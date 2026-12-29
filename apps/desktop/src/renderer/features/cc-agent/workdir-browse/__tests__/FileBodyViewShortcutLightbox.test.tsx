@@ -360,11 +360,12 @@ describe('markdown table pending edits in FileBodyView', () => {
   });
 
   it.each([
-    { name: 'caret after a newly escaped pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 4, expectedTo: 4 },
-    { name: 'selection endpoints across two escaped pipes', typed: 'a|b|c', escaped: 'a\\|b\\|c', rebuilt: 'a\\|b\\|c', from: 2, to: 5, expectedFrom: 3, expectedTo: 7 },
-    { name: 'selection after trimmed leading whitespace', typed: ' a|b', escaped: ' a\\|b', rebuilt: 'a\\|b', from: 1, to: 4, expectedFrom: 0, expectedTo: 4 },
-    { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\\\\\|b', from: 5, to: 5, expectedFrom: 6, expectedTo: 6 },
-    { name: 'caret after an already escaped pipe', typed: 'a\\|b', escaped: 'a\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
+    { name: 'caret after a newly escaped pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
+    { name: 'selection endpoints across two escaped pipes', typed: 'a|b|c', escaped: 'a\\|b\\|c', rebuilt: 'a|b|c', from: 2, to: 5, expectedFrom: 2, expectedTo: 5 },
+    { name: 'selection after trimmed leading whitespace', typed: ' a|b', escaped: ' a\\|b', rebuilt: 'a|b', from: 1, to: 4, expectedFrom: 0, expectedTo: 3 },
+    { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\\\|b', from: 5, to: 5, expectedFrom: 5, expectedTo: 5 },
+    { name: 'caret after an already escaped pipe', typed: 'a\\|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 3, to: 3, expectedFrom: 2, expectedTo: 2 },
+    { name: 'caret immediately before a pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 1, to: 1, expectedFrom: 1, expectedTo: 1 },
   ])('maps the saved cell selection for $name', async ({ typed, escaped, rebuilt, from, to, expectedFrom, expectedTo }) => {
     await i18n.changeLanguage('en');
     makeCellsFocusable();
@@ -398,6 +399,44 @@ describe('markdown table pending edits in FileBodyView', () => {
     });
   });
 
+  it('round-trips a pipe through save, reopen and a second edit without changing its neighbours', async () => {
+    await i18n.changeLanguage('en');
+    makeCellsFocusable();
+    const header = '| Label | Result |\n| --- | --- |\n';
+    const first = setupMarkdownFileBody(header + '| green | next\\|cell |\n');
+    const edit = (cell: HTMLTableCellElement, value: string, caret: number) => {
+      act(() => {
+        cell.focus();
+        cell.textContent = value;
+        window.getSelection()!.collapse(cell.firstChild, caret);
+        cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      });
+    };
+    const cell = first.view.container.querySelector<HTMLTableCellElement>('td')!;
+    edit(cell, 'red|blue', 3);
+    await act(async () => first.triggerSave(cell));
+    await waitFor(() => expect(first.writeFile).toHaveBeenCalledTimes(1));
+    const saved = first.writeFile.mock.calls[0][0].content;
+    expect(saved).toBe(header + '| red\\|blue | next\\|cell |\n');
+    first.view.unmount();
+
+    const reopened = setupMarkdownFileBody(saved);
+    const cells = () => reopened.view.container.querySelectorAll<HTMLTableCellElement>('td');
+    expect(Array.from(cells(), entry => entry.textContent)).toEqual(['red|blue', 'next|cell']);
+    act(() => cells()[0].focus());
+    expect(cells()[0].textContent).toBe('red|blue');
+    expect(reopened.handleRef.current?.isDirty()).toBe(false);
+    const target = cells()[0];
+    edit(target, 'red|blue|gold', 9);
+    await act(async () => reopened.triggerSave(target));
+    await waitFor(() => expect(reopened.writeFile).toHaveBeenCalledTimes(1));
+    expect(reopened.writeFile.mock.calls[0][0].content).toBe(header + '| red\\|blue\\|gold | next\\|cell |\n');
+    await waitFor(() => expect(document.activeElement).toBe(cells()[0]));
+    expect(window.getSelection()!.focusOffset).toBe(9);
+    expect(Array.from(cells(), entry => entry.textContent)).toEqual(['red|blue|gold', 'next|cell']);
+    expect(reopened.handleRef.current?.isDirty()).toBe(false);
+  });
+
   it('maps the saved caret after a typed pipe in a cell with a line break', async () => {
     await i18n.changeLanguage('en');
     makeCellsFocusable();
@@ -428,7 +467,7 @@ describe('markdown table pending edits in FileBodyView', () => {
       const selection = window.getSelection()!;
       expect(selection.isCollapsed).toBe(true);
       expect(selection.focusNode).toBe((active as HTMLElement).lastChild);
-      expect(selection.focusOffset).toBe(3);
+      expect(selection.focusOffset).toBe(2);
     });
   });
 
@@ -451,8 +490,8 @@ describe('markdown table pending edits in FileBodyView', () => {
     await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
     expect(writeFile).not.toHaveBeenCalled();
     expect(view.container.querySelector('[data-draft]')).toBeNull();
-    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|b');
-    await waitFor(() => expect(window.getSelection()!.focusOffset).toBe(4));
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a|b');
+    await waitFor(() => expect(window.getSelection()!.focusOffset).toBe(3));
   });
 
   it('keeps the dirty marker when a committed cell edit really changes the saved text', async () => {
@@ -475,7 +514,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     expect(writeFile).toHaveBeenCalledWith(expect.objectContaining({
       content: '| A | B |\n| --- | --- |\n| a\\|bc | ready |\n',
     }));
-    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|bc');
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a|bc');
   });
 
   it('clears the dirty marker when leaving a cell that normalizes back to the saved text', async () => {
@@ -494,7 +533,7 @@ describe('markdown table pending edits in FileBodyView', () => {
 
     await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
     expect(view.container.querySelector('[data-draft]')).toBeNull();
-    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a\\|b');
+    expect(view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!.textContent).toBe('a|b');
     expect(writeFile).not.toHaveBeenCalled();
   });
 
@@ -522,8 +561,8 @@ describe('markdown table pending edits in FileBodyView', () => {
     act(() => { fireEvent.keyDown(cell, { key: 'z', ctrlKey: true }); });
 
     expect(editor.state.doc.toString()).toContain('done');
-    expect(cell.textContent).toBe('a\\|b');
-    expect(window.getSelection()!.focusOffset).toBe(4);
+    expect(cell.textContent).toBe('a|b');
+    expect(window.getSelection()!.focusOffset).toBe(3);
     expect(view.container.querySelector('[data-draft]')).toBeNull();
   });
 

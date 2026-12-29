@@ -31,6 +31,7 @@ export default {
       }`,
   },
   cases: {
+    'table-pipes': { about: 'Save and reopen an editable Markdown table with literal pipes in text, bold and code cells' },
     'solidity-preview': { about: '#9479: real TextLightbox renders Solidity syntax and keeps document search' },
     'solidity-file-body': { about: '#9479: real file-browser editor renders Solidity syntax' },
     'markdown-images-preview': { about: 'Real TextLightbox renders Markdown carousel + images and opens document gallery ImageLightbox' },
@@ -55,6 +56,28 @@ export default {
     'toolbar-tooltip': { about: 'Focused and hovered toolbar tooltips own Escape before document find' },
   },
   async check(page, ui) {
+    if (ui.case === 'table-pipes') {
+      const table = page.locator('[data-table-file] .cm-md-table-widget');
+      const cell = table.locator('td').nth(1);
+      await cell.waitFor();
+      await ui.capture('table-open');
+      if (ui.role !== 'before') {
+        assert.equal(await cell.textContent(), 'macOS|Windows');
+        assert.equal(await table.locator('strong').textContent(), '预览|稳定');
+        assert.equal(await table.locator('code').textContent(), 'info|warn');
+      }
+      await cell.click();
+      await page.keyboard.press('End');
+      await page.keyboard.insertText('|Linux');
+      await page.keyboard.press(ui.platform === 'darwin' ? 'Meta+s' : 'Control+s');
+      await page.waitForFunction(() => document.querySelector('[data-table-file]')?.dataset.tableFile.includes('macOS\\|Windows\\|Linux'));
+      await page.getByRole('button', { name: '重新打开清单' }).click();
+      await cell.waitFor();
+      await ui.capture('table-reopened');
+      assert.equal(await table.locator('td').count(), 9);
+      if (ui.role !== 'before') assert.equal(await cell.textContent(), 'macOS|Windows|Linux');
+      return;
+    }
     if (ui.case.startsWith('sequence-svg')) {
       await page.getByTestId('open-preview').click();
       const card = page.locator('[data-text-lightbox-card]');

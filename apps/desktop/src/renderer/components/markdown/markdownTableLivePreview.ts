@@ -282,14 +282,31 @@ function hasOddBackslashCount(count: number): boolean {
   return count % 2 === 1;
 }
 
+const TABLE_PIPE_ESCAPE = /\\(?=\|)/g;
+
+function tableCellEditingText(source: string): string {
+  return source.replace(TABLE_PIPE_ESCAPE, '');
+}
+
+function tableCellEditingOffset(source: string, offset: number): number {
+  let result = offset;
+  for (const match of source.matchAll(TABLE_PIPE_ESCAPE)) {
+    if (match.index >= offset) break;
+    result--;
+  }
+  return result;
+}
+
 function collectCellInlineMarkerRanges(
   cell: { text: string; contentFrom: number; contentTo: number },
 ): Array<{ from: number; to: number }> {
   const text = cell.text.trim();
   const tokens = matchInlineMarkdownTokens(text);
-  if (tokens.length === 0) return [];
   const out: Array<{ from: number; to: number }> = [];
   const base = cell.contentFrom;
+  for (const match of text.matchAll(TABLE_PIPE_ESCAPE)) {
+    out.push({ from: base + match.index, to: base + match.index + 1 });
+  }
   for (const token of tokens) {
     if (token.kind === 'break') {
       out.push({ from: base + token.start, to: base + token.end });
@@ -751,10 +768,11 @@ class MarkdownTableWidget extends WidgetType {
     cell.spellcheck = false;
     cell.dataset.row = String(rowIndex);
     cell.dataset.column = String(columnIndex);
-    cell.dataset.sourceText = model.text;
+    const savedText = tableCellEditingText(model.text);
+    cell.dataset.sourceText = savedText;
     const searchRanges = computeCellSearchRanges(model, this.highlights, this.block.from);
     cell.dataset.searchHighlights = serializeSearchRanges(searchRanges);
-    renderInlineMarkdown(cell, model.text, [], searchRanges);
+    renderInlineMarkdown(cell, savedText, [], searchRanges);
 
     if (tag === 'th') {
       const handle = document.createElement('span');
@@ -769,7 +787,8 @@ class MarkdownTableWidget extends WidgetType {
 
     const syncDraft = () => {
       const wasPending = hasPendingMarkdownTableEdit(view);
-      cell.toggleAttribute('data-draft', isComposingTableCell(cell) || getCellText(cell) !== model.text);
+      const text = getCellText(cell);
+      cell.toggleAttribute('data-draft', isComposingTableCell(cell) || text !== savedText || text !== model.text);
       if (hasPendingMarkdownTableEdit(view) !== wasPending) notifyTableDraftChange(view);
     };
 
@@ -962,7 +981,7 @@ class MarkdownTableWidget extends WidgetType {
       if (!Number.isInteger(row) || !Number.isInteger(column)) continue;
       const nextText = getCellText(cell);
       const original = row === 0 ? this.block.model.header[column] : this.block.model.rows[row - 1]?.[column];
-      if (!original || original.text === nextText) continue;
+      if (!original || (!cell.hasAttribute('data-draft') && nextText === tableCellEditingText(original.text))) continue;
       if (original.sourceFrom == null || original.sourceTo == null) {
         needsFullSerialize = true;
         continue;
@@ -1354,17 +1373,20 @@ function updateTableMenuItemStates(root: HTMLElement, cell: HTMLTableCellElement
 
 function toCommittedSelection(text: string, selection: { from: number; to: number }): { from: number; to: number } {
   const leading = text.length - text.trimStart().length;
-  const length = escapeTableCell(text).trim().length;
-  const toCommitted = (offset: number) => clamp(escapeTableCell(text.slice(0, offset)).length - leading, 0, length);
+  const committed = escapeTableCell(text).trim();
+  const toCommitted = (offset: number) => tableCellEditingOffset(
+    committed, clamp(escapeTableCell(text.slice(0, offset)).length - leading, 0, committed.length),
+  );
   return { from: toCommitted(selection.from), to: toCommitted(selection.to) };
 }
 
 function restoreSavedCellText(cell: HTMLTableCellElement, savedText: string): void {
   const offsets = getCellSelectionOffsets(cell);
   const selection = offsets ? toCommittedSelection(getCellText(cell), offsets) : null;
-  cell.dataset.sourceText = savedText;
+  const editingText = tableCellEditingText(savedText);
+  cell.dataset.sourceText = editingText;
   cell.removeAttribute('data-draft');
-  renderInlineMarkdown(cell, savedText, [], parseSearchRanges(cell.dataset.searchHighlights));
+  renderInlineMarkdown(cell, editingText, [], parseSearchRanges(cell.dataset.searchHighlights));
   if (selection) renderActiveCell(cell, selection);
 }
 
@@ -1531,14 +1553,17 @@ function computeCellSearchRanges(
   if (model.sourceFrom == null || model.sourceTo == null || highlights.length === 0) return [];
   const cellFrom = blockFrom + model.sourceFrom;
   const cellTo = blockFrom + model.sourceTo;
+  const text = tableCellEditingText(model.text);
+  const toRendered = (offset: number) =>
+    sourceOffsetToRenderedOffset(text, tableCellEditingOffset(model.text, offset - cellFrom), []);
   const out: DocSearchRange[] = [];
   for (const range of highlights) {
     const from = Math.max(range.from, cellFrom);
     const to = Math.min(range.to, cellTo);
     if (to <= from) continue;
     out.push({
-      from: sourceOffsetToRenderedOffset(model.text, from - cellFrom, []),
-      to: sourceOffsetToRenderedOffset(model.text, to - cellFrom, []),
+      from: toRendered(from),
+      to: toRendered(to),
       active: range.active,
     });
   }
