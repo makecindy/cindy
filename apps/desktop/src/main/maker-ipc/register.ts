@@ -1724,7 +1724,7 @@ import { capturePrivateTopicTaskReturn } from './privateTopicTaskReturnCore.js';
 import { assertBotDmThreadInputAllowed } from './botDmThreadInputGuard.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
-import { resolveSessionUsageReset } from './sessionUsageReset.js';
+import { resolveSessionUsageReset, type SessionUsageReset } from './sessionUsageReset.js';
 import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import {
   readAccountUsageLimit,
@@ -2409,7 +2409,7 @@ export async function readLocalSubscriptionTaskUsageLimit(
 async function resolveSessionUsageResetAt(
   sessionId: string,
   signals: InterruptedTurnErrorSignals,
-): Promise<number | null> {
+): Promise<SessionUsageReset> {
   if (signals.providerGroupUsageLimit) return signals.providerGroupUsageLimit.resetAtMs;
   const row = await getSessionRowSnapshot(sessionId);
   if (row?.agentKind === 'acp') return readStructuredUsageResetAt(signals);
@@ -2447,7 +2447,7 @@ async function resolveSessionUsageResetAt(
           ? codexAccountUsageLimit(await readCodexAccountUsageSnapshotWithWebRefresh(providerId ?? undefined, { fresh: true }), { agentKind, modelId })
           : readAccountUsageLimit(agentKind, providerId, modelId);
     },
-    readPoolReset: async (route, family) => {
+    readPoolReset: async (route, family, onAvailable) => {
       if (family !== 'claude' && family !== 'codex') return null;
       if (route.agentDeviceId) {
         if (isProviderShareAgentDeviceId(route.agentDeviceId) || !route.providerId) return null;
@@ -2463,7 +2463,7 @@ async function resolveSessionUsageResetAt(
       return readSubscriptionPoolResetAt(
         family === 'claude' ? 'anthropic' : 'openai',
         { providerId: route.providerId, agentKind: route.agentKind, modelId: route.modelId },
-        { fresh: true },
+        { fresh: true, onAvailable },
       );
     },
     unavailable: (error) => log.info('usage reset lookup unavailable; retaining provider error hint', { sessionId, error: String(error) }),
