@@ -5376,9 +5376,12 @@ describe('maker SEND transaction', () => {
     expect(session.send).not.toHaveBeenCalled();
   });
 
-  it('rebuilds a live runtime in the persisted directory when the runtime cwd drifted', async () => {
-    const movedSession = createSession({ workDir: '/data/old-project' });
-    const rebuiltSession = createSession({ workDir: '/data/new-project' });
+  it.each([
+    { agentKind: 'codex', workDir: '/data/old-project' },
+    { agentKind: 'pi', workDir: undefined },
+  ] as const)('rebuilds a live $agentKind runtime in the persisted directory when its cwd is $workDir', async ({ agentKind, workDir }) => {
+    const movedSession = createSession({ agentKind, workDir });
+    const rebuiltSession = createSession({ agentKind, workDir: '/data/new-project' });
     const { deps } = createDeps({
       getSession: () => movedSession,
       readSessionWorkingDirFromDb: vi.fn(async () => '/data/new-project'),
@@ -5395,7 +5398,7 @@ describe('maker SEND transaction', () => {
     })).resolves.toMatchObject({ accepted: true });
 
     expect(deps.checkWorkDirExists).toHaveBeenNthCalledWith(
-      1, 'session-1', '/data/old-project', 'codex', null, { suppressMissingBroadcast: true },
+      1, 'session-1', workDir, agentKind, null, { suppressMissingBroadcast: true },
     );
     expect(deps.statDirectory).toHaveBeenCalledWith('/data/new-project');
     expect(deps.closeSession).toHaveBeenCalledOnce();

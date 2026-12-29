@@ -1732,7 +1732,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           : sess.workDir;
         const snapshot = sess.imProjectQuery?.snapshot;
         const runningRecovery = snapshot?.activated ? undefined : snapshot?.recoveredProject?.generation;
-        const expectedRecovery = ok && !sess.remoteHostId && getManagedWorktreeBasePath(normalizeWorkingDirForStorage(sess.workDir) ?? sess.workDir)
+        const localDir = ok && !sess.remoteHostId ? normalizeWorkingDirForStorage(sess.workDir) : null;
+        const expectedRecovery = localDir && getManagedWorktreeBasePath(localDir)
           ? deps.recoveredProjectGeneration?.(sessionId) : undefined;
         const liveDirNeedsRecovery =
           runningRecovery !== expectedRecovery ||
