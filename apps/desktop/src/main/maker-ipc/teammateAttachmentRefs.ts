@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pinDirectory } from '../utils/pinnedDirectory.js';
 import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
 
 const maxFile = 25 * 1024 * 1024;
@@ -75,27 +76,33 @@ async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>) {
   return async () => {
     const real = await fs.realpath(file);
     if (!insideCanonicalRoot(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
-    const expected = await fs.stat(real, { bigint: true });
-    if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) reject('UNSAFE_FILE');
-    if (expected.size > BigInt(maxFile)) reject('FILE_TOO_LARGE');
-    const handle = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const parent = pinDirectory(canonical, path.dirname(real));
     try {
-      const before = await handle.stat({ bigint: true });
-      if (before.dev !== expected.dev || before.ino !== expected.ino || before.size !== expected.size ||
-          before.nlink !== 1n || await fs.realpath(file) !== real) reject('FILE_CHANGED');
-      const bytes = Buffer.alloc(Number(before.size));
-      let offset = 0;
-      while (offset < bytes.length) {
-        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-        if (!bytesRead) reject('FILE_CHANGED');
-        offset += bytesRead;
+      const pinnedFile = path.join(parent.path, path.basename(real));
+      const expected = await fs.lstat(pinnedFile, { bigint: true });
+      if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) reject('UNSAFE_FILE');
+      if (expected.size > BigInt(maxFile)) reject('FILE_TOO_LARGE');
+      const handle = await fs.open(pinnedFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        const before = await handle.stat({ bigint: true });
+        if (before.dev !== expected.dev || before.ino !== expected.ino || before.size !== expected.size ||
+            before.nlink !== 1n || await fs.realpath(file) !== real) reject('FILE_CHANGED');
+        const bytes = Buffer.alloc(Number(before.size));
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+          if (!bytesRead) reject('FILE_CHANGED');
+          offset += bytesRead;
+        }
+        const after = await handle.stat({ bigint: true });
+        if (after.nlink !== 1n || before.size !== after.size || before.ctimeNs !== after.ctimeNs ||
+            before.mtimeNs !== after.mtimeNs) reject('FILE_CHANGED');
+        return bytes;
+      } finally {
+        await handle.close();
       }
-      const after = await handle.stat({ bigint: true });
-      if (after.nlink !== 1n || before.size !== after.size || before.ctimeNs !== after.ctimeNs ||
-          before.mtimeNs !== after.mtimeNs) reject('FILE_CHANGED');
-      return bytes;
     } finally {
-      await handle.close();
+      parent.close();
     }
   };
 }
