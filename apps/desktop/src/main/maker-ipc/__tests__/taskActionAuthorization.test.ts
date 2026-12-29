@@ -2146,6 +2146,25 @@ describe('group attachment confirmation', () => {
       attachment_refs: [receipt.ref], isExternal: false } };
   }
 
+  it.each(['send_group_message', 'reply_group_thread'])('confirms %s in a private desktop turn and rechecks the input after consent', async tool => {
+    const h = desktopFixture('private');
+    const request = await prepare(tool, 'internal', false);
+    const send = vi.fn(async () => {
+      await assertTaskActionCurrent();
+      return hasTaskActionAuthorization(request.sessionId);
+    });
+    h.confirm.mockResolvedValueOnce(false);
+    expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toBe(true);
+    h.confirm.mockImplementationOnce(async () => {
+      h.activeInput.key = 'changed';
+      return true;
+    });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toMatchObject({ isError: true });
+    expect(h.confirm).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['send_group_message', 'reply_group_thread'])('requires consent for delegated %s only with files', async tool => {
     const h = fixture(false, true);
     const send = vi.fn(async () => 'sent');

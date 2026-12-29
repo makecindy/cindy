@@ -522,23 +522,23 @@ export function createTaskActionAuthorizer(deps: {
     const groupSend = call.tool === 'send_group_message' || call.tool === 'reply_group_thread';
     const refs = groupSend ? (call.args as Record<string, unknown>)?.attachment_refs : undefined;
     const attached = refs !== undefined && (!Array.isArray(refs) || refs.length > 0);
-    if (!scope) return attached ? denied() : { ok: true };
+    if (!scope && !attached) return { ok: true };
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
     if (attached) {
-      if (!scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+      if (scope && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
       const input = structuredClone(call.args) as Record<string, unknown>;
       const result = await attachmentSummary(call.sessionId, call.tool === 'reply_group_thread', input);
       if (!result.ok) return denied(result.errorCode);
       confirmationAttachments.set(input, result.summary);
       if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
       if (taskActionFingerprint(call) !== fingerprint) return denied();
-    } else if (!scope.delegated) {
+    } else if (scope && !scope.delegated) {
       if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
       if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
-    return admitTaskAction(call, scope, fingerprint);
+    return scope ? admitTaskAction(call, scope, fingerprint) : { ok: true };
   };
 }
 
