@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const LIST_MODULE = require.resolve('@legendapp/list/react-native').replace('react-native.web.js', 'react-native.mjs');
 const FRAME = 16;
 const HEADER = 24;
+const TITLE_BOTTOM = 22;
 const MESSAGE = 300;
 const ROW = 60;
 const LAYOUT_EVENT_DELAY = 40;
@@ -38,7 +39,11 @@ class Value {
   }
   removeListener(id: string) { this.listeners.delete(id); }
   stopAnimation(read?: (value: number) => void) { read?.(this.current); }
-  interpolate() { return '0deg'; }
+  interpolate({ inputRange: [from, to], outputRange: [low, high] }: { inputRange: number[]; outputRange: (number | string)[] }) {
+    if (typeof low !== 'number' || typeof high !== 'number') return low;
+    const read = () => low + Math.min(1, Math.max(0, (this.current - from!) / (to! - from!))) * (high - low);
+    return { get current() { return read(); } };
+  }
 }
 
 function heightOf(node: Laid): number {
@@ -184,6 +189,12 @@ async function mountChat(os: 'android' | 'ios', arrives = false) {
     tap: () => act(async () => root.querySelector<HTMLElement>('[data-tap]')!.click()),
     foldHeight: () => row('fold').bottom - row('fold').top,
     headerTop: () => row('fold').top,
+    title: () => {
+      const body = root.querySelector('[data-tap]')?.parentElement?.parentElement?.parentElement?.parentElement as Laid | undefined;
+      if (!body) return { room: 0, opacity: 0 };
+      const { opacity = 1 } = body.laidStyle!;
+      return { room: heightOf(body), opacity: typeof opacity === 'number' ? opacity : (opacity as { current: number }).current };
+    },
     fold: () => act(async () => { view.rerender(chat(true)); }),
     tailGap: () => {
       const { height } = (container('last').parentElement as Laid).laidStyle!;
@@ -249,6 +260,20 @@ describe.each(['ios', 'android'] as const)('rows below a folded row that closes 
     expect(heights[0]).toBeGreaterThan(MESSAGE);
     expect(heights.at(-1)).toBe(HEADER);
     expect(Math.max(...gaps.map(Math.abs))).toBeLessThan(0.5);
+  });
+
+  it('see its title only once there is room for the whole line', async () => {
+    phone.reduceMotion = false;
+    const chat = await mountChat(os, true);
+    await chat.fold();
+    const frames = [chat.title()];
+    for (let frame = 0; frame < 25; frame += 1) {
+      await chat.pass(FRAME);
+      frames.push(chat.title());
+    }
+    expect(frames.filter(({ room }) => room > 0 && room < TITLE_BOTTOM).length).toBeGreaterThan(3);
+    expect(frames.filter(({ room, opacity }) => opacity > 0 && room < TITLE_BOTTOM)).toEqual([]);
+    expect(frames.at(-1)).toEqual({ room: HEADER, opacity: 1 });
   });
 
   it('turn around with it when it is tapped again halfway', async () => {

@@ -102,7 +102,7 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
   const title = t('chat.silentTurns.title', { count: item.turns.length });
   return (
     <>
-      <ProcessDisclosureBody open={headerShown} onResize={syncLayout}>
+      <ProcessDisclosureBody open={headerShown} shownWhole onResize={syncLayout}>
         <View ref={headerRef} collapsable={false} style={headerStyle}>
           <ProcessSummaryRow title={title} detail={item.preview} expanded={open} onPress={toggle}
             accessibilityLabel={[title, item.preview, attention?.label].filter(Boolean).join(' · ')}

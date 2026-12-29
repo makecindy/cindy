@@ -11,6 +11,9 @@ import { animateDisclosureOpening } from './disclosureOpening';
 import { useFoldableExpandedState } from './expandedBlockMemory';
 import { ProcessDisclosureViewport } from './useProcessDisclosureViewport';
 
+const SUMMARY_ROW_HEIGHT = 24;
+const SUMMARY_TITLE_CLEARANCE = (SUMMARY_ROW_HEIGHT - lineHeight.bodySmall) / 2;
+
 const InspectProcess = createContext<(() => void) | null>(null);
 const ProcessRailEnd = createContext<((inset: number) => void) | null>(null);
 
@@ -52,11 +55,12 @@ function ProcessChevron({ expanded }: { expanded: boolean }) {
   </Animated.View>;
 }
 
-export function ProcessDisclosureBody({ open, revision = open, instant = false, travel, onResize, onVisibleHeight, onMeasured, onClosed, children }: {
+export function ProcessDisclosureBody({ open, revision = open, instant = false, travel, shownWhole = false, onResize, onVisibleHeight, onMeasured, onClosed, children }: {
   open: boolean;
   revision?: boolean;
   instant?: boolean;
   travel?: number;
+  shownWhole?: boolean;
   onResize?: () => void;
   onVisibleHeight?: (height: number) => void;
   onMeasured?: () => void;
@@ -106,7 +110,9 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     };
   }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving, onResize]);
   if (!open && !mounted) return null;
-  return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
+  const opacity = !shownWhole || !disclosure.moving ? undefined : contentHeight === 0 ? 0
+    : height.interpolate({ inputRange: [contentHeight - SUMMARY_TITLE_CLEARANCE, contentHeight], outputRange: [0, 1], extrapolate: 'clamp' });
+  return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden', opacity }}
     onLayout={event => {
       const visible = event.nativeEvent.layout.height;
       if (bounded) setUncovered(visible);
@@ -223,7 +229,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { minWidth: 0 },
   measuredBody: { position: 'absolute', left: 0, right: 0, top: 0 },
   header: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 },
-  headerCompact: { minHeight: 24 },
+  headerCompact: { minHeight: SUMMARY_ROW_HEIGHT },
   headerWithAccessory: { alignSelf: 'stretch' },
   titleWithAccessory: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.sm, rowGap: spacing.xs },
   accessoryTitle: { minWidth: 0, maxWidth: '100%' },
