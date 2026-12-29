@@ -11056,7 +11056,7 @@
         "cindyEmbedText": "Bisa mengirim teks untuk dihitung menjadi vektor (untuk pencarian semantik)",
         "cindyModelsDecisions": "Bisa memanggil model keputusan (memakai kuota modelmu)",
         "cindyModelsRerank": "Bisa memanggil model rerank (memakai kuota modelmu)",
-        "cindyModelsMediaRequest": "Dapat memanggil Cindy AI untuk pembuatan gambar dan video, sintesis suara, dan transkripsi (memakai kuota model kamu)",
+        "cindyModelsMediaRequest": "Dapat memanggil Cindy AI untuk pembuatan dan pengeditan gambar, pembuatan video, sintesis suara, dan transkripsi (memakai kuota model kamu)",
         "cindyEmbedTextDetail": "Teks dikirim ke model embedding sistem dan diubah menjadi rangkaian angka, paling banyak {{max}} item per panggilan, dan mungkin menimbulkan biaya model. Vektor hasilnya hanya disimpan oleh Plugin itu sendiri, tidak ditulis ke pustaka datamu.",
         "cindySearchWeb": "Bisa mencari di internet publik dengan Cindy AI",
         "cindySearchWebDetail": "Permintaan pencarian akan mengakses internet publik dan bisa memakai kuota Cindy AI.",
