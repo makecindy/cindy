@@ -281,6 +281,7 @@ import {
   RailPanelShell,
 } from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
+import { RailDeviceMenu } from './sidebar/RailDeviceMenu';
 import {
   panelHasBlockingOverlay,
   panelHasInteractivePopper,
@@ -4339,6 +4340,7 @@ function CollapsedView({
         }}
         onClick={() => navigateToView('bots')}
       />
+      <RailDeviceMenu isCollapsed={isCollapsed} />
 
       <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
 
