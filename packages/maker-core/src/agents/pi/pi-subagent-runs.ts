@@ -1290,12 +1290,12 @@ function transcriptEntry(
   runId: string,
   offset: number,
   rawLine: string,
-): SubagentTranscriptEntry | null {
+): SubagentTranscriptEntry | null | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawLine) as unknown;
   } catch {
-    return null;
+    return undefined;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
@@ -1499,17 +1499,26 @@ export async function readPiSubagentTranscriptPage(
       continue;
     }
     if (start > opened.size) throw new Error('PI Subagent transcript cursor exceeds file size');
+    cursorIndex = index;
+    cursorOffset = start;
+    if (start === opened.size) continue;
+
     let offset = start;
-    const input = createReadStream(opened.file, { encoding: 'utf8', start });
-    for await (const { line, endingBytes } of splitJsonlLines(input)) {
-      const lineOffset = offset;
-      offset += Buffer.byteLength(line, 'utf8') + endingBytes;
-      const entry = transcriptEntry(generation, lineOffset, line);
+    let incompleteTail = false;
+    const input = createReadStream(opened.file, { encoding: 'latin1', start, end: opened.size - 1 });
+    for await (const { line: bytes, endingBytes } of splitJsonlLines(input)) {
+      const line = Buffer.from(bytes, 'latin1').toString('utf8');
+      const entry = transcriptEntry(generation, offset, line);
+      if (index === generations.length - 1 && endingBytes === 0 && entry === undefined) {
+        incompleteTail = true;
+        break;
+      }
+      offset += bytes.length + endingBytes;
       if (entry) entries.push(entry);
       if (entries.length >= limit) break;
     }
-    cursorIndex = index;
     cursorOffset = offset;
+    if (incompleteTail) break;
     if (offset < opened.size) {
       more = true;
       break;

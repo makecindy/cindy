@@ -3051,6 +3051,94 @@ describe('PI durable subagent run store', () => {
     expect(page.entries[5]?.content).toBe('pi said no');
   });
 
+  describe('transcript paging while a JSONL line is being appended', () => {
+    const live = '123e4567-e89b-42d3-a456-426614174074';
+    const old = '123e4567-e89b-42d3-a456-426614174075';
+    const line = (text: string, at: number) => JSON.stringify({
+      type: 'cindy.subagent.control', at, control: { action: 'steer', message: text },
+    });
+    const file = (root: string, runId = live) => path.join(root, runId, 'transcript.jsonl');
+    const offset = (cursor: string | undefined) => JSON.parse(Buffer.from(cursor!, 'base64url').toString()).offset;
+
+    it('keeps the tail cursor before a partial message until it can be read in full', async () => {
+      const root = await makeRoot();
+      await writeStatus(root, status(live));
+      const a = `${line('A', 100)}\n`;
+      const b = `${line('B', 200)}\n`;
+      const cut = Math.floor(b.length / 2);
+      await writeFile(file(root), a + b.slice(0, cut));
+
+      const first = await readPiSubagentTranscriptPage(root, live);
+      const second = await readPiSubagentTranscriptPage(root, live);
+      expect(first).toEqual(second);
+      expect(first.entries.map((entry) => entry.content)).toEqual(['A']);
+      expect(offset(first.tailCursor)).toBe(Buffer.byteLength(a));
+      expect(first.nextCursor).toBeUndefined();
+
+      const waiting = await readPiSubagentTranscriptPage(root, live, { cursor: first.tailCursor });
+      expect(waiting.entries).toEqual([]);
+      expect(waiting.tailCursor).toBe(first.tailCursor);
+      expect(waiting.nextCursor).toBeUndefined();
+
+      await appendFile(file(root), `${b.slice(cut)}${line('C', 300)}\n`);
+      const filled = await readPiSubagentTranscriptPage(root, live, { cursor: waiting.tailCursor });
+      expect(filled.entries.map((entry) => entry.content)).toEqual(['B', 'C']);
+      const idle = await readPiSubagentTranscriptPage(root, live, { cursor: filled.tailCursor });
+      expect(idle.entries).toEqual([]);
+      expect(idle.tailCursor).toBe(filled.tailCursor);
+    });
+
+    it.each([1, 3])('resumes from the correct byte after reading %i of 4 UTF-8 bytes', async (splitBytes) => {
+      const root = await makeRoot();
+      const control = await makeRoot();
+      await writeStatus(root, status(live));
+      await writeStatus(control, status(live));
+      const a = Buffer.from(`${line('第一条', 100)}\r\n`);
+      const b = Buffer.from(`${line('before🚀after', 200)}\r\n`);
+      const cut = b.indexOf(Buffer.from('🚀')) + splitBytes;
+      await writeFile(file(control), Buffer.concat([a, b]));
+      await writeFile(file(root), Buffer.concat([a, b.subarray(0, cut)]));
+
+      const first = await readPiSubagentTranscriptPage(root, live);
+      const waiting = await readPiSubagentTranscriptPage(root, live, { cursor: first.tailCursor });
+      expect(waiting.entries).toEqual([]);
+      expect(waiting.nextCursor).toBeUndefined();
+      expect(offset(waiting.tailCursor)).toBe(a.length);
+
+      await appendFile(file(root), b.subarray(cut));
+      const filled = await readPiSubagentTranscriptPage(root, live, { cursor: waiting.tailCursor });
+      const whole = await readPiSubagentTranscriptPage(control, live);
+      expect([...first.entries, ...filled.entries]).toEqual(whole.entries);
+      expect(filled.entries.map((entry) => [entry.content, entry.sequence, entry.id]))
+        .toEqual([['before🚀after', a.length, `${live}:${a.length}`]]);
+      expect(filled.tailCursor).toBe(whole.tailCursor);
+      expect((await readPiSubagentTranscriptPage(root, live, { cursor: filled.tailCursor })).entries).toEqual([]);
+    });
+
+    it('skips a malformed old line and pages through a valid unterminated old record once', async () => {
+      const root = await makeRoot();
+      await writeStatus(root, status(old, { state: 'completed' }));
+      await writeStatus(root, status(live));
+      const broken = '{bad json\n';
+      const oldLine = line('old tail', 100);
+      const newLine = `${line('new', 200)}\n`;
+      await writeFile(file(root, old), broken + oldLine);
+      await writeFile(file(root), newLine);
+
+      const first = await readPiSubagentTranscriptPage(root, [old, live], { limit: 1 });
+      expect(first.entries.map(({ content, id }) => [content, id])).toEqual([['old tail', `${old}:${broken.length}`]]);
+      expect(first.nextCursor).toBeDefined();
+      const next = await readPiSubagentTranscriptPage(root, [old, live], { limit: 1, cursor: first.nextCursor });
+      expect(next.entries.map(({ content, id }) => [content, id])).toEqual([['new', `${live}:0`]]);
+      expect(next.nextCursor).toBeUndefined();
+
+      await appendFile(file(root), `${line('appended', 300)}\n`);
+      const tail = await readPiSubagentTranscriptPage(root, [old, live], { limit: 1, cursor: next.tailCursor });
+      expect(tail.entries.map(({ content, id }) => [content, id])).toEqual([['appended', `${live}:${newLine.length}`]]);
+      expect(tail.nextCursor).toBeUndefined();
+    });
+  });
+
   it('resumes a tail read from the EOF cursor and returns only appended entries', async () => {
     const root = await makeRoot();
     const runId = '123e4567-e89b-42d3-a456-426614174022';
