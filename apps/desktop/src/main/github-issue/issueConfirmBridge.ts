@@ -57,7 +57,9 @@ export interface IssueConfirmInteractionSnapshot {
 }
 
 type IssueActivityService = Pick<import('../agent-island/service.js').AgentIslandService,
-  'handlePluginSetupInteraction' | 'handleInteractionDismissed'>;
+  'captureInteractionEpoch' | 'isInteractionCurrent' | 'handlePluginSetupInteraction' | 'handleInteractionDismissed'>;
+
+type IssueInteraction = { service: IssueActivityService; epoch: number };
 
 export interface IssueConfirmBridgeDeps {
   activity?: {
@@ -92,6 +94,11 @@ export class IssueConfirmBridge {
 
   constructor(private readonly deps: IssueConfirmBridgeDeps) {}
 
+  captureInteraction(sessionId: string): IssueInteraction | null {
+    const service = this.deps.activity?.service(sessionId);
+    return service ? { service, epoch: service.captureInteractionEpoch(sessionId) } : null;
+  }
+
   request(
     sessionId: string,
     draft: IssueDraft,
@@ -99,7 +106,11 @@ export class IssueConfirmBridge {
     submissionChoices: IssueSubmissionChoices,
     suggestedPublicName?: string,
     isCurrentOwner?: () => boolean,
+    interaction = this.captureInteraction(sessionId),
   ): Promise<IssueConfirmDecision> {
+    if (interaction && !interaction.service.isInteractionCurrent(sessionId, interaction.epoch)) {
+      return Promise.resolve({ confirmed: false, reason: 'session_aborted' });
+    }
     const requestId = `issue-confirm-${randomUUID()}`;
     const request: IssueConfirmInteractionSnapshot = {
       kind: 'issue_confirm',
@@ -129,7 +140,7 @@ export class IssueConfirmBridge {
         sessionId,
         request,
       });
-      void this.notifyPending(entry).catch(() => this.deps.logger?.warn('issue-confirm: activity notification failed'));
+      void this.notifyPending(entry, interaction).catch(() => this.deps.logger?.warn('issue-confirm: activity notification failed'));
       try {
         this.deps.onDesktopOnlyConfirmPending?.(sessionId);
       } catch (err) {
@@ -141,19 +152,21 @@ export class IssueConfirmBridge {
     });
   }
 
-  private async notifyPending(entry: PendingConfirmEntry): Promise<void> {
+  private async notifyPending(entry: PendingConfirmEntry, interaction: IssueInteraction | null): Promise<void> {
     const { activity } = this.deps;
     const { sessionId, request: { requestId }, isCurrentOwner } = entry;
-    if (!activity || !isCurrentOwner?.() || !this.pending.has(requestId)) return;
-    const service = activity.service(sessionId);
-    if (!service) return;
+    if (!activity || !interaction || !isCurrentOwner) return;
+    const { service, epoch } = interaction;
+    const isCurrent = () => this.pending.has(requestId) && isCurrentOwner() &&
+      activity.service(sessionId) === service && service.isInteractionCurrent(sessionId, epoch);
+    if (!isCurrent()) return;
     entry.activityService = service;
     const generation = activity.generation();
     const fallbackBody = activity.detail();
     service.handlePluginSetupInteraction(sessionId, requestId, fallbackBody, 'issue_confirm');
     if (activity.muted(sessionId)) return;
     await Promise.resolve();
-    if (!this.pending.has(requestId) || !isCurrentOwner() || activity.muted(sessionId)) return;
+    if (!isCurrent() || activity.muted(sessionId)) return;
     activity.send({
       sessionId, requestId, eventId: requestId, kind: 'needs-reply',
       title: activity.title(), fallbackBody, generation,

@@ -12173,6 +12173,37 @@ describe('same-account issue confirmation', () => {
     return { service, sessionId, send, muted, bridge, draft, request };
   }
 
+  it('rejects a late issue confirmation after abort cleanup even when another turn starts', async () => {
+    const { service, sessionId, send, bridge, draft } = await setup();
+    const meta = { sessionId, agentKind: 'claude-code' as const };
+    service.handleUserPrompt(meta, 'first turn');
+    const interaction = bridge.captureInteraction(sessionId);
+    service.handleSessionStopped(sessionId);
+    bridge.cleanupForSession(sessionId, 'session_aborted');
+    service.handleUserPrompt(meta, 'replacement turn');
+    service.handleUserPromptDispatching(sessionId);
+
+    const result = bridge.request(sessionId, draft, {
+      appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
+      harness: 'Claude Code', modelId: 'private', region: 'cn',
+    }, { platform: { kind: 'platform', login: 'private' } }, undefined, () => true, interaction);
+    await Promise.resolve();
+    expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect(bridge.pendingSnapshots(sessionId)).toEqual([]);
+    expect(await result).toEqual({ confirmed: false, reason: 'session_aborted' });
+  });
+
+  it('skips a queued phone alert when stop precedes bridge cleanup', async () => {
+    const { service, sessionId, send, bridge, request } = await setup();
+    const pending = request();
+    service.handleSessionStopped(sessionId);
+    await Promise.resolve();
+    bridge.cleanupForSession(sessionId, 'session_aborted');
+    expect(await pending.result).toEqual({ confirmed: false, reason: 'session_aborted' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('clears expired local activity without retiring notifications under a different owner', async () => {
     let owned = true;
     const { service, sessionId, send, request } = await setup(() => owned);
