@@ -916,6 +916,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),
       recoverSharedReconnect: shared && target === input.deviceId,
+      ...(shared ? { commandShareId: input.deviceId } : {}),
       sendDiagnosticHop: shared
         ? (selectedDirectRoute ? 'local-to-executor' : 'local-to-host')
         : undefined,

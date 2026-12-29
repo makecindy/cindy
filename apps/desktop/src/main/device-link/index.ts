@@ -1823,6 +1823,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
         PROVIDER_SHARE_RELAY_CAPABILITY,
         PROVIDER_SHARE_AVAILABILITY_CAPABILITY,
+        'provider-share-reshare-availability-v1',
       ],
       deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
       platform: process.platform,

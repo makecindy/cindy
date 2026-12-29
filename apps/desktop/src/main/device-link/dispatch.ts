@@ -296,6 +296,7 @@ export interface RemoteAgentHandler {
   handle(controller: string, raw: unknown): Promise<unknown>;
   abortAll(reason: RemoteAgentTeardownReason): void;
   abortControllers?(match: (controller: string) => boolean): Promise<void>;
+  abortSessions?(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void>;
   abortReshare?(match: (controller: string) => boolean, reshareKey: string): Promise<void>;
   purgeControllers?(match: (controller: string) => boolean, requireComplete?: boolean): Promise<void>;
   activeControllers?(): string[];
@@ -7600,6 +7601,11 @@ async function revokeProviderShareControllers(
   await (purge ? handler?.purgeControllers?.(guarded, requireComplete) : handler?.abortControllers?.(guarded));
 }
 
+async function abortProviderShareSessions(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+  const guests = new Map([...sessions].filter(([controller]) => isProviderSharePeer(controller)));
+  if (guests.size) await remoteAgentHandler?.abortSessions?.(guests);
+}
+
 async function abortProviderShareReshareRuns(
   match: (controller: string) => boolean,
   reshareKey: string,
@@ -8768,6 +8774,7 @@ return {
   providerShareActiveControllers,
   revokeProviderShareControllers,
   abortProviderShareReshareRuns,
+  abortProviderShareSessions,
   __testing,
   remoteAgentLimitUsage
 };

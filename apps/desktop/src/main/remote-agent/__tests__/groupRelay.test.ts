@@ -3362,7 +3362,7 @@ describe('provider group "switch to another computer" for shared users', () => {
       expect(!!token).toBe(mode === 'available');
       if (mode === 'unconfirmed') expect(probe).not.toHaveBeenCalled();
       else expect(probe).toHaveBeenCalledWith({ providerId: 'shared-provider', ...(assigned ? { trust: 'guest' } : {}),
-        hostSessionId: hostSessionIdFor(GUEST_A, SESSION), model: 'claude-opus' });
+        hostSessionId: hostSessionIdFor(GUEST_A, SESSION), nativeSessionId: nativeId, model: 'claude-opus' });
       if (mode === 'available') {
         const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, acceptsGroupSwitch: true, groupSwitchToken: token }));
         expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
@@ -3421,6 +3421,47 @@ describe('provider group "switch to another computer" for shared users', () => {
     } finally {
       release();
       await task.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it.each([true, false])('probes the assigned Claude pool on a live weekly limit before reconnect (spare=%s)', async spare => {
+    const message = '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1798668000000';
+    const probe = vi.fn(async () => spare);
+    const env = setup({ owner: {
+      canSwitchLocalAccount: probe,
+      onSend: () => { throw new Error(message); },
+      beforeStart: async input => {
+        if (input.options.resumeSessionId) throw new AgentStartupStoppedError(new Error(message));
+      },
+    } });
+    const placement = { groupAssigned: true, acceptsGroupSwitch: true };
+    try {
+      const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, placement));
+      const nativeId = task.started.id as string;
+      await expect(task.client.call('send', [{ content: 'continue', attachments: [] }, {}])).rejects.toThrow(message);
+      expect(probe).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'shared-provider', trust: 'guest', hostSessionId: hostSessionIdFor(GUEST_A, SESSION),
+        nativeSessionId: nativeId, model: 'claude-opus',
+      });
+      const token = switchTokenIn(task.stream);
+      expect(Boolean(token)).toBe(spare);
+      expect(task.stream.some(item => item.t === 'event' && item.event.type === 'error')).toBe(false);
+      await task.client.close('close', 'navigation');
+      const states: Record<string, unknown>[] = [];
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        ...placement, options: { resumeSessionId: nativeId },
+      }), { onState: state => { states.push(state); } })).rejects.toThrow(message);
+      expect(states.map(state => state.providerGroupSwitch).find(Boolean)).toBe(token);
+      expect(probe).toHaveBeenCalledTimes(2);
+      if (token) {
+        const next = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, groupSwitchToken: token }));
+        expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
+        await next.client.close('close', 'navigation');
+      }
+      expect(env.relay.plan).not.toHaveBeenCalled();
+    } finally {
       await env.owner.dispose();
       await Promise.all(Object.values(env.members).map(member => member.dispose()));
     }
