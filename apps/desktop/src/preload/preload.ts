@@ -5547,7 +5547,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           hostname: string;
           port: number;
           user: string;
-          authMethod: 'agent' | 'key';
+          authMethod: 'agent' | 'key' | 'openssh';
           identityFileConfigured: boolean;
           identityFileName?: string;
           source: 'ssh-config' | 'manual';
@@ -5577,7 +5577,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       hostname: string;
       port?: number;
       user: string;
-      authMethod?: 'agent' | 'key';
+      authMethod?: 'agent' | 'key' | 'openssh';
       identityFile?: string;
       agentProxy?: SshHostAgentProxyPref | null;
     }): Promise<{ host: unknown }> => ipcRenderer.invoke('maker:remote-ssh:add', host),
@@ -5587,7 +5587,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       hostname: string;
       port?: number;
       user: string;
-      authMethod?: 'agent' | 'key';
+      authMethod?: 'agent' | 'key' | 'openssh';
       identityFile?: string;
       identityFileUnchanged?: boolean;
       agentProxy?: SshHostAgentProxyPref | null;

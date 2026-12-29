@@ -69,7 +69,7 @@ export interface ManagedHostAddReceipt {
   rollback(): Promise<boolean>;
 }
 
-type AuthMarker = 'agent' | 'key';
+type AuthMarker = 'agent' | 'key' | 'openssh';
 type Scope =
   | { kind: 'root' }
   | { kind: 'host'; declaration: HostDeclaration }
@@ -677,7 +677,7 @@ async function buildHosts(
         identityFileDirectiveSeen,
         identityFileNoneSeen,
         ...(allowedAgentFingerprints ? { allowedAgentFingerprints } : {}),
-        ...(unsupportedReason ? { unsupportedReason } : {}),
+        ...(unsupportedReason && authMethod !== 'openssh' ? { unsupportedReason } : {}),
       },
       source: 'ssh-config' as const,
       managedByCindy: managedOwnership,
@@ -881,6 +881,7 @@ function parseAuthMarker(comment: string): AuthMarker | null {
   const normalized = comment.trim();
   if (normalized === `${AUTH_MARKER_PREFIX}agent`) return 'agent';
   if (normalized === `${AUTH_MARKER_PREFIX}key`) return 'key';
+  if (normalized === `${AUTH_MARKER_PREFIX}openssh`) return 'openssh';
   return null;
 }
 

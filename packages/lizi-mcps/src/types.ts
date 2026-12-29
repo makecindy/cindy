@@ -370,7 +370,7 @@ export interface SshHostSnapshotLike {
     hostname: string;
     port: number;
     user: string;
-    authMethod: 'agent' | 'key';
+    authMethod: 'agent' | 'key' | 'openssh';
     identityFile?: string;
     sshAuthentication?: {
       identityAgent?: string;
@@ -418,7 +418,7 @@ export interface SshAddHostInput {
   hostname: string;
   port?: number;
   user: string;
-  authMethod?: 'agent' | 'key';
+  authMethod?: 'agent' | 'key' | 'openssh';
   identityFile?: string;
   displayName?: string;
 }
