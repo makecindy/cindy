@@ -21126,6 +21126,7 @@
       "inputItemLimit": "La solicitud contiene demasiados elementos de entrada. Crea una tarea con solo los datos necesarios para continuar.",
       "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
       "piContextWindowEstimate": "Según la estimación local, incluir los resultados de las herramientas podría superar el límite de contexto del modelo. Por eso, esta solicitud no se envió al modelo. Compacta el contexto y vuelve a intentarlo o crea una tarea con menos contenido.",
+      "piOllamaContextNearLimit": "Es posible que el contexto esté cerca del límite de ejecución del modelo y el modelo local devolvió un error de plantilla. Compacta el contexto y vuelve a intentarlo, reduce el tamaño de un resultado de herramienta o crea una tarea nueva con los datos necesarios para continuar.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
       "attachmentSourceUnavailableNamed": "El archivo adjunto «{{name}}» ya no está disponible",
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",

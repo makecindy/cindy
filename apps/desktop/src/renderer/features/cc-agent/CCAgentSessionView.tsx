@@ -7152,6 +7152,8 @@ function CCAgentSessionContent({
                   modelId={session?.model}
                   pendingModelId={storedAgentSwitchIntent?.model}
                   providerId={session?.providerId}
+                  contextTokens={agentStatus.contextTokens}
+                  contextWindow={agentStatus.contextWindow}
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                   errorSourceProviderId={errorTailMsg?.errorProviderId ?? null}
@@ -7254,6 +7256,8 @@ function CCAgentSessionContent({
                 modelId={session?.model}
                 pendingModelId={storedAgentSwitchIntent?.model}
                 providerId={session?.providerId}
+                contextTokens={agentStatus.contextTokens}
+                contextWindow={agentStatus.contextWindow}
                 sessionSource={session?.source}
                 onSwitchToClaudeSubscription={
                   canSwitchToClaudeSubscription ? handleSwitchToClaudeSubscription : undefined

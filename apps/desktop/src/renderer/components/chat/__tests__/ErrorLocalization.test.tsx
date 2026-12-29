@@ -21,6 +21,7 @@ import { AgentInputCoordinator } from '../../../../main/maker-ipc/agent-input-co
 import type { AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../../shared/localModelRuntime';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
 import de from '@/i18n/locales/de/common.json';
@@ -203,6 +204,55 @@ it('distinguishes a Pi preflight estimate from a provider rejection live and aft
     <ErrorMessageCard message={message} reason="context_length_exceeded" />
   </I18nextProvider>);
   expect(screen.getByText(zhCN.chat.errorBanner.contextOverflow)).toBeTruthy();
+});
+
+it('suggests context recovery for a local Pi Ollama template error only when measured usage is near the running window', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = '500 {"error":{"message":"template: No user query found in messages."}}';
+  const retry = vi.fn();
+  const props = {
+    error,
+    agentKind: 'pi' as const,
+    providerId: MANAGED_OLLAMA_PROVIDER_ID,
+    contextTokens: 32_042,
+    contextWindow: 32_768,
+    retryText: 'continue',
+    onRetry: retry,
+    onContinueAfterError: vi.fn(),
+  };
+  const { rerender } = render(<I18nextProvider i18n={i18n}><ErrorBanner {...props} /></I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('continue');
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.networkShowRaw }));
+  expect(screen.getByText(error)).toBeTruthy();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner
+      errorText={error}
+      agentKind="pi"
+      providerId={MANAGED_OLLAMA_PROVIDER_ID}
+      contextTokens={32_042}
+      contextWindow={32_768}
+      onContinue={vi.fn()}
+      onDismiss={vi.fn()}
+    />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeTruthy();
+  for (const guard of [
+    { contextTokens: 2_048, contextWindow: 32_768 },
+    { contextTokens: 0, contextWindow: 32_768 },
+    { contextTokens: undefined, contextWindow: 32_768 },
+    { contextTokens: 32_042, contextWindow: undefined },
+    { providerId: 'openai' },
+    { agentKind: 'codex' as const },
+    { remoteHostId: 'host-1' },
+  ]) {
+    rerender(<I18nextProvider i18n={i18n}><ErrorBanner {...props} {...guard} /></I18nextProvider>);
+    expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
+    expect(screen.queryByText(zhCN.chat.errorBanner.piOllamaContextNearLimit)).toBeNull();
+  }
 });
 
 it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {

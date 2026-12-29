@@ -20781,6 +20781,7 @@
       "inputItemLimit": "所傳條目過多。可另起一事，惟錄所需。",
       "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
       "piContextWindowEstimate": "本機估之，附工具所得，恐逾模型上下文之限，故此請未發。可先壓縮上下文再試，或另立任務，略述其要。",
+      "piOllamaContextNearLimit": "上下文恐近其限，本機模型報模板之誤。可先壓縮上下文再試，或縮小單次工具所出，必要時另立任務，述繼續所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
       "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
       "attachmentSourceUnavailable": "有附件已不可用",

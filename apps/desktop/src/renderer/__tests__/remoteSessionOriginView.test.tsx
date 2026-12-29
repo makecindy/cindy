@@ -36,6 +36,11 @@ import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { ProviderView } from '@cindy/model-providers';
+import { createPiTranslateContext, translatePiEvent } from '../../../../../packages/maker-core/src/agents/pi/translator.js';
+import { createAsyncQueue } from '../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { createConsoleLogger } from '../../../../../packages/maker-core/src/interfaces/logger.js';
+import type { AgentEvent } from '../../../../../packages/maker-core/src/types/events.js';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../shared/localModelRuntime';
 import { openAcpSession } from '@cindy/maker-core';
 import {
   getClaudeSessionBackgroundActivity,
@@ -948,6 +953,88 @@ it.each(['archived', 'active'] as const)('locks execution-device Worker history 
   patch({ status: 'archived', orcaRemoteLead: null });
   await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('true'));
   expect(editor.textContent).toBe(draft);
+});
+
+const missingUserQuery = 'template: No user query found in messages.';
+
+it.each([
+  { scenario: 'near the 32K window after a large tool result', inputTokens: 32_042, detail: missingUserQuery, expectGuidance: true },
+  { scenario: 'well below the window after a short tool result', inputTokens: 2_048, detail: missingUserQuery, expectGuidance: false },
+  { scenario: 'near the window with a different provider failure', inputTokens: 32_042, detail: 'model runner stopped', expectGuidance: false },
+])('handles an Ollama 500 $scenario in the Pi task', async ({ inputTokens, detail, expectGuidance }) => {
+  const model = 'qwen3.6:35b-a3b-q4_K_M';
+  const provider = MANAGED_OLLAMA_PROVIDER_ID;
+  const row: Session = {
+    ...session('Ollama task'), id: 'ollama-task', agentKind: 'pi', providerId: provider,
+    model, source: 'desktop', contextWindow: 32_768,
+  };
+  const prompt = { id: 'user', clientId: 'user', sessionId: row.id, role: 'user',
+    content: '继续检查日志', createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message: prompt });
+  type MakerApi = typeof window.electronAPI.maker;
+  const events = new Set<Parameters<MakerApi['onEvent']>[0]>();
+  const unsubscribe = () => () => {};
+  Object.assign(window.electronAPI.maker, {
+    onEvent: (listener: Parameters<MakerApi['onEvent']>[0]) => {
+      events.add(listener);
+      return () => events.delete(listener);
+    },
+    onInputProjection: unsubscribe, onStatusChanged: unsubscribe,
+  });
+  Object.assign(window.electronAPI.localDb.messages, { onCreated: unsubscribe, onDeleted: unsubscribe, onErrorPersisted: unsubscribe });
+
+  const ctx = createPiTranslateContext(createConsoleLogger(), { model });
+  ctx.contextWindow = row.contextWindow;
+  const queue = createAsyncQueue<AgentEvent>();
+  const push = vi.spyOn(queue, 'push');
+  const selection = { role: 'assistant', api: 'openai-completions', provider, model };
+  translatePiEvent({ type: 'agent_start' }, queue, ctx);
+  for (const [index, input] of [1_024, inputTokens].entries()) {
+    const id = `read_${index}`;
+    translatePiEvent({ type: 'message_end', message: {
+      ...selection, stopReason: 'toolUse', content: [{ type: 'toolCall', id, name: 'read', arguments: { path: `log-${index}` } }],
+      usage: { input, output: 20, cacheRead: 0, cacheWrite: 0 },
+    } }, queue, ctx);
+    translatePiEvent({ type: 'tool_execution_end', toolName: 'read', toolCallId: id, result: { content: [
+      { type: 'text', text: ' item'.repeat(index === 1 && inputTokens === 32_042 ? 33_500 : 10) },
+    ] } }, queue, ctx);
+  }
+  translatePiEvent({ type: 'message_end', message: {
+    ...selection, stopReason: 'error', content: [], errorMessage: `500 ${JSON.stringify({ error: { message: detail } })}`,
+  } }, queue, ctx);
+  translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/ollama-task']}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByText(prompt.content);
+    await act(async () => {
+      for (const [event] of push.mock.calls) {
+        for (const notify of events) notify({ sessionId: row.id, event });
+      }
+    });
+
+    const notices = [...view.container.querySelectorAll('[data-notice-tone]')];
+    const noticeText = notices.map(notice => notice.textContent).join(' ');
+    if (expectGuidance) {
+      expect(noticeText).toMatch(/上下文/);
+      expect(noticeText).toMatch(/压缩|新建任务|缩小|分段|精简/);
+    } else {
+      expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy();
+      expect(view.getByRole('button', { name: i18n.t('chat.errorBanner.networkShowRaw') })).toBeTruthy();
+      expect(noticeText).not.toMatch(/上下文/);
+    }
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
 });
 
 it('requests a model group switch only after automatic retries end', async () => {
