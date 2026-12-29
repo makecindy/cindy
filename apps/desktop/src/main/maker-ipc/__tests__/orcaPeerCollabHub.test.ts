@@ -3804,4 +3804,153 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       expect(dequeueStopped.reason).toBe('TEAM_NOT_ACTIVE');
     }
   });
+
+  it('codex review: preserves newer DB edit on already-recorded merge across restore while still recovering incomplete merges', async () => {
+    let failMergeOnce = false;
+    const h1 = createDesktopHubHarness({
+      onWrapTx: (txArgs) => {
+        if (failMergeOnce && txArgs.action === 'mergeMessages') {
+          failMergeOnce = false;
+          throw new Error('simulated merge commit failure');
+        }
+      },
+    });
+    const tempDir = h1.tempDir;
+    const dbPath = h1.dbPath;
+    let disposedH1 = false;
+    activeDisposers.push(async () => {
+      if (!disposedH1) await h1.dispose(true);
+      else fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    seedTeam(h1.rawDb, 'team-merge-edit', 'lead-merge-edit', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      { workerId: 'w-c', sessionId: 'sess-c', label: 'Carol' },
+    ]);
+    await h1.hub.setTeamLinks({
+      teamId: 'team-merge-edit',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' },
+        { memberASessionId: 'sess-a', memberBSessionId: 'sess-c', action: 'connect' },
+      ],
+    });
+
+    h1.setBusy('sess-b', true);
+    const m1 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'me-1',
+      body: 'MERGE_PART_1',
+    });
+    const m2 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'me-2',
+      body: 'MERGE_PART_2',
+    });
+    expect(m1.ok && m2.ok).toBe(true);
+    if (!m1.ok || !m2.ok) throw new Error('expected m1 and m2 ok');
+
+    const merged = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-b',
+      messageIds: [m1.message.id, m2.message.id],
+      mergedBody: 'MERGED_V1_STALE_SNAPSHOT',
+    });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) throw new Error('expected merged ok');
+    expect(merged.survivor.revision).toBe(2);
+    expect(merged.absorbed[0]?.revision).toBe(2);
+    await awaitAgentInputQueueSnapshotPersistence('sess-b');
+
+    const editedInDbOnly = await h1.store.editMessage({
+      teamId: 'team-merge-edit',
+      messageId: m1.message.id,
+      callerSessionId: 'sess-a',
+      body: 'MERGED_V2_NEWER_DB_EDIT',
+      now: Date.now(),
+    });
+    expect(editedInDbOnly.ok).toBe(true);
+    if (!editedInDbOnly.ok) throw new Error('expected db edit ok');
+    expect(editedInDbOnly.message?.revision).toBe(3);
+
+    h1.setBusy('sess-c', true);
+    const inc1 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-c',
+      requestId: 'inc-1',
+      body: 'INC_PART_1',
+    });
+    const inc2 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-c',
+      requestId: 'inc-2',
+      body: 'INC_PART_2',
+    });
+    expect(inc1.ok && inc2.ok).toBe(true);
+    if (!inc1.ok || !inc2.ok) throw new Error('expected inc1 and inc2 ok');
+    failMergeOnce = true;
+    const failedMerge = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sess-a',
+      targetSessionId: 'sess-c',
+      messageIds: [inc1.message.id, inc2.message.id],
+      mergedBody: 'INC_MERGED_FROM_SNAPSHOT',
+    });
+    expect(failedMerge.ok).toBe(false);
+    await awaitAgentInputQueueSnapshotPersistence('sess-c');
+
+    disposedH1 = true;
+    await h1.dispose(false);
+
+    const h2 = createDesktopHubHarness({ dbPath });
+    activeDisposers.push(() => h2.dispose(false));
+    h2.setBusy('sess-b', true);
+    h2.setBusy('sess-c', true);
+    await h2.coordinator.ensureQueueRestored('sess-b');
+    await h2.coordinator.ensureQueueRestored('sess-c');
+
+    const survivorAfterRestore = await readMessageRecord(h2.store, {
+      teamId: 'team-merge-edit',
+      messageId: m1.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    const absorbedAfterRestore = await readMessageRecord(h2.store, {
+      teamId: 'team-merge-edit',
+      messageId: m2.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(survivorAfterRestore.message?.body).toBe('MERGED_V2_NEWER_DB_EDIT');
+    expect(survivorAfterRestore.message?.revision).toBe(3);
+    expect(absorbedAfterRestore.message?.deliveryStatus).toBe('merged');
+    expect(absorbedAfterRestore.message?.revision).toBe(2);
+
+    const incSurvivorAfterRestore = await readMessageRecord(h2.store, {
+      teamId: 'team-merge-edit',
+      messageId: inc1.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    const incAbsorbedAfterRestore = await readMessageRecord(h2.store, {
+      teamId: 'team-merge-edit',
+      messageId: inc2.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(incSurvivorAfterRestore.message?.body).toBe('INC_MERGED_FROM_SNAPSHOT');
+    expect(incSurvivorAfterRestore.message?.revision).toBe(2);
+    expect(incAbsorbedAfterRestore.message?.deliveryStatus).toBe('merged');
+    expect(incAbsorbedAfterRestore.message?.mergedIntoMessageId).toBe(inc1.message.id);
+
+    h2.setBusy('sess-b', false);
+    h2.setBusy('sess-c', false);
+    await settleUntil(() => (h2.deliveredTurns.get('sess-b')?.length ?? 0) === 1, 'sess-b newer edit delivered');
+    await settleUntil(() => (h2.deliveredTurns.get('sess-c')?.length ?? 0) === 1, 'sess-c incomplete merge recovered');
+    expect(h2.deliveredTurns.get('sess-b')?.[0]?.text).toContain('MERGED_V2_NEWER_DB_EDIT');
+    expect(h2.deliveredTurns.get('sess-b')?.[0]?.text).not.toContain('MERGED_V1_STALE_SNAPSHOT');
+    expect(h2.deliveredTurns.get('sess-c')?.[0]?.text).toContain('INC_MERGED_FROM_SNAPSHOT');
+  });
 });

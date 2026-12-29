@@ -1503,6 +1503,7 @@ export function runOrcaPeerCollabTransaction(
       }
 
       const baselineExpectsReply = Number(survivor.expects_reply);
+      const unmergedAbsorbedIds: string[] = [];
       for (let i = 0; i < allRows.length; i += 1) {
         const r = allRows[i]!;
         if (r.sender_session_id !== args.callerSessionId || r.recipient_session_id !== survivor.recipient_session_id) {
@@ -1527,22 +1528,34 @@ export function runOrcaPeerCollabTransaction(
           return { ok: false, errorCode: 'EXPECTS_REPLY_MISMATCH', message: 'Merged messages must agree on expectsReply' };
         }
         if (i > 0) {
+          const alreadyMergedIntoSurvivor =
+            r.delivery_status === 'merged' && r.merged_into_message_id === args.survivorMessageId;
           const okAbsorbed =
             r.delivery_status === 'queued'
             || (args.allowAlreadyMerged && r.delivery_status === 'pending')
-            || (args.allowAlreadyMerged && r.delivery_status === 'merged' && r.merged_into_message_id === args.survivorMessageId);
+            || (args.allowAlreadyMerged && alreadyMergedIntoSurvivor);
           if (!okAbsorbed) {
             return { ok: false, errorCode: 'NOT_QUEUED', message: `Absorbed message ${String(r.id)} is not queued` };
           }
+          if (!alreadyMergedIntoSurvivor) {
+            unmergedAbsorbedIds.push(String(r.id));
+          }
         }
+      }
+
+      if (unmergedAbsorbedIds.length === 0) {
+        return {
+          ok: true,
+          survivor: toMessageRecord(survivor),
+          absorbed: allRows.slice(1).map((r) => toMessageRecord(r)),
+        };
       }
 
       db.prepare(
         `UPDATE orca_team_messages SET body = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
       ).run(mergedBody, args.now, args.survivorMessageId);
 
-      const updatedAbsorbed: OrcaTeamMessageRecord[] = [];
-      for (const absorbedId of absorbedIds) {
+      for (const absorbedId of unmergedAbsorbedIds) {
         db.prepare(
           `UPDATE orca_team_messages
            SET delivery_status = 'merged', merged_into_message_id = ?, revision = revision + 1, updated_at = ?
@@ -1551,9 +1564,10 @@ export function runOrcaPeerCollabTransaction(
         db.prepare(
           `UPDATE orca_team_messages SET merged_into_message_id = ?, updated_at = ? WHERE merged_into_message_id = ?`,
         ).run(args.survivorMessageId, args.now, absorbedId);
-        const refreshed = selectMessageById.get(absorbedId) as Record<string, unknown>;
-        updatedAbsorbed.push(toMessageRecord(refreshed));
       }
+      const updatedAbsorbed: OrcaTeamMessageRecord[] = absorbedIds.map((absorbedId) =>
+        toMessageRecord(selectMessageById.get(absorbedId) as Record<string, unknown>),
+      );
       const updatedSurvivor = selectMessageById.get(args.survivorMessageId) as Record<string, unknown>;
       return {
         ok: true,

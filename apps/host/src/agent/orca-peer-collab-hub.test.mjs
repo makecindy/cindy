@@ -2898,3 +2898,140 @@ test('Host PR3 review: disambiguates live merged pending constituents from remov
     else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
   }
 });
+
+test('host codex review: preserves newer DB edit on already-recorded merge across restore while still recovering incomplete merges', async () => {
+  const prevFlag = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  try {
+    const h1 = await openHostHubEnv();
+    seedTeam(h1.rawDb, 'team-hmerge-edit', 'lead-hmerge-edit', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+      { workerId: 'wh-c', sessionId: 'sh-c', label: 'Carol' },
+    ]);
+    await h1.hub.setTeamLinks({
+      teamId: 'team-hmerge-edit',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' },
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-c', action: 'connect' },
+      ],
+    });
+
+    await h1.setBusy('sh-b', true);
+    const m1 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hme-1',
+      body: 'HOST_MERGE_PART_1',
+    });
+    const m2 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hme-2',
+      body: 'HOST_MERGE_PART_2',
+    });
+    assert.equal(m1.ok && m2.ok, true);
+    const merged = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-b',
+      messageIds: [m1.message.id, m2.message.id],
+      mergedBody: 'HOST_MERGED_V1_STALE_SNAPSHOT',
+    });
+    assert.equal(merged.ok, true);
+    assert.equal(merged.survivor.revision, 2);
+    assert.equal(merged.absorbed[0]?.revision, 2);
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+
+    const edited = await h1.store.editMessage({
+      teamId: 'team-hmerge-edit',
+      messageId: m1.message.id,
+      callerSessionId: 'sh-a',
+      body: 'HOST_MERGED_V2_NEWER_DB_EDIT',
+      now: Date.now(),
+    });
+    assert.equal(edited.ok, true);
+    assert.equal(edited.message?.revision, 3);
+
+    await h1.setBusy('sh-c', true);
+    const inc1 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'hinc-1',
+      body: 'HOST_INC_PART_1',
+    });
+    const inc2 = await h1.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'hinc-2',
+      body: 'HOST_INC_PART_2',
+    });
+    assert.equal(inc1.ok && inc2.ok, true);
+    h1.rawDb.exec(`
+      CREATE TRIGGER host_fail_merge_once BEFORE UPDATE ON orca_team_messages
+      WHEN NEW.id = '${inc2.message.id}' AND NEW.delivery_status = 'merged'
+      BEGIN SELECT RAISE(ABORT, 'simulated host merge failure'); END;
+    `);
+    const failedMerge = await h1.hub.mergePeerQueuedMessages({
+      callerSessionId: 'sh-a',
+      targetSessionId: 'sh-c',
+      messageIds: [inc1.message.id, inc2.message.id],
+      mergedBody: 'HOST_INC_MERGED_FROM_SNAPSHOT',
+    });
+    h1.rawDb.exec(`DROP TRIGGER IF EXISTS host_fail_merge_once;`);
+    assert.equal(failedMerge.ok, false);
+    await awaitAgentInputQueueSnapshotPersistence('sh-c');
+
+    const { profileDir, ownerId } = h1;
+    await h1.closeWithoutDelete();
+
+    const h2 = await openHostHubEnv({ profileDir, ownerId });
+    await h2.inputQueue.ensureQueueRestored('sh-b');
+    await h2.inputQueue.ensureQueueRestored('sh-c');
+
+    const survAfter = await h2.store.getMessageById({
+      teamId: 'team-hmerge-edit',
+      messageId: m1.message.id,
+      callerSessionId: 'sh-a',
+      callerRole: 'worker',
+    });
+    const absAfter = await h2.store.getMessageById({
+      teamId: 'team-hmerge-edit',
+      messageId: m2.message.id,
+      callerSessionId: 'sh-a',
+      callerRole: 'worker',
+    });
+    assert.equal(survAfter.message?.body, 'HOST_MERGED_V2_NEWER_DB_EDIT');
+    assert.equal(survAfter.message?.revision, 3);
+    assert.equal(absAfter.message?.deliveryStatus, 'merged');
+    assert.equal(absAfter.message?.revision, 2);
+
+    const incSurvAfter = await h2.store.getMessageById({
+      teamId: 'team-hmerge-edit',
+      messageId: inc1.message.id,
+      callerSessionId: 'sh-a',
+      callerRole: 'worker',
+    });
+    const incAbsAfter = await h2.store.getMessageById({
+      teamId: 'team-hmerge-edit',
+      messageId: inc2.message.id,
+      callerSessionId: 'sh-a',
+      callerRole: 'worker',
+    });
+    assert.equal(incSurvAfter.message?.body, 'HOST_INC_MERGED_FROM_SNAPSHOT');
+    assert.equal(incSurvAfter.message?.revision, 2);
+    assert.equal(incAbsAfter.message?.deliveryStatus, 'merged');
+    assert.equal(incAbsAfter.message?.mergedIntoMessageId, inc1.message.id);
+
+    h2.coordinator.resume('sh-b');
+    h2.coordinator.resume('sh-c');
+    await settleUntil(() => (h2.deliveredTurns.get('sh-b')?.length ?? 0) === 1, 'host sh-b newer edit delivered');
+    await settleUntil(() => (h2.deliveredTurns.get('sh-c')?.length ?? 0) === 1, 'host sh-c incomplete merge recovered');
+    assert.ok(h2.deliveredTurns.get('sh-b')[0].text.includes('HOST_MERGED_V2_NEWER_DB_EDIT'));
+    assert.equal(h2.deliveredTurns.get('sh-b')[0].text.includes('HOST_MERGED_V1_STALE_SNAPSHOT'), false);
+    assert.ok(h2.deliveredTurns.get('sh-c')[0].text.includes('HOST_INC_MERGED_FROM_SNAPSHOT'));
+  } finally {
+    if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
+  }
+});
