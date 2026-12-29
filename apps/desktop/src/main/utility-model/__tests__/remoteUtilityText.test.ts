@@ -38,11 +38,11 @@ const share: ProviderShareReceived = {
   owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' },
 };
 
-function provider(id: string, name: string, models: string[]): Provider {
+function provider(id: string, name: string, models: string[], agentKind: 'codex' | 'pi' = 'codex'): Provider {
   return {
-    id, name, source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
-    routing: { codex: { upstream: `https://${id}.example/v1`, wireProtocol: 'openai-chat', authStrategy: 'api-key-header' } },
-    models: { codex: models.map(model => ({ id: model, name: model.toUpperCase(), contextWindow: 100_000 })) },
+    id, name, source: 'user', agents: [agentKind], auth: { method: 'apiKey' },
+    routing: { [agentKind]: { upstream: `https://${id}.example/v1`, wireProtocol: 'openai-chat', authStrategy: 'api-key-header' } },
+    models: { [agentKind]: models.map(model => ({ id: model, name: model.toUpperCase(), contextWindow: 100_000 })) },
   } as unknown as Provider;
 }
 
@@ -140,6 +140,24 @@ describe('remote auxiliary models', () => {
       providerId: 'team', samples: [expect.objectContaining({ model: 'small', turns: 1, inputTokens: 12, outputTokens: 3 })],
     }));
     await vi.waitFor(() => expect(sent(invoke, 'release')).toHaveLength(1));
+  });
+
+  it('reports an unavailable saved Codex model when the remote computer only offers its Pi namesake', async () => {
+    let clock = 0;
+    const { remote } = controller(executionHost(), {}, () => clock);
+    const route = { ...sharedRoute, agentDeviceId: 'dev-mac' };
+    await remote.refresh();
+    expect(remote.describe(route).status).toBe('ready');
+
+    mocks.catalog = { ...mocks.catalog, providers: [provider('team', 'Team AI', ['small'], 'pi')] };
+    await expect(remote.request(route, 'Name this chat', requestOptions()))
+      .resolves.toEqual({ ok: false, status: 'skipped', reason: 'model_unavailable' });
+    expect(mocks.utility).not.toHaveBeenCalled();
+
+    clock = 60_000;
+    await remote.refresh();
+    expect(remote.options()).toContainEqual(expect.objectContaining({ modelId: 'small', agentKind: 'pi' }));
+    expect(remote.describe(route).status).toBe('missing');
   });
 
   it('refuses a model the owner did not share even when the request names it directly', async () => {

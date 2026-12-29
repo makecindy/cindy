@@ -81,10 +81,10 @@ export function pickHostedUtilityModel<Model extends { id: string; agentKind: st
   wanted: { model: string; agentKind: string },
 ): Model | undefined {
   const canonical = unprefixDecisionModelId(wanted.model);
-  const matches = models.filter(item => unprefixDecisionModelId(item.id) === canonical);
-  const sameAgent = matches.filter(item => item.agentKind === wanted.agentKind);
-  const candidates = sameAgent.length > 0 ? sameAgent : matches;
-  return candidates.find(item => item.id === wanted.model) ?? candidates[0];
+  const matches = models.filter(item =>
+    item.agentKind === wanted.agentKind && unprefixDecisionModelId(item.id) === canonical,
+  );
+  return matches.find(item => item.id === wanted.model) ?? matches[0];
 }
 
 function parseResult(raw: unknown): RemoteUtilityTextResult | undefined {
