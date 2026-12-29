@@ -22,8 +22,8 @@ export type AgentNetRtcBridgeCommand = { id: string; connection: string } & (
 
 export type AgentNetRtcBridgeEvent =
   | { type: 'reply'; id: string; ok: boolean; value?: string; reason?: 'capacity' }
-  | { type: 'open'; connection: string; route?: AgentNetRtcRoute; pairType?: string }
-  | { type: 'route'; connection: string; route: AgentNetRtcRoute; pairType?: string }
+  | { type: 'open'; connection: string; route?: AgentNetRtcRoute; pairType?: string; pairGeneration?: number }
+  | { type: 'route'; connection: string; route: AgentNetRtcRoute; pairType?: string; pairGeneration?: number }
   | { type: 'datagram'; connection: string; frame: Uint8Array }
   | { type: 'writable'; connection: string; ok: boolean }
   | { type: 'ack'; connection: string; bytes: number }
@@ -192,7 +192,8 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
           entry.inflightBytes = 0;
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
           const pairType = typeof e.pairType === 'string' ? e.pairType : undefined;
-          entry.events.open({ route, ...(pairType ? { pairType } : {}) });
+          const pairGeneration = typeof e.pairGeneration === 'number' && Number.isSafeInteger(e.pairGeneration) ? e.pairGeneration : undefined;
+          entry.events.open({ route, ...(pairType ? { pairType } : {}), ...(pairGeneration !== undefined ? { pairGeneration } : {}) });
           if (entry.earlyDatagrams.length > 0 && sessions.get(e.connection) === entry) {
             const buffered = entry.earlyDatagrams.splice(0);
             for (const frame of buffered) {
@@ -205,8 +206,8 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         if (entry.open) {
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
           const pairType = typeof e.pairType === 'string' ? e.pairType : undefined;
-          if (pairType) entry.events.routeChanged?.(route, { pairType });
-          else entry.events.routeChanged?.(route);
+          const pairGeneration = typeof e.pairGeneration === 'number' && Number.isSafeInteger(e.pairGeneration) ? e.pairGeneration : undefined;
+          entry.events.routeChanged?.(route, { ...(pairType ? { pairType } : {}), ...(pairGeneration !== undefined ? { pairGeneration } : {}) });
         }
       } else if (e.type === 'ack' && typeof e.bytes === 'number' && Number.isFinite(e.bytes) && e.bytes > 0) {
         entry.inflightBytes = Math.max(0, entry.inflightBytes - e.bytes);
@@ -272,12 +273,14 @@ export function createAgentNetRtcHost(
               connection: c.connection,
               ...(info?.route ? { route: info.route } : {}),
               ...(info?.pairType ? { pairType: info.pairType } : {}),
+              ...(info?.pairGeneration !== undefined ? { pairGeneration: info.pairGeneration } : {}),
             }),
             routeChanged: (route, info) => emit({
               type: 'route',
               connection: c.connection,
               route,
               ...(info?.pairType ? { pairType: info.pairType } : {}),
+              ...(info?.pairGeneration !== undefined ? { pairGeneration: info.pairGeneration } : {}),
             }),
             datagram: (frame) => emit({ type: 'datagram', connection: c.connection, frame }),
             writable: (ok) => {

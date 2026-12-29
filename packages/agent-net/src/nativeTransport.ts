@@ -1162,6 +1162,7 @@ class NativeChannel implements PeerChannel {
   private guardedDataNeedsPrefix = true;
   private reportedPath = '';
   private directRouteStartedAt: number | null = null;
+  private directRouteGeneration: number | null = null;
   private webrtcDeviceId: string | null = null;
   private webrtcPort: AgentNetRtcPeerPort | null = null;
   private lastUnderlyingDirectUdp = false;
@@ -1224,6 +1225,9 @@ class NativeChannel implements PeerChannel {
       isDirectUdp: () => Boolean(this.state?.path && !('link' in this.state.path)),
       isRelayPreferred: () => this.router?.effectivePreferRelay() === true,
       isDirectPreferred: () => this.router?.effectivePreferDirect() === true,
+      onRouteChanged: (route, pairGeneration) => {
+        this.observeDirectRoute(route, pairGeneration);
+      },
       onActiveChanged: () => {
         this.owner.noteWebRtcStateChanged();
         if (!this.events.closed && !this.disposed) {
@@ -1251,11 +1255,18 @@ class NativeChannel implements PeerChannel {
   private sendSupplement(): void {
     this.exchange.supplement(line => { this.control.push(utf8(line)); this.owner.wake(); });
   }
-  private observeDirectRoute(route: 'direct' | 'turn' | null): void {
+  private observeDirectRoute(route: 'direct' | 'turn' | null, pairGeneration?: number): void {
     if (route === 'direct') {
-      if (this.directRouteStartedAt === null) this.directRouteStartedAt = now();
+      if (
+        this.directRouteStartedAt === null
+        || (pairGeneration !== undefined && pairGeneration !== this.directRouteGeneration)
+      ) {
+        this.directRouteStartedAt = now();
+      }
+      if (pairGeneration !== undefined) this.directRouteGeneration = pairGeneration;
     } else {
       this.directRouteStartedAt = null;
+      if (route === null) this.directRouteGeneration = null;
     }
   }
   announceCandidates(): void {

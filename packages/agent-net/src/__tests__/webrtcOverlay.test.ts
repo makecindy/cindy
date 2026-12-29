@@ -3913,7 +3913,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       try {
         let clock = 10_000;
         const prevRtc = (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection;
-        let currentPair = { localType: 'srflx', remoteType: 'srflx' };
+        let currentPair = { id: 'pair-1', localType: 'srflx', remoteType: 'srflx' };
         let createdChannel: { onopen?: () => void; readyState: string; bufferedAmount: number; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> } | null = null;
         let iceTarget: EventTarget | null = null;
 
@@ -3945,7 +3945,8 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           async setRemoteDescription() {}
           async getStats() {
             return new Map<string, Record<string, unknown>>([
-              ['pair-1', { id: 'pair-1', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'loc-1', remoteCandidateId: 'rem-1' }],
+              ['transport-1', { id: 'transport-1', type: 'transport', selectedCandidatePairId: currentPair.id }],
+              [currentPair.id, { id: currentPair.id, type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'loc-1', remoteCandidateId: 'rem-1' }],
               ['loc-1', { id: 'loc-1', type: 'local-candidate', candidateType: currentPair.localType }],
               ['rem-1', { id: 'rem-1', type: 'remote-candidate', candidateType: currentPair.remoteType }],
             ]);
@@ -3960,11 +3961,11 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           const host = createAgentNetRtcHost(domRuntime, (event) => bridge.receive(event));
           const detach = bridge.attach((cmd) => { void host.command(cmd); });
 
-          const opened: Array<{ route?: string; pairType?: string }> = [];
-          const routed: Array<{ route: string; pairType?: string }> = [];
+          const opened: Array<{ route?: string; pairType?: string; pairGeneration?: number }> = [];
+          const routed: Array<{ route: string; pairType?: string; pairGeneration?: number }> = [];
           const session = bridge.runtime.create('pair-1', {
             open: (info) => opened.push(info ?? { route: 'direct' }),
-            routeChanged: (route, info) => routed.push({ route, ...(info?.pairType ? { pairType: info.pairType } : {}) }),
+            routeChanged: (route, info) => routed.push({ route, ...(info?.pairType ? { pairType: info.pairType } : {}), ...(info?.pairGeneration !== undefined ? { pairGeneration: info.pairGeneration } : {}) }),
             datagram: () => {},
             closed: () => {},
           });
@@ -3973,14 +3974,23 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           createdChannel!.onopen?.();
           await vi.advanceTimersByTimeAsync(0);
           expect(opened).toEqual([{ route: 'direct' }]);
-          expect(routed).toEqual([{ route: 'direct', pairType: 'srflx-srflx' }]);
+          expect(routed).toEqual([{ route: 'direct', pairType: 'srflx-srflx', pairGeneration: 1 }]);
 
-          currentPair = { localType: 'host', remoteType: 'host' };
+          currentPair = { id: 'pair-2', localType: 'srflx', remoteType: 'srflx' };
           iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
           await vi.advanceTimersByTimeAsync(0);
           expect(routed).toEqual([
-            { route: 'direct', pairType: 'srflx-srflx' },
-            { route: 'direct', pairType: 'host-host' },
+            { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 1 },
+            { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 2 },
+          ]);
+
+          currentPair = { id: 'pair-3', localType: 'host', remoteType: 'host' };
+          iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
+          await vi.advanceTimersByTimeAsync(0);
+          expect(routed).toEqual([
+            { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 1 },
+            { route: 'direct', pairType: 'srflx-srflx', pairGeneration: 2 },
+            { route: 'direct', pairType: 'host-host', pairGeneration: 3 },
           ]);
 
           session.close();

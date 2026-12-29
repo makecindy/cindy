@@ -1610,6 +1610,42 @@ fn deferred_overlay_mtu_shrink_caps_new_multi_stream_packets() {
 }
 
 #[test]
+fn deferred_mtu_shrink_does_not_let_unencodable_parity_block_legacy_retransmission() {
+    let mut pair = Pair::new(906, Config { max_packet_size: 1400, send_packet_size: 1326, recovery_policy: agent_net_core::RecoveryPolicy::Fast, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let mut buffer = [0u8; 2048];
+    let legacy_payload = vec![9u8; 4096];
+    assert_eq!(pair.initiator.send(pair.now, &legacy_payload), legacy_payload.len());
+    let old_packet_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("pre-cap packet");
+    assert!(old_packet_size > 1100);
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+
+    let fresh_stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("fresh stream");
+    let fresh_data = vec![4u8; 2_048];
+    assert_eq!(pair.initiator.send_stream(pair.now, fresh_stream, &fresh_data), fresh_data.len());
+    let fresh_packet_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("capped new packet");
+    assert!(fresh_packet_size <= 1100);
+
+    let mut retransmit_size = None;
+    for _ in 0..2_000 {
+        pair.now += 10_000;
+        pair.initiator.tick(pair.now);
+        if let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer)
+            && size > 1100
+        {
+            retransmit_size = Some(size);
+            break;
+        }
+        if pair.initiator.is_dead() { break; }
+    }
+    assert!(retransmit_size.is_some(), "legacy segment must remain recoverable despite pending unencodable parity");
+}
+
+#[test]
 fn flow_control_blocked_stream_does_not_report_transport_stall() {
     let mut pair = Pair::new(903, Config::default(), b"client hello");
     pair.run_until(

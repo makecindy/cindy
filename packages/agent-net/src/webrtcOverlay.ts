@@ -66,10 +66,12 @@ function isRuntimeFailureReason(reason: string): boolean {
 export interface AgentNetRtcOpenInfo {
   route?: AgentNetRtcRoute;
   pairType?: string;
+  pairGeneration?: number;
 }
 
 export interface AgentNetRtcRouteInfo {
   pairType?: string;
+  pairGeneration?: number;
 }
 
 export interface AgentNetRtcSessionEvents {
@@ -106,6 +108,7 @@ export interface AgentNetRtcPeerPort {
   isRelayPreferred?(): boolean;
   isDirectPreferred?(): boolean;
   onActiveChanged?(active: boolean, rttMs: number | null, route: AgentNetRtcRoute | null): void;
+  onRouteChanged?(route: AgentNetRtcRoute, pairGeneration: number): void;
 }
 
 export type AgentNetRtcRetryMemory = Map<
@@ -405,6 +408,7 @@ interface ActiveAttempt {
   offering: boolean;
   route: AgentNetRtcRoute;
   pairType: string | null;
+  pairGeneration: number | null;
   icePolicyMode: PeerIcePolicyMode;
   hasRelayTlsServers: boolean;
   postAnswerTimerArmed: boolean;
@@ -1178,6 +1182,7 @@ export class AgentNetWebRtcOverlay {
       offering: false,
       route: 'direct',
       pairType: null,
+      pairGeneration: null,
       icePolicyMode: 'all',
       hasRelayTlsServers: false,
       postAnswerTimerArmed: false,
@@ -1211,6 +1216,7 @@ export class AgentNetWebRtcOverlay {
           attempt.stage = 'verify';
           attempt.route = info?.route === 'turn' ? 'turn' : 'direct';
           attempt.pairType = sanitizePairType(info?.pairType);
+          attempt.pairGeneration = Number.isSafeInteger(info?.pairGeneration) ? info!.pairGeneration! : null;
           attempt.lastPongAt = this.now();
           if (this.options.role === 'initiator') {
             this.sendPing(peer, attempt);
@@ -1230,8 +1236,14 @@ export class AgentNetWebRtcOverlay {
           if (attempt.closed || peer.attempt !== attempt) return;
           const nextPairType = sanitizePairType(info?.pairType);
           if (nextPairType !== null) attempt.pairType = nextPairType;
+          const nextPairGeneration = Number.isSafeInteger(info?.pairGeneration) ? info!.pairGeneration! : null;
           const normalized: AgentNetRtcRoute = route === 'turn' ? 'turn' : 'direct';
-          if (attempt.route === normalized) return;
+          const pairChanged = nextPairGeneration !== null && nextPairGeneration !== attempt.pairGeneration;
+          if (pairChanged) {
+            attempt.pairGeneration = nextPairGeneration;
+            peer.port.onRouteChanged?.(normalized, nextPairGeneration);
+          }
+          if (attempt.route === normalized && !pairChanged) return;
           attempt.route = normalized;
           attempt.consecutiveSlowPongs = 0;
           attempt.pendingPings.clear();

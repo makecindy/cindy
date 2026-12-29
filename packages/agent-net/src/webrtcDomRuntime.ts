@@ -76,7 +76,7 @@ function formatCandidatePairType(localType?: string, remoteType?: string): strin
   return valid(localType) && valid(remoteType) ? `${localType}-${remoteType}` : undefined;
 }
 
-async function detectSelectedRoute(pc: RTCPeerConnection): Promise<{ route: AgentNetRtcRoute; pairType?: string }> {
+async function detectSelectedRoute(pc: RTCPeerConnection): Promise<{ route: AgentNetRtcRoute; pairType?: string; pairId?: string }> {
   if (typeof pc.getStats !== 'function') return { route: 'direct' };
   try {
     const stats = await pc.getStats();
@@ -102,7 +102,7 @@ async function detectSelectedRoute(pc: RTCPeerConnection): Promise<{ route: Agen
     const remoteType = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId)?.candidateType : undefined;
     const route: AgentNetRtcRoute = localType === 'relay' || remoteType === 'relay' ? 'turn' : 'direct';
     const pairType = formatCandidatePairType(localType, remoteType);
-    return pairType ? { route, pairType } : { route };
+    return { route, pairId: selectedPairId ?? undefined, ...(pairType ? { pairType } : {}) };
   } catch {
     return { route: 'direct' };
   }
@@ -120,6 +120,8 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
       let congested = false;
       let lastRoute: AgentNetRtcRoute = 'direct';
       let lastPairType: string | undefined;
+      let lastPairId: string | undefined;
+      let pairGeneration = 0;
       let forcedTurnRoute = false;
       let detachIceListener: (() => void) | undefined;
       let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -165,26 +167,33 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
           const peer = pc;
           events.open({ route: lastRoute });
           if (!peer || forcedTurnRoute) return;
-          void detectSelectedRoute(peer).then(({ route, pairType }) => {
+          void detectSelectedRoute(peer).then(({ route, pairType, pairId }) => {
             if (closed || pc !== peer || dc !== channel) return;
-            if (route !== lastRoute || (pairType && pairType !== lastPairType)) {
+            if (pairId && pairId !== lastPairId) {
+              lastPairId = pairId;
+              pairGeneration += 1;
+            }
+            if (route !== lastRoute || (pairType && pairType !== lastPairType) || pairGeneration > 0) {
               lastRoute = route;
               if (pairType) lastPairType = pairType;
-              if (pairType) events.routeChanged?.(route, { pairType });
-              else events.routeChanged?.(route);
+              events.routeChanged?.(route, { ...(pairType ? { pairType } : {}), ...(pairGeneration ? { pairGeneration } : {}) });
             }
             const iceTransport = (peer as { sctp?: { transport?: { iceTransport?: EventTarget } } })
               .sctp?.transport?.iceTransport;
             if (iceTransport && typeof iceTransport.addEventListener === 'function') {
               const onPairChange = () => {
                 if (closed || pc !== peer || dc !== channel) return;
-                void detectSelectedRoute(peer).then(({ route: nextRoute, pairType: nextPairType }) => {
+                void detectSelectedRoute(peer).then(({ route: nextRoute, pairType: nextPairType, pairId: nextPairId }) => {
                   if (closed || pc !== peer || dc !== channel) return;
-                  if (nextRoute === lastRoute && (!nextPairType || nextPairType === lastPairType)) return;
+                  const pairChanged = Boolean(nextPairId && nextPairId !== lastPairId);
+                  const pairMetadataChanged = Boolean(nextPairType && nextPairType !== lastPairType);
+                  const selectedPairChanged = pairChanged || (!nextPairId && (nextRoute !== lastRoute || pairMetadataChanged));
+                  if (nextRoute === lastRoute && !pairMetadataChanged && !selectedPairChanged) return;
+                  if (pairChanged) lastPairId = nextPairId;
+                  if (selectedPairChanged) pairGeneration += 1;
                   lastRoute = nextRoute;
                   if (nextPairType) lastPairType = nextPairType;
-                  if (nextPairType) events.routeChanged?.(nextRoute, { pairType: nextPairType });
-                  else events.routeChanged?.(nextRoute);
+                  events.routeChanged?.(nextRoute, { ...(nextPairType ? { pairType: nextPairType } : {}), ...(pairGeneration ? { pairGeneration } : {}) });
                 });
               };
               iceTransport.addEventListener('selectedcandidatepairchange', onPairChange);

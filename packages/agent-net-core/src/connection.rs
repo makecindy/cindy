@@ -2140,8 +2140,13 @@ impl Connection {
             used = self.write_grants(out, used);
         }
 
+        let parity_due = self.parity_due(now_us);
+        let parity_fits = parity_due
+            && !oversized_duplicate
+            && !oversized_retransmit
+            && used + self.parity_frame_len() <= out.len();
         let mut parity_sent = false;
-        if !oversized_duplicate && !oversized_retransmit && self.parity_due(now_us) && self.may_send(now_us) && used + self.parity_frame_len() <= out.len() {
+        if !oversized_duplicate && !oversized_retransmit && parity_fits && self.may_send(now_us) {
             used = self.write_parity(out, used, now_us);
             parity_sent = true;
         }
@@ -2166,7 +2171,7 @@ impl Connection {
         let mut count = 0usize;
         let mut small_copied = false;
         let mut protected_by = 0;
-        while !oversized_duplicate && !parity_sent && !self.parity_due(now_us) && count < segment_limit && self.may_send(now_us) {
+        while !oversized_duplicate && !parity_sent && !(parity_due && parity_fits) && count < segment_limit && self.may_send(now_us) {
             let Some(sn) = self.next_segment_to_send(now_us, (out.len() - used).saturating_sub(wire::DATA_HEADER_LEN)) else { break };
             let Some(segment) = self.segment_mut(sn) else { break };
             used = wire::write_data(out, used, sn, &segment.data, segment.headed);

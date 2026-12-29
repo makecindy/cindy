@@ -7163,8 +7163,8 @@ it('keeps PathRouter probing native UDP and signals the RTC MTU cap while webrtc
   let nextStream = 0;
   const rtcEventsRef: {
     current: {
-      open: (info: { route: 'direct' | 'turn'; pairType?: string }) => void;
-      routeChanged?: (route: 'direct' | 'turn', info?: { pairType?: string }) => void;
+      open: (info: { route: 'direct' | 'turn'; pairType?: string; pairGeneration?: number }) => void;
+      routeChanged?: (route: 'direct' | 'turn', info?: { pairType?: string; pairGeneration?: number }) => void;
       datagram: (frame: Uint8Array) => void;
       closed: (reason?: string) => void;
     } | null;
@@ -7319,7 +7319,7 @@ it('keeps PathRouter probing native UDP and signals the RTC MTU cap while webrtc
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
 
     route = 'turn';
-    rtcEventsRef.current?.routeChanged?.('turn', { pairType: 'relay-srflx' });
+    rtcEventsRef.current?.routeChanged?.('turn', { pairType: 'relay-srflx', pairGeneration: 1 });
     buffered = [[1, 4096, 0, 3_000]];
     sendStalledMs = 0;
     await vi.advanceTimersByTimeAsync(200);
@@ -7327,9 +7327,14 @@ it('keeps PathRouter probing native UDP and signals the RTC MTU cap while webrtc
     expect(transport.webrtcOverlay?.webrtcRoute(remote.deviceId)).toBe('turn');
 
     route = 'direct';
-    rtcEventsRef.current?.routeChanged?.('direct', { pairType: 'srflx-srflx' });
+    rtcEventsRef.current?.routeChanged?.('direct', { pairType: 'srflx-srflx', pairGeneration: 2 });
     buffered = [[1, 4096, 0, 2_500]];
     sendStalledMs = 5_000;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_290);
+    expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
+    rtcEventsRef.current?.routeChanged?.('direct', { pairType: 'host-host', pairGeneration: 3 });
     await vi.advanceTimersByTimeAsync(200);
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
     await vi.advanceTimersByTimeAsync(2_500);
