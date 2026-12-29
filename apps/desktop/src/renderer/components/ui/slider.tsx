@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { flushSync } from 'react-dom';
 import * as SliderPrimitives from '@radix-ui/react-slider';
 
 import { cn } from '@/lib/utils';
@@ -7,6 +8,7 @@ import './slider.css';
 const Slider = React.forwardRef<
   React.ComponentRef<typeof SliderPrimitives.Root>,
   React.ComponentPropsWithoutRef<typeof SliderPrimitives.Root> & {
+    commitOnReturnToStart?: boolean;
     onValueCancel?: (restored: number[]) => void;
   }
 >(
@@ -22,7 +24,9 @@ const Slider = React.forwardRef<
       onPointerCancel,
       onLostPointerCapture,
       onValueChange,
+      onValueCommit,
       onValueCancel,
+      commitOnReturnToStart = false,
       value,
       defaultValue = [0],
       ...props
@@ -32,10 +36,25 @@ const Slider = React.forwardRef<
     const [internalValue, setInternalValue] = React.useState(defaultValue);
     const values = value ?? internalValue;
     const [pressed, setPressed] = React.useState(false);
-    const gesture = React.useRef<{ id: number; target: Element; before: number[] } | null>(null);
+    const gesture = React.useRef<{
+      id: number;
+      target: Element;
+      before: number[];
+      commitOnReturnToStart: boolean;
+      returnedToStart: boolean;
+    } | null>(null);
     const change = (next: number[]) => {
       setInternalValue(next);
       onValueChange?.(next);
+    };
+    const preview = (next: number[]) => {
+      const current = gesture.current;
+      if (!current?.commitOnReturnToStart) {
+        change(next);
+        return;
+      }
+      current.returnedToStart = next.every((pct, index) => pct === current.before[index]);
+      flushSync(() => change(next));
     };
     const cancel = () => {
       const current = gesture.current;
@@ -59,7 +78,8 @@ const Slider = React.forwardRef<
         className={cn('cindy-slider', className)}
         {...props}
         value={values}
-        onValueChange={change}
+        onValueChange={preview}
+        onValueCommit={onValueCommit}
         data-pressed={pressed || undefined}
         onPointerDown={(event) => {
           onPointerDown?.(event);
@@ -70,17 +90,30 @@ const Slider = React.forwardRef<
             id: event.pointerId,
             target: event.target as Element,
             before: [...values],
+            commitOnReturnToStart,
+            returnedToStart: false,
           };
           setPressed(true);
         }}
         onPointerUp={(event) => {
           onPointerUp?.(event);
-          if (gesture.current?.id !== event.pointerId) {
+          const current = gesture.current;
+          if (current?.id !== event.pointerId) {
             event.preventDefault();
             return;
           }
           gesture.current = null;
           setPressed(false);
+          if (
+            current.returnedToStart &&
+            !props.disabled &&
+            !event.defaultPrevented &&
+            current.target.hasPointerCapture(current.id)
+          ) {
+            event.preventDefault();
+            current.target.releasePointerCapture(current.id);
+            onValueCommit?.(current.before);
+          }
         }}
         onPointerCancel={(event) => {
           onPointerCancel?.(event);
