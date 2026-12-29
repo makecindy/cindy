@@ -6,7 +6,9 @@ import {
 import type { RemoteSerializedAttachment } from "@/session/types";
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  isExpandedModelGroupId,
   sanitizeCustomModelGroupId,
+  sanitizeDraftModelGroupId,
   type NewSessionDraft,
   type NewSessionRemoteAgentPick,
 } from "./newSession";
@@ -89,7 +91,7 @@ export interface NewSessionDraftRestoreTarget {
   setRemoteAgentChoice: (choice: NewSessionRemoteAgentChoice) => void;
   setPluginEngineChoice: (choice: NewSessionPluginEngineChoice) => void;
   setModelGroupChoice?: (choice: NewSessionModelGroupChoice) => void;
-  setAttachedSourceRouteChoice?: (choice: null) => void;
+  setAttachedSourceRouteChoice?: (choice: { controlledDeviceId: string; id: string } | null) => void;
   setPinnedSourceDeviceId?: (deviceId: string | null) => void;
   setFirstMessage?: (text: string) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
@@ -106,7 +108,13 @@ export function restoreNewSessionDraft(
   controlledDeviceId?: string,
 ): void {
   const { agentDeviceId, pluginEngine, modelGroup, ...recovered } = saved;
-  const restoredModelGroupId = sanitizeCustomModelGroupId(modelGroup?.id);
+  const restoredDraftModelGroupId = sanitizeDraftModelGroupId(modelGroup?.id);
+  const restoredModelGroupId = restoredDraftModelGroupId && !isExpandedModelGroupId(restoredDraftModelGroupId)
+    ? sanitizeCustomModelGroupId(restoredDraftModelGroupId)
+    : null;
+  const restoredAttachedSourceRouteId = restoredDraftModelGroupId && isExpandedModelGroupId(restoredDraftModelGroupId)
+    ? restoredDraftModelGroupId
+    : null;
   const restoredModelGroupName =
     typeof modelGroup?.name === "string" && modelGroup.name.trim()
       ? modelGroup.name.trim().slice(0, 40)
@@ -183,7 +191,11 @@ export function restoreNewSessionDraft(
       : null,
   );
   target.setModelGroupChoice?.(restoredModelGroupChoice);
-  target.setAttachedSourceRouteChoice?.(null);
+  target.setAttachedSourceRouteChoice?.(
+    restoredAttachedSourceRouteId && controlledDeviceId
+      ? { controlledDeviceId, id: restoredAttachedSourceRouteId }
+      : null,
+  );
   target.setPinnedSourceDeviceId?.(null);
   target.userTouchedWorkspaceRef.current = true;
   target.userTouchedRuntimeRef.current = true;
