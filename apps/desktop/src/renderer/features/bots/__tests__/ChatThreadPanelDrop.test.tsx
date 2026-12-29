@@ -362,6 +362,40 @@ describe('ChatThreadPanel', () => {
     expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B']);
   });
 
+  it('keeps ordered failed copies across same-owner repair and clears them when switching accounts', async () => {
+    const initial = getDataOwnerGeneration();
+    onTestFinished(() => setDataOwnerGeneration(initial.dataOwnerId, initial.generation));
+    setDataOwnerGeneration('account-a', 1);
+    const id = 'repair-and-switch';
+    const first = openCopies(id);
+    const finishA = deferCopy();
+    const finishB = deferCopy();
+    await submitCopy('A');
+    await submitCopy('B');
+    await finishB(copyFailure);
+    await finishA(copyFailure);
+    first.unmount();
+
+    setDataOwnerGeneration('account-a', 2);
+    const repaired = openCopies(id);
+    await screen.findByRole('textbox');
+    expect(retryCopy()).toBeTruthy();
+    mocks.shareToMain.mockClear().mockResolvedValue(copySuccess);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'bots.groupChat.server.thread.retryPost' })).toBeNull());
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B']);
+
+    mocks.shareToMain.mockClear().mockResolvedValue(copyFailure);
+    await submitCopy('C');
+    await waitFor(() => expect(retryCopy()).toBeTruthy());
+    repaired.unmount();
+
+    setDataOwnerGeneration('account-b', 3);
+    openCopies(id);
+    await screen.findByRole('textbox');
+    expect(screen.queryByRole('button', { name: 'bots.groupChat.server.thread.retryPost' })).toBeNull();
+  });
+
   async function editFirstReply(groupId: string) {
     const group = makeGroup({ id: groupId });
     const sessionId = botGroupSidebarSessionId(group.id);

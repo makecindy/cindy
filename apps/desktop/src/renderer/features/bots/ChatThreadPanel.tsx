@@ -84,11 +84,12 @@ export type BotGroupSharedReplies = ReadonlyMap<string, { messageId: string; byS
 
 let nextShareOrder = 0;
 type FailedShares = ReadonlyMap<string, number>;
-const unpostedStore = { owner: getDataOwnerGeneration(), replies: new Map<string, FailedShares>(), listeners: new Set<() => void>() };
+const unpostedStore = { owner: getDataOwnerGeneration().dataOwnerId, replies: new Map<string, FailedShares>(), listeners: new Set<() => void>() };
 const NONE_UNPOSTED: FailedShares = new Map();
 function unpostedReplies() {
-  if (!isDataOwnerGenerationCurrent(unpostedStore.owner)) {
-    unpostedStore.owner = getDataOwnerGeneration();
+  const owner = getDataOwnerGeneration().dataOwnerId;
+  if (unpostedStore.owner !== owner) {
+    unpostedStore.owner = owner;
     unpostedStore.replies.clear();
   }
   return unpostedStore.replies;
