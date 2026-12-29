@@ -36533,6 +36533,100 @@ describe('CodexAgent upstream-response-idle watchdog', () => {
     }
   });
 
+  it('serverRequestResolved 取消只读 cindy_project_query 确认后释放停表令牌并恢复计时', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-idle-project-query-'));
+    tempRoots.push(workspace);
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      let turnSeq = 0;
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) return { turn: { id: `turn-${++turnSeq}` } };
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      }, { userAgent: 'mock-codex/0.156.0' });
+      const handle = await agent.startSession({
+        sessionId: 'session-idle-project-query-cancelled',
+        sessionInstanceId: 'session-idle-project-query-cancelled-instance',
+        model: 'gpt-5.4',
+        workingDir: workspace,
+        permissionMode: 'bypassPermissions',
+        readOnlyTools: true,
+        imProjectQuery: {
+          requested: false,
+          invoke: vi.fn(async () => 'query-result'),
+          snapshot: {
+            commit: 'c'.repeat(40),
+            read: vi.fn(async () => 'pinned'),
+            document: vi.fn(async () => 'saved-doc'),
+            activate: vi.fn(async () => {}),
+            isOwnerTurn: vi.fn(() => true),
+          },
+        },
+      });
+      const seen = collectEvents(handle);
+      let requestedId = '';
+      handle.setInteractionResolver((req) => {
+        requestedId = req.requestId;
+        return new Promise<InteractionDecision>(() => undefined);
+      });
+      await handle.send({ type: 'user', content: 'write snapshot doc' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.dynamicToolCall || !handlers.serverRequestResolved) {
+        throw new Error('expected dynamicToolCall and serverRequestResolved handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      const toolPromise = handlers.dynamicToolCall({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        callId: 'req-project-doc-1',
+        namespace: null,
+        tool: 'cindy_project_query',
+        arguments: {
+          operation: 'snapshot_document',
+          arguments_json: JSON.stringify({ format: 'md', content: 'notes' }),
+        },
+      }, { requestId: 'req-project-doc-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(requestedId).toMatch(/^project-document-/);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      handlers.serverRequestResolved({
+        threadId: 'start-thread-id',
+        requestId: 'req-project-doc-1',
+      });
+      await expect(toolPromise).resolves.toMatchObject({ success: false });
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'interaction_dismissed',
+        data: expect.objectContaining({
+          requestId: requestedId,
+          reason: 'server_request_resolved',
+          resolvedAs: 'deny',
+        }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('迟到的旧 turn collab 收口不重启新 turn idle 计时或注入前台状态 omitted=%s', async (omitted) => {
     vi.useFakeTimers();
     try {

@@ -11002,7 +11002,10 @@ assertRouteCurrent();
             query: imQuery,
             deps: this.deps,
             policy,
-            resolve: (req) => withUpstreamUserWait(params.threadId, () => dispatchInteraction(req)),
+            resolve: (req) => dispatchSnapshotCheckoutInteraction(req, {
+              turnId: params.turnId,
+              serverRequestId: String(meta.requestId),
+            }),
             isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
             context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
