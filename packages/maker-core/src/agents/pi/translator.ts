@@ -1,7 +1,7 @@
 import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { isReasoningDominatedOutputLimit, parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { parseChineseTimeOfDayResetAt } from '@cindy/maker-shared/usage-limit-reset';
 import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
 
@@ -128,6 +128,10 @@ export interface PiTranslateContext {
   cacheRecoveryHandled?: boolean;
   logger: Logger;
   currentModel?: string;
+  currentApi?: string;
+  activeMessageApi?: string;
+  finalAssistantRequestApi?: string;
+  finalAssistantRequestContextTokens?: number;
   getPriceVariant?: () => 'standard' | 'priority';
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
   contextWindow: number;
@@ -164,6 +168,7 @@ export interface PiTranslateContext {
   pendingHostTurnStartToken: symbol | null;
   hostAbortRequestGeneration: number | null;
   hostAbortRequestTokens: Set<symbol>;
+  hostAbortAfterReply: boolean;
   thinkingIdPrefix: string;
   thinkingSeq: number;
   thinkingBlocks: Map<number, PiThinkingBlock>;
@@ -209,6 +214,8 @@ const OPENAI_RESPONSES_APIS = new Set([
   'azure-openai-responses',
 ]);
 
+const PI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
+
 export function isPiSummarizedThinkingModel(model?: string, api?: string): boolean {
   if (api && OPENAI_RESPONSES_APIS.has(api)) return true;
   if (!model) return false;
@@ -222,6 +229,9 @@ export function setPiTranslateModel(
 ): void {
   if (typeof model === 'string' && model.trim().length > 0) {
     ctx.currentModel = model.trim();
+  }
+  if (typeof api === 'string' && api.trim().length > 0) {
+    ctx.currentApi = api.trim();
   }
   ctx.tokenSpeed.setSummarizedThinking(isPiSummarizedThinkingModel(model, api));
 }
@@ -285,6 +295,7 @@ export function createPiTranslateContext(
     pendingHostTurnStartToken: null,
     hostAbortRequestGeneration: null,
     hostAbortRequestTokens: new Set(),
+    hostAbortAfterReply: false,
     thinkingIdPrefix: `pi-think-${randomUUID()}`,
     thinkingSeq: 0,
     thinkingBlocks: new Map(),
@@ -346,14 +357,15 @@ export function rollbackPiHostTurnStart(
   }
 }
 
-export function markPiHostAbortRequested(ctx: PiTranslateContext): PiHostAbortRequestToken {
+export function markPiHostAbortRequested(ctx: PiTranslateContext, afterReply = false): PiHostAbortRequestToken {
   const targetGeneration = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null
     ? ctx.turnGeneration + 1
     : ctx.turnGeneration;
   if (ctx.hostAbortRequestGeneration !== targetGeneration) {
-    ctx.hostAbortRequestTokens.clear();
+    clearPiHostAbortRequests(ctx);
     ctx.hostAbortRequestGeneration = targetGeneration;
   }
+  if (afterReply) ctx.hostAbortAfterReply = true;
   const token = Symbol('pi-host-abort-request');
   ctx.hostAbortRequestTokens.add(token);
   return token;
@@ -364,7 +376,7 @@ export function rollbackPiHostAbortRequest(
   token: PiHostAbortRequestToken,
 ): void {
   ctx.hostAbortRequestTokens.delete(token);
-  if (ctx.hostAbortRequestTokens.size === 0) ctx.hostAbortRequestGeneration = null;
+  if (ctx.hostAbortRequestTokens.size === 0) clearPiHostAbortRequests(ctx);
 }
 
 export function isCurrentTurnHostAbortRequested(
@@ -381,6 +393,7 @@ export function isCurrentTurnHostAbortRequested(
 function clearPiHostAbortRequests(ctx: PiTranslateContext): void {
   ctx.hostAbortRequestTokens.clear();
   ctx.hostAbortRequestGeneration = null;
+  ctx.hostAbortAfterReply = false;
 }
 
 const PI_GENERATION_HEARTBEAT_MS = 5_000;
@@ -1021,6 +1034,22 @@ function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string;
   ctx.contextMeasured = true;
 }
 
+function isPiResponsesContextOverflowOutputLimit(ctx: PiTranslateContext): boolean {
+  const api = ctx.finalAssistantRequestApi;
+  if (!api || !OPENAI_RESPONSES_APIS.has(api)) return false;
+  const contextWindow = ctx.workingContextWindow && ctx.workingContextWindow > 0
+    ? Math.min(ctx.workingContextWindow, ctx.contextWindow)
+    : ctx.contextWindow;
+  const outputTokens = ctx.finalAssistantUsage?.outputTokens;
+  return contextWindow > 0
+    && ctx.finalAssistantRequestContextTokens !== undefined
+    && ctx.finalAssistantRequestContextTokens >= contextWindow
+    && outputTokens !== undefined
+    && outputTokens <= PI_RESPONSES_MIN_OUTPUT_TOKENS
+    && ctx.finalAssistantUsage !== undefined
+    && isReasoningDominatedOutputLimit(ctx.finalAssistantUsage);
+}
+
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
   if (message.stopReason === 'error') return true;
   if (message.stopReason !== 'aborted') return false;
@@ -1145,8 +1174,12 @@ function translatePiEventInternal(
       ctx.requestWindowExceeded = false;
       ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
+      ctx.activeMessageApi = undefined;
+      ctx.finalAssistantRequestApi = undefined;
+      ctx.finalAssistantRequestContextTokens = undefined;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
+        ctx.hostAbortAfterReply = false;
         ctx.pendingAssistantError = null;
         ctx.finalAssistantText = '';
         ctx.finalAssistantStopReason = null;
@@ -1156,6 +1189,7 @@ function translatePiEventInternal(
         return;
       }
       ctx.turnGeneration += 1;
+      ctx.currentApi = undefined;
       ctx.plan = new PiPlan();
       ctx.pendingPlans.clear();
       ctx.cacheRecoveryHasOutput = false;
@@ -1222,6 +1256,9 @@ function translatePiEventInternal(
       ctx.thinkingBlocks.clear();
       ctx.streamStopTokenByIndex.clear();
       const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string } | undefined;
+      ctx.activeMessageApi = typeof message?.api === 'string' && message.api.trim().length > 0
+        ? message.api.trim()
+        : undefined;
       if (
         (typeof message?.model === 'string' && message.model.trim().length > 0) ||
         (typeof message?.api === 'string' && message.api.trim().length > 0)
@@ -1262,6 +1299,17 @@ function translatePiEventInternal(
     case 'message_end': {
       const message = event.message as PiAssistantMessage | undefined;
       if (!message || message.role !== 'assistant') return;
+      const requestApi = typeof message.api === 'string' && message.api.trim().length > 0
+        ? message.api.trim()
+        : ctx.activeMessageApi;
+      if (requestApi) {
+        ctx.currentApi = requestApi;
+      }
+      ctx.finalAssistantRequestApi = requestApi;
+      ctx.finalAssistantRequestContextTokens = requestApi && OPENAI_RESPONSES_APIS.has(requestApi)
+        ? (message.usage?.input ?? 0) + (message.usage?.cacheRead ?? 0) + (message.usage?.cacheWrite ?? 0)
+        : undefined;
+      ctx.activeMessageApi = undefined;
       if (message.cindyCacheRecoveryHandled === true) ctx.cacheRecoveryHandled = true;
       const pendingPriceVariant = ctx.pendingPriceVariants.shift();
       const reportedPriceVariant = priceVariantFromServiceTier(message.usage?.service_tier);
@@ -1571,7 +1619,12 @@ function translatePiEventInternal(
       ctx.requestWindowExceeded = false;
       const outputLimited = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
-        && ctx.finalAssistantStopReason === 'length';
+        && ctx.finalAssistantStopReason === 'length'
+        && !isPiResponsesContextOverflowOutputLimit(ctx);
+      const contextOverflowedResponses = !hostAbortRequested
+        && !ctx.terminalAssistantErrorEmitted
+        && ctx.finalAssistantStopReason === 'length'
+        && isPiResponsesContextOverflowOutputLimit(ctx);
       const safetyRefusalStopped = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
         && isSafetyRefusalStopReason(ctx.finalAssistantStopReason);
@@ -1585,7 +1638,13 @@ function translatePiEventInternal(
           : {}),
         ...(generationTrace ? { generationTrace } : {}),
       };
-      const terminalError = pendingAssistantError ?? (outputLimited ? {
+      const terminalError = pendingAssistantError ?? (contextOverflowedResponses ? {
+        message: 'Pi request exceeded the configured context window.',
+        sdkError: 'Pi request exceeded the configured context window',
+        reason: CONTEXT_OVERFLOW_REASON,
+        result: ctx.finalAssistantText,
+        usage,
+      } : outputLimited ? {
         message: 'Pi reached the model output limit. The response may be incomplete.',
         sdkError: 'Pi response stopped at the model output limit',
         reason: 'output-limit',
@@ -1605,6 +1664,7 @@ function translatePiEventInternal(
         : hostAbortRequested || ctx.finalAssistantStopReason === 'aborted'
           ? 'cancelled'
           : 'completed';
+      const replyDelivered = outcome === 'cancelled' && ctx.hostAbortAfterReply;
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {
@@ -1643,6 +1703,7 @@ function translatePiEventInternal(
           requestUsage: ctx.requestUsageTracker.snapshot(),
           result: outputLimited || outcome === 'completed' ? ctx.finalAssistantText : '',
           status: outcome,
+          ...(replyDelivered ? { replyDelivered } : {}),
           ...(silentStop ? { silentStop: true } : {}),
           usage,
         },

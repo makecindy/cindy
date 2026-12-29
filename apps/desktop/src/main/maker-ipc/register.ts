@@ -1,5 +1,5 @@
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   evaluateMessageSourcePolicy,
   resolveHostExecutionSubject,
@@ -1021,7 +1021,7 @@ import {
 } from './botDirectMessageService.js';
 import { createBotGroupChatService, settleBotGroupLaneTerminal, type BotGroupChatService, type BotGroupChatServiceDeps, type BotGroupLaneTerminal } from './botGroupChatService.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from './botGroupRuntimeFailure.js';
+import { activeBotGroupInputId, settleClosedBotGroupTurn, settleStoppedBotGroupTurn, settleUndispatchedBotGroupTurn } from './botGroupRuntimeFailure.js';
 import { applyProviderMemoryCommand } from './providerCredentialCommandsCore.js';
 import { isRetiredGroupWelcomeInput, withChatRoomAuthority, withChatServer } from './chatServer.js';
 import { withBotGroupUiMock } from './botGroupUiMock.js';
@@ -1565,7 +1565,7 @@ import {
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
 import { buildCreateSessionLogFields, registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
-import { receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
+import { confirmSessionStop, receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
 import { createSessionStartTimer, logSessionStartTiming, type SessionStartOutcome } from './sessionStartTiming.js';
 import {
   createOrcaRemoteWorkerHost,
@@ -1922,8 +1922,10 @@ import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
+  sanitizeLocalDraftModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { registerActiveModelGroupBindingReader } from '../model-groups/startBridge.js';
 import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
@@ -4733,6 +4735,7 @@ function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
   interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);
   autoResumeBookkeeping.teardown(sessionId);
   deferredProductTurnFailureGate.clearSession(sessionId);
+  usageLimitAutoResume.noteUserAction(sessionId);
   networkRecoveryAutoResume.noteUserAction(sessionId);
   cancelSavedNetworkRecoveryWaitForUser(sessionId);
 }
@@ -8253,10 +8256,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       && !context.preserveAutoResumeIntent && !rehydrateCloseSuppression.isSuppressed(session.id)) {
       runtimePluginBudgetClearer?.(session.id);
     }
-    const inputId = agentInputCoordinatorHolder?.getActiveInputClientId(session.id) ?? null;
-    const provenance = agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
-    const groupInputId = inputId && provenance?.clientId === inputId && provenance.autoResume
-      ? provenance.retrySourceClientId ?? inputId : inputId;
+    const groupInputId = activeBotGroupInputId(agentInputCoordinatorHolder, session.id);
     const isRuntimeRefresh = context.closeReason === 'runtime-refresh';
     void settleClosedBotGroupTurn(botGroupChatServiceHolder, session.id, groupInputId,
       context.preserveAutoResumeIntent || rehydrateCloseSuppression.isSuppressed(session.id) ||
@@ -9551,7 +9551,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   initGithubIssueSubmit(
     issueConfirmBridge,
-    (sessionId) => turnModelPromiseBySession.get(sessionId) ?? readSessionModelForUsage(sessionId),
+    (sessionId) => (sessionTurnActivityTracker.isSessionInTurn(sessionId) ? turnModelPromiseBySession.get(sessionId) : undefined) ?? readSessionModelForUsage(sessionId),
     (sessionId) => maker.getSession(sessionId)?.agentKind === 'acp',
   );
   initRenameSessionsConfirm(renameSessionsConfirmBridge);
@@ -9841,9 +9841,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (p.modelGroup === null) {
         modelGroup = null;
       } else {
-        const valid = sanitizeLocalCustomModelGroupSelection(p.modelGroup);
+        const valid = sanitizeLocalDraftModelGroupSelection(p.modelGroup);
         if (!valid) {
-          throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+          throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local route selection');
         }
         modelGroup = valid;
       }
@@ -9899,6 +9899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(p.effort !== undefined ? { effort: p.effort } : {}),
         ...(p.fast !== undefined ? { fast: p.fast } : {}),
         ...(deviceId ? { deviceId } : {}),
+        ...(hasModelGroup ? { modelGroup } : {}),
         ...(hasPermissionMode ? { permissionMode } : {}),
       });
       return;
@@ -21506,6 +21507,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
       const snapshot = inputCoordinator.getQueueControlSnapshot(sessionId);
       const inspection = inputCoordinator.getQueueInspection(sessionId);
+      const orcaSources = inputCoordinator.getOrcaQueueInspectionSources(sessionId);
       return {
         pendingQueue: snapshot.pendingQueue,
         steeringClientIds: snapshot.steeringQueueClientIds,
@@ -21517,7 +21519,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           position: entry.position,
           source:
             entry.source === 'orca'
-              ? ('lead' as const)
+              ? orcaSources.get(entry.queuedMessageId) === 'peer' || orcaSources.get(entry.queuedMessageId) === 'worker'
+                ? ('worker' as const)
+                : ('lead' as const)
               : entry.source === 'scheduler'
                 ? ('scheduler' as const)
                 : ('user' as const),
@@ -21749,7 +21753,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     getWorkerQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),
-    getActiveInputClientId: (sessionId) => inputCoordinator.getActiveInputClientId(sessionId),
+    getActiveInputClientId: (sessionId, vendorGeneration) =>
+      inputCoordinator.getActiveInputClientId(sessionId, vendorGeneration),
+    getActiveTurnDeliveredInputs: (sessionId, opts) =>
+      inputCoordinator.getActiveTurnDeliveredInputs(sessionId, opts),
     ...orcaQueueHostDeps,
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
@@ -22482,6 +22489,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(pick.route.agentDeviceId ? { agentDeviceId: pick.route.agentDeviceId } : {}),
         },
         commit: pick.commit,
+        bind: (sessionId: string) => {
+          bindModelGroupSession(
+            sessionId,
+            { type: 'route', id: groupId },
+            modelGroupCandidateKey(pick.route),
+          );
+        },
         reportSwitch: async (sessionId, from) => {
           if (!from.providerId || !from.model) return;
           const configuredRoute = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId });
@@ -22905,6 +22919,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     return null;
   }
+
+  registerActiveModelGroupBindingReader(activeModelGroupBinding);
 
   const recoveryModelGroupBinding = createRecoveryModelGroupBindingReader({
     readActive: activeModelGroupBinding,
@@ -26625,8 +26641,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const sess = lookup.session;
     handleAgentIslandSessionStopped(sess);
     try {
-      if (record) await observeExplicitAbort(sess, record);
-      else await sess.abort();
+      await confirmSessionStop(sess, async () => {
+        if (record) await observeExplicitAbort(sess, record);
+        else await sess.abort();
+      });
     } finally {
       cleanupPendingInteractionsForSession(sessionId, 'session_aborted');
     }
@@ -26934,6 +26952,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     reconcileTurnIdle: (sessionId) => {
       return reconcileSessionTurnIdle(sessionId, 'authoritative-idle');
     },
+    onStoppedTurnRelease: (sessionId) => {
+      void settleStoppedBotGroupTurn(botGroupChatServiceHolder, sessionId,
+        activeBotGroupInputId(agentInputCoordinatorHolder, sessionId),
+        agentInputCoordinatorHolder?.getActiveInputClientIds(sessionId)).catch(() =>
+        log.warn('Bot group stopped turn settlement failed', { sessionId }));
+    },
     hasPendingInteraction: hasPendingAgentInteractionForSession,
     getAgentKind: (sessionId) => builtinAgentKindOrNull(getStableSessionForTurnBoundary(sessionId)?.agentKind),
     getSdkSessionId: async (sessionId) => {
@@ -27177,7 +27201,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         return;
       }
-      if (inputCoordinator.getProjection(sessionId).errorReason === ACP_ACTION_REQUIRED_REASON) return;
+      const projectionErrorReason = inputCoordinator.getProjection(sessionId).errorReason;
+      if (projectionErrorReason === ACP_ACTION_REQUIRED_REASON || projectionErrorReason === ACP_POLICY_REFUSAL_REASON) return;
       const failureKind = classifyChildTaskTerminalFailure(error);
       if (!failureKind) return;
       const db = getCurrentDbClientSnapshot();
@@ -27232,7 +27257,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined
         ? { senderSessionId: item.origin.senderSessionId, expiresAtMs: item.expiresAtMs } : undefined;
-      if ((expiry || item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+      const sealPeer = Boolean(item.orcaPeerDelivery) && !opts?.admissionFailed;
+      if (sealPeer || ((expiry || item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
         const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
         for (const clientId of clientIds) void saveCancelledInputDelivery(sessionId, clientId, expiry).catch((error) => {
           log.warn('input delivery cancellation persistence failed', { sessionId, error: String(error) });
@@ -28762,7 +28788,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!remote) assertTrustedAppRendererEvent(event);
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, remote, opts);
-      usageLimitAutoResume.clear(sid);
+      usageLimitAutoResume.noteUserAction(sid);
       deferredChildTaskFailures.clear(sid);
       networkRecoveryAutoResume.noteUserAction(sid);
       cancelSavedNetworkRecoveryWaitForUser(sid);
@@ -29300,18 +29326,51 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
-      for (const row of activityService?.listRestoredActiveSessions() ?? []) {
+      const indexById = new Map<string, number>();
+      for (let i = 0; i < sessionsList.length; i += 1) {
+        const current = sessionsList[i];
+        const sid = current?.sessionId;
+        if (typeof sid !== 'string') continue;
+        indexById.set(sid, i);
+        if (!provisioningById.has(sid) && current.isTurnRunning !== true
+          && activityService?.isUnvalidatedRestoredUnread?.(sid)) {
+          const {
+            activityCompletionToken: _completionToken,
+            activityCurrentActionSummary: _actionSummary,
+            ...existing
+          } = current;
+          sessionsList[i] = { ...existing, activityPhase: 'idle', activityAttention: false };
+        }
+      }
+      for (const row of activityService?.listPublishableActiveSessions() ?? []) {
         if (provisioningById.has(row.sessionId)) continue;
-        const index = sessionsList.findIndex((item) => item.sessionId === row.sessionId);
-        if (index < 0) {
+        const index = indexById.get(row.sessionId);
+        if (index === undefined) {
+          indexById.set(row.sessionId, sessionsList.length);
           sessionsList.push(row);
           continue;
         }
-        if (row.activityPhase !== 'needs-interaction') continue;
         const current = sessionsList[index];
-        if (!current || !activityService?.showsRestoredAwaiting(row.sessionId, current.activityPhase)) continue;
-        const { activityCompletionToken: _completionToken, ...existing } = current;
-        sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
+        if (!current) continue;
+        if (row.activityPhase === 'needs-interaction'
+          && activityService?.showsRestoredAwaiting(row.sessionId, current.activityPhase)) {
+          const { activityCompletionToken: _completionToken, ...existing } = current;
+          sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
+          continue;
+        }
+        if (row.activityPhase === 'running'
+          && current.activityPhase !== 'running'
+          && current.activityPhase !== 'needs-interaction'
+          && current.activityAttention !== true) {
+          const { activityCompletionToken: _completionToken, ...existing } = current;
+          sessionsList[index] = {
+            ...existing,
+            activityPhase: 'running',
+            activityAttention: false,
+            ...(typeof row.activityCurrentActionSummary === 'string'
+              ? { activityCurrentActionSummary: row.activityCurrentActionSummary } : {}),
+          };
+        }
       }
       const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
         ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;

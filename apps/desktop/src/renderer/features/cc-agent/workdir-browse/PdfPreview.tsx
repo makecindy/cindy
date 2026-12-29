@@ -468,9 +468,9 @@ export function PdfPreview({
         if (cancelled) return;
         loadingTask = pdfjs.getDocument({
           data: bytes,
-          cMapUrl: '/pdfjs/cmaps/',
+          cMapUrl: new URL('./pdfjs/cmaps/', document.baseURI).href,
           cMapPacked: true,
-          standardFontDataUrl: '/pdfjs/standard_fonts/',
+          standardFontDataUrl: new URL('./pdfjs/standard_fonts/', document.baseURI).href,
         });
         loadingTask.onPassword = (update: (password: string) => void) => {
           if (!cancelled) {

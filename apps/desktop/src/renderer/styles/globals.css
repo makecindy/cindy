@@ -3974,3 +3974,59 @@ html[data-gpu-fallback='true']:is([data-theme='cindy-light'], [data-theme='cindy
     forced-color-adjust: none;
   }
 }
+
+.teammate-unread-pill {
+  position: absolute;
+  right: -1.5px;
+  bottom: -1.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 11px;
+  min-width: 11px;
+  padding: 0 3px;
+  border-radius: 9999px;
+  background-color: var(--bot-avatar-unread-pill-bg);
+  color: var(--bot-unread-fg);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  box-shadow: 0 0 0 1.5px hsl(var(--sidebar));
+  backdrop-filter: blur(8px) saturate(1.15);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+}
+
+.dark .teammate-unread-pill {
+  backdrop-filter: blur(4px) saturate(1.15);
+  -webkit-backdrop-filter: blur(4px) saturate(1.15);
+}
+
+.teammate-unread-pill-single {
+  width: 11px;
+  padding: 0;
+}
+
+.teammate-unread-pill-mention {
+  background-color: var(--bot-unread-bg);
+}
+
+.teammate-muted-unread-dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 9999px;
+  background-color: var(--bot-avatar-unread-pill-bg);
+  box-shadow: 0 0 0 1.5px hsl(var(--sidebar));
+  backdrop-filter: blur(8px) saturate(1.15);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+}
+
+.dark .teammate-muted-unread-dot {
+  backdrop-filter: blur(4px) saturate(1.15);
+  -webkit-backdrop-filter: blur(4px) saturate(1.15);
+}

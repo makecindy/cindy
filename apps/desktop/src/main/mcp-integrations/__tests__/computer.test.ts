@@ -6337,6 +6337,33 @@ describe('foreground input while the person is using this computer', () => {
     powerMonitorState.idleState = 'active';
   });
 
+  it.each(['session', 'all'])('cancels a foreground click when cleanup (%s) runs during the initial idle probe', async (scope) => {
+    const probe = createDeferred<void>();
+    const runtime = createComputerRuntime({
+      downloadEdition: 'dev',
+      getPath: () => os.tmpdir(),
+      powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 3600, getSystemIdleState: () => 'active' },
+      prepareIdleSample: () => probe.promise,
+      outboundFetch: vi.fn(),
+      resolveOutboundProxy: vi.fn(),
+      isSecureTarget: vi.fn(),
+    });
+    try {
+      await runtime.callComputerDriverTool('get_window_state', target, context);
+      const click = runtime.callComputerDriverTool('click', {
+        ...target, x: 10, y: 10, delivery_mode: 'foreground',
+      }, context);
+      if (scope === 'session') await runtime.cleanupComputerDriverSession(context.sessionId);
+      else await runtime.cleanupAllComputerDriverSessions();
+      probe.resolve();
+      await expect(click).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+      expect(mcpConnectMock).toHaveBeenCalledTimes(1);
+      expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'click')).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it.skipIf(originalPlatform === 'win32')('uses compositor idle and revokes foreground input on resume, lock or loss', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'kde-input-'));
     const peer = new Worker(new URL('../../../../native/wayland-idle/monitor.test.cjs', import.meta.url),

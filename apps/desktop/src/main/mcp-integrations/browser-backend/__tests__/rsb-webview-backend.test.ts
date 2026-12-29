@@ -30,6 +30,7 @@ function fakeRegistry(rows: TabRecord[], wcMap: Map<string, WebContents>): FakeR
     listAll: () => rows.slice(),
     listBySession: (sid: string) => rows.filter((r) => r.sessionId === sid),
     getWebContentsByTabId: (tabId: string) => wcMap.get(tabId) ?? null,
+    findByWebContentsId: (webContentsId: number) => rows.find((r) => r.webContentsId === webContentsId) ?? null,
     listPinned: () => (activePinLeases.size > 0 ? ['t1'] : []),
     isPinned: () => activePinLeases.size > 0,
     pin: (tabId: string) => {
@@ -2139,7 +2140,7 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         sessionListeners.get(event)?.delete(listener);
       },
     };
-    const downloadURL = vi.fn((url: string) => {
+    const downloadURL = vi.fn((url: string, target: WebContents = wc) => {
       let doneListener: ((...args: unknown[]) => void) | undefined;
       const item = {
         getFilename: () => 'page-resource.bin',
@@ -2147,19 +2148,22 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         getMimeType: () => 'application/octet-stream',
         getTotalBytes: () => 4,
         getReceivedBytes: () => 4,
-        setSavePath: (filePath: string) => writeFileSync(filePath, 'data'),
+        setSavePath: vi.fn((filePath: string) => writeFileSync(filePath, 'data')),
         cancel: vi.fn(),
         on: vi.fn(),
         once: (event: string, listener: (...args: unknown[]) => void) => {
           if (event === 'done') doneListener = listener;
         },
       };
+      const event = { preventDefault: vi.fn() };
       for (const listener of sessionListeners.get('will-download') ?? []) {
-        listener({}, item, wc);
+        listener(event, item, target);
       }
       setTimeout(() => doneListener?.({}, 'completed'), 0);
+      return { event, item };
     });
     Object.assign(wc, {
+      id: 101,
       once: vi.fn(),
       session,
       downloadURL,
@@ -2685,6 +2689,26 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         result: { started: true },
         downloads: [{ state: 'completed' }],
       });
+      await env.backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels an uncaptured download only on a tab registered to the agent session (#24615)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-uncaptured-download-'));
+    try {
+      const env = buildPageEnv({ uploadRoot: root });
+      await env.backend.call({ action: 'act', targetId: 't1', request: { kind: 'evaluate', fn: '1' } } as never);
+      const userTab = { ...env.wc, id: 202 } as unknown as WebContents;
+
+      const fromUserTab = env.downloadURL('https://example.test/user-download', userTab);
+      const fromAgentTab = env.downloadURL('https://example.test/agent-download');
+
+      expect(fromUserTab.event.preventDefault).not.toHaveBeenCalled();
+      expect(fromUserTab.item.setSavePath).not.toHaveBeenCalled();
+      expect(fromUserTab.item.cancel).not.toHaveBeenCalled();
+      expect(fromAgentTab.event.preventDefault).toHaveBeenCalledTimes(1);
       await env.backend.dispose();
     } finally {
       await fs.rm(root, { recursive: true, force: true });

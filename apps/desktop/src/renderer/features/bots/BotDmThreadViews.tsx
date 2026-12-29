@@ -20,6 +20,8 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { Message } from '@/lib/ccAgent.types';
 import type { BotChatIdentity } from './BotSessionContentHeader';
+import { namedTopicTitle, useDmTopicTitle } from './dmTopicTitle';
+import { hasBlockingEscapeOverlay, isPlainUnconsumedEscape } from '@/features/right-sidebar/plugins/web-browser/lib/browserCommentEscape';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
@@ -102,6 +104,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible, deviceId);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
+  const title = namedTopicTitle(useDmTopicTitle(threadSessionId, deviceId));
   const jump = useMemo(() => threadSessionId && focusMessageId ? {
     kind: 'conversation-search' as const, sessionId: threadSessionId,
     messageId: focusMessageId, messageIdKind: 'clientId' as const, messageClientId: focusMessageId,
@@ -142,11 +145,15 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (!isPlainUnconsumedEscape(event)) return;
+      const panel = panelRef.current;
       const focused = document.activeElement;
-      if (!focused || !panelRef.current?.contains(focused)) return;
-      if (isEditableKeyboardTarget(event.target) || isEditableKeyboardTarget(focused)) return;
-      if (focused.closest('[role="dialog"],[role="menu"]')) return;
+      const target = event.target;
+      if (!(target instanceof Element) || !panel?.contains(target) || !focused || !panel.contains(focused)) return;
+      if (isEditableKeyboardTarget(target) || isEditableKeyboardTarget(focused)) return;
+      if (focused.closest('[role="dialog"],[role="menu"]') || target.closest('[role="dialog"],[role="menu"]')) return;
+      if (panel.querySelector('[data-user-message-edit], [data-composer-suggestion-panel]')) return;
+      if (hasBlockingEscapeOverlay(document)) return;
       onClose();
     };
     window.addEventListener('keydown', onKey);
@@ -206,7 +213,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
       )}
   </ThreadPanelRoot>;
   return (
-    <ThreadPanel embedded={embedded} panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
+    <ThreadPanel title={title} embedded={embedded} panelRef={panelRef} rootClientId={rootClientId} onClose={onClose} resize={resize}>
       <div className="flex min-h-0 flex-1 flex-col">
         {state.kind === 'ready' ? (
           <CCAgentSessionView
