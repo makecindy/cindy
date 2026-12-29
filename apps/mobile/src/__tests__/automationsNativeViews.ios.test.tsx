@@ -553,7 +553,7 @@ describe('iOS native automations views', () => {
       (item: { interactiveDismissDisabled?: boolean }) => item.interactiveDismissDisabled,
     );
 
-    async function open(mode: 'create' | 'edit') {
+    async function open(mode: 'create' | 'edit', schedule: RemoteSchedule = optionsSchedule) {
       const close = vi.fn();
       const submit = vi.fn().mockResolvedValue(undefined);
       await act(async () => root.render(
@@ -561,7 +561,7 @@ describe('iOS native automations views', () => {
           visible
           mode={mode}
           initialDeviceId="mac-1"
-          initialSchedule={mode === 'edit' ? optionsSchedule : undefined}
+          initialSchedule={mode === 'edit' ? schedule : undefined}
           targets={[
             { deviceId: 'mac-1', deviceName: 'MacBook', online: true },
             { deviceId: 'mac-2', deviceName: 'Mac mini', online: true },
@@ -664,6 +664,48 @@ describe('iOS native automations views', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it.each(['cancel', 'swipe', 'save'] as const)('marks a retained native cron edit as cadence-touched on %s', async (trigger) => {
+      const intervalSchedule: RemoteSchedule = {
+        ...optionsSchedule,
+        intervalMs: 90_000,
+        cronExpr: '0 9 * * *',
+      };
+      const { close, submit } = await open('edit', intervalSchedule);
+      field('cron').text.set('*/5 * * * *');
+      if (trigger === 'cancel') {
+        await act(async () => field('cancel').onPress());
+        await act(async () => h.alert.mock.calls[0][2][0].onPress?.());
+        await act(async () => field('cron').onTextChange('*/5 * * * *'));
+      } else if (trigger === 'swipe') {
+        await act(async () => sheet().onIsPresentedChange(false));
+        await act(async () => field('cron').onTextChange('*/5 * * * *'));
+      }
+      await act(async () => field('submit').onPress());
+      expect(submit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+        cronExpr: '*/5 * * * *',
+        intervalMs: null,
+      }));
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves intervalMs when retaining a non-cron edit on a custom-interval schedule', async () => {
+      const intervalSchedule: RemoteSchedule = {
+        ...optionsSchedule,
+        intervalMs: 90_000,
+        cronExpr: '0 9 * * *',
+      };
+      const { close, submit } = await open('edit', intervalSchedule);
+      field('name').text.set('Renamed interval job');
+      await act(async () => field('cancel').onPress());
+      await act(async () => h.alert.mock.calls[0][2][0].onPress?.());
+      await act(async () => field('submit').onPress());
+      expect(submit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+        name: 'Renamed interval job',
+        intervalMs: 90_000,
+      }));
+      expect(close).toHaveBeenCalledTimes(1);
     });
   });
 

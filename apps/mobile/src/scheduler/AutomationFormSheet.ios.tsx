@@ -260,23 +260,28 @@ export function AutomationFormSheet({
     return Array.from(set);
   }, [activeTimezone]);
 
-  const readForm = (): AutomationFormSnapshot => ({
-    draft: {
-      ...draft,
-      name: nameField.text.get(),
-      prompt: promptField.text.get(),
-      workingDir: workingDirField.text.get(),
-    },
-    cadence: { ...cadence, cronExpr: cronField.text.get() },
-  });
+  const readForm = () => {
+    const cronExpr = cronField.text.get();
+    return {
+      draft: {
+        ...draft,
+        name: nameField.text.get(),
+        prompt: promptField.text.get(),
+        workingDir: workingDirField.text.get(),
+      },
+      cadence: { ...cadence, cronExpr },
+      cadenceTouched: cadenceTouched || cronExpr !== cadence.cronExpr,
+    };
+  };
   const deviceChanged = mode === 'create' && originalDevice.current !== null &&
     selectedDeviceId !== originalDevice.current;
-  const hasChanges = (form: AutomationFormSnapshot) =>
-    deviceChanged || isAutomationFormDirty(initialForm.current, form.draft, form.cadence, cadenceTouched);
+  const hasChanges = (form: AutomationFormSnapshot, touched = cadenceTouched) =>
+    deviceChanged || isAutomationFormDirty(initialForm.current, form.draft, form.cadence, touched);
 
   const retainUnsavedInput = () => {
     const current = readForm();
-    if (!hasChanges(current)) return false;
+    if (!hasChanges(current, current.cadenceTouched)) return false;
+    if (current.cadenceTouched && !cadenceTouched) setCadenceTouched(true);
     setDraft(current.draft);
     setCadence(current.cadence);
     return true;
@@ -313,7 +318,6 @@ export function AutomationFormSheet({
     }
     const validated = buildValidatedAutomationWriteInput({
       ...readForm(),
-      cadenceTouched,
       localizer: automationsPresentationLocalizer,
       invalidClockMessage: t('automations.form.invalidTime'),
       initialSchedule: mode === 'edit' ? initialScheduleRef.current : null,
