@@ -1896,7 +1896,7 @@ impl Connection {
 
     fn parity_due_at(&self) -> Option<u64> {
         let (first, end) = self.parity_range();
-        if self.parity_pending == 0 || end - first < 2 {
+        if self.parity_pending == 0 || end - first < 2 || !self.parity_fits_current_send_limit() {
             return None;
         }
         if self.parity_pending >= self.parity_target {
@@ -1907,6 +1907,11 @@ impl Connection {
 
     fn parity_due(&self, now_us: u64) -> bool {
         self.parity_due_at().is_some_and(|at| at <= now_us)
+    }
+
+    fn parity_fits_current_send_limit(&self) -> bool {
+        let packet_size = (self.max_segment + self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN).min(self.send_packet_size);
+        self.parity_frame_len() <= packet_size.saturating_sub(self.overhead + wire::PACKET_HEADER_LEN)
     }
 
     fn parity_interval(&self) -> Option<u32> {

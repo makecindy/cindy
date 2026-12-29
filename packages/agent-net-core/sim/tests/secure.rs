@@ -1629,6 +1629,13 @@ fn deferred_mtu_shrink_does_not_let_unencodable_parity_block_legacy_retransmissi
     assert_eq!(pair.initiator.send_stream(pair.now, fresh_stream, &fresh_data), fresh_data.len());
     let fresh_packet_size = pair.initiator.poll_transmit(pair.now, &mut buffer).expect("capped new packet");
     assert!(fresh_packet_size <= 1100);
+    while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+        assert!(size <= 1100);
+    }
+    for _ in 0..100 {
+        assert!(pair.initiator.poll_transmit(pair.now, &mut buffer).is_none());
+        assert!(!pair.initiator.next_wake().is_some_and(|at| at <= pair.now), "unencodable parity must not create a due wake loop");
+    }
 
     let mut retransmit_size = None;
     for _ in 0..2_000 {
