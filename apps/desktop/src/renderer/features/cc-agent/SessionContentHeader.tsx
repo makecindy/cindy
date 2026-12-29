@@ -6,7 +6,7 @@ import { SessionDeviceIndicator } from './SessionDeviceIndicator';
 import { SessionTaskMenu, isUnlandedCreationPreview } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowLeft, Ellipsis, MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -152,7 +152,10 @@ export function SessionContentHeader({
     [sessions, remoteProjectSessions],
   );
   const session = routeSessionById.get(sessionProp.id) ?? sessionProp;
-  const previewOnly = session.deviceLinkDeviceId ? isUnlandedCreationPreview(session) : false;
+  const previewOnly = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => (session.deviceLinkDeviceId ? isUnlandedCreationPreview(session) : false),
+  );
   const sharedGuest = isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const { runningSessionIds } = useSessionRunningStatus(session.id, { registerViewed: false });
   const { confirm: confirmDialog, confirmThree } = useConfirmDialog();

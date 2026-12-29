@@ -58,7 +58,7 @@ vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions, patchLocal: state.patchLocal }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  remoteProjectsStore: { getDeviceName: () => '' },
+  remoteProjectsStore: { getDeviceName: () => '', subscribe: () => () => {} },
   useRemoteProjectSessions: () => remoteSessions,
   getSessionDeviceId: (id: string) => remoteSessions.find(s => s.id === id)?.deviceLinkDeviceId ?? undefined,
 }));

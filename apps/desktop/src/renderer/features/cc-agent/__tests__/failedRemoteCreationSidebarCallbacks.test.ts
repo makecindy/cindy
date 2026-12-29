@@ -27,6 +27,48 @@ afterEach(() => {
   __resetStickySessionOriginForTest();
 });
 
+it.each(['connected', 'disconnected'] as const)('blocks bulk archive before queueing or writing for an unlanded creation preview (%s)', async (connectionStatus) => {
+  const toast = { warning: vi.fn(), error: vi.fn() };
+  const runBulkSessionArchive = vi.fn(async () => {});
+  const archive = loadSidebarCallback('handleBulkArchiveClick', {
+    selectedSessions: [{ ...preview, deviceLinkConnectionStatus: connectionStatus }],
+    handleBulkArchive: runBulkSessionArchive,
+    toast,
+    t: (key: string) => key,
+  });
+  await archive();
+  expect(runBulkSessionArchive).not.toHaveBeenCalled();
+  expect(toast.warning).toHaveBeenCalledWith('ccAgent.remoteSession.actionsUnavailable');
+});
+
+it('runs bulk archive for a real remote session selection', async () => {
+  const toast = { warning: vi.fn(), error: vi.fn() };
+  const runBulkSessionArchive = vi.fn(async () => {});
+  const archive = loadSidebarCallback('handleBulkArchiveClick', {
+    selectedSessions: [{ ...preview, id: 'real-remote' }],
+    handleBulkArchive: runBulkSessionArchive,
+    toast,
+    t: (key: string) => key,
+  });
+  await archive();
+  expect(runBulkSessionArchive).toHaveBeenCalledTimes(1);
+  expect(toast.warning).not.toHaveBeenCalled();
+});
+
+it('blocks middle-click new window for an unlanded creation preview', async () => {
+  const toast = { warning: vi.fn(), error: vi.fn() };
+  const openTargetInNewWindow = vi.fn();
+  const open = loadSidebarCallback('openSessionInNewWindowFromSidebar', {
+    isRemoteSessionWriteBlocked: () => false,
+    openTargetInNewWindow,
+    toast,
+    t: (key: string) => key,
+  });
+  open(preview.id, preview);
+  expect(openTargetInNewWindow).not.toHaveBeenCalled();
+  expect(toast.warning).toHaveBeenCalledWith('ccAgent.remoteSession.actionsUnavailable');
+});
+
 it('rejects sidebar rename, pin, and archive writes for an unlanded creation preview', async () => {
   const toast = { warning: vi.fn(), error: vi.fn() };
   const bindings = {

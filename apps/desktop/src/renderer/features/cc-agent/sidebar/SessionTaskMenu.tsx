@@ -337,6 +337,7 @@ function ActiveSessionTaskMenu({
     !archived &&
     !empty &&
     !pluginPage &&
+    !previewOnly &&
     !alreadyUnreadOrBusy &&
     !(session.deviceLinkDeviceId && writeBlocked);
   const handleMarkUnread = () => {
@@ -614,7 +615,7 @@ function ActiveSessionTaskMenu({
                       {t('chat.sideChat.title')}
                     </DropdownMenuItem>
                   )}
-                  {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
+                  {!previewOnly && item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
                 </>
               )}
               {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}

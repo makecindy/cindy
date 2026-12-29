@@ -2574,6 +2574,16 @@ function ExpandedView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [hasSidebarSelection, handleClearSelection]);
 
+  const openSessionInNewWindowFromSidebar = useStableCallback(
+    (id: string, target?: Session) => {
+      if (target && (isRemoteSessionWriteBlocked(target) || isUnlandedCreationPreview(target))) {
+        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+        return;
+      }
+      void openTargetInNewWindow(id, target?.deviceLinkDeviceId ?? undefined);
+    },
+  );
+
   const handleSessionClick = useStableCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {
       const action = resolveSidebarSessionClickAction({
@@ -2591,11 +2601,7 @@ function ExpandedView({
       const target = modifiers?.session ?? sessionsByIdRef.current.get(id);
       const targetDeviceId = target?.deviceLinkDeviceId ?? undefined;
       if (action.kind === 'open-new-window') {
-        if (target && isRemoteSessionWriteBlocked(target)) {
-          toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-          return;
-        }
-        void openTargetInNewWindow(id, targetDeviceId);
+        openSessionInNewWindowFromSidebar(id, target);
         return;
       }
       if (action.clearSelection) {
@@ -3610,6 +3616,14 @@ function ExpandedView({
     setSelectedSessionIds, setSelectionAnchorSessionId,
   });
 
+  const handleBulkArchiveClick = useStableCallback(async () => {
+    if (selectedSessions.some((session) => isUnlandedCreationPreview(session))) {
+      toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+      return;
+    }
+    await handleBulkArchive();
+  });
+
   const archiveSessionGroup = useSessionGroupArchive({
     sessions,
     runningSessionIds,
@@ -3796,7 +3810,7 @@ function ExpandedView({
               >
                 <button
                   type="button"
-                  onClick={() => void handleBulkArchive()}
+                  onClick={() => void handleBulkArchiveClick()}
                   disabled={bulkArchiveDisabled}
                   aria-label={bulkArchiveLabel}
                   aria-hidden={bulkArchiveDisabled ? true : undefined}
