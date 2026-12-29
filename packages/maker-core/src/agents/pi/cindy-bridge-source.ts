@@ -6087,6 +6087,7 @@ export default async function cindyBridge(piApi: any) {
     return Number.isSafeInteger(usage?.tokens) && usage.tokens > 0 ? usage.tokens : null;
   }
   let fitRequestRowHashes: WeakMap<object, string> | null = null;
+  let fitImageIdentities: WeakMap<object, string> | null = null;
   function refreshFitRequestTrust(ctx: any, payload: any, rawPayload: any) {
     const tokens = fitUsageTokens(ctx);
     const pending = pendingFitRequestTrust;
@@ -6110,13 +6111,39 @@ export default async function cindyBridge(piApi: any) {
       usageTokens: tokens,
     };
   }
+  function fitImageIdentity(item: any) {
+    if (fitImageIdentities && item && typeof item === 'object') {
+      const cached = fitImageIdentities.get(item);
+      if (cached !== undefined) return cached;
+    }
+    const type = typeof item?.type === 'string' ? item.type : item?.inlineData ? 'inlineData' : 'image';
+    const detail = item?.detail ?? item?.image_url?.detail ?? item?.inlineData?.detail ?? '';
+    const mime = item?.mimeType ?? item?.inlineData?.mimeType ?? item?.source?.media_type ?? '';
+    const url = typeof item?.image_url === 'string' ? item.image_url : item?.image_url?.url ?? item?.url;
+    const data = typeof item?.data === 'string' ? item.data : item?.inlineData?.data ?? item?.source?.data;
+    const body = typeof url === 'string' ? url : typeof data === 'string' ? data : '';
+    const width = item?.width ?? item?.image_url?.width ?? '';
+    const height = item?.height ?? item?.image_url?.height ?? '';
+    let sample = body;
+    if (body.length > 4096) {
+      const chunks: string[] = [];
+      for (let i = 0; i < 16; i++) {
+        const at = Math.min(body.length - 64, Math.floor((body.length - 64) * i / 15));
+        chunks.push(body.slice(at, at + 64));
+      }
+      sample = chunks.join('|');
+    }
+    const identity = '[image:' + [type, detail, mime, width, height, body.length, sample].join(',') + ']';
+    if (fitImageIdentities && item && typeof item === 'object') fitImageIdentities.set(item, identity);
+    return identity;
+  }
   function fitRequestFingerprint(value: any) {
     let images = 0;
     const text = JSON.stringify(value, (key, item) => {
       if (item?.type === 'image_url' || item?.type === 'input_image' || item?.type === 'image'
           || item?.inlineData?.mimeType?.startsWith?.('image/')) {
         images++;
-        return '[image]';
+        return fitImageIdentity(item);
       }
       return item;
     }) ?? 'undefined';
@@ -6339,6 +6366,7 @@ export default async function cindyBridge(piApi: any) {
     next = lunaChatToolPayload(next, model);
     next = stripNulFromProviderPayload(next);
     fitRequestRowHashes = new WeakMap();
+    fitImageIdentities = new WeakMap();
     refreshFitRequestTrust(ctx, next, payload);
     const fitted = fitToolRequest(next, model, ctx);
     if (fitted === null) {

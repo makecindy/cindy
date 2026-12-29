@@ -2906,6 +2906,38 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).toHaveBeenCalledOnce();
   });
 
+  it('rejects trust when a historical image identity changes', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-responses', id: 'runtime-model', contextWindow: 8192 };
+    let usageTokens: number | undefined;
+    const ctx = {
+      model, abort: vi.fn(), ui: { setStatus: vi.fn() },
+      getContextUsage: () => usageTokens === undefined ? undefined
+        : ({ tokens: usageTokens, contextWindow: model.contextWindow }),
+    };
+    const image = (detail: string) => ({
+      type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail,
+    });
+    const base = {
+      instructions: 'i'.repeat(30_000),
+      tools: [{ type: 'function', name: 'read', parameters: { type: 'object', properties: {} } }],
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'go' }, image('low')] }],
+    };
+    expect(await fire('before_provider_request', { payload: base }, ctx)).toBe(base);
+    usageTokens = 2000;
+    const payload = {
+      ...base,
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'go' }, image('high')] },
+        { role: 'assistant', content: 'done' },
+        { type: 'function_call_output', call_id: 'call', output: 'ok' },
+      ],
+    };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    expect(next).toBeUndefined();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+  });
+
   it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const model = { api: 'openai-completions', contextWindow: 8192, samplingParams: { thinking_token_budget: 7000 } };
