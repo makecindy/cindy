@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AgentEvent } from '@cindy/maker-core';
 import type { RemoteExecutor } from '../executor/executor.js';
 import type { RemoteExecBackgroundNotifier } from './backgroundJobWakeup.js';
 
@@ -47,7 +48,14 @@ export class SharedCommandHandoff {
   private pending?: () => void;
   private finished = false;
 
-  constructor(readonly sessionId: string) {}
+  constructor(readonly sessionId: string, private readonly publish?: (event: AgentEvent) => void) {}
+
+  publishHeldUpdate(executor: RemoteExecutor, event: AgentEvent): boolean {
+    if (event.type !== 'agent_task_update' || held.get(this.sessionId)?.executor !== executor
+      || this.generation !== ownerGeneration || !this.publish) return false;
+    this.publish(event);
+    return true;
+  }
 
   get released(): boolean { return this.finished; }
 

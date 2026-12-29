@@ -15420,7 +15420,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const device = live.agentDeviceId;
     const nativeId = live.sdkSessionId;
     const recovery = providerGroupService.trackGuestStartRecovery(session.id);
-    const commands = agent === 'claude-code' ? new SharedCommandHandoff(session.id) : undefined;
+    const commandScope = captureDataOwnerBroadcastScope();
+    const commands = agent === 'claude-code' ? new SharedCommandHandoff(session.id, event => {
+      if (isDataOwnerBroadcastScopeCurrent(commandScope)) {
+        broadcastToAllWindows(MAKER_PUSH.EVENT, { sessionId: session.id, event }, commandScope);
+      }
+    }) : undefined;
     const permissions = liveSharedNativeId(live) && (watchReclaimedPermissions || !live.hasReclaimedSharedRun())
       ? watchSessionPermissionChanges(session.id) : undefined;
     const signal = permissions ? AbortSignal.any([recovery.signal, permissions.signal]) : recovery.signal;

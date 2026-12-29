@@ -11,6 +11,21 @@ const executor = () => ({
 
 afterEach(clearHeldCommandsForOwnerBoundary);
 
+it.each(['completed', 'stopped'])('publishes service status %s after failed startup only while held', async status => {
+  const publish = vi.fn();
+  const source = executor();
+  const handoff = new SharedCommandHandoff('task', publish);
+  const event = { type: 'agent_task_update' as const, data: { taskId: 'server', backgroundCommandKind: 'service', status } };
+  expect(handoff.publishHeldUpdate(source, event)).toBe(false);
+  handoff.hold(source, '/project');
+  handoff.dispose();
+  expect(handoff.publishHeldUpdate(executor(), event)).toBe(false);
+  expect(handoff.publishHeldUpdate(source, event)).toBe(true);
+  await discardHeldCommands('task');
+  expect(handoff.publishHeldUpdate(source, event)).toBe(false);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(event);
+});
+
 it('keeps commands after a failed startup and only hands them to the same task, workspace and share', () => {
   const source = executor();
   const first = new SharedCommandHandoff('task');

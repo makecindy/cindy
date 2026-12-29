@@ -608,7 +608,7 @@ async function prepareAndStartRemoteAgentSession(
         }
       : {}),
     onBackgroundTaskUpdate: (update) => {
-      controller?.emitLocalEvent({
+      const event: AgentEvent = {
         type: 'agent_task_update',
         ...(pluginEngine ? {} : { source: builtinKind }),
         data: {
@@ -622,7 +622,8 @@ async function prepareAndStartRemoteAgentSession(
           ...(update.summary ? { summary: update.summary } : {}),
           outputFile: update.outputFile,
         },
-      });
+      };
+      if (!pendingCommands?.publishHeldUpdate(executor, event)) controller?.emitLocalEvent(event);
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     ...(pluginEngine && opts.sessionId && deps.readTaskMedia
