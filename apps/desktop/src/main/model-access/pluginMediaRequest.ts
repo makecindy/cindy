@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { constants, type BigIntStats } from 'node:fs';
+import fsp from 'node:fs/promises';
 
 import {
   GHOST_CINDY_JOB_TTL_MS,
@@ -128,28 +128,72 @@ type ReadBoundedFileResult =
   | { ok: true; bytes: Uint8Array<ArrayBuffer> }
   | { ok: false; reason: 'too_large' | 'unreadable' };
 
+function sameFileIdentity(
+  left: Pick<BigIntStats, 'dev' | 'ino'>,
+  right: Pick<BigIntStats, 'dev' | 'ino'>,
+): boolean {
+  if (left.ino === 0n || left.ino !== right.ino) return false;
+  if (left.dev === right.dev) return true;
+  return process.platform === 'win32' && (left.dev === 0n || right.dev === 0n);
+}
+
 async function readBoundedFile(
   filePath: string,
   maxBytes: number,
   context: PluginMediaRequestContext,
 ): Promise<ReadBoundedFileResult> {
   if (maxBytes <= 0) return { ok: false, reason: 'too_large' };
-  let file: Awaited<ReturnType<typeof open>>;
+  let before: BigIntStats;
   try {
-    file = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    before = await fsp.lstat(filePath, { bigint: true });
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+  if (!context.isCurrent()) return { ok: false, reason: 'unreadable' };
+  if (before.isSymbolicLink() || !before.isFile() || before.size === 0n) {
+    return { ok: false, reason: 'unreadable' };
+  }
+  const maxBigBytes = BigInt(maxBytes);
+  if (before.size > maxBigBytes) return { ok: false, reason: 'too_large' };
+  let file: Awaited<ReturnType<typeof fsp.open>>;
+  try {
+    const readFlags = constants.O_RDONLY
+      | (process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW ?? 0))
+      | (constants.O_NONBLOCK ?? 0);
+    file = await fsp.open(filePath, readFlags);
   } catch {
     return { ok: false, reason: 'unreadable' };
   }
   try {
-    const stat = await file.stat();
+    const stat = await file.stat({ bigint: true });
     if (!context.isCurrent()) return { ok: false, reason: 'unreadable' };
-    if (!stat.isFile() || stat.size === 0) return { ok: false, reason: 'unreadable' };
-    if (stat.size > maxBytes) return { ok: false, reason: 'too_large' };
-    const bytes = new Uint8Array(stat.size);
+    if (
+      stat.isSymbolicLink()
+      || !stat.isFile()
+      || stat.size === 0n
+      || !sameFileIdentity(before, stat)
+    ) {
+      return { ok: false, reason: 'unreadable' };
+    }
+    if (stat.size > maxBigBytes) return { ok: false, reason: 'too_large' };
+    const bytes = new Uint8Array(Number(stat.size));
     for (let offset = 0; offset < bytes.length;) {
       const part = await file.read(bytes, offset, bytes.length - offset, offset);
       if (!context.isCurrent() || part.bytesRead === 0) return { ok: false, reason: 'unreadable' };
       offset += part.bytesRead;
+    }
+    const afterHandle = await file.stat({ bigint: true });
+    const afterPath = await fsp.lstat(filePath, { bigint: true });
+    if (
+      !context.isCurrent()
+      || afterPath.isSymbolicLink()
+      || !afterPath.isFile()
+      || !sameFileIdentity(stat, afterHandle)
+      || !sameFileIdentity(stat, afterPath)
+      || afterHandle.size !== stat.size
+      || afterPath.size !== stat.size
+    ) {
+      return { ok: false, reason: 'unreadable' };
     }
     return { ok: true, bytes };
   } catch {

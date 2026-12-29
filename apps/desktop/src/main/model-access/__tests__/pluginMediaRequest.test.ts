@@ -1,9 +1,10 @@
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import fsp, { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { MediaAsyncPollGuide, MediaMultipartFileGuide, ResolvedMediaInvocationGuide } from '../../../shared/mediaInvocation.js';
+import { fileSymlinkFixture } from '../../cindy-media/__tests__/fileSymlinkFixture.js';
 import { createPluginMediaRequester } from '../pluginMediaRequest.js';
 import type { VideoSettlementObserver } from '../../usage/gatewayVideoSettlementObservation.js';
 import type { prepareGatewayMediaBilling } from '../../usage/gatewayMediaBilling.js';
@@ -203,6 +204,13 @@ describe('plugin media gateway dispatch', () => {
     onTestFinished(() => rm(folder, { recursive: true, force: true }));
     const audio = join(folder, 'audio.mp3');
     await writeFile(audio, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
+    const audioSymlinkPath = join(folder, 'audio-link.mp3');
+    const audioSymlink = fileSymlinkFixture(audio, audioSymlinkPath);
+    onTestFinished(() => audioSymlink.restore());
+    context.resolveMedia.mockResolvedValueOnce(audioSymlinkPath);
+    expect(await dispatch(request, context)).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+    expect(send).not.toHaveBeenCalled();
+
     context.resolveMedia.mockResolvedValueOnce(audio);
     send.mockResolvedValueOnce(Response.json({ text: 'hello' }));
     expect(await dispatch(request, context)).toMatchObject({ ok: true, status: 200 });
@@ -387,7 +395,8 @@ describe('plugin media gateway dispatch', () => {
     await writeFile(validPng, PNG_BYTES);
     await writeFile(mediumPng, Buffer.concat([PNG_BYTES, Buffer.alloc(600, 1)]));
     await writeFile(mp3Path, Buffer.from([0xff, 0xfb, 0x90, 0x64]));
-    await symlink(validPng, symlinkPath);
+    const imageSymlink = fileSymlinkFixture(validPng, symlinkPath);
+    onTestFinished(() => imageSymlink.restore());
 
     const hashValid = 'a'.repeat(64);
     const hashMedium = 'b'.repeat(64);
@@ -430,6 +439,21 @@ describe('plugin media gateway dispatch', () => {
       });
     }
     expect(context.resolveMedia).not.toHaveBeenCalledWith('/etc/passwd');
+
+    imageSymlink.restore();
+    const originalLstat = fsp.lstat.bind(fsp);
+    const swapSpy = vi.spyOn(fsp, 'lstat').mockImplementationOnce(async (candidate, opts) => {
+      const stat = await originalLstat(candidate, opts as { bigint: true });
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+        ino: stat.ino === 1n ? 2n : 1n,
+      });
+    });
+    try {
+      expect(await dispatch({ operation: 'image.edit', model, body: { prompt: 'x' }, files: { image: hashValid } }, context))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+    } finally {
+      swapSpy.mockRestore();
+    }
 
     context.resolveMedia.mockImplementationOnce(async () => {
       context.isCurrent.mockReturnValueOnce(false);
