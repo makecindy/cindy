@@ -1133,6 +1133,7 @@ function install(s: State, link: JoinedLink): void {
       reconnectMaxMs: TRANSIENT_BACKOFF_LADDER_MS[TRANSIENT_BACKOFF_LADDER_MS.length - 1],
     },
     getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net/guest/ws',
+    connectAllowed: () => { try { guard(); return s.hostOnline.get(link.shareId) !== false; } catch { return false; } },
     transportAllowed: () => { try { guard(); return s.hostOnline.get(link.shareId) !== false; } catch { return false; } },
     getToken: async () => { guard(); return 'agent-net-scoped-node'; },
     createWebSocket: async () => {

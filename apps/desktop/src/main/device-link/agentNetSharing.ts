@@ -194,7 +194,7 @@ interface Session {
   connections: Map<string, DeviceLinkClient>;
   leases: Set<AgentNetSharingTransport>;
   committed: Map<string, { route: AgentNetSharingRoute; member: AgentNetClient }>;
-  sockets: Map<string, { api: AgentNetClient; socket: import('@cindy/agent-net').AgentNetAppSocket }>;
+  sockets: Map<string, { api: AgentNetClient; socket: import('@cindy/agent-net').AgentNetAppSocket; closed?: boolean }>;
   lists: Map<string, unknown[]>;
   providerListHealth: Map<string, ProviderListHealth>;
   unqueriedFailures: Map<string, number>;
@@ -544,9 +544,12 @@ function wakeTransportControl(state: Session, key: string, options: boolean | { 
       return true;
     }
   }
-  if (!state.sockets.has(key) && state.hostOnline.get(key) !== false) {
+  if (state.hostOnline.get(key) !== false) {
     const existing = state.connections.get(key);
-    if (existing && existing.getStatus() !== 'online' && existing.getConnectionIssue()?.kind !== 'device-removed') {
+    const live = state.sockets.get(key);
+    const liveConnected = live !== undefined && live.closed !== true
+      && live.socket.relayConnected?.() === true && live.socket.closing?.() !== true;
+    if (existing && !liveConnected && existing.getStatus() !== 'online' && existing.getConnectionIssue()?.kind !== 'device-removed') {
       control.wasUnavailable = true;
       existing.connectNow('host-online', { keepInFlightAttempt: true });
       return true;
@@ -2503,6 +2506,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           reconnectMaxMs: target.options.timing?.reconnectMaxMs ?? DEFAULT_SCOPED_RECONNECT_MAX_MS,
         },
         getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net' + (lease ? '/guest' : '') + '/ws',
+        connectAllowed: () => { try { guard(); return !isGuestInactive() && !isHostOffline() && !control?.parked; } catch { return false; } },
         transportAllowed: () => { try { guard(); return !isGuestInactive() && !isHostOffline() && !control?.parked; } catch { return false; } },
         getToken: async () => { guard(); return 'agent-net-scoped-node'; },
         createWebSocket: async () => {
@@ -2612,7 +2616,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           }
           handshakeInFlight = false;
           diagnostic({ stage, outcome: 'ok', grant: api.delegation, startedAt });
-          state.sockets.set(key, Object.assign(live, { socket }));
+          const liveEntry = Object.assign(live, { socket, closed: false });
+          state.sockets.set(key, liveEntry);
           if (control) control.wasUnavailable = false;
           if (route.kind === 'provider-share' && hadFailureState) notifyProviderShareRecovered(route.resourceId);
           let renewal: ReturnType<typeof setTimeout> | undefined, ended = false, inRetryBackoff = false;
@@ -2734,7 +2739,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           }
           schedule(); socket.once('close', (closeCode: number) => {
             diagnostic({ stage: 'close', outcome: 'closed', grant: live.api.delegation, closeCode });
-            ended = true; if (renewal) clearTimeout(renewal);
+            ended = true; liveEntry.closed = true; if (renewal) clearTimeout(renewal);
             if (stableTimer) { clearTimeout(stableTimer); stableTimer = undefined; }
             if (control) control.wakeRenew = undefined;
           });

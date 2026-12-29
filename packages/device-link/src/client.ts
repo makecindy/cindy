@@ -350,6 +350,7 @@ interface ReliableRequestTiming {
 export interface DeviceLinkClientOptions {
   directRuntime?: DirectRuntime & { confirmExecutorStopped?(): Promise<void> };
   directRuntimeEnabled?(): boolean;
+  connectAllowed?(): boolean;
   transportAllowed?(): boolean;
   transportCapabilities?(): readonly string[];
   transportAttestation?(peer: string, requestId: string): unknown;
@@ -1326,8 +1327,8 @@ export class DeviceLinkClient {
   waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.status === 'online') return Promise.resolve();
-    if (this.stopped || this.opts.transportAllowed?.() === false) {
-      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', this.stopped ? 'client stopped' : 'transport disabled'));
+    if (this.stopped || this.opts.connectAllowed?.() === false) {
+      return Promise.reject(new DeviceLinkError('NOT_CONNECTED', this.stopped ? 'client stopped' : 'connect disabled'));
     }
     const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
     return new Promise<void>((resolve, reject) => {
@@ -3343,7 +3344,12 @@ export class DeviceLinkClient {
   }
 
   private async openConnection(reason: string): Promise<void> {
-    if (this.stopped || this.opts.transportAllowed?.() === false) return;
+    if (this.stopped) return;
+    if (this.opts.connectAllowed?.() === false) {
+      this.connectAttemptDeadlineWallAt = 0;
+      if (this.status === 'online') this.setStatus('connecting');
+      return;
+    }
     if (this.deferUntilServerRetry(reason)) return;
     this.clearNetworkProbe();
     this.resetLegacyInboundQueue();
@@ -3384,7 +3390,12 @@ export class DeviceLinkClient {
     } catch (err) {
       this.log.warn('getToken failed', err);
     }
-    if (this.stopped || epoch !== this.connEpoch || this.opts.transportAllowed?.() === false) return;
+    if (this.stopped || epoch !== this.connEpoch) return;
+    if (this.opts.connectAllowed?.() === false) {
+      this.connectAttemptDeadlineWallAt = 0;
+      this.setStatus('connecting');
+      return;
+    }
     if (!token) {
       this.scheduleReconnect();
       return;
@@ -3622,7 +3633,12 @@ export class DeviceLinkClient {
   private scheduleReconnect(serviceRestart = false): void {
     const replacedFloorMs = this.replacedReconnectFloorMs;
     this.replacedReconnectFloorMs = 0;
-    if (this.stopped || this.reconnectTimer || this.opts.transportAllowed?.() === false) return;
+    if (this.stopped || this.reconnectTimer) return;
+    if (this.opts.connectAllowed?.() === false) {
+      this.connectAttemptDeadlineWallAt = 0;
+      this.setStatus('connecting');
+      return;
+    }
     if (this.systemSuspendHoldTimer) {
       this.setStatus('connecting');
       return;

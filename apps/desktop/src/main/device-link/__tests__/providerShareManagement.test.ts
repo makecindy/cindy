@@ -157,6 +157,7 @@ vi.mock('../agentNetSharing.js', () => ({
   legacyProviderShareSource: () => 'legacy',
   reachableProviderShareSources: () => legacyAvailability.allowed ? ['legacy'] : [],
   providerShareSourceConfirmed: () => true,
+  onAgentNetProviderShareRecovered: () => () => {},
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({

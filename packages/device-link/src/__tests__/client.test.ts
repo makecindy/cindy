@@ -129,6 +129,7 @@ function makeHarness(opts?: {
   peerResetReadRetry?: ConstructorParameters<typeof DeviceLinkClient>[0]['peerResetReadRetry'];
   invokeMetrics?: ConstructorParameters<typeof DeviceLinkClient>[0]['invokeMetrics'];
   frameAuth?: ConstructorParameters<typeof DeviceLinkClient>[0]['frameAuth'];
+  connectAllowed?: () => boolean;
   transportAllowed?: () => boolean;
   retainDirectPathsOnRelayLoss?: boolean;
   directRuntime?: DirectRuntime;
@@ -158,6 +159,7 @@ function makeHarness(opts?: {
     backoffOfflineLinkOpen: opts?.backoffOfflineLinkOpen,
     invokeMetrics: opts?.invokeMetrics,
     frameAuth: opts?.frameAuth,
+    connectAllowed: opts?.connectAllowed,
     transportAllowed: opts?.transportAllowed,
     retainDirectPathsOnRelayLoss: opts?.retainDirectPathsOnRelayLoss,
     directRuntime: opts?.directRuntime,
@@ -9006,9 +9008,9 @@ describe('DeviceLinkClient', () => {
     expect(h.sockets.length).toBe(0);
   });
 
-  it('waitUntilOnline:transportAllowed 返回 false 且未上线时立即 NOT_CONNECTED(不卡超时)', async () => {
+  it('waitUntilOnline:connectAllowed 返回 false 且未上线时立即 NOT_CONNECTED，已上线断连后离开 online 且恢复后可立即 connectNow', async () => {
     let allowed = false;
-    const h = makeHarness({ transportAllowed: () => allowed });
+    const h = makeHarness({ connectAllowed: () => allowed, transportAllowed: () => allowed });
     h.client.start();
     const startedAt = Date.now();
     await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
@@ -9016,11 +9018,41 @@ describe('DeviceLinkClient', () => {
     expect(h.sockets.length).toBe(0);
 
     allowed = true;
-    h.client.connectNow('transport-enabled');
+    h.client.connectNow('host-online', { keepInFlightAttempt: true });
     await tick();
     h.current().ack();
+    expect(h.client.getStatus()).toBe('online');
+
     allowed = false;
     await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
+    h.current().emit('close', 1006);
+    expect(h.client.getStatus()).toBe('connecting');
+    await tick(80);
+    expect(h.sockets.length).toBe(1);
+    await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    allowed = true;
+    h.client.connectNow('host-online', { keepInFlightAttempt: true });
+    await tick();
+    expect(h.sockets.length).toBe(2);
+    h.current().ack();
+    expect(h.client.getStatus()).toBe('online');
+    h.client.stop();
+  });
+
+  it('transportAllowed 初始为 false 且仅在 createWebSocket 内置为 true 时仍可达 socket 工厂并上线', async () => {
+    let encrypted = false;
+    const h = makeHarness({
+      transportAllowed: () => encrypted,
+      beforeSocket: () => { encrypted = true; },
+    });
+    h.client.start();
+    const waiting = h.client.waitUntilOnline(1_000);
+    await tick();
+    expect(h.sockets.length).toBe(1);
+    h.current().ack();
+    await expect(waiting).resolves.toBeUndefined();
+    expect(h.client.getStatus()).toBe('online');
     h.client.stop();
   });
 

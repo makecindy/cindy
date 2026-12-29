@@ -1102,6 +1102,7 @@ function install(state: State, route: Route): void {
   if (route.retired) { state.pins.set(key, client.registerScopedConnection(route, 'blocked')); return; }
   const scoped = new DeviceLinkClient({ ...options, scopedPeersOnly: true, frameAuth: undefined, directRuntime: undefined,
     timing: { ...options.timing, reconnectMaxMs: options.timing?.reconnectMaxMs ?? MOBILE_DEFAULT_SCOPED_RECONNECT_MAX_MS },
+    connectAllowed: () => mobileAgentNetSharingEnabled() && !state.transportBackoff.get(key)?.parked,
     transportAllowed: () => mobileAgentNetSharingEnabled() && !state.transportBackoff.get(key)?.parked, getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net/guest/ws',
     getToken: async () => { state.guard(); return 'agent-net-scoped-native'; },
     createWebSocket: async () => {

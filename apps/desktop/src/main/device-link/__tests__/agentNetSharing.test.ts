@@ -5105,3 +5105,110 @@ it('gates provider share transport while hostOnline is explicitly false and conn
     stop?.();
   }
 });
+
+it('reconnects a previously connected provider share when host goes offline before scheduled reconnect and later returns online', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  const recovered: string[] = [];
+  const offRecovered = onAgentNetProviderShareRecovered((shareId) => { recovered.push(shareId); });
+  try {
+    const hostOwner = generateIdentity('host-reconnect-after-offline');
+    const { bootstrap } = createPrivateNetwork('Reconnect After Offline', hostOwner);
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    const resourceId = 'reconnect-after-offline-provider';
+    const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId, invitation: 'R'.repeat(43),
+      networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: hostOwner.deviceId, region: 'global' as const };
+    const resolved = resolveAgentNetProviderShareLink(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'))!;
+    const later = new Date(Date.now() + 60_000).toISOString();
+    const owner = { displayName: 'Owner', avatarUrl: null, region: 'global' };
+    let hostOnline = true;
+    const createdSockets: Array<EventEmitter & { readyState: number; close: () => void }> = [];
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { host, pathname } = new URL(String(url));
+      if (pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+      if (pathname.endsWith('/provider-shares/preview')) return Response.json({ shareId: resourceId, providerId: 'claude', providerLabel: 'Remote',
+        deviceName: 'Owner', owner, state: 'unused', expiresAt: later });
+      if (pathname.endsWith('/provider-shares/requests')) return Response.json({ requestId: 'guest-req', status: 'pending', pairingCode: '1234', expiresAt: later });
+      if (pathname.includes('/provider-shares/requests/')) return Response.json({ requestId: 'guest-req', status: 'approved', pairingCode: '1234',
+        expiresAt: later, shareId: resourceId, memberId: 'guest-member' });
+      if (pathname.endsWith('/sharing/transport')) {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof hostOwner;
+        const delegation = createDelegation(hostOwner, bootstrap.ownerCertificate, {
+          kind: 'provider-share', resourceId, guest,
+          scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('account-owner-a', 'global', 'global'), memberVersion: 1 },
+          now: Date.now(), lifetimeMs: 600_000,
+        });
+        return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, delegation });
+      }
+      if (host !== 'friend.example.test') return Response.json({ shares: [] });
+      return Response.json({
+        shares: [{
+          shareId: resourceId, memberId: 'guest-member', providerId: 'claude', providerLabel: 'Remote',
+          hostDeviceId: hostOwner.deviceId, deviceName: 'Owner', owner, status: 'active', hostOnline, hostCapable: true,
+        }],
+      });
+    });
+    vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async () => {
+      const socket: EventEmitter & { readyState: number; bufferedAmount: number; send: (raw: string) => void; close: () => void; terminate: () => void; replaceClient: ReturnType<typeof vi.fn>; relayConnected: ReturnType<typeof vi.fn>; closing: ReturnType<typeof vi.fn> } = Object.assign(new EventEmitter(), {
+        readyState: 1,
+        bufferedAmount: 0,
+        send(raw: string) {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') {
+            queueMicrotask(() => socket.emit('message', JSON.stringify({
+              v: 1,
+              kind: 'hello-ack',
+              payload: { serverProtocolVersion: 1, deviceId: 'self-device', userId: 'account-' + state.key, capabilities: ['provider-share-v1'] },
+            })));
+          }
+        },
+        close() { socket.readyState = 3; socket.emit('close', 1000); },
+        terminate() { socket.close(); },
+        replaceClient: vi.fn(),
+        relayConnected: vi.fn(() => socket.readyState === 1),
+        closing: vi.fn(() => socket.readyState !== 1),
+      });
+      createdSockets.push(socket);
+      setTimeout(() => socket.emit('open'), 0);
+      return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
+    });
+
+    await resolved.api.sendRequest(resolved.invitation, 'unit-display-card');
+    await providerShareApi.getRequest('guest-req');
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      getHello: () => ({ deviceName: 'Guest', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindAgentNetSharing(primary, options);
+    const peer = providerShareHostPeer(resourceId, hostOwner.deviceId);
+
+    await providerShareApi.listReceived();
+    primary.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(createdSockets).toHaveLength(1);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+
+    createdSockets[0].readyState = 3;
+    createdSockets[0].emit('close', 1006, '');
+    hostOnline = false;
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(createdSockets).toHaveLength(1);
+    expect(primary.connectionFor(peer).getStatus()).toBe('connecting');
+
+    hostOnline = true;
+    await providerShareApi.listReceived();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(createdSockets).toHaveLength(2);
+    expect(primary.connectionFor(peer).getStatus()).toBe('online');
+    expect(recovered).toEqual([resourceId]);
+  } finally {
+    offRecovered();
+    primary?.stop();
+    stop?.();
+  }
+});
