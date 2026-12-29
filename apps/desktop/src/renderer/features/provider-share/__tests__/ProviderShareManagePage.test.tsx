@@ -1131,6 +1131,8 @@ describe('share visibility switches', () => {
       return raw.request.command.action === 'set-visibility' ? { quota: true, usage: false } : { quota: false, usage: false };
     });
     await act(async () => { render(<ProviderShareVisibilitySection providerId="xd" deviceId="studio" />); });
+    expect(screen.getByRole('switch', { name: 'providerShare.insights.allowQuota' }).getAttribute('aria-describedby'))
+      .toBe(screen.getByText('providerShare.insights.allowQuotaDescription').id);
     await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'providerShare.insights.allowQuota' })); });
     expect(remote).toHaveBeenCalledWith({ action: 'remote-manage', deviceId: 'studio', request: { action: 'manage-share', command: { action: 'set-visibility', providerId: 'xd', visibility: { quota: true } } } });
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-visibility' }));
