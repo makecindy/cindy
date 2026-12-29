@@ -4402,7 +4402,41 @@
       "timeRange7d": "最近 7 天",
       "timeRange30d": "最近 30 天",
       "quickSelect7d": "勾选最近 7 天（{{count}}）",
-      "quickSelectExistingDir": "仅选目录仍在的"
+      "quickSelectExistingDir": "仅选目录仍在的",
+      "original": {
+        "title": "打开引擎里的原会话",
+        "description": "插件引擎自己保存的会话，展开时才会读取。与导入不同，在 Cindy 中继续对话会写回原引擎会话。",
+        "refresh": "刷新列表",
+        "loading": "正在读取会话…",
+        "empty": "没有可以显示的会话",
+        "notListable": "这个引擎没有提供会话列表。",
+        "cannotContinue": "这个引擎只提供会话列表，没有提供续接能力，所以不能在 Cindy 中打开。",
+        "truncated": "列表没有读完整，只显示已经读到的会话。",
+        "copied": "已导入过副本",
+        "open": "打开原会话",
+        "openTask": "打开任务",
+        "more": "显示更多",
+        "confirm": {
+          "title": "打开原会话？",
+          "body": "在 Cindy 中继续对话会写回原引擎会话（{{engine}}）。如果它正在别处运行，请先等它结束。"
+        },
+        "issue": {
+          "engine-unavailable": "这个引擎现在不能用。请在「设置 → 模型供应商」里检查后重试。",
+          "signed-out": "这个引擎需要重新登录。登录后再试。",
+          "timeout": "引擎没有及时回应，请重试。",
+          "not-listed": "列表里找不到这个会话了，请刷新列表。",
+          "missing-dir": "原文件夹已不存在，不能打开这个会话。",
+          "directory-unconfirmed": "暂时无法确认原文件夹是否存在，请重试。",
+          "cannot-continue": "这个引擎没有提供续接能力，不能打开原会话。",
+          "other-account": "它已经在用这个引擎的另一个账号，不能用默认账号打开。",
+          "failed": "没能接上原引擎，原会话没有改动。请重试。"
+        },
+        "marker": {
+          "from": "{{source}} 的原会话 · {{date}}",
+          "shown": "以上是原会话的历史记录。继续对话会写回原引擎会话。",
+          "unavailable": "已接上原会话，但 {{source}} 没有提供历史记录，之前的消息在这里看不到。继续对话会写回原引擎会话。"
+        }
+      }
     },
     "connections": {
       "codex": {

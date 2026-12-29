@@ -30,6 +30,14 @@ import { listHostedPluginEngineSkills } from './hosted-skills.js';
 import type { AcpLineTransport } from './line-transport.js';
 import type { AcpMcpServer } from './protocol.js';
 import {
+  attachAcpNativeSession,
+  listAcpNativeSessions,
+  type AcpAttachedNativeSession,
+  type AcpNativeSessionList,
+  type AttachNativeSessionInput,
+  type ListNativeSessionsInput,
+} from './native-sessions.js';
+import {
   DEVICE_HOSTED_EXEC_MCP_SERVER,
   deviceHostedGhostRoster,
   deviceHostedMcpUrl,
@@ -249,6 +257,26 @@ export class AcpAgent extends BaseAgent {
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     if (opts.remoteHostId || !this.acpDeps.listSessionSkills) return { skills: [] };
     return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir }));
+  }
+
+  override async listNativeSessions({ providerId, cwd }: ListNativeSessionsInput): Promise<AcpNativeSessionList> {
+    return listAcpNativeSessions({ ...await this.connectNative(providerId), ...(cwd ? { cwd } : {}) });
+  }
+
+  override async attachNativeSession({ providerId, ...session }: AttachNativeSessionInput): Promise<AcpAttachedNativeSession> {
+    return attachAcpNativeSession({ ...await this.connectNative(providerId, session.cwd), ...session });
+  }
+
+  private async connectNative(providerId: string, workingDir?: string) {
+    const harnessKey = acpHarnessKeyFromProviderId(providerId);
+    if (!harnessKey) throw new Error('A plugin engine needs its harness id (acp-plugin:<plugin>:<harness>)');
+    return {
+      transport: workingDir
+        ? await this.acpDeps.endpoints.connect(harnessKey, { workingDir })
+        : await this.acpDeps.endpoints.connect(harnessKey),
+      clientInfo: this.acpDeps.clientInfo,
+      logger: this.deps.logger.child(`acp:${harnessKey}`),
+    };
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
