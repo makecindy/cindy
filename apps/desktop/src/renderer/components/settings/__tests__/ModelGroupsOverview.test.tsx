@@ -1373,6 +1373,27 @@ describe('ModelGroupsOverview local single-account badges', () => {
     return { view, nodes, opened };
   };
 
+  it('formats fractional weekly balances on multi-account Codex route and model hover', () => {
+    const low = makeAccount('low', 40, 20);
+    low.usage!.codex!.buckets.codex!.secondary!.usedPercent = 99.75;
+    const { view, nodes } = renderGraph([
+      { id: 'base', name: 'Base route', strategy: 'weighted', candidates: [local, anchor] },
+    ], { openai: [low, makeAccount('other', 50, 20)] });
+    try {
+      const account = nodes('account').find(node => node.textContent?.includes('low@example.com'))!;
+      const source = nodes('source').find(node => node.textContent?.includes(local.model))!;
+      const route = nodes('route').find(node => node.textContent?.includes('Base route'))!;
+      for (const trigger of [route, source]) {
+        fireEvent.mouseEnter(trigger);
+        expect(account.querySelector('[data-source-quota-percent]')?.textContent).toBe('<1%');
+        fireEvent.mouseLeave(trigger);
+      }
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     { primary: 100, sparkUsed: 75, standardLeft: 0, sparkLeft: 25 },
     { primary: 90, sparkUsed: 100, standardLeft: 10, sparkLeft: 0 },

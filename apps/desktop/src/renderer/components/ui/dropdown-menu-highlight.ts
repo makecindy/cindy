@@ -13,7 +13,7 @@ export function hasOwnHighlight(className: string | undefined): boolean {
 export interface MenuHighlightOptions {
   current?: (rows: readonly HTMLElement[]) => HTMLElement | null | undefined;
   currentAttributes?: readonly string[];
-  keyboardSource?: EventTarget;
+  keyboardSource?: EventTarget | (() => EventTarget | null);
 }
 
 export const MENU_CURRENT_ROW_ATTR = 'data-menu-current';
@@ -143,6 +143,8 @@ export function attachMenuHighlight(
   const nearest = (x: number, y: number): HTMLElement | null => {
     const p = panel.getBoundingClientRect();
     if (x < p.left || x > p.right || y < p.top || y > p.bottom) return null;
+    const hit = panel.ownerDocument.elementFromPoint?.(x, y)?.closest<HTMLElement>(`[${MENU_ROW_ATTR}]`);
+    if (hit && rows().includes(hit)) return hit;
     let best: HTMLElement | null = null;
     let dist = Infinity;
     for (const row of rows()) {
@@ -243,7 +245,8 @@ export function attachMenuHighlight(
   panel.addEventListener('pointermove', onMove);
   panel.addEventListener('pointerleave', onLeave);
   panel.addEventListener('keydown', onKey, true);
-  options.keyboardSource?.addEventListener('keydown', onKey, true);
+  const keyboardSource = typeof options.keyboardSource === 'function' ? options.keyboardSource() : options.keyboardSource;
+  keyboardSource?.addEventListener('keydown', onKey, true);
   panel.addEventListener('focusin', schedule);
   panel.addEventListener('scroll', onLayout, true);
   syncResizeTargets();
@@ -257,7 +260,7 @@ export function attachMenuHighlight(
     panel.removeEventListener('pointermove', onMove);
     panel.removeEventListener('pointerleave', onLeave);
     panel.removeEventListener('keydown', onKey, true);
-    options.keyboardSource?.removeEventListener('keydown', onKey, true);
+    keyboardSource?.removeEventListener('keydown', onKey, true);
     panel.removeEventListener('focusin', schedule);
     panel.removeEventListener('scroll', onLayout, true);
   };

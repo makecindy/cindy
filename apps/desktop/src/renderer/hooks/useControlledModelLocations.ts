@@ -870,6 +870,7 @@ function createEntry(
         return;
       }
       if (prev === 'ready' && !needsReconnectRefresh) return;
+      invalidateModelCatalogTransportProbe(status === 'online' ? undefined : deviceId);
       if (verifyRevokedPeer()) return;
       if (!canInvoke()) {
         needsReconnectRefresh = true;
@@ -949,6 +950,7 @@ function createEntry(
     });
     const offControl = link.onControlTargetChanged?.((event) => {
       if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
+      invalidateModelCatalogTransportProbe(event.deviceId);
       controlRevision += 1;
       const prevControl = controlEnabled;
       controlEnabled = event.enabled;
