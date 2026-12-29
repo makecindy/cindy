@@ -8,6 +8,7 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
 import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
+import { applyReadDmTopicTitles, followDmTopicTitles } from './dmTopicTitle';
 
 export interface RemoteBotDmThreadProjection {
   id: string;
@@ -168,6 +169,7 @@ export function useRemoteBotDmTopicIndex(
     let pending: 'topics' | 'all' | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const changedWhileReading = new Set<string>();
+    const renamedWhileReading = new Map<string, string>();
     const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
     const run = async () => {
       clearTimeout(timer);
@@ -177,11 +179,14 @@ export function useRemoteBotDmTopicIndex(
       pending = null;
       reading = true;
       changedWhileReading.clear();
+      renamedWhileReading.clear();
       try {
         const result = await readRemoteBotDmTopicIndex(deviceId, botId, rootSessionId, knownIds, isCurrent);
         if (result && isCurrent()) {
           listedIds.current = result.topicIds;
-          setIndex({ status: 'ready', rows: result.rows });
+          const rows = result.rows.map(row => ({ ...row, title: renamedWhileReading.get(row.sessionId) ?? row.title }));
+          applyReadDmTopicTitles(rows, deviceId);
+          setIndex({ status: 'ready', rows });
           if ([...changedWhileReading].some(id => result.topicIds.has(id))) pending = 'all';
         }
       } catch {
@@ -195,6 +200,9 @@ export function useRemoteBotDmTopicIndex(
       if (pending !== 'all') pending = need;
       if (!reading) timer ??= setTimeout(() => { void run(); }, INDEX_SETTLE_MS);
     };
+    const offTitles = followDmTopicTitles((sessionId, title, sourceDeviceId) => {
+      if (reading && sourceDeviceId === deviceId) renamedWhileReading.set(sessionId, title);
+    });
     const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
       if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
       const payload = push.payload as {
@@ -224,6 +232,7 @@ export function useRemoteBotDmTopicIndex(
       readNow.current = null;
       clearTimeout(timer);
       offPush();
+      offTitles();
     };
   }, [botId, deviceId, open, owner, rootSessionId, visible]);
   const refresh = useCallback(() => { readNow.current?.(); }, []);

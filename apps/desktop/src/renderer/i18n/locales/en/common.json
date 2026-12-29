@@ -3488,6 +3488,22 @@
       "harnessUpdateAvailable": "Update available",
       "harnessCheck": "Check for updates",
       "harnessCheckedAt": "Last checked: {{time}}",
+      "harnessUninstallButton": "Uninstall {{name}}",
+      "harnessCleanupResidualButton": "Clean up remaining files",
+      "harnessUninstallTitle": "Uninstall {{name}}",
+      "harnessUninstallDescription": "This removes Cindy’s local {{name}} CLI files, stops any running local sessions using {{name}}, and turns off automatic background downloads. You can reinstall it here anytime.",
+      "harnessUninstallConfirm": "Uninstall {{name}}",
+      "harnessUninstalling": "Uninstalling…",
+      "harnessUninstalledToast": "{{name}} uninstalled and automatic downloads turned off",
+      "harnessUninstallPartialToast": "Automatic downloads for {{name}} are turned off, but some files are still in use. Restart Cindy and uninstall again to finish cleanup.",
+      "harnessUninstallFailed": "Could not uninstall {{name}}. Try again later.",
+      "harnessUninstalledFootnote": "Uninstalled from this computer. Automatic downloads are turned off.",
+      "harnessEnvDisabledFootnote": "Disabled by environment variable. Automatic downloads are turned off.",
+      "harnessInstallButton": "Install {{name}}",
+      "harnessInstalling": "Installing…",
+      "harnessInstalledToast": "{{name}} installed",
+      "harnessInstallFailed": "Could not install {{name}}. Check your network and try again.",
+      "harnessUninstalledError": "Uninstalled from this computer. Reinstall it in Settings → About to use it.",
       "logsDirLabel": "Logs directory",
       "openLogsDir": "Open",
       "openLogsDirTooltip": "Open the logs directory in the system file manager",
@@ -3603,7 +3619,8 @@
       "version": {
         "loading": "Detecting…",
         "notReady": "Not ready yet",
-        "unknown": "Unknown"
+        "unknown": "Unknown",
+        "uninstalled": "Uninstalled"
       },
       "storage": {
         "dialogueDirectoryTitle": "Chat workspace",
@@ -17707,7 +17724,7 @@
         "remoteOffline": "{{device}} is offline. Bring it online and try again.",
         "remoteControlOff": "{{device}} does not allow remote control.",
         "remoteMainTaskUnavailable": "The target buddy’s main session is unavailable. Open {{target}} on {{device}}, then try again.",
-        "remoteModelUnavailable": "Set an available default buddy model on {{device}}, then try again.",
+        "remoteModelUnavailable": "On {{device}}, go to Providers → Smart routing → Buddy models. Choose an available default model, then try copying the buddy again.",
         "cindyBlocked": "Default Cindy identity cannot be copied across computers.",
         "failed": "Could not copy “{{name}}” configuration to {{device}}. Try again.",
         "partialRemoteCreate": "Created “{{createdName}}” on “{{device}}”, but applying its settings failed. Confirm below to retry updating it."
@@ -27906,7 +27923,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64, and Linux x64/arm64 are supported. Build on the corresponding OS.",
-      "git": "Requires working Git 2.x or newer. No GitHub account is needed.",
+      "git": "Requires working Git 2.36 or newer (upgrade Git if older). No GitHub account is needed.",
       "gitLfs": "Requires Git LFS to retrieve large files in the source.",
       "node": "Requires Node.js ≥ 22.12.",
       "pnpm": "Requires pnpm ≥ 10.7 and < 11; 10.33.2 is recommended. Automatic downloads are disabled for this check.",
