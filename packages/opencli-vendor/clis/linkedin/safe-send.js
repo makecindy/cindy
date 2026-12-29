@@ -22,34 +22,51 @@ function textContainsNormalized(haystack, needle) {
   return !n || h.includes(n);
 }
 
-function selectBestHeaderName(headerNames, expectedName) {
-  const expected = normalizeName(expectedName);
+function resolveHeaderName(headerNames) {
   const names = (Array.isArray(headerNames) ? headerNames : [])
     .map(normalizeWhitespace)
     .filter(Boolean);
-  return names.find((name) => normalizeName(name) === expected) || names[0] || '';
+  if (names.length === 0) return { name: '', ambiguous: false };
+  const uniqueNormalized = Array.from(new Set(names.map(normalizeName).filter(Boolean)));
+  if (uniqueNormalized.length !== 1) {
+    return { name: names.join(' | '), ambiguous: true };
+  }
+  return { name: names[0], ambiguous: false };
+}
+
+function resolveThreadMessageText(probe) {
+  if (typeof probe?.messageText === 'string') return probe.messageText;
+  return String(probe?.latestMessageText || '');
 }
 
 function assessThreadSafety(probe, expected) {
   const expectedName = normalizeWhitespace(expected.expectedName);
-  const actualName = selectBestHeaderName(probe?.headerNames, expectedName);
+  const header = resolveHeaderName(probe?.headerNames);
+  const actualName = header.name;
   const expectedThreadUrl = canonicalizeLinkedInThreadUrl(expected.threadUrl);
-  const actualThreadUrl = canonicalizeLinkedInThreadUrl(probe?.url || '');
+  const rawObservedUrl = normalizeWhitespace(probe?.url || '');
+  const actualThreadUrl = canonicalizeLinkedInThreadUrl(rawObservedUrl);
+  const observedUrl = actualThreadUrl || rawObservedUrl;
   const bodyText = String(probe?.bodyText || '');
+  const threadMessageText = resolveThreadMessageText(probe);
 
   if (probe?.authRequired) {
-    return { ok: false, blockReason: 'auth_required', expectedValue: expectedName, actualValue: actualName, observedUrl: actualThreadUrl };
+    return { ok: false, blockReason: 'auth_required', expectedValue: expectedName, actualValue: actualName, observedUrl };
   }
 
   if (probe?.searchFailure || /we didn't find anything|no results found|no results for/i.test(bodyText)) {
-    return { ok: false, blockReason: 'search_failure_visible', expectedValue: expectedName, actualValue: actualName, observedUrl: actualThreadUrl };
+    return { ok: false, blockReason: 'search_failure_visible', expectedValue: expectedName, actualValue: actualName, observedUrl };
   }
 
-  if (expectedThreadUrl && actualThreadUrl && expectedThreadUrl !== actualThreadUrl) {
-    return { ok: false, blockReason: 'thread_url_mismatch', expectedValue: expectedThreadUrl, actualValue: actualThreadUrl, observedUrl: actualThreadUrl };
+  if (!actualThreadUrl) {
+    return { ok: false, blockReason: 'not_a_thread_url', expectedValue: expectedThreadUrl || normalizeWhitespace(expected.threadUrl), actualValue: rawObservedUrl, observedUrl };
   }
 
-  if (!actualName || normalizeName(actualName) !== normalizeName(expectedName)) {
+  if (!expectedThreadUrl || expectedThreadUrl !== actualThreadUrl) {
+    return { ok: false, blockReason: 'thread_url_mismatch', expectedValue: expectedThreadUrl || normalizeWhitespace(expected.threadUrl), actualValue: actualThreadUrl, observedUrl: actualThreadUrl };
+  }
+
+  if (header.ambiguous || !actualName || normalizeName(actualName) !== normalizeName(expectedName)) {
     return { ok: false, blockReason: 'recipient_header_mismatch', expectedValue: expectedName, actualValue: actualName, observedUrl: actualThreadUrl };
   }
 
@@ -63,8 +80,8 @@ function assessThreadSafety(probe, expected) {
   }
 
   const expectedLastText = normalizeWhitespace(expected.expectedLastText);
-  if (expectedLastText && !textContainsNormalized(bodyText, expectedLastText)) {
-    return { ok: false, blockReason: 'latest_message_mismatch', expectedValue: expectedLastText, actualValue: '', observedUrl: actualThreadUrl };
+  if (expectedLastText && !textContainsNormalized(threadMessageText, expectedLastText)) {
+    return { ok: false, blockReason: 'latest_message_mismatch', expectedValue: expectedLastText, actualValue: probe?.latestMessageText || '', observedUrl: actualThreadUrl };
   }
 
   return { ok: true, blockReason: 'verified', expectedValue: expectedName, actualValue: actualName, observedUrl: actualThreadUrl };
@@ -87,43 +104,116 @@ function buildThreadProbeScript() {
     const marker = '__OPENCLI_LINKEDIN_PROBE__';
     void marker;
     const clean = (s) => String(s || '').replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim();
+    const compactRepeated = (s) => {
+      const value = clean(s);
+      if (!value) return '';
+      if (value.length % 2 === 0 && value.slice(0, value.length / 2) === value.slice(value.length / 2)) {
+        return value.slice(0, value.length / 2);
+      }
+      const words = value.split(' ');
+      if (words.length % 2 === 0) {
+        const half = words.length / 2;
+        const left = words.slice(0, half).join(' ');
+        if (left === words.slice(half).join(' ')) return left;
+      }
+      return value;
+    };
     const text = document.body ? (document.body.innerText || '') : '';
-    const lower = text.toLowerCase();
     const authRequired = /\b(sign in|log in|join linkedin)\b/i.test(text)
       || /linkedin\.com\/(login|checkpoint|authwall)/i.test(location.href)
       || /captcha|verification required/i.test(text);
     const searchFailure = /we didn't find anything|no results found|no results for/i.test(text);
 
-    const headerCandidates = [];
-    const selectors = [
-      '.msg-thread__link-to-profile',
-      '.msg-thread__link-to-profile span[aria-hidden="true"]',
-      '.msg-entity-lockup__entity-title',
-      '.msg-conversation-card__participant-names',
-      'main h1',
-      'main h2',
-      '[data-anonymize="person-name"]',
-      'a[href*="/in/"] span[aria-hidden="true"]',
-      'a[href*="/in/"]'
+    const isExcludedContainer = (el) => {
+      if (!el || typeof el.closest !== 'function') return false;
+      return Boolean(el.closest(
+        '.msg-conversations-container, .msg-conversation-listitem, .msg-conversation-card, '
+        + '.msg-overlay-container, .msg-overlay-conversation-bubble, .msg-overlay-list-bubble, '
+        + 'aside, nav'
+      ));
+    };
+    const threadRoot = Array.from(
+      document.querySelectorAll('.msg-thread, .msg-thread-detail, .msg-convo-wrapper'),
+    ).find((el) => !isExcludedContainer(el)) || null;
+    const isExcludedHeaderRegion = (el) => {
+      if (isExcludedContainer(el)) return true;
+      if (!el || typeof el.closest !== 'function') return false;
+      return Boolean(el.closest(
+        '.msg-s-message-list, .msg-s-message-list-content, .msg-s-message-list__event, .msg-s-event-listitem, [data-event-urn], .msg-form'
+      ));
+    };
+    const readHeaderText = (el) => {
+      if (!el) return '';
+      if (typeof el.querySelector === 'function') {
+        const ariaHidden = el.querySelector('span[aria-hidden="true"]');
+        const ariaHiddenText = clean(ariaHidden && (ariaHidden.innerText || ariaHidden.textContent));
+        if (ariaHiddenText && /[\p{L}\p{N}]/u.test(ariaHiddenText)) return ariaHiddenText;
+      }
+      return compactRepeated(
+        el.innerText || el.textContent || (typeof el.getAttribute === 'function' ? el.getAttribute('aria-label') : ''),
+      );
+    };
+    const headerRoot = threadRoot || document;
+    const headerSelectorGroups = [
+      ['.msg-entity-lockup__entity-title'],
+      ['.msg-thread__link-to-profile'],
+      threadRoot
+        ? [
+          '.msg-title-bar h1',
+          '.msg-title-bar h2',
+          '.msg-thread__top-card h1',
+          '.msg-thread__top-card h2',
+          '.msg-thread__header h1',
+          '.msg-thread__header h2',
+          'header h1',
+          'header h2',
+        ]
+        : [
+          '.msg-title-bar h1',
+          '.msg-title-bar h2',
+          '.msg-thread__top-card h1',
+          '.msg-thread__top-card h2',
+          '.msg-thread__header h1',
+          '.msg-thread__header h2',
+          '.msg-thread-detail header h1',
+          '.msg-thread-detail header h2',
+          '.msg-thread header h1',
+          '.msg-thread header h2',
+          '.msg-convo-wrapper header h1',
+          '.msg-convo-wrapper header h2',
+        ],
     ];
-    for (const selector of selectors) {
-      for (const el of Array.from(document.querySelectorAll(selector)).slice(0, 8)) {
-        const value = clean(el.innerText || el.textContent || el.getAttribute('aria-label'));
-        if (value && value.length <= 120 && !/^(message|messaging|send|profile|view profile)$/i.test(value)) {
-          headerCandidates.push(value);
+    const headerCandidates = [];
+    for (const group of headerSelectorGroups) {
+      for (const selector of group) {
+        for (const el of Array.from(headerRoot.querySelectorAll(selector)).slice(0, 8)) {
+          if (isExcludedHeaderRegion(el)) continue;
+          const value = readHeaderText(el);
+          if (value && value.length <= 120 && !/^(message|messaging|send|profile|view profile)$/i.test(value)) {
+            headerCandidates.push(value);
+          }
         }
       }
+      if (headerCandidates.length > 0) break;
     }
 
     const composer = Array.from(document.querySelectorAll('[contenteditable="true"][role="textbox"], div.msg-form__contenteditable[contenteditable="true"], [aria-label*="Write a message" i]'))
       .find((el) => !el.closest('[aria-hidden="true"]') && el.offsetParent !== null);
 
-    const messageText = Array.from(document.querySelectorAll('.msg-s-message-list__event, .msg-s-event-listitem, [data-event-urn], .msg-s-message-group__meta, .msg-s-message-list-content'))
+    const isExcludedMessageRegion = (el) => {
+      if (isExcludedContainer(el)) return true;
+      if (!el || typeof el.closest !== 'function') return false;
+      return Boolean(el.closest('.msg-form'));
+    };
+    const messageRoot = threadRoot || document;
+    const messageText = Array.from(
+      messageRoot.querySelectorAll('.msg-s-message-list__event, .msg-s-event-listitem, [data-event-urn], .msg-s-message-group__meta, .msg-s-message-list-content'),
+    )
+      .filter((el) => !isExcludedMessageRegion(el))
       .map((el) => clean(el.innerText || el.textContent))
       .filter(Boolean)
       .join('\n');
-    const sourceText = messageText || text;
-    const sourceLines = sourceText.split(/\n+/).map(clean).filter(Boolean);
+    const sourceLines = messageText ? messageText.split(/\n+/).map(clean).filter(Boolean) : [];
     const lastMeaningfulLine = [...sourceLines].reverse().find((line) => !/^(send|reply|write a message|press enter to send)$/i.test(line)) || '';
 
     return {
@@ -131,6 +221,7 @@ function buildThreadProbeScript() {
       title: document.title || '',
       headerNames: Array.from(new Set(headerCandidates)).slice(0, 10),
       bodyText: text,
+      messageText,
       composerFound: Boolean(composer),
       composerText: composer ? clean(composer.innerText || composer.textContent) : '',
       authRequired,
@@ -229,7 +320,7 @@ cli({
 
     let beforeProbe = await probeThread(page);
     const expectedLastText = normalizeWhitespace(args['expected-last-text']);
-    for (let attempt = 0; expectedLastText && attempt < 6 && !textContainsNormalized(beforeProbe.bodyText, expectedLastText); attempt += 1) {
+    for (let attempt = 0; expectedLastText && attempt < 6 && !textContainsNormalized(resolveThreadMessageText(beforeProbe), expectedLastText); attempt += 1) {
       await page.wait(2);
       beforeProbe = await probeThread(page);
     }

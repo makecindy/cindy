@@ -53,6 +53,8 @@ import { CommandExecutionError } from '@jackwener/opencli/errors';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { decodeLinkedInSafetyUrl } from '../../../opencli-vendor/clis/linkedin/shared.js';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
+import { __test__ as linkedinSafeSend } from '../../../opencli-vendor/clis/linkedin/safe-send.js';
+// @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { canonicalizeProductUrl } from '../../../opencli-vendor/clis/coupang/utils.js';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { __test__ as jd } from '../../../opencli-vendor/clis/jd/item.js';
@@ -309,6 +311,358 @@ describe("bundled OpenCLI recipes", () => {
       expect(sent).toBe(mode === 'ok');
       if (mode === 'ok') expect(inserted).toBe(message);
     } finally { await page.dispose(); }
+  });
+
+  it('verifies LinkedIn safe-send against active thread header, message region, and thread URL', async () => {
+    type FakeElement = {
+      tag: string;
+      classes: string[];
+      attrs: Record<string, string>;
+      text: string;
+      parent: FakeElement | null;
+      children: FakeElement[];
+      disabled: boolean;
+      offsetParent: object | null;
+      innerHTML: string;
+      readonly innerText: string;
+      readonly textContent: string;
+      getAttribute: (name: string) => string | null;
+      closest: (selector: string) => FakeElement | null;
+      querySelector: (selector: string) => FakeElement | null;
+      querySelectorAll: (selector: string) => FakeElement[];
+      focus: () => void;
+      dispatchEvent: () => boolean;
+      click: () => void;
+    };
+
+    const matchesCompound = (node: FakeElement, compound: string): boolean => {
+      let rest = compound.trim();
+      const tagMatch = rest.match(/^[a-zA-Z0-9-]+/);
+      if (tagMatch) {
+        if (node.tag !== tagMatch[0].toLowerCase()) return false;
+        rest = rest.slice(tagMatch[0].length);
+      }
+      while (rest.length > 0) {
+        if (rest.startsWith('.')) {
+          const match = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+          if (!match || !node.classes.includes(match[1])) return false;
+          rest = rest.slice(match[0].length);
+          continue;
+        }
+        if (rest.startsWith('[')) {
+          const match = rest.match(/^\[([a-zA-Z0-9_-]+)(?:(\*?=)"([^"]*)"(\s*i)?)?\]/);
+          if (!match) return false;
+          const [, attr, op, expected, ignoreCase] = match;
+          const actual = node.getAttribute(attr);
+          if (actual === null) return false;
+          if (op) {
+            const left = ignoreCase ? actual.toLowerCase() : actual;
+            const right = ignoreCase ? expected.toLowerCase() : expected;
+            if (op === '=' ? left !== right : !left.includes(right)) return false;
+          }
+          rest = rest.slice(match[0].length);
+          continue;
+        }
+        return false;
+      }
+      return true;
+    };
+
+    const matchesSingleSelector = (node: FakeElement, selector: string): boolean => {
+      const parts = selector.trim().split(/\s+/);
+      if (!parts.length || !matchesCompound(node, parts[parts.length - 1])) return false;
+      let current = node.parent;
+      for (let i = parts.length - 2; i >= 0; i -= 1) {
+        while (current && !matchesCompound(current, parts[i])) current = current.parent;
+        if (!current) return false;
+        current = current.parent;
+      }
+      return true;
+    };
+
+    const matchesSelector = (node: FakeElement, selectorList: string): boolean =>
+      selectorList.split(',').some(sel => matchesSingleSelector(node, sel));
+
+    const collectDescendants = (root: FakeElement, selector: string): FakeElement[] => {
+      const found: FakeElement[] = [];
+      const visit = (node: FakeElement) => {
+        for (const child of node.children) {
+          if (matchesSelector(child, selector)) found.push(child);
+          visit(child);
+        }
+      };
+      visit(root);
+      return found;
+    };
+
+    const createEl = (
+      tag: string,
+      opts: { classes?: string[]; attrs?: Record<string, string>; text?: string; onClick?: () => void } = {},
+      children: FakeElement[] = [],
+    ): FakeElement => {
+      const node: FakeElement = {
+        tag: tag.toLowerCase(),
+        classes: opts.classes ?? [],
+        attrs: opts.attrs ?? {},
+        text: opts.text ?? '',
+        parent: null,
+        children,
+        disabled: false,
+        offsetParent: {},
+        get innerHTML() { return this.text; },
+        set innerHTML(value: string) { this.text = value; },
+        get innerText() {
+          return [this.text, ...this.children.map(child => child.innerText)].filter(Boolean).join('\n');
+        },
+        get textContent() { return this.innerText; },
+        getAttribute(name: string) { return name in this.attrs ? this.attrs[name] : null; },
+        closest(selector: string) {
+          let current: FakeElement | null = this;
+          while (current) {
+            if (matchesSelector(current, selector)) return current;
+            current = current.parent;
+          }
+          return null;
+        },
+        querySelector(selector: string) { return collectDescendants(this, selector)[0] ?? null; },
+        querySelectorAll(selector: string) { return collectDescendants(this, selector); },
+        focus() {},
+        dispatchEvent() { return true; },
+        click() { opts.onClick?.(); },
+      };
+      for (const child of children) child.parent = node;
+      return node;
+    };
+
+    const runAgainstFixture = async (fixture: {
+      pageUrl: string;
+      threadUrl: string;
+      expectedName: string;
+      activeHeader: string;
+      headerMode?: 'profile-link' | 'detail-heading';
+      activeMessages?: string[];
+      includeMessageArea?: boolean;
+      sidebarName?: string;
+      sidebarPreview?: string;
+      pageProfileLinkName?: string;
+      expectedLastText?: string;
+      send: boolean;
+    }) => {
+      let sent = false;
+      let inserted = '';
+      const composer = createEl('div', {
+        classes: ['msg-form__contenteditable'],
+        attrs: { contenteditable: 'true', role: 'textbox', 'aria-label': 'Write a message' },
+      });
+      const sendButton = createEl('button', { text: 'Send', onClick: () => { sent = true; } });
+      const headerNode = fixture.headerMode === 'detail-heading'
+        ? createEl('header', {}, [createEl('h2', { text: fixture.activeHeader })])
+        : createEl('div', { classes: ['msg-title-bar'] }, [
+          createEl('a', { classes: ['msg-thread__link-to-profile'], attrs: { href: '/in/active-recipient/' } }, [
+            createEl('h2', { classes: ['msg-entity-lockup__entity-title'], text: fixture.activeHeader }),
+          ]),
+        ]);
+      const messageArea = fixture.includeMessageArea === false
+        ? []
+        : [createEl('div', { classes: ['msg-s-message-list'] }, [
+          createEl('ul', { classes: ['msg-s-message-list-content'] },
+            (fixture.activeMessages ?? ['Default active message']).map(text =>
+              createEl('li', { classes: ['msg-s-message-list__event'], text }),
+            )),
+        ])];
+      const body = createEl('body', {}, [
+        createEl('nav', {}, fixture.pageProfileLinkName
+          ? [createEl('a', { attrs: { href: '/in/alice-wang/' } }, [
+            createEl('span', { attrs: { 'aria-hidden': 'true' }, text: fixture.pageProfileLinkName }),
+          ])]
+          : []),
+        createEl('main', {}, [
+          ...(fixture.pageProfileLinkName
+            ? [
+              createEl('h2', { text: fixture.pageProfileLinkName }),
+              createEl('span', { attrs: { 'data-anonymize': 'person-name' }, text: fixture.pageProfileLinkName }),
+            ]
+            : []),
+          createEl('div', { classes: ['msg-conversations-container'] }, [
+            createEl('div', { classes: ['msg-conversation-card'] }, [
+              createEl('h3', { classes: ['msg-conversation-card__participant-names'], text: fixture.sidebarName ?? 'Alice Wang' }),
+              createEl('p', { classes: ['msg-conversation-card__message-snippet'], text: fixture.sidebarPreview ?? 'Sidebar preview text' }),
+            ]),
+          ]),
+          createEl('section', { classes: ['msg-thread'] }, [
+            headerNode,
+            ...messageArea,
+            createEl('form', { classes: ['msg-form'] }, [composer, sendButton]),
+          ]),
+        ]),
+      ]);
+      const document = {
+        title: 'Messaging | LinkedIn',
+        body,
+        querySelector: (selector: string) => body.querySelector(selector),
+        querySelectorAll: (selector: string) => body.querySelectorAll(selector),
+      };
+      const location = { href: fixture.pageUrl };
+      class FakeInputEvent {
+        type: string;
+        constructor(type: string) { this.type = type; }
+      }
+      const page = {
+        goto: async () => {},
+        wait: async () => {},
+        insertText: async (text: string) => {
+          inserted = text;
+          composer.text = text;
+        },
+        evaluate: async (js: string) => runInNewContext(js, { document, location, InputEvent: FakeInputEvent }),
+      } as unknown as IPage;
+
+      try {
+        const result = await executeAdapter('linkedin/safe-send', {
+          'thread-url': fixture.threadUrl,
+          'expected-name': fixture.expectedName,
+          message: 'Hello fixture',
+          ...(fixture.expectedLastText ? { 'expected-last-text': fixture.expectedLastText } : {}),
+          send: fixture.send,
+        }, page);
+        return { result, error: undefined as Error | undefined, sent, inserted };
+      } catch (error) {
+        return { result: undefined, error: error as Error, sent, inserted };
+      }
+    };
+
+    const bobThread = 'https://www.linkedin.com/messaging/thread/bob/';
+    const aliceThread = 'https://www.linkedin.com/messaging/thread/alice/';
+
+    for (const send of [true, false]) {
+      const wrongRecipient = await runAgainstFixture({
+        pageUrl: bobThread,
+        threadUrl: bobThread,
+        expectedName: 'Alice Wang',
+        activeHeader: 'Bob Chen',
+        activeMessages: ['Bob thread message'],
+        sidebarName: 'Alice Wang',
+        pageProfileLinkName: 'Alice Wang',
+        send,
+      });
+      expect(wrongRecipient.error?.message).toContain('recipient_header_mismatch');
+      expect(wrongRecipient.sent).toBe(false);
+      expect(wrongRecipient.inserted).toBe('');
+
+      const previewOnly = await runAgainstFixture({
+        pageUrl: aliceThread,
+        threadUrl: aliceThread,
+        expectedName: 'Alice Wang',
+        activeHeader: 'Alice Wang',
+        activeMessages: ['Actual active thread message'],
+        sidebarName: 'Bob Chen',
+        sidebarPreview: 'Only in left sidebar preview',
+        expectedLastText: 'Only in left sidebar preview',
+        send,
+      });
+      expect(previewOnly.error?.message).toContain('latest_message_mismatch');
+      expect(previewOnly.sent).toBe(false);
+      expect(previewOnly.inserted).toBe('');
+
+      const missingMessageArea = await runAgainstFixture({
+        pageUrl: aliceThread,
+        threadUrl: aliceThread,
+        expectedName: 'Alice Wang',
+        activeHeader: 'Alice Wang',
+        includeMessageArea: false,
+        sidebarPreview: 'Only in left sidebar preview',
+        expectedLastText: 'Only in left sidebar preview',
+        send,
+      });
+      expect(missingMessageArea.error?.message).toContain('latest_message_mismatch');
+      expect(missingMessageArea.sent).toBe(false);
+
+      const nonThreadUrl = await runAgainstFixture({
+        pageUrl: 'https://www.linkedin.com/messaging/',
+        threadUrl: aliceThread,
+        expectedName: 'Alice Wang',
+        activeHeader: 'Alice Wang',
+        activeMessages: ['Actual active thread message'],
+        send,
+      });
+      expect(nonThreadUrl.error?.message).toContain('not_a_thread_url');
+      expect(nonThreadUrl.sent).toBe(false);
+    }
+
+    const dryRunOk = await runAgainstFixture({
+      pageUrl: aliceThread,
+      threadUrl: aliceThread,
+      expectedName: 'Alice Wang',
+      activeHeader: 'Alice Wang',
+      headerMode: 'detail-heading',
+      activeMessages: ['See you Friday'],
+      sidebarName: 'Bob Chen',
+      expectedLastText: 'See you Friday',
+      send: false,
+    });
+    expect(dryRunOk.error).toBeUndefined();
+    expect(dryRunOk.sent).toBe(false);
+    expect(dryRunOk.inserted).toBe('');
+    expect(dryRunOk.result).toMatchObject([{
+      status: 'verified_dry_run',
+      recipient: 'Alice Wang',
+      reason: 'verified',
+      thread_url: aliceThread,
+    }]);
+
+    const sendOk = await runAgainstFixture({
+      pageUrl: aliceThread,
+      threadUrl: aliceThread,
+      expectedName: 'Alice Wang',
+      activeHeader: 'Alice Wang',
+      activeMessages: ['See you Friday'],
+      sidebarName: 'Bob Chen',
+      expectedLastText: 'See you Friday',
+      send: true,
+    });
+    expect(sendOk.error).toBeUndefined();
+    expect(sendOk.sent).toBe(true);
+    expect(sendOk.inserted).toBe('Hello fixture');
+    expect(sendOk.result).toMatchObject([{
+      status: 'sent',
+      recipient: 'Alice Wang',
+      reason: 'verified',
+      thread_url: aliceThread,
+    }]);
+
+    expect(linkedinSafeSend.assessThreadSafety({
+      url: aliceThread,
+      headerNames: ['Bob Chen', 'Alice Wang'],
+      bodyText: 'See you Friday',
+      messageText: 'See you Friday',
+      composerFound: true,
+    }, { threadUrl: aliceThread, expectedName: 'Alice Wang' })).toMatchObject({
+      ok: false,
+      blockReason: 'recipient_header_mismatch',
+    });
+
+    expect(linkedinSafeSend.assessThreadSafety({
+      url: 'https://www.linkedin.com/feed/',
+      headerNames: ['Alice Wang'],
+      bodyText: 'See you Friday',
+      messageText: 'See you Friday',
+      composerFound: true,
+    }, { threadUrl: aliceThread, expectedName: 'Alice Wang' })).toMatchObject({
+      ok: false,
+      blockReason: 'not_a_thread_url',
+    });
+
+    expect(linkedinSafeSend.assessThreadSafety({
+      url: aliceThread,
+      headerNames: ['Alice Wang'],
+      bodyText: 'Sidebar preview only',
+      messageText: '',
+      latestMessageText: '',
+      composerFound: true,
+    }, { threadUrl: aliceThread, expectedName: 'Alice Wang', expectedLastText: 'Sidebar preview only' })).toMatchObject({
+      ok: false,
+      blockReason: 'latest_message_mismatch',
+    });
   });
   it.each(['https://evilqianwen.com', 'https://qianwen.com.evil.test', 'https://evil.test/?qianwen.com'])
     ('does not reuse an unrelated Qianwen page: %s', async url => {
