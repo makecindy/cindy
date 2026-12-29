@@ -68,6 +68,44 @@ export interface GithubHostDeps {
 const api = 'https://api.github.com';
 const maxResponseBytes = 512 * 1024;
 const requestTimeout = 12_000;
+const maxTransportErrorDepth = 4;
+const unconnectedTransportErrorCodes = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_FAIL',
+  'EAI_NODATA',
+  'ECONNREFUSED',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'EHOSTDOWN',
+  'EADDRNOTAVAIL',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_VERIFY_FIRST_CERTIFICATE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+]);
+
+function isUnconnectedTransportError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > maxTransportErrorDepth) return false;
+  const candidate = error as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (candidate instanceof AggregateError) {
+    return Array.isArray(candidate.errors)
+      && candidate.errors.length > 0
+      && candidate.errors.every(entry => isUnconnectedTransportError(entry, depth + 1));
+  }
+  if (typeof candidate.code === 'string') {
+    return unconnectedTransportErrorCodes.has(candidate.code);
+  }
+  if (candidate.cause !== undefined && candidate.cause !== error) {
+    return isUnconnectedTransportError(candidate.cause, depth + 1);
+  }
+  return false;
+}
 const githubPlugin = 'cindy-github';
 const githubInstance = pluginInstallStoragePart(pluginNewInstallRelId(createPluginLogicalIdentity(null, githubPlugin)));
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -246,6 +284,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
                   return settleReceipt(GITHUB_REFRESH_UNSPENT);
                 if (error.statusCode === 400 && error.code === 'GITHUB_AUTHORIZATION_EXPIRED')
                   return settleReceipt(null);
+                if (error.statusCode === 0 && isUnconnectedTransportError(receipt.transportError))
+                  return settleReceipt(GITHUB_REFRESH_UNSPENT);
               }
               throw error;
             },
@@ -280,7 +320,10 @@ export function createHostGithubService(deps: GithubHostDeps) {
       if (value.expiresAt > Date.now() + 120_000) return useGrant();
       if (!allowRefresh || deps.held() || hold !== deps.profileHoldGeneration()) {
         if (value.expiresAt > Date.now()) return useGrant();
-        if ('refreshPending' in value || 'recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
+        if ((value as { refreshPending?: unknown }).refreshPending === true) {
+          throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
+        }
+        if ('recovery' in value) throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
         return null;
       }
       const token = await store.readToken();
