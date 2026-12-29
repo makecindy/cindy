@@ -506,3 +506,21 @@ it('propagates pending attachment scan read failures', async () => {
   const store = createMailDraftRecordStore({ getRootDir: () => dir });
   expect(() => store.listPendingAttachmentPaths?.()).toThrow();
 });
+
+it('includes backup-only pending attachment documents in scans and deduplicates keys', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-records-scan-'));
+  onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const doc: MailDraftRecordDocument = {
+    version: 1, migratedFromKv: true, legacyKvCleaned: true,
+    records: {
+      key: {
+        account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft',
+        pendingAttachments: [{ path: '/tmp/x' }],
+      },
+    },
+  };
+  fs.writeFileSync(path.join(dir, 'gmail.json.bak'), JSON.stringify(doc));
+  fs.writeFileSync(path.join(dir, 'other.json'), JSON.stringify({ ...doc, records: {} }));
+  const store = createMailDraftRecordStore({ getRootDir: () => dir });
+  expect([...store.listPendingAttachmentPaths!()]).toEqual(['/tmp/x']);
+});

@@ -4070,3 +4070,23 @@ test('a lost handoff response with a failed recovery read stays unconfirmed and 
   assert.equal(read?.ok, true);
   assert.equal(f.current().attachments.filter((file) => file.filename === 'once.txt').length, 1);
 });
+
+test('deleting a draft clears its pending attachment references', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-delete-pending',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pending.txt', bytes: 7, contentId: 'cid-pending' },
+  });
+  assert.ok(f.records()[key]?.pendingAttachments?.length);
+  const result = await f.tool('delete');
+  assert.equal(result?.ok, true);
+  assert.equal(f.records()[key]?.state, 'deleted');
+  assert.equal(f.records()[key]?.pendingAttachments, undefined);
+});

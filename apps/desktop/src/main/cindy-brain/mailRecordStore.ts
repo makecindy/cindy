@@ -257,9 +257,13 @@ export function createMailDraftRecordStore(options: {
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return paths;
         throw error;
       }
+      const keys = new Set<string>();
       for (const name of entries) {
-        if (!name.endsWith('.json')) continue;
-        const doc = this.readStrict(name.slice(0, -5));
+        const match = /^(.+)\.json(?:\.bak)?$/.exec(name);
+        if (match) keys.add(match[1]!);
+      }
+      for (const key of keys) {
+        const doc = this.readStrict(key);
         if (!doc) continue;
         for (const record of Object.values(doc.records)) {
           if (!Array.isArray(record.pendingAttachments)) continue;

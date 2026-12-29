@@ -1119,6 +1119,7 @@ var cindyMail = (function () {
         }
         result ||= { ok: false, execution: "unknown", message: "无法确认草稿是否已删除，请先检查邮箱，不要重复操作。" };
         record.state = result.ok ? "deleted" : result.execution === "not_executed" ? "draft" : "pending";
+        if (result.ok) delete record.pendingAttachments;
         if (edit) {
           edit.deleting = record.state !== "draft";
           if (!result.ok) edit.error = result;
