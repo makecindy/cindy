@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -487,6 +487,12 @@ describe('remote SSH mutation runtime semantics', () => {
       expect(linkError).toBeInstanceOf(Error);
       expect(linkError.message).toBe('Remote working directory is unavailable');
       expect((linkError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'inaccessible /remote/private/nested/ref\n', stderr: '' });
+      await expect(probeRemoteWorkingDirectory('worker-dir', '/remote/private/nested/ref')).rejects.toMatchObject({
+        message: 'Remote working directory is inaccessible',
+        code: 'EACCES',
+      });
     } finally {
       exec.mockRestore();
       status.mockRestore();
@@ -541,6 +547,27 @@ describe('remote SSH mutation runtime semantics', () => {
 
       await expect(handler(REMOTE_SSH_INVOKE.STAT_REMOTE_PATH)({}, { id: 'worker-dir', path: danglingLink }))
         .resolves.toMatchObject({ kind: 'missing' });
+
+      if (process.getuid?.() !== 0) {
+        const privateDir = join(root, 'private');
+        const nestedRef = join(privateDir, 'nested', 'ref');
+        mkdirSync(nestedRef, { recursive: true });
+        chmodSync(privateDir, 0o000);
+        try {
+          await expect(probeRemoteWorkingDirectory('worker-dir', nestedRef)).rejects.toMatchObject({
+            message: 'Remote working directory is inaccessible',
+            code: 'EACCES',
+          });
+          await expect(probeRemoteWorkingDirectory('worker-dir', join(privateDir, 'nested'))).rejects.toMatchObject({
+            message: 'Remote working directory is inaccessible',
+            code: 'EACCES',
+          });
+          await expect(handler(REMOTE_SSH_INVOKE.STAT_REMOTE_PATH)({}, { id: 'worker-dir', path: nestedRef }))
+            .rejects.toThrow('inaccessible');
+        } finally {
+          chmodSync(privateDir, 0o700);
+        }
+      }
     } finally {
       exec.mockRestore();
       identity.mockRestore();

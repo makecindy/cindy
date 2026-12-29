@@ -1782,6 +1782,8 @@ export async function probeRemoteWorkingDirectory(hostId: string, inputPath: str
   const result = await probeRemoteDirectoryPath(requireConnectedHost(hostId), inputPath);
   if (result.kind === 'missing')
     throw Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
+  if (result.kind === 'inaccessible')
+    throw Object.assign(new Error('Remote working directory is inaccessible'), { code: 'EACCES' });
   if (result.kind !== 'dir') throw new Error('Remote working directory is unavailable');
   return result.resolvedPath;
 }

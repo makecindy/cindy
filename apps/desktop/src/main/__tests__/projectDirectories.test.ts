@@ -1078,6 +1078,10 @@ it('skips missing remote SSH additional directories on turn while rejecting remo
   await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('unavailable');
   expect(setExtraDirs).not.toHaveBeenCalled();
 
+  state['/srv/gone'] = Object.assign(new Error('Remote working directory is inaccessible'), { code: 'EACCES' });
+  await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('inaccessible');
+  expect(setExtraDirs).not.toHaveBeenCalled();
+
   state['/srv/gone'] = Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
   state['/srv/project'] = Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
   await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('unavailable');
