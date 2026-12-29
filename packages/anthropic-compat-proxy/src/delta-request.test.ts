@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import fc from 'fast-check';
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
-import { canSendDelta, deltaBoundaries, encodeDelta, encodeRequestDelta, managedDeltaRoute, RequestDeltaStore } from './delta-request.js';
+import { canSendDelta, deltaBoundaries, encodeDelta, encodeRequestDelta, managedDeltaRoute, RequestDeltaStore, trimTrailingSlashes } from './delta-request.js';
 
 function reassemble(previous: Buffer, delta: { body: Buffer; metadata: string }): Buffer {
   const { h, t, n, s } = JSON.parse(delta.metadata);
@@ -92,6 +93,59 @@ async function dispatch(store: RequestDeltaStore, input: TestRequest) {
 }
 
 describe('delta request scope', () => {
+  it('trims trailing slashes while preserving interior slashes and route queries', () => {
+    for (const [value, trimmed] of [['', ''], ['/', ''], ['///', ''], ['/v1//p///', '/v1//p'], ['/v1', '/v1']]) {
+      expect(trimTrailingSlashes(value)).toBe(trimmed);
+    }
+    const headers = { authorization: 'Bearer fake-key' };
+    expect(managedDeltaRoute(gateway + '/v1///?beta=true', gateway + '/v1?beta=true', headers, 'fake-key')).toBe(true);
+    expect(managedDeltaRoute(gateway + '/v1///?beta=true', gateway + '/v1?beta=false', headers, 'fake-key')).toBe(false);
+    expect(managedDeltaRoute(gateway + '/v1//p', gateway + '/v1/p', headers, 'fake-key')).toBe(false);
+  });
+
+  it('scans long runs of slashes within the linear-time budget', () => {
+    const slashes = '/'.repeat(250_000);
+    const endpoint = gateway + slashes + 'api';
+    const start = performance.now();
+    expect(trimTrailingSlashes(endpoint + slashes)).toBe(endpoint);
+    expect(managedDeltaRoute(endpoint, endpoint + slashes, { authorization: 'Bearer fake-key' }, 'fake-key')).toBe(true);
+    const store = new RequestDeltaStore();
+    expect(store.retainGateway(endpoint, 'fake-key')).toBe(store.retainGateway(endpoint + '/v1///', 'fake-key'));
+    expect(performance.now() - start).toBeLessThan(500);
+    store.clear();
+  });
+
+  it('assigns opaque IDs to exact matches and removes credential entries with their groups', async () => {
+    const credential = 'private-test-' + randomBytes(16).toString('hex');
+    const store = new RequestDeltaStore();
+    const independentStore = new RequestDeltaStore();
+    const group = store.retainGateway(gateway, credential, 'byok-a');
+    expect(store.retainGateway(gateway + '/v1///', credential, 'byok-a')).toBe(group);
+    const sibling = store.retainGateway(gateway, credential, 'byok-b');
+    const rotated = store.retainGateway(gateway, credential + '-rotated', 'byok-a');
+    const other = independentStore.retainGateway(gateway, credential, 'byok-a');
+    expect(new Set([group.id, sibling.id, rotated.id, other.id]).size).toBe(4);
+    expect(group.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+
+    const prepared = await store.prepare(context, group);
+    expect(prepared).toBeDefined();
+    expect(JSON.stringify(prepared)).not.toContain(credential);
+    expect(inspect(store, { showHidden: true, depth: null })).not.toContain(credential);
+
+    store.clearGateway(gateway + '/v1/', credential, 'byok-a');
+    expect(store.isCurrentGateway(group)).toBe(false);
+    expect(store.isCurrentGateway(sibling)).toBe(true);
+    expect(store.isCurrentGateway(rotated)).toBe(true);
+    const recreated = store.retainGateway(gateway, credential, 'byok-a');
+    expect(recreated.id).not.toBe(group.id);
+    store.releaseGateway(recreated);
+    expect(store.retainGateway(gateway, credential, 'byok-a').id).not.toBe(recreated.id);
+    store.clear();
+    expect(store.retainGateway(gateway, credential, 'byok-b').id).not.toBe(sibling.id);
+    store.clear();
+    independentStore.clear();
+  });
+
   it('releases groups without a cached body when the last request finishes', async () => {
     const store = new RequestDeltaStore();
     for (let index = 0; index < 100; index++) {

@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { trimTrailingSlashes } from '@cindy/anthropic-compat-proxy';
 import { modelWithInterface, PI_REASONING_EFFORTS } from '@cindy/model-providers';
 import type { Catalog, CustomProviderConfig, PiModelApi, PiReasoningEffort } from '@cindy/model-providers';
 import { PiNativeProviderProxyNotReadyError, type ModelDescriptor } from '@cindy/maker-core';
@@ -968,7 +969,7 @@ function isLoopbackUrl(baseUrl: string): boolean {
 
 function routePiByokThroughProxy(result: PiNativeProvidersResult, proxyEndpoint: string): PiNativeProvidersResult {
   if (!isLoopbackUrl(proxyEndpoint)) return result;
-  const base = proxyEndpoint.replace(/\/+$/, '');
+  const base = trimTrailingSlashes(proxyEndpoint);
   const localBase = (api?: PiNativeApi) => {
     if (api === 'anthropic-messages') return base;
     if (api === 'openai-responses' || api === 'openai-completions') return `${base}/v1`;

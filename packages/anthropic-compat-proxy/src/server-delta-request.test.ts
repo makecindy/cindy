@@ -3,6 +3,7 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'nod
 import { connect } from 'node:net';
 import { setImmediate } from 'node:timers/promises';
 import { setFlagsFromString } from 'node:v8';
+import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Headers } from 'undici';
@@ -278,6 +279,30 @@ describe('managed delta HTTP forwarding', () => {
       }
     },
   );
+
+  it('keeps the gateway credential out of delta logs, lifecycle diagnostics and local errors', async () => {
+    const capture = vi.fn();
+    const onFailure = vi.fn();
+    let invalid = false;
+    const { post, calls } = await setup([], () => ({
+      logger: { debug: capture, info: capture, warn: capture, error: capture, isDebugEnabled: () => true },
+      routingTransform: () => ({
+        forwardLifecycle: { onFailure },
+        ...(invalid ? { headerOverride: { 'x-fixture': 'invalid\nheader' } } : {}),
+      }),
+    }));
+    expect((await post(body('seed'))).status).toBe(200);
+    expect((await post(body('turn'))).status).toBe(200);
+    expect(calls[1].headers['x-delta-base']).toBeDefined();
+    invalid = true;
+    const response = await post(body('invalid'));
+    expect(response.status).toBe(502);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith('request-error', undefined);
+    expect(capture).toHaveBeenCalledWith('upstream dispatch failed', expect.objectContaining({ code: 'upstream_dispatch_failed' }));
+    const diagnostic = inspect([capture.mock.calls, onFailure.mock.calls], { depth: null });
+    expect(diagnostic).not.toContain('fixture-key');
+    expect(await response.text()).not.toContain('fixture-key');
+  });
 
   it('returns a local error and finishes lifecycle when the final header value is invalid', async () => {
     const onFailure = vi.fn();

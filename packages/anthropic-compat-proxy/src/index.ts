@@ -1,4 +1,4 @@
-export { clearManagedRequestDeltaGateway, clearManagedRequestDeltas, discardManagedRequestDeltaBases, managedDeltaRoute } from './delta-request.js';
+export { clearManagedRequestDeltaGateway, clearManagedRequestDeltas, discardManagedRequestDeltaBases, managedDeltaRoute, trimTrailingSlashes } from './delta-request.js';
 export { createAnthropicCompatProxy } from './server.js';
 export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 export { recoverInlineAttachments, recoverOversizedMessage } from './oversized-attachments.js';

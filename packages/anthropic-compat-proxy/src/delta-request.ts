@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { setImmediate } from 'node:timers/promises';
 import { sha256HexChunked } from './incremental-hash.js';
@@ -40,6 +40,17 @@ export function hasDuplicateDeltaCredentials(names: readonly string[]): boolean 
   return new Set(credentialNames).size !== credentialNames.length;
 }
 
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end--;
+  return value.slice(0, end);
+}
+
+function gatewayGroupKey(gateway: string, providerId?: string): string {
+  const endpoint = trimTrailingSlashes(gateway);
+  return JSON.stringify([endpoint.endsWith('/v1') ? endpoint.slice(0, -3) : endpoint, providerId ?? null]);
+}
+
 export function managedDeltaRoute(upstream: string, endpoint: string, headers: Readonly<Record<string, string>>, credential: string): boolean {
   try {
     const selected = new URL(upstream);
@@ -50,7 +61,7 @@ export function managedDeltaRoute(upstream: string, endpoint: string, headers: R
     const authorization = names.find(name => name.toLowerCase() === 'authorization');
     const apiKey = names.find(name => name.toLowerCase() === 'x-api-key');
     return selected.origin === current.origin &&
-      selected.pathname.replace(/\/+$/, '') === current.pathname.replace(/\/+$/, '') &&
+      trimTrailingSlashes(selected.pathname) === trimTrailingSlashes(current.pathname) &&
       selected.search === current.search &&
       (authorization !== undefined || apiKey !== undefined) &&
       (authorization === undefined || headers[authorization] === `Bearer ${credential}`) &&
@@ -131,7 +142,7 @@ interface DeltaBase {
 }
 
 interface DeltaGateway {
-  readonly key: string;
+  readonly id: string;
   cooldownUntil: number;
   requests: number;
 }
@@ -159,7 +170,8 @@ export interface DeltaDispatch {
 export class RequestDeltaStore {
   private readonly scopes = new Map<string, DeltaScope>();
   private bytes = 0;
-  private readonly gateways = new Map<string, DeltaGateway>();
+  readonly #gateways = new Map<DeltaGateway, { groupKey: string; credential: string }>();
+  readonly #gatewayGroups = new Map<string, Map<string, DeltaGateway>>();
   private sequence = 0;
   private comparing = false;
   private readonly comparisonQueue: Array<{ deadline: number; finish: (acquired: boolean) => void }> = [];
@@ -170,26 +182,27 @@ export class RequestDeltaStore {
 
   clear(): void {
     this.discardBases();
-    this.gateways.clear();
+    this.#gateways.clear();
+    this.#gatewayGroups.clear();
   }
 
   discardBases(): void {
     for (const scope of this.scopes.values()) this.dropBase(scope);
     this.scopes.clear();
-    for (const gateway of this.gateways.values()) gateway.cooldownUntil = 0;
+    for (const gateway of this.#gateways.keys()) gateway.cooldownUntil = 0;
     this.scheduleExpiry();
   }
 
-  private gatewayKey(gateway: string, credential: string, providerId?: string): string {
-    return createHash('sha256').update(JSON.stringify([
-      gateway.replace(/\/+$/, '').replace(/\/v1$/, ''), credential, providerId ?? null,
-    ])).digest('hex');
-  }
-
   retainGateway(gateway: string, credential: string, providerId?: string): DeltaGateway {
-    const key = this.gatewayKey(gateway, credential, providerId);
-    const selected = this.gateways.get(key) ?? { key, cooldownUntil: 0, requests: 0 };
-    this.gateways.set(key, selected);
+    const groupKey = gatewayGroupKey(gateway, providerId);
+    const group = this.#gatewayGroups.get(groupKey) ?? new Map<string, DeltaGateway>();
+    let selected = group.get(credential);
+    if (!selected) {
+      selected = { id: randomBytes(16).toString('base64url'), cooldownUntil: 0, requests: 0 };
+      group.set(credential, selected);
+      this.#gatewayGroups.set(groupKey, group);
+      this.#gateways.set(selected, { groupKey, credential });
+    }
     selected.requests++;
     return selected;
   }
@@ -200,12 +213,22 @@ export class RequestDeltaStore {
   }
 
   clearGateway(gateway: string, credential: string, providerId?: string): void {
-    const key = this.gatewayKey(gateway, credential, providerId);
-    if (!this.gateways.delete(key)) return;
+    const selected = this.#gatewayGroups.get(gatewayGroupKey(gateway, providerId))?.get(credential);
+    if (!selected) return;
+    this.removeGateway(selected);
     for (const [scope, state] of this.scopes) {
-      if (state.gateway.key === key) this.remove(scope);
+      if (state.gateway === selected) this.remove(scope);
     }
     this.scheduleExpiry();
+  }
+
+  private removeGateway(gateway: DeltaGateway): void {
+    const registration = this.#gateways.get(gateway);
+    if (!registration) return;
+    this.#gateways.delete(gateway);
+    const group = this.#gatewayGroups.get(registration.groupKey)!;
+    group.delete(registration.credential);
+    if (group.size === 0) this.#gatewayGroups.delete(registration.groupKey);
   }
 
   async prepare(input: {
@@ -220,7 +243,7 @@ export class RequestDeltaStore {
     if (!this.isCurrentGateway(gateway)) return;
     const now = this.now();
     if (now < gateway.cooldownUntil) return;
-    const scope = JSON.stringify([input.upstream, gateway.key, input.identity, input.path, input.query ?? '', input.model]);
+    const scope = JSON.stringify([input.upstream, gateway.id, input.identity, input.path, input.query ?? '', input.model]);
     this.evictExpired(now);
     const state = this.scopes.get(scope) ?? {
       gateway, session: randomBytes(16).toString('base64url'), confirmedSequence: 0, expiresAt: now + TTL_MS,
@@ -338,7 +361,7 @@ export class RequestDeltaStore {
   }
 
   isCurrentGateway(gateway: DeltaGateway): boolean {
-    return this.gateways.get(gateway.key) === gateway;
+    return this.#gateways.has(gateway);
   }
 
   private current(dispatch: DeltaDispatch): DeltaScope | undefined {
@@ -383,9 +406,9 @@ export class RequestDeltaStore {
       if (scope.base) cached.add(scope.gateway);
     }
     let expiresAt = Infinity;
-    for (const [key, gateway] of this.gateways) {
+    for (const gateway of this.#gateways.keys()) {
       if (gateway.requests || cached.has(gateway)) continue;
-      if (gateway.cooldownUntil <= now) this.gateways.delete(key);
+      if (gateway.cooldownUntil <= now) this.removeGateway(gateway);
       else expiresAt = Math.min(expiresAt, gateway.cooldownUntil);
     }
     for (const [key, scope] of this.scopes) {
