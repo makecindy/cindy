@@ -577,4 +577,22 @@ final class CindyWatchVoiceTests: XCTestCase {
     XCTAssertEqual(confirmed, CindyWatchMutedReconciliation(muted: true, retryMute: nil))
     XCTAssertNil(controls.pendingMute)
   }
+
+  func testStandaloneResumeAfterPhoneDropClearsStalePhoneCallId() {
+    let core = CindyWatchSessionCore(
+      initial: CindyWatchSessionSnapshot(phoneProximity: .nearbyReachable)
+    )
+    _ = core.requestStartCall(audioMode: .watchAudio)
+    _ = core.applyPhoneCallState(callId: "phone-call-1", phase: .listening, muted: false, playbackGeneration: 1)
+
+    _ = core.handleProximityChanged(.awayStandalone)
+    _ = core.handlePhoneReconnectGraceExpired()
+    XCTAssertEqual(core.state.phase, .paused)
+
+    _ = core.setStandaloneReady(true)
+    _ = core.requestResumeCall()
+    XCTAssertEqual(core.state.phase, .connecting)
+    XCTAssertEqual(core.state.transportMode, .standaloneDirect)
+    XCTAssertNil(core.state.callId)
+  }
 }

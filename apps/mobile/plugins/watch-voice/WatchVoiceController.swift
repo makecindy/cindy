@@ -1072,9 +1072,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   func endCall() {
-    if let callId = core.state.callId ?? standaloneCallId {
+    let activeStandaloneCallId = standaloneCallId
+    if let activeStandaloneCallId {
+      dispatchEndCall(callId: activeStandaloneCallId, reason: "user")
+    }
+    if let callId = core.state.callId, callId != activeStandaloneCallId {
       dispatchEndCall(callId: callId, reason: "user")
-    } else if let startRequestId = watchStartRequestId {
+    } else if core.state.callId == nil, activeStandaloneCallId == nil, let startRequestId = watchStartRequestId {
       dispatchCancelStart(startRequestId: startRequestId)
     }
     watchStartRequestId = nil
@@ -1096,15 +1100,17 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   private func dispatchEndCall(callId: String, reason: String) {
     standalonePingTimer?.invalidate()
     standalonePingTimer = nil
-    if core.state.transportMode == .standaloneDirect, standaloneCallId == callId, let deviceId = standaloneActiveDeviceId {
+    if standaloneCallId == callId {
       standaloneCallId = nil
-      Task {
-        _ = await standaloneRelay.invoke(
-          deviceId: deviceId,
-          channel: "device-link:voice:call",
-          args: [["op": "end", "callId": callId]]
-        )
-        if !self.foregroundTasksAllowed && self.standaloneCallId == nil { self.stopStandalone() }
+      if core.state.transportMode == .standaloneDirect, let deviceId = standaloneActiveDeviceId {
+        Task {
+          _ = await standaloneRelay.invoke(
+            deviceId: deviceId,
+            channel: "device-link:voice:call",
+            args: [["op": "end", "callId": callId]]
+          )
+          if !self.foregroundTasksAllowed && self.standaloneCallId == nil { self.stopStandalone() }
+        }
       }
       return
     }

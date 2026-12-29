@@ -785,6 +785,7 @@ public final class CindyWatchSessionCore {
     case .awayStandalone:
       if state.standaloneReady {
         state.phase = .connecting
+        state.callId = nil
         state.audioMode = .watchAudio
         state.muted = false
         state.error = nil
