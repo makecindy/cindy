@@ -1,3 +1,4 @@
+import { poolTargetsByShareId, replacePoolTargets, selectPoolTargets, type PoolTarget } from './agentNetPoolTarget.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -221,6 +222,8 @@ interface Session {
   admissionEpoch: Map<string, number>;
   sharedTaskListSequence: number;
   providerShareListSequence: number;
+  poolRoutes: Map<string, AgentNetSharingRoute>;
+  poolHosts: Map<string, string>;
   hostOnline: Map<string, boolean>;
   guestStatus: Map<string, string>;
   listedGuestTasks: Map<string, unknown>;
@@ -303,6 +306,7 @@ function routeValid(
 }
 function retire(state: Session): void {
   clearNonPersistentProviderListCache(state);
+  replacePoolTargets(new Map());
   for (const client of state.clients.values()) client.close();
   for (const lease of state.leases) lease.close();
   for (const connection of state.connections.values()) connection.stop();
@@ -337,7 +341,7 @@ function owner(forgettingRelayId?: string): Session {
     originSyncGeneration: 0, membershipChecks: new Map(),
     executorNotFoundBackoff: new Map(), verifiedNativeAccountLists: new Map(),
     retiredTaskRetries: new Map(),
-    transportControls: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), sharedTaskListSequence: 0, providerShareListSequence: 0, hostOnline: new Map(), guestStatus: new Map(), listedGuestTasks: new Map(), ephemeralRoutes: new Map() };
+    transportControls: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), sharedTaskListSequence: 0, providerShareListSequence: 0, poolRoutes: new Map(), poolHosts: new Map(), hostOnline: new Map(), guestStatus: new Map(), listedGuestTasks: new Map(), ephemeralRoutes: new Map() };
   return session;
 }
 const desktopVaultCodec = {
@@ -1086,6 +1090,26 @@ export function agentNetSharingRoute(kind: Kind, resourceId: string): AgentNetSh
   return state.vault.routes.find(r => r.kind === kind && r.resourceId === resourceId)
     ?? activeEphemeralRoute(state, keyOf(kind, resourceId));
 }
+function poolSharingRoute(kind: Kind, resourceId: string): AgentNetSharingRoute | null {
+  if (kind !== 'provider-share') return null;
+  const state = owner(), guest = state.poolRoutes.get(resourceId);
+  if (guest) return guest;
+  const source = state.poolHosts.get(resourceId);
+  if (!source) return null;
+  const route = state.vault.routes.find(r => r.kind === kind && r.resourceId === source);
+  return route && !route.retired ? { ...route, resourceId } : null;
+}
+function sharingMediaRoute(kind: Kind, resourceId: string): AgentNetSharingRoute | null {
+  return agentNetSharingRoute(kind, resourceId) ?? poolSharingRoute(kind, resourceId);
+}
+function sharingMediaRoutes(state: Session): AgentNetSharingRoute[] {
+  const pool = [...state.poolRoutes.values()];
+  for (const [id, source] of state.poolHosts) {
+    const route = state.vault.routes.find(r => r.kind === 'provider-share' && r.resourceId === source);
+    if (route && !route.retired) pool.push({ ...route, resourceId: id });
+  }
+  return pool;
+}
 function connectionKey(route: AgentNetSharingRoute): string {
   return route.memberId ? keyOf(route.kind, route.resourceId) : JSON.stringify([route.v, route.server, route.networkId, route.rootPublicKey]);
 }
@@ -1105,7 +1129,7 @@ function sharingTargetMissingReason(route: AgentNetSharingRoute, live: ReturnTyp
 export function agentNetSharingMediaTarget(peer: string) {
   const task = parseSharedTaskPeer(peer), provider = parseProviderSharePeer(peer);
   if (!task && !provider) return null;
-  const route = agentNetSharingRoute(task ? 'shared-task' : 'provider-share', task?.sharedTaskId ?? provider!.shareId);
+  const route = sharingMediaRoute(task ? 'shared-task' : 'provider-share', task?.sharedTaskId ?? provider!.shareId);
   if (!route) return null;
   if (route.retired) throw new Error('AGENT_NET_SHARING_RETIRED');
   const state = owner(), live = state.sockets.get(connectionKey(route));
@@ -1125,7 +1149,7 @@ export function agentNetSharingMediaClient(slot: string, networkId: string, call
   const state = owner();
   const match = (r: AgentNetSharingRoute) =>
     mediaSlot(r, provider?.role === 'guest' ? provider.memberId : r.memberId) === slot && r.networkId === networkId;
-  let route = state.vault.routes.find(match);
+  let route = [...state.vault.routes, ...sharingMediaRoutes(state)].find(match);
   if (!route) {
     for (const key of [...state.ephemeralRoutes.keys()]) {
       const candidate = activeEphemeralRoute(state, key);
@@ -1822,6 +1846,37 @@ export async function checkAgentNetProviderExecutor(
   return null;
 }
 
+export function agentNetPoolGuestProof(peer: string, sourceShareId: string) {
+  const input = parseProviderSharePeer(peer);
+  if (input?.role !== 'guest' || !input.shareId.startsWith('pool-') || !readDeviceLinkSettings().agentNetEnabled) return null;
+  const route = agentNetSharingRoute('provider-share', sourceShareId);
+  if (!route || route.v !== 2 || route.retired || route.memberId || route.hostDeviceId !== getDeviceId()) return null;
+  const api = hostClient(route);
+  if (!api || api.delegation) return null;
+  const live = owner().sockets.get(connectionKey(route));
+  const proof = (live ? live.socket.scopedPeerTarget(peer) : currentAgentNetScopedTarget(peer))?.delegation;
+  if (!proof || proof.kind !== 'provider-share' || proof.networkId !== route.networkId
+    || proof.resourceId !== input.shareId || proof.scope?.memberId !== input.memberId
+    || proof.guestDeviceId !== input.deviceId || proof.hostDeviceId !== route.hostDeviceId
+    || !verifyDelegation(route.rootPublicKey, proof)) return null;
+  return proof;
+}
+
+export function registerAgentNetPoolHosts(sourceShareId: string, ids: readonly string[]): void {
+  const state = owner(), route = agentNetSharingRoute('provider-share', sourceShareId);
+  for (const [id, source] of state.poolHosts) {
+    if (source !== sourceShareId || ids.includes(id)) continue;
+    state.poolHosts.delete(id);
+    dropConnection(state, keyOf('provider-share', id));
+  }
+  if (!route || route.retired || route.memberId || route.hostDeviceId !== getDeviceId()) return;
+  for (const id of ids) {
+    if (!/^pool-[a-f0-9-]{36}$/.test(id)) continue;
+    state.poolHosts.set(id, sourceShareId);
+    installRoute(state, { ...route, resourceId: id });
+  }
+}
+
 export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGeneration?: string) {
   if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
     || !readDeviceLinkSettings().agentNetEnabled || input.executorDeviceId !== getDeviceId()) return null;
@@ -2294,6 +2349,80 @@ export function providerShareSourceConfirmed(source: string, confirmed: (listKey
   const lists = reachableProviderShareLists().filter(list => list.source === source);
   return lists.length > 0 && lists.every(list => confirmed(list.key));
 }
+function poolPinPayload(shareId: string, memberId: string,
+  source: Pick<PoolTarget, 'networkId' | 'rootPublicKey' | 'hostDeviceId'>, providerId: string) {
+  return JSON.stringify(['cindy-agent-net/pool-route/1', shareId, memberId, source.networkId,
+    source.rootPublicKey, source.hostDeviceId, providerId]);
+}
+
+export function signAgentNetPoolRoute(route: AgentNetSharingRoute, memberId: string,
+  source: AgentNetSharingRoute, providerId: string) {
+  const api = hostClient(route);
+  if (!api || api.delegation || route.hostDeviceId !== api.identity.deviceId || !source.memberId
+    || route.server !== source.server || route.v !== 2 || source.v !== 2) throw new Error('INVALID_AGENT_NET_POOL_HOST');
+  return { certificate: api.certificate, signature: signature(api.identity.signingPrivateKey,
+    poolPinPayload(route.resourceId, memberId, source, providerId)) };
+}
+
+const poolCandidates = new WeakMap<object, unknown>();
+
+function projectPoolRoutes(state: Session, rows: Map<string, unknown>, confirmed: (id: string) => boolean, retained: ReadonlySet<string> = new Set()) {
+  const next = new Map<string, PoolTarget>();
+  const allVerified: Array<{ shareId: string; target: PoolTarget }> = [];
+  for (const [id, value] of rows) {
+    const share = value as ProviderShareReceived;
+    if (!confirmed(id)) {
+      const priors = retained.has(id) ? poolTargetsByShareId(id) : [];
+      let selected: PoolTarget | undefined;
+      for (const prior of priors) {
+        if (share.status !== 'active' || !state.poolRoutes.has(prior.resourceId)
+          || prior.memberId !== share.memberId || prior.shareHostDeviceId !== share.hostDeviceId
+          || prior.shareProviderId !== share.providerId) continue;
+        allVerified.push({ shareId: id, target: prior });
+        selected ??= prior;
+      }
+      if (selected) {
+        next.set(id, selected);
+        if (!share.hostOnline) rows.set(id, { ...share, hostDeviceId: selected.hostDeviceId, providerId: selected.providerId, hostOnline: true, hostCapable: true });
+      }
+      continue;
+    }
+    const candidates = selectPoolTargets(share, poolCandidates.get(share));
+    if (!candidates.length) continue;
+    const original = agentNetSharingRoute('provider-share', id);
+    if (!original || original.v !== 2 || original.retired || original.memberId !== share.memberId
+      || !original.networkId.startsWith('account:') || original.hostDeviceId !== share.hostDeviceId) continue;
+    let selected: PoolTarget | undefined;
+    for (const candidate of candidates) {
+      const { resourceId, memberId, hostDeviceId, networkId, rootPublicKey, providerId } = candidate;
+      const certificate = candidate.pin?.certificate;
+      if (!verifyCertificate(original.rootPublicKey, certificate) || certificate.networkId !== original.networkId
+        || certificate.deviceId !== original.hostDeviceId || !verifySignature(certificate.signingKey,
+          poolPinPayload(id, memberId, candidate, providerId), candidate.pin.signature)) continue;
+      const prior = state.poolRoutes.get(resourceId);
+      const route: AgentNetSharingRoute = { v: 2, server: original.server, region: original.region,
+        kind: 'provider-share', resourceId, memberId, hostDeviceId, networkId, rootPublicKey,
+        seed: prior?.seed ?? randomBytes(32).toString('base64url') };
+      if (!routeValid(route) || prior && JSON.stringify(prior) !== JSON.stringify(route)) continue;
+      state.poolRoutes.set(resourceId, route);
+      installRoute(state, route);
+      const target = { ...candidate, shareHostDeviceId: share.hostDeviceId, shareProviderId: share.providerId };
+      allVerified.push({ shareId: id, target });
+      selected ??= target;
+    }
+    if (!selected) continue;
+    next.set(id, selected);
+    if (!share.hostOnline) rows.set(id, { ...share, hostDeviceId: selected.hostDeviceId, providerId: selected.providerId, hostOnline: true, hostCapable: true });
+  }
+  const keep = new Set(allVerified.map(row => row.target.resourceId));
+  for (const id of state.poolRoutes.keys()) {
+    if (keep.has(id)) continue;
+    state.poolRoutes.delete(id);
+    dropConnection(state, keyOf('provider-share', id));
+  }
+  replacePoolTargets(next, allVerified);
+}
+
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
   const requested = providerListTime(received);
   let state: Session;
@@ -2536,6 +2665,14 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
           const parser = createProviderShareApi({ captureScope: () => ({ isCurrent: () => { assertListScope(); return true; } }),
             request: async () => value });
           const rows = received ? await parser.listReceived() : await parser.listOwned();
+          if (received && source.route?.v === 2 && source.route.networkId.startsWith('account:')) {
+            const raw = (value as { shares?: { shareId: string; memberId: string; poolRoutes?: unknown }[] }).shares;
+            if (Array.isArray(raw)) rows.forEach((row, index) => {
+              const item = raw[index];
+              if (item?.shareId === row.shareId && 'memberId' in row && item.memberId === row.memberId)
+                poolCandidates.set(row, item.poolRoutes);
+            });
+          }
           completeSource(i, { status: 'fulfilled', value: rows });
         } catch (reason) {
           const failure = reason as { status?: number; statusCode?: number; code?: string; retryAt?: number } | null | undefined;
@@ -2648,6 +2785,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     }
   }
   assertListScope();
+  if (received) projectPoolRoutes(state, rows, id => !unavailable.has(id) && !retained.has(id), retained);
   return { shares: [...rows.values()], unavailableShareIds: [...unavailable], shareBudgets,
     authorityCurrent,
     authoritySource: (shareId: string) => rowSources.get(shareId),
@@ -2898,7 +3036,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
     let scoped = state.connections.get(key);
     if (!scoped) {
       const guard = () => { state.guard();
-        const pin = state.vault.routes.find(r => r.kind === route.kind && r.resourceId === route.resourceId);
+        const pin = state.poolRoutes.get(route.resourceId) ?? state.vault.routes.find(r => r.kind === route.kind && r.resourceId === route.resourceId);
         if (binding !== target || !route.memberId && !readDeviceLinkSettings(false, 5_000).agentNetEnabled
           || route.memberId && (!pin || pin.retired || pin.seed !== route.seed || pin.memberId !== route.memberId))
           throw new Error('AGENT_NET_OWNER_CHANGED'); };
