@@ -286,6 +286,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 插件引擎上报的 `windows` 超过 24 条时，本机只保留前 24 条并标记 `windowsTruncated: true`，仅供本机显示，不用于选择、限制或停用账号。旧版本会忽略这个标记并按残缺的列表调度，因此 `maker:get-plugin-engine-usage` 与 `maker:subscription-accounts` 的跨设备响应、供应商分享额度和本机保存的用量快照都不带这些窗口，只保留余额。控制端除余额外看到的结果与旧版整份拒绝时一致。Desktop 与 Node Host 共用同一处响应投影，不新增通道、字段协商或往返。
 
+## 供应商组转分享的匿名额度
+
+`provider-share:insights:v1` 的请求可在 `includeUsage: false` 时携带 `reshareKey`，沿用任务转分享授权的 32 位小写十六进制标识。组所在电脑按当前受邀者查验授权，上游按连接身份再次验证转分享许可和额度查看权限，只读取本机执行账号，禁止递归查询其他组。组所在电脑只转发匿名额度，不跨受邀者复用转分享结果。旧端拒绝扩展请求时保留其他来源的额度，标记结果不完整，不回退到普通受邀者查询。普通查询和响应格式保持不变。
+
 ## 跨账号供应商分享插件配额窗口的模型范围
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。

@@ -260,6 +260,60 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(recover).toHaveBeenCalledOnce();
   });
 
+  it.each(['live', 'tail'] as const)('offers readable-history recovery beside retry for a text encrypted-content failure on the %s banner', surface => {
+    const recover = vi.fn();
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex" retryText="original"
+          silentEncryptedRetryEnabled onForkStripEncrypted={recover} onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          silentEncryptedRetryEnabled onForkStripEncrypted={recover} onContinue={retry} onDismiss={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.invalidEncryptedContent')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.readableHistoryRecoveryDescription')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' }));
+    expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps manual encrypted-history recovery without retry on the %s banner', surface => {
+    const recover = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="invalid_encrypted_content" agentKind="codex" retryText="original"
+          onForkStripEncrypted={recover} onRetry={vi.fn()} />
+      : <ErrorTailErrorBanner errorText="invalid_encrypted_content" agentKind="codex"
+          onForkStripEncrypted={recover} onContinue={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' }));
+    expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps retry without local fork for remote agent encrypted-content failure on the %s banner', surface => {
+    const recover = vi.fn();
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex" agentDeviceId="remote-agent"
+          retryText="original" onForkStripEncrypted={recover} onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex" agentDeviceId="remote-agent"
+          onForkStripEncrypted={recover} onContinue={retry} onDismiss={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(recover).not.toHaveBeenCalled();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps retry when no history recovery callback is available on the %s banner', surface => {
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          retryText="original" onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          onContinue={retry} onDismiss={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it.each(['live', 'persisted'])('preserves a hidden %s error when Escape exits sidebar maximize', (kind) => {
     const dismiss = vi.fn();
     const retry = vi.fn();

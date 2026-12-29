@@ -19,7 +19,7 @@ import {
 import { createPortal } from 'react-dom';
 import { isScopedPeer, isSharedTaskPeer, readProviderShareGroupSize } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
-import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
+import { resolveRemoteContextWindow } from '../../../shared/sessionContextWindow';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
@@ -6951,13 +6951,14 @@ export function ChatInput({
                 }
               }
             }
-            return resolveVerifiedContextWindow(
-              { providers: offeredProviders },
-              targetAgentKind,
-              selectedProvider.id,
-              newModelId,
+            return resolveRemoteContextWindow({
+              catalog: { providers: offeredProviders },
+              agent: targetAgentKind,
+              providerId: selectedProvider.id,
+              modelId: newModelId,
               workingBudget,
-            ) ?? undefined;
+              isProviderShare: Boolean(shareDeviceId),
+            }) ?? undefined;
           }
           if (targetAgentKind === 'pi') {
             return resolveProviderModelContextWindow({
