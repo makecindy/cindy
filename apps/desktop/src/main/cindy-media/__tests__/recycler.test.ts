@@ -424,15 +424,16 @@ describe('shared outbox blob protection', () => {
     expect(await store('a').removeSession('s')).toBe(1);
     await verifyRetained();
     fs.unlinkSync(legacy);
-    const realRm = fsp.rm.bind(fsp);
+    const realDelete = blobStore.deleteBlobFile;
     let attempted: Promise<void> | undefined;
-    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
-      if (String(target) === blobPath(b.hash, b.ext)) {
+    const rm = vi.spyOn(blobStore, 'deleteBlobFile').mockImplementation(async (...args) => {
+      const [hash, ext] = args;
+      if (hash === b.hash && ext === b.ext) {
         expect(await ledger.getBlobInfo(b.hash, db)).toBeNull();
         attempted = expect(store('a').upsert(item)).rejects.toThrow('attachment is unavailable');
         await new Promise<void>(resolve => setImmediate(resolve));
       }
-      return realRm(target, options);
+      return realDelete(...args);
     });
     try {
       expect((await clean()).deleted).toBe(1);

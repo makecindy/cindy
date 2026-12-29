@@ -705,13 +705,13 @@ export function createBlobStore(ports: BlobStorePaths) {
     return stat;
   }
 
-  async function deleteBlobFile(hash: string, ext: string, scope: BlobScope = 'blobs', assertStillValid?: () => void): Promise<void> {
+  async function deleteBlobFile(hash: string, ext: string, scope: BlobScope = 'blobs', assertStillValid?: () => void, pinned?: boolean): Promise<void> {
     let { absPath } = resolveHashRef(hash, ext, scope);
     if (scope !== 'blobs') {
       try { absPath = await assertBlobPathContained(absPath, scope); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     }
-    if (ports.pinnedMaintenance) {
+    if (ports.pinnedMaintenance || pinned) {
       await removePinnedMediaPath(getUserDataDir(), absPath, false, assertStillValid ?? (() => {}));
     } else {
       assertStillValid?.();

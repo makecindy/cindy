@@ -5,20 +5,35 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { dataOwnerStorageKey } from '../../dataOwnerPath';
+import { ownerDatabasePath } from '../../localDb/modelDefaultsProfile';
+import { describeErrorChain } from '../../utils/errorChain';
 import type { LedgerDb } from '../ledger';
 
-const harness = vi.hoisted(() => ({ userData: '', db: undefined as LedgerDb | undefined }));
+const harness = vi.hoisted(() => ({
+  userData: '',
+  owner: 'owner-1',
+  epoch: 1,
+  snapshotActive: true,
+  db: undefined as LedgerDb | undefined,
+}));
 
 vi.mock('electron', () => ({
   app: { getPath: () => harness.userData },
 }));
 
 vi.mock('../../appSessionState', () => ({
-  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'owner-1' }),
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: harness.owner }),
 }));
 
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: () => ({ drizzle: harness.db }),
+  getCurrentDbClientSnapshot: () => (
+    harness.snapshotActive && harness.db
+      ? { client: { drizzle: harness.db }, userId: harness.owner, clientEpoch: harness.epoch }
+      : null
+  ),
 }));
 
 vi.mock('../../device-link/broadcast-tap', () => ({
@@ -44,8 +59,8 @@ const { default: migration0071 } = (await import('../../../../drizzle/scripts/00
 const OLD_MS = 100 * 60 * 60 * 1000;
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 
-function freshDb(): { raw: Database.Database; db: LedgerDb } {
-  const raw = new Database(':memory:');
+function freshDb(filePath: string): { raw: Database.Database; db: LedgerDb } {
+  const raw = new Database(filePath);
   raw.pragma('foreign_keys = ON');
   const sqlText = fs.readFileSync(MIGRATION_0070, 'utf8');
   for (const stmt of sqlText.split('--> statement-breakpoint')) {
@@ -64,7 +79,10 @@ let revokeEnrollment: (() => void) | null = null;
 beforeEach(() => {
   harness.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-outbox-enroll-'));
   legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-outbox-legacy-'));
-  ({ raw, db } = freshDb());
+  harness.owner = 'owner-1';
+  harness.epoch += 1;
+  harness.snapshotActive = true;
+  ({ raw, db } = freshDb(ownerDatabasePath(harness.userData, harness.owner)));
   harness.db = db;
   revokeEnrollment = null;
 });
@@ -100,6 +118,10 @@ function makeHandlers() {
 
 describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () => {
   it('deletes aged zero-ref blobs and evicts cache through production cleanup once enrolled', async () => {
+    fs.writeFileSync(path.join(harness.userData, WRITER_ADMISSION_LEDGER_FILE), '');
+    fs.writeFileSync(path.join(harness.userData, 'device-link-ownership-owner-1.lock.db'), '');
+    const ownerDir = path.join(harness.userData, 'owners', dataOwnerStorageKey(harness.owner));
+    fs.mkdirSync(ownerDir, { recursive: true });
     revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
     const blobs = [
       await seedAgedBlob('candidate-1'),
@@ -157,6 +179,103 @@ describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () =
     await recycleRolledBackBlob(rolledBack.hash, db);
     expect(await ledger.getBlobInfo(rolledBack.hash, db)).toBeNull();
     expect(fs.existsSync(blobStore.resolveHashRef(rolledBack.hash, rolledBack.ext).absPath)).toBe(false);
+  });
+
+  it('retains shared blobs when multiple owner ledgers, owner dirs, profiles dir, or mismatched db snapshot exist', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const cacheBlob = await seedAgedBlob('shared-multi-owner-blob', true);
+    const zeroRefBlob = await seedAgedBlob('shared-zero-ref-blob');
+    const secondDb = ownerDatabasePath(harness.userData, 'owner-2');
+    fs.writeFileSync(secondDb, 'second-owner-db');
+    try {
+      const blockedBySecondDb = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [zeroRefBlob.hash],
+        evictCacheHashes: [cacheBlob.hash],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(blockedBySecondDb.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(blockedBySecondDb.cacheEvicted).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(fs.existsSync(blobStore.resolveHashRef(cacheBlob.hash, cacheBlob.ext).absPath)).toBe(true);
+    } finally {
+      fs.rmSync(secondDb, { force: true });
+    }
+
+    const secondOwnerDir = path.join(harness.userData, 'owners', dataOwnerStorageKey('owner-2'));
+    fs.mkdirSync(secondOwnerDir, { recursive: true });
+    try {
+      const blockedBySecondOwnerDir = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [zeroRefBlob.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(blockedBySecondOwnerDir.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    } finally {
+      fs.rmSync(secondOwnerDir, { recursive: true, force: true });
+    }
+
+    const profilesDir = path.join(harness.userData, 'profiles');
+    fs.mkdirSync(profilesDir, { recursive: true });
+    try {
+      const blockedByProfiles = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [zeroRefBlob.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(blockedByProfiles.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    } finally {
+      fs.rmSync(profilesDir, { recursive: true, force: true });
+    }
+
+    harness.snapshotActive = false;
+    const blockedWithoutSnapshot = await makeHandlers().cleanup({
+      draftUrls: [],
+      zeroRefHashes: [zeroRefBlob.hash],
+      evictCacheHashes: [],
+      deadDirNames: [],
+      cleanTmpFiles: false,
+    });
+    expect(blockedWithoutSnapshot.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+    expect(await ledger.getBlobInfo(zeroRefBlob.hash, db)).not.toBeNull();
+    expect(fs.existsSync(blobStore.resolveHashRef(zeroRefBlob.hash, zeroRefBlob.ext).absPath)).toBe(true);
+  });
+
+  it('refuses to unlink through a symlinked two-character blob bucket directory', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const entry = await seedAgedBlob('outside-target-guard');
+    const bucket = entry.hash.slice(0, 2);
+    const bucketDir = path.join(blobStore.getBlobsRoot(), bucket);
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-outside-bucket-'));
+    const outsideFile = path.join(outsideDir, `${entry.hash}${entry.ext}`);
+    fs.writeFileSync(outsideFile, 'precious-outside-file');
+    fs.rmSync(bucketDir, { recursive: true, force: true });
+    fs.symlinkSync(outsideDir, bucketDir, 'dir');
+    try {
+      const result = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [entry.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(fs.readFileSync(outsideFile, 'utf8')).toBe('precious-outside-file');
+
+      await ledger.recordBlob(
+        { hash: entry.hash, ext: entry.ext, mimeType: entry.mimeType, bytes: entry.bytes, isCache: false },
+        db,
+      );
+      await recycleRolledBackBlob(entry.hash, db);
+      expect(fs.readFileSync(outsideFile, 'utf8')).toBe('precious-outside-file');
+    } finally {
+      fs.rmSync(bucketDir, { force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it('retains all blobs when no root is enrolled or after enrollment is revoked', async () => {
@@ -298,7 +417,7 @@ describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () =
     expect(await ledger.getBlobInfo(blob.hash, db)).not.toBeNull();
   });
 
-  it('enrolls on startup lock acquisition only in embedded active mode and honors lock/adoption/quit revocation', async () => {
+  it('enrolls on startup lock acquisition only in embedded active mode, preserves full error chain on failure, and honors revocation', async () => {
     let lockHeld = true;
     let adopted = false;
     let quitHandler: (() => void) | undefined;
@@ -328,6 +447,26 @@ describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () =
       isHostProfileAdopted: () => adopted,
       onWillQuit: (fn) => { quitHandler = fn; },
     })).toBe(false);
+
+    const badRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-outbox-bad-'));
+    fs.writeFileSync(path.join(badRoot, 'cindy-media'), 'not-a-directory');
+    let capturedError: unknown;
+    try {
+      expect(enrollDesktopOutboxRootOnLockAcquired({
+        profileDir: badRoot,
+        hostClientMode: false,
+        env: {},
+        hasSingleInstanceLock: () => true,
+        isHostProfileAdopted: () => false,
+        onWillQuit: () => {},
+        onError: (error) => { capturedError = error; },
+      })).toBe(false);
+      expect(capturedError).toBeInstanceOf(Error);
+      expect((capturedError as NodeJS.ErrnoException).code).toBeTruthy();
+      expect(describeErrorChain(capturedError)).toContain(String((capturedError as NodeJS.ErrnoException).code));
+    } finally {
+      fs.rmSync(badRoot, { recursive: true, force: true });
+    }
 
     expect(enrollDesktopOutboxRootOnLockAcquired({
       profileDir: harness.userData,

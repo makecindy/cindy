@@ -91,10 +91,14 @@ export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise
 async function deleteZeroRefBefore(
   hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb, assertStillValid?: () => void,
 ): Promise<DeleteResult> {
+  const assertEnrolled = getEnrolledOutboxRootAssertion(db);
   return removeMediaCandidates({
     records: ledger, database: db,
-    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, getEnrolledOutboxRootAssertion()),
-    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
+    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, assertEnrolled),
+    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
+      check();
+      assertEnrolled?.(blobStore.getBlobsRoot());
+    }, true),
   }, hashes, live, { cutoff }, assertStillValid ?? (() => {}));
 }
 
@@ -112,10 +116,14 @@ export async function evictCacheBlobs(
   params: { hashes: string[]; live: Set<string>; integration?: string; assertStillValid?: () => void },
   db?: LedgerDb,
 ): Promise<DeleteResult> {
+  const assertEnrolled = getEnrolledOutboxRootAssertion(db);
   return removeMediaCandidates({
     records: ledger, database: db,
-    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, getEnrolledOutboxRootAssertion()),
-    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
+    withUnprotected: (items, consume) => filterOutboxCandidates(items, consume, assertEnrolled),
+    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', () => {
+      check();
+      assertEnrolled?.(blobStore.getBlobsRoot());
+    }, true),
   }, params.hashes, params.live, { integration: params.integration }, params.assertStillValid ?? (() => {}));
 }
 

@@ -1,15 +1,25 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import {
   findConcurrentLiveInstancePids,
   type ConcurrentInstanceScanDeps,
 } from '../concurrentInstanceScan.js';
+import { dataOwnerStorageKey } from '../dataOwnerPath.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { ownerDatabasePath } from '../localDb/modelDefaultsProfile.js';
+import type { LedgerDb } from './ledger.js';
 import { assertSameMediaDirectory } from './mediaDirectory.js';
 
 interface EnrolledOutboxRoot {
+  readonly profile: string;
   readonly assertEnrolledRoot: (blobRoot: string) => void;
 }
+
+const PROFILE_LOCK_RE = /^(?:handover-reboot\.sqlite|[A-Za-z0-9_.-]+\.(?:mutation-)?lock\.(?:db|sqlite))$/;
+const DATABASE_ENTRY_RE = /\.(?:db|sqlite3?)(?:$|[.-])/i;
+const VALID_OWNER_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
 let enrolledOutboxRoot: EnrolledOutboxRoot | null = null;
 
@@ -45,6 +55,85 @@ const nodeConcurrentScanDeps: ConcurrentInstanceScanDeps = {
     }
   },
 };
+
+function regularIdentity(target: string, directory: boolean): string {
+  const info = fsSync.lstatSync(target, { bigint: true });
+  if (
+    !info.ino
+    || info.isSymbolicLink()
+    || (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n)
+    || fsSync.realpathSync.native(target) !== target
+  ) {
+    throw new Error('Unexpected media ledger filesystem entry');
+  }
+  return [info.dev, info.ino, info.birthtimeNs].join('/');
+}
+
+function inspectSingleDesktopMediaLedger(profileDir: string, db?: LedgerDb): string {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot || !snapshot.userId) {
+    throw new Error('Active media ledger owner unavailable');
+  }
+  if (db !== undefined && snapshot.client.drizzle !== db) {
+    throw new Error('Media ledger does not match active owner');
+  }
+  const owner = snapshot.userId;
+  if (!VALID_OWNER_ID_RE.test(owner)) {
+    throw new Error('Unsupported media ledger owner');
+  }
+  const realProfile = fsSync.realpathSync.native(profileDir);
+  const expectedFile = ownerDatabasePath(realProfile, owner);
+  const expectedName = path.basename(expectedFile);
+  const entries = fsSync.readdirSync(realProfile);
+  if (
+    !entries.includes(expectedName)
+    || entries.some((entry) => entry.toLowerCase() === 'profiles')
+  ) {
+    throw new Error('Profile does not have a single owner ledger');
+  }
+  for (const entry of entries) {
+    if (entry === expectedName || entry === `${expectedName}.model-defaults-origin.v1.json`) {
+      continue;
+    }
+    if (entry === `${expectedName}.migration-runtime.json`) {
+      regularIdentity(path.join(realProfile, entry), false);
+      continue;
+    }
+    const base = entry.replace(/-(wal|shm|journal)$/, '');
+    if (base === expectedName || base === WRITER_ADMISSION_LEDGER_FILE || PROFILE_LOCK_RE.test(base)) {
+      regularIdentity(path.join(realProfile, entry), false);
+      continue;
+    }
+    if (DATABASE_ENTRY_RE.test(entry)) {
+      throw new Error('Multiple or unrecognized databases in profile');
+    }
+  }
+  const values = [
+    String(snapshot.clientEpoch),
+    owner,
+    regularIdentity(realProfile, true),
+    regularIdentity(expectedFile, false),
+  ];
+  const ownersDir = path.join(realProfile, 'owners');
+  const ownersStat = fsSync.lstatSync(ownersDir, { bigint: true, throwIfNoEntry: false });
+  if (ownersStat) {
+    values.push(regularIdentity(ownersDir, true));
+    const key = dataOwnerStorageKey(owner);
+    const ownerDirs: string[] = [];
+    for (const entry of fsSync.readdirSync(ownersDir, { withFileTypes: true })) {
+      if (entry.isFile()) continue;
+      if (!entry.isDirectory()) throw new Error('Unexpected owners entry');
+      ownerDirs.push(entry.name);
+    }
+    if (ownerDirs.length > 1 || (ownerDirs.length === 1 && ownerDirs[0] !== key)) {
+      throw new Error('Multiple owner directories in profile');
+    }
+    if (ownerDirs.length === 1) {
+      values.push(regularIdentity(path.join(ownersDir, key), true));
+    }
+  }
+  return values.join(':');
+}
 
 export function captureOutboxWriterFence(profileDir: string): string {
   let names: string[] = [];
@@ -86,6 +175,7 @@ export function enrollOutboxBlobRoot(
   }
   const expectedReal = fsSync.realpathSync.native(blobs);
   const entry: EnrolledOutboxRoot = {
+    profile: realProfile,
     assertEnrolledRoot(currentBlobRoot: string) {
       assertValid?.();
       const actual = fsSync.lstatSync(currentBlobRoot, { bigint: true });
@@ -102,8 +192,18 @@ export function enrollOutboxBlobRoot(
   };
 }
 
-export function getEnrolledOutboxRootAssertion(): ((blobRoot: string) => void) | undefined {
-  return enrolledOutboxRoot?.assertEnrolledRoot;
+export function getEnrolledOutboxRootAssertion(db?: LedgerDb): ((blobRoot: string) => void) | undefined {
+  const enrolled = enrolledOutboxRoot;
+  if (!enrolled) return undefined;
+  let singleLedgerStamp: string | undefined;
+  return (blobRoot: string) => {
+    enrolled.assertEnrolledRoot(blobRoot);
+    const currentStamp = inspectSingleDesktopMediaLedger(enrolled.profile, db);
+    if (singleLedgerStamp === undefined) singleLedgerStamp = currentStamp;
+    else if (singleLedgerStamp !== currentStamp) {
+      throw new Error('Desktop media ledger state changed');
+    }
+  };
 }
 
 export function enrollDesktopOutboxRootOnLockAcquired(input: {
