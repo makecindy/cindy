@@ -14248,6 +14248,7 @@
     "browser": {
       "newTab": "新分页",
       "audible": "方奏音频",
+      "agentControlling": "代工方御此页",
       "urlPlaceholder": "输网址或寻之关键词",
       "goBack": "退",
       "goForward": "进",
@@ -15410,6 +15411,7 @@
       "actionFailed": "操作未竟，请稍后再试。",
       "deleteFailed": "删除未竟。",
       "localCopyDeleted": "仅删此机之同伴副本。",
+      "importedAutomationsNotRestored": "原器中下列自运未复：{{names}}。",
       "restart": "重启同伴",
       "restartDescription": "止当前之行而重备，言谈录、记忆与卷皆存。",
       "restarting": "方重启…",

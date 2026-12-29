@@ -14486,6 +14486,7 @@
     "browser": {
       "newTab": "Nueva pestaña",
       "audible": "Reproduciendo audio",
+      "agentControlling": "El agente está controlando esta pestaña",
       "urlPlaceholder": "Ingresa una URL o busca",
       "goBack": "Atrás",
       "goForward": "Adelante",
@@ -15673,6 +15674,7 @@
       "actionFailed": "La acción no se completó. Inténtalo de nuevo en unos momentos.",
       "deleteFailed": "El amigo no fue eliminado.",
       "localCopyDeleted": "Solo se eliminó la copia del amigo en este equipo.",
+      "importedAutomationsNotRestored": "Estas automatizaciones en la aplicación original no se restauraron: {{names}}.",
       "restart": "Reiniciar amigo",
       "restartDescription": "Detén la ejecución actual y prepara un nuevo inicio. Se conservan el historial de conversaciones, los recuerdos y los archivos.",
       "restarting": "Reiniciando…",
