@@ -101,6 +101,7 @@ import type {
 
 import {
   getSessionProvider,
+  hasSessionProvider,
   setSessionProvider,
   hydrateSessionProvider,
 } from '../maker-host/session-provider-store.js';
@@ -4712,7 +4713,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
                       );
                 }
               } else if (runtimeRoutingFailed) {
-                const liveProviderId = getSessionProvider(sessionId) ?? routingBaseline.providerId;
+                const liveProviderId = hasSessionProvider(sessionId)
+                  ? getSessionProvider(sessionId)
+                  : routingBaseline.providerId;
                 routingBaseline = {
                   ...routingBaseline,
                   model: live.model,

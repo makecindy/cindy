@@ -64,6 +64,7 @@ const mocks = vi.hoisted(() => ({
   resolveWorkingDir: vi.fn(),
   backfillSessionMeta: vi.fn(),
   getSessionProvider: vi.fn(),
+  hasSessionProvider: vi.fn(),
   setSessionProvider: vi.fn(),
   hydrateSessionProvider: vi.fn(),
   setSessionFastMode: vi.fn(),
@@ -84,7 +85,7 @@ vi.mock('../pre-run-hook', async (importOriginal) => ({
 
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: mocks.getSessionProvider,
-  hasSessionProvider: () => mocks.getSessionProvider() !== null,
+  hasSessionProvider: mocks.hasSessionProvider,
   setSessionProvider: mocks.setSessionProvider,
   hydrateSessionProvider: mocks.hydrateSessionProvider,
 }));
@@ -573,6 +574,7 @@ beforeEach(() => {
     providerId: null,
   });
   mocks.getSessionProvider.mockReturnValue(null);
+  mocks.hasSessionProvider.mockImplementation(() => mocks.getSessionProvider() !== null);
   mocks.setSessionProvider.mockReset();
   mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: false });
   mocks.movedTask.mockReset();
@@ -5780,6 +5782,57 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(requiresModelSwitchRebuild.mock.calls.every(([model]) => model === 'saved-model')).toBe(true);
   });
 
+  it('preserves an explicit null provider in the failed-read fallback', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    let failRead = false;
+    Object.assign(harness.session, {
+      agentKind: 'codex',
+      model: 'fallback-model',
+      requiresModelSwitchRebuild: vi.fn(async (model: string) => model !== 'default-only-model'),
+    });
+    mocks.getSessionProvider.mockReturnValue(null);
+    mocks.hasSessionProvider.mockReturnValue(true);
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'default-only-model',
+      providerId: 'custom-provider',
+      agentDeviceId: null,
+      remoteHostId: null,
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const readSessionRuntimeProfile = vi.fn(async () => {
+      if (failRead) throw new Error('profile read failed');
+      return {
+        effective: {
+          agentKind: 'codex' as const,
+          agentDeviceId: null,
+          model: 'fallback-model',
+          providerId: 'custom-provider',
+          effort: 'high',
+          fastMode: false as const,
+        },
+      };
+    });
+    const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async (_agent, _model, providerId) =>
+      providerId === null ? { kind: 'pass' } : { kind: 'reject', reason: 'model-disabled' });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'default-only-model',
+      checkModelRoute,
+      readSessionRuntimeProfile,
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await enqueueLast(queue).onPreparing?.();
+    failRead = true;
+    Object.assign(harness.session, { model: 'default-only-model' });
+    await queue.accept();
+    harness.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(checkModelRoute.mock.calls.every(([, , providerId]) => providerId === null)).toBe(true);
+  });
+
   it('reconciles the prepared Pi route when the final runtime profile refresh fails', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     let failRead = false;
@@ -5918,7 +5971,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   it('keeps the saved provider route when the runtime baseline read is incomplete', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(harness.session, { agentKind: 'codex', model: 'custom-model' });
-    mocks.getSessionProvider.mockReturnValue(undefined);
+    mocks.getSessionProvider.mockReturnValue(undefined as never);
+    mocks.hasSessionProvider.mockReturnValue(false);
     mocks.getSessionRowSnapshot.mockResolvedValue({
       status: 'active',
       agentKind: 'codex',
