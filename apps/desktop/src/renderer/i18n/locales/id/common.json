@@ -4366,7 +4366,7 @@
       "wakeWord": {
         "privacy": "Kata pemicu hanya dikenali di komputer ini. Audio tidak diunggah; setelah panggilan tersambung, audio mengikuti layanan suara yang Anda konfigurasi.",
         "label": "Kata pemicu suara",
-        "hint": "Ucapkan kata pemicu rekan untuk membukanya dan memulai panggilan suara real-time. Bawaannya adalah “hi, {name}”.",
+        "hint": "Ucapkan kata pemicu rekan untuk membukanya dan memulai panggilan suara real-time. Bawaannya adalah “hi, {name}”. Saat pertama diaktifkan, sekitar 33 MB akan diunduh.",
         "ariaLabel": "Alihkan kata pemicu suara",
         "unsupported": "Kata pemicu suara tidak didukung di komputer ini.",
         "sensitivity": {
@@ -4386,11 +4386,12 @@
           "hint": "Hanya deteksi kata kunci lokal yang berjalan saat menunggu kata pemicu.",
           "listening": "Mendengarkan",
           "idle": "Menganggur",
-          "error": "Tidak tersedia"
+          "error": "Tidak tersedia",
+          "downloading": "Mengunduh model kata pemicu…"
         },
         "errors": {
           "unsupported": "Kata pemicu suara tidak didukung di komputer ini.",
-          "modelMissing": "Model kata pemicu hilang. Pasang ulang aplikasi.",
+          "modelMissing": "Model tidak tersedia. Periksa koneksi, lalu nonaktifkan dan aktifkan lagi fitur ini.",
           "noHotwords": "Tidak ada kata pemicu yang dapat dipakai. Periksa apakah nama rekan menggunakan bahasa Mandarin atau Inggris.",
           "microphone": "Mikrofon tidak tersedia. Periksa izin dan perangkat.",
           "engine": "Mesin kata pemicu gagal dimulai. Matikan lalu nyalakan lagi."

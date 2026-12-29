@@ -4417,7 +4417,7 @@
       "wakeWord": {
         "privacy": "Las palabras de activación se reconocen solo en este equipo. El audio no se sube; una vez conectada la llamada, el audio sigue tu servicio de voz configurado.",
         "label": "Palabra de activación de voz",
-        "hint": "Di la palabra de activación de un amigo para abrirlo e iniciar una llamada de voz en tiempo real. La predeterminada es “hi, {name}”.",
+        "hint": "Di la palabra de activación de un amigo para abrirlo e iniciar una llamada de voz en tiempo real. La predeterminada es “hi, {name}”. La primera activación descarga unos 33 MB.",
         "ariaLabel": "Activar la palabra de activación de voz",
         "unsupported": "La palabra de activación de voz no es compatible con este equipo.",
         "sensitivity": {
@@ -4437,11 +4437,12 @@
           "hint": "Mientras espera una palabra de activación, solo se ejecuta la detección local de palabras clave.",
           "listening": "Escuchando",
           "idle": "Inactivo",
-          "error": "No disponible"
+          "error": "No disponible",
+          "downloading": "Descargando el modelo de activación…"
         },
         "errors": {
           "unsupported": "La palabra de activación de voz no es compatible con este equipo.",
-          "modelMissing": "Falta el modelo de palabra de activación. Vuelve a instalar la aplicación.",
+          "modelMissing": "Modelo no disponible. Comprueba la conexión y desactiva y vuelve a activar la función.",
           "noHotwords": "No hay palabras de activación utilizables. Comprueba que los nombres de los amigos estén en chino o inglés.",
           "microphone": "Micrófono no disponible. Comprueba el permiso y el dispositivo.",
           "engine": "El motor de palabras de activación no se pudo iniciar. Desactívalo y vuelve a activarlo."

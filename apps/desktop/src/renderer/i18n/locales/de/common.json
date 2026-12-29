@@ -4369,7 +4369,7 @@
       "wakeWord": {
         "privacy": "Weckwörter werden nur auf diesem Computer erkannt. Audio wird nicht hochgeladen; sobald ein Gespräch verbunden ist, wird Audio gemäß deinem konfigurierten Sprachdienst verarbeitet.",
         "label": "Sprach-Weckwort",
-        "hint": "Sage das Weckwort eines Freundes, um ihn zu öffnen und ein Echtzeit-Sprachgespräch zu starten. Standard ist „hi, {name}“.",
+        "hint": "Sage das Weckwort eines Freundes, um ihn zu öffnen und ein Echtzeit-Sprachgespräch zu starten. Standard ist „hi, {name}“. Beim ersten Einschalten werden ca. 33 MB heruntergeladen.",
         "ariaLabel": "Sprach-Weckwort umschalten",
         "unsupported": "Sprach-Weckwort wird auf diesem Computer nicht unterstützt.",
         "sensitivity": {
@@ -4389,11 +4389,12 @@
           "hint": "Während des Wartens auf ein Weckwort läuft nur die lokale Schlüsselerkennung.",
           "listening": "Hört zu",
           "idle": "Inaktiv",
-          "error": "Nicht verfügbar"
+          "error": "Nicht verfügbar",
+          "downloading": "Weckwort-Modell wird heruntergeladen…"
         },
         "errors": {
           "unsupported": "Sprach-Weckwort wird auf diesem Computer nicht unterstützt.",
-          "modelMissing": "Das Weckwort-Modell fehlt. Installiere die App neu.",
+          "modelMissing": "Modell nicht verfügbar. Prüfe die Verbindung und schalte die Funktion aus und wieder ein.",
           "noHotwords": "Keine verwendbaren Weckwörter. Prüfe, ob die Namen der Freunde chinesisch oder englisch sind.",
           "microphone": "Mikrofon nicht verfügbar. Prüfe Berechtigung und Gerät.",
           "engine": "Die Weckwort-Engine konnte nicht gestartet werden. Schalte sie aus und wieder ein."

@@ -603,7 +603,6 @@ function extraResourcesForTarget(targetPlatform: string, targetArch: string): st
     'resources/companion-preset-avatars',
     'resources/teammate-portrait-gallery.png',
     'resources/system-skills',
-    'resources/voice-models',
     'resources/bot-packages',
     'resources/tools',
     'drizzle',

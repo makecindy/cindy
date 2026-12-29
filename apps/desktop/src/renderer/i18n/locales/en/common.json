@@ -4369,7 +4369,7 @@
       "wakeWord": {
         "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
         "label": "Voice wake word",
-        "hint": "Say a buddy hotword to open that buddy and start a realtime voice call. The default is “hi, {name}”.",
+        "hint": "Say a buddy hotword to open that buddy and start a realtime voice call. The default is “hi, {name}”. The first activation downloads about 33 MB.",
         "ariaLabel": "Toggle voice wake word",
         "unsupported": "Voice wake word is not supported on this computer.",
         "sensitivity": {
@@ -4389,11 +4389,12 @@
           "hint": "Only local keyword detection runs while waiting for a hotword.",
           "listening": "Listening",
           "idle": "Idle",
-          "error": "Unavailable"
+          "error": "Unavailable",
+          "downloading": "Downloading the wake word model…"
         },
         "errors": {
           "unsupported": "Voice wake word is not supported on this computer.",
-          "modelMissing": "The wake word model is missing. Reinstall the app.",
+          "modelMissing": "The model is unavailable. Check your connection and turn wake words off and back on to retry.",
           "noHotwords": "No usable hotwords. Check that buddy names use Chinese or English.",
           "microphone": "Microphone unavailable. Check permission and device.",
           "engine": "The wake word engine failed to start. Turn it off and on again."

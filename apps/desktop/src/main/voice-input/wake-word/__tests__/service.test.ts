@@ -35,13 +35,7 @@ const m = vi.hoisted(() => ({
   shadowed: new Set<string>(),
   conversationLease: false,
   conversationSleeping: false,
-  modelSpec: null as null | {
-    encoder: string;
-    decoder: string;
-    joiner: string;
-    tokens: string;
-    lexicon: string;
-  },
+  prepare: vi.fn(),
 }));
 
 vi.mock('../../../logger.js', () => ({
@@ -120,9 +114,8 @@ vi.mock('../engine.js', () => ({
     }
   },
 }));
-vi.mock('../model.js', () => ({
-  resolveWakeWordModelSpec: () => m.modelSpec,
-  wakeWordModelDir: () => '/Users/alice/app/voice-models/wake-word',
+vi.mock('../modelCore.js', () => ({
+  ensureWakeWordModel: m.prepare,
 }));
 vi.mock('../keywords.js', () => ({
   loadWakeWordLexicon: () => ({ tokens: new Set(), english: new Map() }),
@@ -201,13 +194,13 @@ describe('WakeWordService', () => {
     m.logWarn.mockClear();
     m.engineStartError = null;
     m.shadowed.clear();
-    m.modelSpec = {
+    m.prepare.mockReset().mockResolvedValue({
       encoder: '/model/encoder.onnx',
       decoder: '/model/decoder.onnx',
       joiner: '/model/joiner.onnx',
       tokens: '/model/tokens.txt',
       lexicon: '/model/en.phone',
-    };
+    });
     powerMonitor.removeAllListeners();
     setHostClientMode(false);
   });
@@ -226,6 +219,83 @@ describe('WakeWordService', () => {
     expect(isWakeWordPlatformSupported('win32', 'x64')).toBe(true);
     expect(isWakeWordPlatformSupported('linux', 'x64')).toBe(false);
     expect(isWakeWordPlatformSupported('linux', 'arm64')).toBe(false);
+  });
+
+  it('leaves the model untouched until enabled on a supported host', async () => {
+    m.dbClient = fakeDbClient(async () => botRows);
+    const service = new WakeWordService();
+    service.applySettings(getDefaultVoiceInputSettings());
+    await vi.advanceTimersByTimeAsync(250);
+    setHostClientMode(true);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(m.prepare).not.toHaveBeenCalled();
+  });
+
+  async function startDownload() {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    let complete!: () => void;
+    m.prepare.mockImplementationOnce((_root, _signal, onDownload) => {
+      onDownload();
+      return new Promise<void>(resolve => { complete = resolve; });
+    });
+    const settings = { ...getDefaultVoiceInputSettings(), wakeWordEnabled: true };
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus()).toMatchObject({ downloading: true, listening: false });
+    return { service, settings, complete };
+  }
+
+  it.each(['disable', 'account', 'quit'])('cancels model preparation on %s and ignores late completion', async (action) => {
+    const { service, settings, complete } = await startDownload();
+    if (action === 'disable') service.applySettings(getDefaultVoiceInputSettings());
+    if (action === 'account') service.setPaused('account', true);
+    if (action === 'quit') service.shutdown();
+    expect(m.prepare.mock.calls[0][1].aborted).toBe(true);
+    complete();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(m.engineStarts).toHaveLength(0);
+    expect(service.getStatus()).toMatchObject({ downloading: false, listening: false });
+    if (action === 'account') {
+      service.applySettings(settings, { resumeAccount: true });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(service.getStatus().listening).toBe(true);
+    }
+  });
+
+  it('shares a download across refreshes and waits for both unlock and dictation release', async () => {
+    const { service, settings, complete } = await startDownload();
+    service.setPaused('dictation', true);
+    service.setPaused('dictation', false);
+    expect(service.getStatus().listening).toBe(false);
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(m.prepare).toHaveBeenCalledTimes(1);
+    service.setPaused('screen-lock', true);
+    service.setPaused('dictation', true);
+    complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.engineStarts).toHaveLength(1);
+    service.setPaused('screen-lock', false);
+    expect(service.getStatus()).toMatchObject({ downloading: false, listening: false });
+    service.setPaused('dictation', false);
+    expect(service.getStatus().listening).toBe(true);
+  });
+
+  it('waits for the database if it becomes unavailable during a download', async () => {
+    const { service, settings, complete } = await startDownload();
+    m.dbClient = null;
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.getStatus()).toMatchObject({ downloading: false, listening: false });
+    expect(m.engineStarts).toHaveLength(0);
+    m.dbClient = fakeDbClient(async () => botRows);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(m.prepare).toHaveBeenCalledOnce();
+    expect(service.getStatus().listening).toBe(true);
   });
 
   it('waits for the database client instead of latching no_hotwords', async () => {
@@ -1322,7 +1392,7 @@ describe('WakeWordService', () => {
   it('keeps diagnostics out of published wake word status', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);
-    m.modelSpec = null;
+    m.prepare.mockRejectedValueOnce(new Error('Missing /Users/alice/app/voice-models/wake-word'));
     service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
     await vi.advanceTimersByTimeAsync(250);
 
@@ -1334,6 +1404,11 @@ describe('WakeWordService', () => {
     const logged = JSON.stringify(m.logWarn.mock.calls);
     expect(logged).not.toContain('alice');
     expect(logged).toContain('<path>');
+    service.applySettings(getDefaultVoiceInputSettings());
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus()).toMatchObject({ listening: true, error: null });
+    expect(m.prepare).toHaveBeenCalledTimes(2);
   });
 
   it('masks engine error paths in the local log without publishing them in status', async () => {

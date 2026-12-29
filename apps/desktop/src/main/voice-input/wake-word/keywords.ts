@@ -30,7 +30,7 @@ const UMLAUT_FINALS: Record<string, string> = {
   'ü': 'u',
 };
 
-export function loadWakeWordLexicon(spec: WakeWordModelSpec): WakeWordLexicon {
+export function loadWakeWordLexicon(spec: Pick<WakeWordModelSpec, 'tokens' | 'lexicon'>): WakeWordLexicon {
   const tokens = new Set<string>();
   for (const line of fs.readFileSync(spec.tokens, 'utf8').split('\n')) {
     const token = line.trim().split(/\s+/)[0];

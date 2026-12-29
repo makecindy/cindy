@@ -140,6 +140,7 @@ function statusHint(
   status: WakeWordStatus | null,
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
+  if (status?.downloading) return t('settings.voiceInput.wakeWord.status.downloading');
   switch (status?.error) {
     case 'unsupported':
       return t('settings.voiceInput.wakeWord.errors.unsupported');

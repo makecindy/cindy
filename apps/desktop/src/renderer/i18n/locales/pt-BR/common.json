@@ -4417,7 +4417,7 @@
       "wakeWord": {
         "privacy": "As palavras de ativação são reconhecidas somente neste computador. O áudio não é enviado; quando a chamada se conecta, o áudio segue o serviço de voz configurado.",
         "label": "Palavra de ativação de voz",
-        "hint": "Diga a palavra de ativação de um amigo para abri-lo e iniciar uma chamada de voz em tempo real. O padrão é “hi, {name}”.",
+        "hint": "Diga a palavra de ativação de um amigo para abri-lo e iniciar uma chamada de voz em tempo real. O padrão é “hi, {name}”. A primeira ativação baixa cerca de 33 MB.",
         "ariaLabel": "Ativar palavra de ativação de voz",
         "unsupported": "A palavra de ativação de voz não é compatível com este computador.",
         "sensitivity": {
@@ -4437,11 +4437,12 @@
           "hint": "Enquanto aguarda uma palavra de ativação, só a detecção local de palavras-chave é executada.",
           "listening": "Ouvindo",
           "idle": "Inativo",
-          "error": "Indisponível"
+          "error": "Indisponível",
+          "downloading": "Baixando o modelo de palavra de ativação…"
         },
         "errors": {
           "unsupported": "A palavra de ativação de voz não é compatível com este computador.",
-          "modelMissing": "O modelo de palavra de ativação está ausente. Reinstale o aplicativo.",
+          "modelMissing": "Modelo indisponível. Verifique sua conexão e desative e reative o recurso.",
           "noHotwords": "Nenhuma palavra de ativação utilizável. Verifique se os nomes dos amigos estão em chinês ou inglês.",
           "microphone": "Microfone indisponível. Verifique a permissão e o dispositivo.",
           "engine": "O mecanismo de palavra de ativação não iniciou. Desligue e ligue novamente."

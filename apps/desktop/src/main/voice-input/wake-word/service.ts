@@ -4,6 +4,7 @@ import { getSystemErrorMap } from 'node:util';
 import { app, BrowserWindow, powerMonitor } from 'electron';
 import { asc } from 'drizzle-orm';
 
+import '../../downloader/transport.desktop.js';
 import { createLogger } from '../../logger.js';
 import { isDbClientNotReadyError, tryGetDbClient } from '../../localDb/client/current.js';
 import { botProfiles } from '../../localDb/schema.js';
@@ -35,8 +36,8 @@ import {
   type WakeWordTiming,
 } from '../../../shared/wakeWordIpc.js';
 import { WakeWordEngine } from './engine.js';
-import { buildWakeWordKeywords, loadWakeWordLexicon, type WakeWordLexicon } from './keywords.js';
-import { resolveWakeWordModelSpec, wakeWordModelDir } from './model.js';
+import { buildWakeWordKeywords, loadWakeWordLexicon } from './keywords.js';
+import { ensureWakeWordModel } from './modelCore.js';
 
 const log = createLogger('voice-wake-word');
 const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64']);
@@ -118,8 +119,7 @@ export class WakeWordService {
     },
     (message) => this.fail('engine', message),
   );
-  private lexicon: WakeWordLexicon | null = null;
-  private lexiconDir = '';
+  private model: ReturnType<WakeWordService['prepareModel']> | null = null;
   private generation = 0;
   private captureEpoch = 0;
   private wakeResumeEpoch: number | null = null;
@@ -154,11 +154,7 @@ export class WakeWordService {
     this.settings = settings;
     if (disabling) {
       const resumePending = options?.resumeAccount === true || this.resumeAccountGeneration !== null;
-      this.generation += 1;
-      this.resumeAccountGeneration = null;
-      this.clearRefreshTimer();
-      this.invalidateDetections();
-      this.revokeWakeResume();
+      this.cancelRefresh();
       if (resumePending) this.paused.delete('account');
       this.stopDisabled();
       return;
@@ -169,11 +165,7 @@ export class WakeWordService {
   setPaused(reason: string, paused: boolean): void {
     const changed = paused ? !this.paused.has(reason) : this.paused.delete(reason);
     if (changed && paused && reason !== 'voice-call') this.revokeWakeResume();
-    if (paused && reason === 'account') {
-      this.resumeAccountGeneration = null;
-      this.generation += 1;
-      this.clearRefreshTimer();
-    }
+    if (paused && reason === 'account') this.cancelRefresh();
     if (!changed || this.stopped) return;
     if (paused) this.paused.add(reason);
     this.syncCapture();
@@ -233,9 +225,7 @@ export class WakeWordService {
 
   shutdown(): void {
     this.stopped = true;
-    this.clearRefreshTimer();
-    this.generation += 1;
-    this.resumeAccountGeneration = null;
+    this.cancelRefresh();
     this.invalidateDetections();
     this.revokeWakeResume();
     this.engine.stop('quit');
@@ -250,6 +240,23 @@ export class WakeWordService {
     this.refreshTimer = null;
   }
 
+  private cancelRefresh(): void {
+    this.generation += 1;
+    this.resumeAccountGeneration = null;
+    this.clearRefreshTimer();
+    this.model?.controller.abort();
+    this.model = null;
+    if (this.status.downloading) this.updateStatus({ downloading: false });
+  }
+
+  private prepareModel() {
+    const controller = new AbortController();
+    const ready = ensureWakeWordModel(path.dirname(this.keywordsPath), controller.signal, () => {
+      this.updateStatus({ enabled: true, downloading: true, listening: false, phraseCount: 0, unresolved: [], error: null });
+    }).then(spec => ({ spec, lexicon: loadWakeWordLexicon(spec) }));
+    return { controller, ready };
+  }
+
   private scheduleRefresh(resumeAccount = false, delayMs = REFRESH_DEBOUNCE_MS): void {
     this.clearRefreshTimer();
     if (this.stopped) return;
@@ -261,11 +268,18 @@ export class WakeWordService {
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
       if (generation !== this.generation) return;
-      void this.refresh(generation).catch((error) => {
-        if (generation === this.generation) {
-          this.fail('engine', describeErrorChain(error));
-        }
-      });
+      void this.refresh(generation)
+        .catch((error) => {
+          if (generation === this.generation) this.fail('engine', describeErrorChain(error));
+        })
+        .finally(() => {
+          if (generation !== this.generation) return;
+          if (this.resumeAccountGeneration === generation) {
+            this.resumeAccountGeneration = null;
+            this.paused.delete('account');
+          }
+          if (this.status.enabled && !this.status.error) this.syncCapture();
+        });
     }, delayMs);
     this.refreshTimer.unref?.();
   }
@@ -275,27 +289,16 @@ export class WakeWordService {
     const supported = this.isSupported();
     if (this.status.supported !== supported) this.updateStatus({ supported });
     if (this.settings.wakeWordEnabled !== true) {
-      this.invalidateDetections();
-      this.revokeWakeResume();
       this.stopDisabled();
-      this.finishAccountResume(generation);
       return;
     }
     if (!supported) {
-      this.invalidateDetections();
-      this.revokeWakeResume();
+      this.model?.controller.abort();
+      this.model = null;
       this.fail('unsupported');
-      this.finishAccountResume(generation);
       return;
     }
-    const spec = resolveWakeWordModelSpec();
-    if (!spec) {
-      this.invalidateDetections();
-      this.revokeWakeResume();
-      this.fail('model_missing', wakeWordModelDir());
-      this.finishAccountResume(generation);
-      return;
-    }
+    if (this.paused.has('account') && this.resumeAccountGeneration !== generation) return;
     const sources = await this.readTargets();
     if (generation !== this.generation) return;
     if (sources === null) {
@@ -303,32 +306,32 @@ export class WakeWordService {
       this.targets.clear();
       this.updateStatus({
         enabled: true,
+        downloading: false,
         listening: false,
         phraseCount: 0,
         unresolved: [],
         error: null,
       });
-      this.finishAccountResume(generation);
       this.scheduleRefresh(false, DB_NOT_READY_RETRY_MS);
       return;
     }
-    if (!this.lexicon || this.lexiconDir !== wakeWordModelDir()) {
-      this.lexicon = loadWakeWordLexicon(spec);
-      this.lexiconDir = wakeWordModelDir();
-    }
+    const model = (this.model ??= this.prepareModel());
+    const loaded = await model.ready.catch((error) => {
+      if (this.model === model) this.model = null;
+      if (generation === this.generation) this.fail('model_missing', describeErrorChain(error));
+    });
+    if (!loaded || generation !== this.generation) return;
+    const { spec, lexicon } = loaded;
     const keywords = buildWakeWordKeywords(
       sources.map(({ target }) => ({ botId: target.bot.id, phrase: target.phrase })),
-      this.lexicon,
+      lexicon,
     );
     if (keywords.lines.length === 0) {
-      this.invalidateDetections();
-      this.revokeWakeResume();
       this.targets.clear();
       this.fail('no_hotwords', keywords.unresolved.join(','), {
         phraseCount: 0,
         unresolved: keywords.unresolved,
       });
-      this.finishAccountResume(generation);
       return;
     }
     fs.mkdirSync(path.dirname(this.keywordsPath), { recursive: true });
@@ -354,28 +357,21 @@ export class WakeWordService {
       this.targets.clear();
       for (const [label, target] of nextTargets) this.targets.set(label, target);
     }
-    try {
-      await this.engine.start(spec, this.keywordsPath, threshold);
-    } catch (error) {
-      if (generation === this.generation) {
-        this.fail('engine', describeErrorChain(error));
-        this.finishAccountResume(generation);
-      }
-      return;
-    }
+    await this.engine.start(spec, this.keywordsPath, threshold);
     if (generation !== this.generation) return;
     this.paused.delete('db-not-ready');
     this.updateStatus({
       enabled: true,
+      downloading: false,
       phraseCount: keywords.lines.length,
       unresolved: keywords.unresolved,
       error: null,
     });
-    this.finishAccountResume(generation);
-    this.syncCapture();
   }
 
   private stopDisabled(): void {
+    this.invalidateDetections();
+    this.revokeWakeResume();
     this.paused.delete('db-not-ready');
     this.engine.stop('disabled');
     this.targets.clear();
@@ -387,12 +383,6 @@ export class WakeWordService {
       error: null,
     });
     this.sendCapture(false);
-  }
-
-  private finishAccountResume(generation: number): void {
-    if (generation !== this.generation || this.resumeAccountGeneration !== generation) return;
-    this.resumeAccountGeneration = null;
-    this.paused.delete('account');
   }
 
   private isSupported(): boolean {
@@ -494,7 +484,7 @@ export class WakeWordService {
   }
 
   private canCapture(): boolean {
-    return !this.stopped && this.status.enabled && this.status.error === null && this.paused.size === 0;
+    return !this.stopped && this.status.enabled && !this.status.downloading && this.status.error === null && this.paused.size === 0;
   }
 
   private isCaptureActive(): boolean {
@@ -529,10 +519,7 @@ export class WakeWordService {
       return;
     }
     const listening = this.canCapture();
-    if (!listening) {
-      this.captureEpoch += 1;
-      this.engine.reset();
-    }
+    if (!listening) this.invalidateDetections();
     if (this.status.listening === listening && !listening) {
       this.sendCapture(false);
       return;
@@ -617,6 +604,7 @@ export class WakeWordService {
     this.updateStatus({
       ...patch,
       enabled: error !== 'unsupported' && this.settings.wakeWordEnabled === true,
+      downloading: false,
       listening: false,
       error,
     });

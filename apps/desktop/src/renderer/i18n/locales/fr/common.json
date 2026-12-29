@@ -4417,7 +4417,7 @@
       "wakeWord": {
         "privacy": "Les mots d’éveil sont reconnus uniquement sur cet ordinateur. L’audio n’est pas envoyé ; une fois l’appel connecté, l’audio suit votre service vocal configuré.",
         "label": "Mot d’éveil vocal",
-        "hint": "Dites le mot d’éveil d’un ami pour l’ouvrir et démarrer un appel vocal en temps réel. Par défaut : « hi, {name} ».",
+        "hint": "Dites le mot d’éveil d’un ami pour l’ouvrir et démarrer un appel vocal en temps réel. Par défaut : « hi, {name} ». La première activation télécharge environ 33 Mo.",
         "ariaLabel": "Activer le mot d’éveil vocal",
         "unsupported": "Le mot d’éveil vocal n’est pas pris en charge sur cet ordinateur.",
         "sensitivity": {
@@ -4437,11 +4437,12 @@
           "hint": "Seule la détection locale de mots-clés s’exécute en attendant un mot d’éveil.",
           "listening": "À l’écoute",
           "idle": "Inactif",
-          "error": "Indisponible"
+          "error": "Indisponible",
+          "downloading": "Téléchargement du modèle de mot d’éveil…"
         },
         "errors": {
           "unsupported": "Le mot d’éveil vocal n’est pas pris en charge sur cet ordinateur.",
-          "modelMissing": "Le modèle de mot d’éveil est manquant. Réinstallez l’application.",
+          "modelMissing": "Modèle indisponible. Vérifiez votre connexion, puis désactivez et réactivez la fonction.",
           "noHotwords": "Aucun mot d’éveil utilisable. Vérifiez que les noms des amis sont en chinois ou en anglais.",
           "microphone": "Microphone indisponible. Vérifiez l’autorisation et l’appareil.",
           "engine": "Le moteur de mot d’éveil n’a pas démarré. Désactivez-le puis réactivez-le."

@@ -1,18 +1,27 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { buildWakeWordKeywords, loadWakeWordLexicon, phraseTokens, wakeWordLabel } from '../keywords.js';
-import type { WakeWordModelSpec } from '../protocol.js';
 
-const modelDir = path.resolve(__dirname, '../../../../../resources/voice-models/wake-word');
-const spec: WakeWordModelSpec = {
-  encoder: path.join(modelDir, 'encoder.int8.onnx'),
-  decoder: path.join(modelDir, 'decoder.onnx'),
-  joiner: path.join(modelDir, 'joiner.int8.onnx'),
-  tokens: path.join(modelDir, 'tokens.txt'),
-  lexicon: path.join(modelDir, 'en.phone'),
-};
-const lexicon = loadWakeWordLexicon(spec);
+function testLexicon() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-lexicon-'));
+  const tokens = path.join(dir, 'tokens.txt');
+  const lexicon = path.join(dir, 'en.phone');
+  try {
+    fs.writeFileSync(tokens, 'HH AY1 x iǎo m íng L UW1 N AH0 D R T AE1 NG Y OW1 S AA1 P W IY1 j ūn uě'.split(' ').join('\n'));
+    fs.writeFileSync(lexicon, [
+      'hi HH AY1', 'luna L UW1 N AH0', "d'artagnan D AH0 R T AE1 NG Y AH0 N",
+      "don't D OW1 N T", 'stop S T AA1 P', "we're W IY1 R", 'were W R', 'here HH IY1 R',
+    ].join('\n'));
+    return loadWakeWordLexicon({ tokens, lexicon });
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+}
+
+const lexicon = testLexicon();
 
 describe('wake word keyword conversion', () => {
   it('converts Chinese names to pinyin tokens', () => {
