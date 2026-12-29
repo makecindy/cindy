@@ -288,6 +288,89 @@ function readZipEntryBytes(
   return content;
 }
 
+function previewPrefix(uri: string): string {
+  switch (uri) {
+    case 'http://schemas.openxmlformats.org/wordprocessingml/2006/main':
+    case 'http://purl.oclc.org/ooxml/wordprocessingml/main':
+      return 'w';
+    case 'http://schemas.openxmlformats.org/markup-compatibility/2006':
+      return 'mc';
+    default:
+      return 'other';
+  }
+}
+
+function decodePreviewXml(bytes: Uint8Array, deadline: number): string {
+  let encoding = 'utf-8';
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le';
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
+  const xml = new TextDecoder(encoding).decode(bytes);
+  const root: Record<string, string> = Object.create(null);
+  root.w = 'w';
+  root.mc = 'mc';
+  const scopes = [root];
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s/<>!?]+)((?:[^<>"']|"[^"]*"|'[^']*')*)>/y;
+  const attribute = /\s([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g;
+  let output = '';
+  let cursor = 0;
+  let start = xml.indexOf('<');
+  while (start !== -1) {
+    checkDeadline(deadline);
+    if (xml.startsWith('<![CDATA[', start)) {
+      const end = xml.indexOf(']]>', start + 9);
+      if (end < 0) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+      start = xml.indexOf('<', end + 3);
+      continue;
+    }
+    token.lastIndex = start;
+    const match = token.exec(xml);
+    if (!match) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+    const [raw, closing, name, attrs] = match;
+    let normalized = '';
+    if (name) {
+      const parent = scopes[scopes.length - 1];
+      let scope = parent;
+      if (attrs.includes('xmlns')) {
+        scope = Object.create(parent);
+        for (const [, key, value] of attrs.matchAll(attribute)) {
+          if (key === 'xmlns' || key.startsWith('xmlns:')) {
+            const prefix = key === 'xmlns' ? '' : key.slice('xmlns:'.length);
+            scope[prefix] = previewPrefix(decodeXmlEntities(value.slice(1, -1)));
+          }
+        }
+      }
+      const colon = name.indexOf(':');
+      const prefix = colon < 0 ? '' : name.slice(0, colon);
+      const canonical = scope[prefix] ?? prefix;
+      const tag = canonical ? canonical + ':' + name.slice(colon + 1) : name;
+      if (closing) {
+        if (scopes.length === 1) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+        scopes.pop();
+        normalized = '</' + tag + '>';
+      } else {
+        const empty = raw.endsWith('/>');
+        if (!empty) scopes.push(scope);
+        normalized = '<' + tag;
+        for (const [, key, value] of attrs.matchAll(attribute)) {
+          const separator = key.indexOf(':');
+          if (separator < 0) {
+            if (key !== 'xmlns') normalized += ' ' + key + '=' + value;
+          } else if (scope[key.slice(0, separator)] === 'w') {
+            normalized += ' w' + key.slice(separator) + '=' + value;
+          }
+        }
+        normalized += empty ? '/>' : '>';
+      }
+    }
+    if (normalized !== raw) {
+      output += xml.slice(cursor, start) + normalized;
+      cursor = token.lastIndex;
+    }
+    start = xml.indexOf('<', token.lastIndex);
+  }
+  return output + xml.slice(cursor);
+}
+
 function readAttr(openTag: string, name: string): string | null {
   const match = new RegExp(`\\b${name}=(["'])([^"']*)\\1`).exec(openTag);
   return match ? match[2] : null;
@@ -414,18 +497,6 @@ function directElementContent(
   while (cursor < xml.length) {
     const nextLt = xml.indexOf('<', cursor);
     if (nextLt < 0) return null;
-    if (xml.startsWith('<!--', nextLt)) {
-      const end = xml.indexOf('-->', nextLt + 4);
-      if (end < 0) return null;
-      cursor = end + 3;
-      continue;
-    }
-    if (xml.startsWith('<?', nextLt)) {
-      const end = xml.indexOf('?>', nextLt + 2);
-      if (end < 0) return null;
-      cursor = end + 2;
-      continue;
-    }
     const nameMatch = /^<([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)(?=[\s/>])/.exec(xml.slice(nextLt));
     if (!nameMatch) return null;
     const fullTag = nameMatch[1];
@@ -1080,19 +1151,18 @@ export async function parseDocxBuffer(
     checkDeadline(deadline);
     const documentBytes = readZipEntryBytes(bytes, documentEntry, MAX_DOCUMENT_XML_BYTES);
     checkDeadline(deadline);
-    const decoder = new TextDecoder('utf-8');
     function readMetadata(name: string): { xml: string; skipped: boolean } {
       const entry = entries.find((item) => item.name.toLowerCase() === name);
       if (!entry) return { xml: '', skipped: false };
       if (entry.uncompressedSize > MAX_METADATA_XML_BYTES) return { xml: '', skipped: true };
-      const xml = decoder.decode(readZipEntryBytes(bytes, entry, MAX_METADATA_XML_BYTES));
+      const xml = decodePreviewXml(readZipEntryBytes(bytes, entry, MAX_METADATA_XML_BYTES), deadline);
       checkDeadline(deadline);
       return { xml, skipped: false };
     }
     const numberingMeta = readMetadata('word/numbering.xml');
     const numbering = parseNumberingDefinitions(numberingMeta.xml, numberingMeta.skipped);
     const styles = parseParagraphStyles(readMetadata('word/styles.xml').xml);
-    const documentXml = decoder.decode(documentBytes).replace(/^\uFEFF/, '');
+    const documentXml = decodePreviewXml(documentBytes, deadline);
     const ctx: ParseContext = {
       styles,
       numbering,

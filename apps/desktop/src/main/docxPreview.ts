@@ -14,8 +14,11 @@ import {
   type DocxPreviewProcessRequest,
   type DocxPreviewProcessResponse,
 } from './docxPreviewProcessProtocol.js';
+import { createLogger } from './logger.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
+const log = createLogger('docx-preview');
+const FORK_ERROR_CODES = new Set(['EACCES', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOENT', 'ENOMEM', 'EPERM']);
 const DOCX_READ_TIMEOUT_MS = 10_000;
 const MAX_QUEUED_TASKS = 4;
 
@@ -123,7 +126,12 @@ export async function parseDocxBufferInWorker(
       try {
         child = (options.fork ?? forkDocxPreviewUtilityProcess)();
         activeChildren.add(child);
-      } catch {
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        log.warn('docx preview failed', {
+          stage: 'fork',
+          code: code && FORK_ERROR_CODES.has(code) ? code : 'UNKNOWN',
+        });
         fail('INTERNAL', 'failed to start document preview process');
         return;
       }

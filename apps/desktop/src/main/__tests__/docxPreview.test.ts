@@ -23,6 +23,15 @@ import {
 import { parseDocxBuffer, respondToDocxPreviewRequest } from '../docxPreviewUtilityProcess';
 
 const ABS = '/workspace/report.docx';
+const wordNamespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const orderedNumbering = `<w:numbering xmlns:w="${wordNamespace}">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:lvlText w:val="%1."/></w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>`;
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../logger.js', () => ({ createLogger: () => ({ warn }) }));
 
 class FakeChild extends EventEmitter {
   posted: unknown[] = [];
@@ -222,6 +231,69 @@ function patchZipEntryName(archive: Buffer, from: string, to: string): Buffer {
 }
 
 describe('readDocxPreview', () => {
+  it.each([true, false])('decodes each XML part by its own BOM (document LE: %s)', async (le) => {
+    const document = Buffer.from(
+      '\uFEFF<w:document><w:body><w:p><w:pPr><w:pStyle w:val="7"/></w:pPr><w:r><w:t>条款</w:t></w:r></w:p></w:body></w:document>',
+      'utf16le',
+    );
+    const styles = Buffer.from(
+      '\uFEFF<w:styles><w:style w:styleId="7"><w:name w:val="heading 2"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style></w:styles>',
+      'utf16le',
+    );
+    const buffer = await buildZip({
+      'word/document.xml': le ? document : document.swap16(),
+      'word/styles.xml': le ? styles.swap16() : styles,
+      'word/numbering.xml': '\uFEFF' + orderedNumbering,
+    });
+    expect((await parseDocxBuffer(buffer)).blocks).toEqual([
+      { kind: 'heading', level: 2, text: '1. 条款' },
+    ]);
+  });
+
+  it('resolves scoped default and alternate Word namespaces across document parts', async () => {
+    const buffer = await buildZip({
+      'word/document.xml': `<document xmlns="${wordNamespace}" xmlns:q="${wordNamespace}"><body>
+        <p><pPr><pStyle q:val="7"/></pPr><r><t>q:val</t><q:t xmlns:q="urn:other">hidden</q:t><q:t>!</q:t></r></p>
+      </body></document>`,
+      'word/styles.xml': `<s:styles xmlns:s="${wordNamespace}"><s:style s:styleId="7">
+        <s:name s:val="heading 2"/><s:pPr><s:numPr><s:numId s:val="1"/></s:numPr></s:pPr>
+      </s:style></s:styles>`,
+      'word/numbering.xml': Buffer.from(`\uFEFF<n:numbering xmlns:n="${wordNamespace}">
+        <n:abstractNum n:abstractNumId="0"><n:lvl n:ilvl="0"><n:start n:val="1"/><n:lvlText n:val="%1."/></n:lvl></n:abstractNum>
+        <n:num n:numId="1"><n:abstractNumId n:val="0"/></n:num>
+      </n:numbering>`, 'utf16le'),
+    });
+    expect((await parseDocxBuffer(buffer)).blocks).toEqual([
+      { kind: 'heading', level: 2, text: '1. q:val!' },
+    ]);
+  });
+
+  it('ignores commented paragraphs and runs before counting and extracting text', async () => {
+    const props = '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>';
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        <!--<w:p>${props}<w:r><w:t>Draft</w:t></w:r></w:p>-->
+        <w:p>${props}<!--<w:r><w:t>Old</w:t></w:r>--><w:r><w:t>Live</w:t></w:r></w:p>
+      </w:body></w:document>`,
+      'word/numbering.xml': orderedNumbering,
+    });
+    expect((await parseDocxBuffer(buffer)).blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, marker: '1.', text: 'Live' },
+    ]);
+  });
+
+  it.each([['EACCES', 'EACCES'], ['private-detail', 'UNKNOWN']])(
+    'logs only a controlled diagnostic for fork failure %s',
+    async (code, expected) => {
+      warn.mockClear();
+      const fork = () => {
+        throw Object.assign(new Error(ABS), { code });
+      };
+      expect(await codeOf(parseDocxBufferInWorker(new Uint8Array(), { fork }))).toBe('INTERNAL');
+      expect(warn.mock.calls).toEqual([['docx preview failed', { stage: 'fork', code: expected }]]);
+    },
+  );
+
   it('preserves ordered clause numbering across paragraphs and nested levels from markdownToDocxBuffer', async () => {
     const buffer = Buffer.from(
       await markdownToDocxBuffer(
