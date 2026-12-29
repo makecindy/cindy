@@ -132,6 +132,7 @@ export interface PiTranslateContext {
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
   contextWindow: number;
   workingContextWindow?: number;
+  maxOutputTokens?: number;
   turnTokens: number;
   turnInput: number;
   turnOutput: number;
@@ -1024,16 +1025,7 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   };
 }
 
-const PI_COMPLETIONS_CONTEXT_OVERFLOW_MIN_OUTPUT_RESERVE = 4_096;
-
-function effectivePiContextWindow(ctx: PiTranslateContext): number {
-  if (ctx.workingContextWindow && ctx.workingContextWindow > 0) {
-    return ctx.contextWindow > 0
-      ? Math.min(ctx.workingContextWindow, ctx.contextWindow)
-      : ctx.workingContextWindow;
-  }
-  return ctx.contextWindow;
-}
+const PI_COMPLETIONS_CONTEXT_OVERFLOW_MAX_OUTPUT_TOKENS = 2_048;
 
 function hasReportedThinkingContent(message: PiAssistantMessage): boolean {
   return Array.isArray(message.content) && message.content.some(
@@ -1056,21 +1048,30 @@ function requestContextTokensOf(usage: PiUsage | undefined): number | undefined 
 
 function isPiCompletionsContextOverflowLength(ctx: PiTranslateContext): boolean {
   if (ctx.finalAssistantRequestApi !== 'openai-completions') return false;
-  const contextWindow = effectivePiContextWindow(ctx);
   const requestContextTokens = ctx.finalAssistantRequestContextTokens;
   const outputTokens = ctx.finalAssistantUsage?.outputTokens;
-  if (
-    contextWindow <= 0
-    || requestContextTokens === undefined
-    || outputTokens === undefined
-  ) {
-    return false;
-  }
-  const minOutputHeadroom = Math.min(
-    Math.ceil(contextWindow / 8),
-    PI_COMPLETIONS_CONTEXT_OVERFLOW_MIN_OUTPUT_RESERVE,
+  if (requestContextTokens === undefined || outputTokens === undefined) return false;
+  const nativeWindow = ctx.contextWindow;
+  const workingWindow = ctx.workingContextWindow && ctx.workingContextWindow > 0
+    ? ctx.workingContextWindow
+    : undefined;
+  const hitNativeWindow = nativeWindow > 0 && requestContextTokens + outputTokens >= nativeWindow;
+  const exceededWorkingWindow = workingWindow !== undefined && requestContextTokens >= workingWindow;
+  if (!hitNativeWindow && !exceededWorkingWindow) return false;
+  const referenceWindow = hitNativeWindow ? nativeWindow : workingWindow!;
+  const windowHeadroom = Math.min(
+    Math.ceil(referenceWindow / 8),
+    PI_COMPLETIONS_CONTEXT_OVERFLOW_MAX_OUTPUT_TOKENS,
   );
-  return requestContextTokens + outputTokens >= contextWindow && outputTokens < minOutputHeadroom;
+  const maxOutputCap = typeof ctx.maxOutputTokens === 'number'
+    && Number.isSafeInteger(ctx.maxOutputTokens)
+    && ctx.maxOutputTokens > 0
+    ? Math.floor(ctx.maxOutputTokens / 2)
+    : undefined;
+  const ceiling = maxOutputCap !== undefined
+    ? Math.min(windowHeadroom, maxOutputCap)
+    : windowHeadroom;
+  return outputTokens < ceiling;
 }
 
 function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {

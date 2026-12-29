@@ -4069,6 +4069,9 @@ export class PiAgent extends BaseAgent {
     ctx.getPriceVariant = opts.getPriceVariant;
     ctx.resolveUsagePriceVariant = opts.resolveUsagePriceVariant;
     ctx.workingContextWindow = startupWorkingContextWindow;
+    ctx.maxOutputTokens = nativeModel?.maxTokens
+      ?? selectedRuntimeModel?.maxOutputTokens
+      ?? publicRuntimeModel?.maxOutputTokens;
     const contextModeRoot = findContextModePackageRoot([
       ...nativePackageRoots,
       ...managedPackageResources.packageRoots,
@@ -5103,7 +5106,7 @@ export class PiAgent extends BaseAgent {
       sessionRpcChain = run.then(() => undefined, () => undefined);
       return run.finally(() => { hostOperationsInFlight -= 1; });
     };
-    type ObservedPiModel = { provider: string; wireModel: string; contextWindow?: number };
+    type ObservedPiModel = { provider: string; wireModel: string; contextWindow?: number; maxTokens?: number };
     const parseObservedPiModel = (data: unknown): ObservedPiModel | undefined => {
       const model = (data as { model?: unknown } | null | undefined)?.model;
       if (!model || typeof model !== 'object') return undefined;
@@ -5115,11 +5118,15 @@ export class PiAgent extends BaseAgent {
       if (!observedProvider || !wireModel || observedProvider === PI_RUNTIME_ROUTER_PROVIDER_ID) return undefined;
       if (observedProvider !== PI_PROVIDER_ID && !nativeProviderById.has(observedProvider)) return undefined;
       const contextWindow = (model as { contextWindow?: unknown }).contextWindow;
+      const maxTokens = (model as { maxTokens?: unknown }).maxTokens;
       return {
         provider: observedProvider,
         wireModel,
         ...(typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
           ? { contextWindow }
+          : {}),
+        ...(typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0
+          ? { maxTokens }
           : {}),
       };
     };
@@ -5158,6 +5165,7 @@ export class PiAgent extends BaseAgent {
         ctx.contextWindow = observed.contextWindow;
         ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, model);
       }
+      ctx.maxOutputTokens = observed.maxTokens;
       if (subagentRoutingEnabled) {
         void writeSubagentRuntimeFile({ model: observed.wireModel, provider: observed.provider })
           .catch(() => false)
@@ -6710,10 +6718,13 @@ export class PiAgent extends BaseAgent {
       const stateData = (state.data ?? {}) as {
         sessionFile?: string | null;
         sessionId?: string;
-        model?: { contextWindow?: number } | null;
+        model?: { contextWindow?: number; maxTokens?: number } | null;
       };
       if (typeof stateData.model?.contextWindow === 'number' && stateData.model.contextWindow > 0) {
         ctx.contextWindow = stateData.model.contextWindow;
+      }
+      if (typeof stateData.model?.maxTokens === 'number' && Number.isSafeInteger(stateData.model.maxTokens) && stateData.model.maxTokens > 0) {
+        ctx.maxOutputTokens = stateData.model.maxTokens;
       }
       if (runtimeCaptureStage === 'switch_session') {
         ctx.contextTokens = await restoreContextTokensFromTree();
@@ -7570,7 +7581,7 @@ export class PiAgent extends BaseAgent {
       try {
         const verified = await proc.request({ type: 'get_state' });
         const verifiedModel = (verified.data as {
-          model?: { provider?: unknown; id?: unknown; contextWindow?: unknown } | null;
+          model?: { provider?: unknown; id?: unknown; contextWindow?: unknown; maxTokens?: unknown } | null;
         } | undefined)?.model;
         if (!verified.success || verifiedModel?.provider !== provider || verifiedModel.id !== wireModel ||
             typeof verifiedModel.contextWindow !== 'number' ||
@@ -7593,6 +7604,11 @@ export class PiAgent extends BaseAgent {
         });
         ctx.contextWindow = verifiedWindow;
         ctx.workingContextWindow = effectiveWorkingContextWindow(effectiveProviderId, model);
+        ctx.maxOutputTokens = typeof verifiedModel.maxTokens === 'number'
+          && Number.isSafeInteger(verifiedModel.maxTokens)
+          && verifiedModel.maxTokens > 0
+          ? verifiedModel.maxTokens
+          : undefined;
       } catch (error) {
         await terminateUnconfirmedCatalogReload(error);
       }

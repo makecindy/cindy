@@ -780,13 +780,15 @@ describe('pi translator', () => {
   });
 
   it.each([
-    { label: 'exceeds 30k working limit with tiny reasoning output', working: 30_000, input: 2_788, cacheRead: 29_859, output: 118 },
-    { label: 'hits exact 32768 num_ctx ceiling', working: 32_768, input: 32_256, cacheRead: 0, output: 512 },
-    { label: 'exceeds 30k working limit with 677 output', working: 30_000, input: 32_090, cacheRead: 0, output: 677 },
-  ])('classifies context-exhausted openai-completions length stop as context-overflow ($label)', ({ working, input, cacheRead, output }) => {
+    { label: 'exceeds 30k working limit with tiny reasoning output', context: 200_000, working: 30_000, maxOutput: 32_000, input: 2_788, cacheRead: 29_859, output: 118 },
+    { label: 'hits exact 32768 native context ceiling', context: 32_768, working: undefined, maxOutput: 8_192, input: 32_256, cacheRead: 0, output: 512 },
+    { label: 'exceeds 30k working limit with 677 output', context: 200_000, working: 30_000, maxOutput: 32_000, input: 32_090, cacheRead: 0, output: 677 },
+    { label: 'exceeds 30k working limit with 512 output', context: 200_000, working: 30_000, maxOutput: 32_000, input: 32_256, cacheRead: 0, output: 512 },
+  ])('classifies context-exhausted openai-completions length stop as context-overflow ($label)', ({ context, working, maxOutput, input, cacheRead, output }) => {
     const ctx = createPiTranslateContext(noopLogger);
-    ctx.contextWindow = 200_000;
+    ctx.contextWindow = context;
     ctx.workingContextWindow = working;
+    ctx.maxOutputTokens = maxOutput;
     const { queue, events } = makeQueue();
 
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
@@ -808,6 +810,31 @@ describe('pi translator', () => {
     });
     expect(error).not.toHaveProperty('outputLimit');
     expect(error.usage).not.toHaveProperty('reasoningTokens');
+  });
+
+  it.each([
+    { label: '4k output cap within 128k native window and 50k soft budget', context: 128_000, working: 50_000, maxOutput: 4_000, input: 46_000, output: 4_000 },
+    { label: '4k output cap even when input exceeds 50k soft budget', context: 128_000, working: 50_000, maxOutput: 4_000, input: 55_000, output: 4_000 },
+    { label: '1024 output cap reached above working budget', context: 128_000, working: 30_000, maxOutput: 1_024, input: 31_000, output: 1_024 },
+  ])('keeps real openai-completions output cap exhaustion as output-limit ($label)', ({ context, working, maxOutput, input, output }) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = context;
+    ctx.workingContextWindow = working;
+    ctx.maxOutputTokens = maxOutput;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-completions', stopReason: 'length',
+      content: [{ type: 'text', text: 'partial answer' }],
+      usage: { input, output, reasoning: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: output, reasoningTokens: 0 },
+    });
   });
 
   it('omits unreported zero reasoning tokens when thinking content was emitted on output-limit', () => {
