@@ -125,6 +125,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
     workerInputs: new WeakSet<object>(),
     modelGroupInputs: new WeakMap<object, string>(),
     readStructuredUsageResetAt,
+    isSmartRoutedTurn: () => false,
     ...bindings,
     waitForUsageLimitAfterGroup: fallback,
   };

@@ -7,6 +7,7 @@ import { remoteProviderDisableKey, type Catalog, type ModelDisableOverrides, typ
 
 const mocks = vi.hoisted(() => ({
   utility: vi.fn(),
+  hostedReserve: vi.fn(),
   catalog: { providers: [] } as unknown as import('@cindy/model-providers').Catalog,
   hidden: new Set<string>(),
 }));
@@ -20,10 +21,12 @@ vi.mock('../../maker-host/model-visibility-mirror.js', () => ({
   getModelVisibilityOverride: (_agent: string, _provider: string, model: string) => mocks.hidden.has(model) ? false : undefined,
 }));
 vi.mock('../oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
+vi.mock('../../device-link/providerShareReserveRuntime.js', () => ({ resolveDesktopHostedReservePercent: mocks.hostedReserve }));
 
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import type { RemoteDecisionsAccess } from '../../cindy-evaluate/remoteDecisions.js';
 import { createRemoteUtilityText } from '../remoteUtilityText.js';
+import { pickHostedUtilityModel } from '../remoteUtilityTextClient.js';
 import { listHostedUtilityModels, runHostedUtilityText } from '../remoteUtilityTextHost.js';
 import type { RemoteUtilityRoute, RemoteUtilityTextOptions } from '../remoteUtilityTextTypes.js';
 
@@ -38,11 +41,11 @@ const share: ProviderShareReceived = {
   owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' },
 };
 
-function provider(id: string, name: string, models: string[]): Provider {
+function provider(id: string, name: string, models: string[], agents: readonly ('codex' | 'claude-code' | 'pi')[] = ['codex']): Provider {
   return {
-    id, name, source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
-    routing: { codex: { upstream: `https://${id}.example/v1`, wireProtocol: 'openai-chat', authStrategy: 'api-key-header' } },
-    models: { codex: models.map(model => ({ id: model, name: model.toUpperCase(), contextWindow: 100_000 })) },
+    id, name, source: 'user', agents: [...agents], auth: { method: 'apiKey' },
+    routing: Object.fromEntries(agents.map(agent => [agent, { upstream: `https://${id}.example/v1`, wireProtocol: 'openai-chat', authStrategy: 'api-key-header' }])),
+    models: Object.fromEntries(agents.map(agent => [agent, models.map(model => ({ id: model, name: model.toUpperCase(), contextWindow: 100_000 }))])),
   } as unknown as Provider;
 }
 
@@ -56,6 +59,7 @@ let hosts: ReturnType<typeof createRemoteAgentHost>[] = [];
 beforeEach(async () => {
   runsRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-utility-'));
   mocks.utility.mockReset();
+  mocks.hostedReserve.mockReset();
   mocks.hidden.clear();
   mocks.catalog = { providers: [provider('team', 'Internal account name', ['small', 'hidden']), provider('private', 'Private', ['secret'])] } as unknown as Catalog;
 });
@@ -71,12 +75,17 @@ function executionHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0
     isAgentAvailable: () => true,
     startHosted: async () => { throw new Error('unused'); },
     isControllerAuthorized: () => true,
+    checkHostedReserve: async () => 'ok' as const,
     controllerTrust: controller => controller === GUEST ? 'guest' : 'owner',
     providerAccess: { resolve: async () => 'team', isAllowed: id => id === 'team' },
     utilityText: {
       list: (_controller, isGuest, isAllowed) => listHostedUtilityModels({ isGuest, guestProviderId: isGuest ? 'team' : undefined, isAllowed }),
-      supportsLocalModel: () => true,
-      run: (request, assertAllowed, signal, onUsage) => runHostedUtilityText({ request, assertAllowed, signal, onUsage }),
+      supportsLocalModel: (providerId, model, agentKind) => !!pickHostedUtilityModel(
+        listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true }),
+        { model, agentKind },
+      ),
+      run: (request, assertAllowed, signal, onUsage, ownComputer) =>
+        runHostedUtilityText({ request, assertAllowed, signal, onUsage, ownComputer }),
     },
     checkHostedReserve: async () => 'ok' as const,
     captureOwner: () => 'owner',
@@ -163,6 +172,27 @@ describe('remote auxiliary models', () => {
       .resolves.toEqual({ ok: false, status: 'failed', reason: 'http_error', httpStatus: 429, quotaExhausted: true });
   });
 
+  it.each([
+    { caller: 'a guest', agentDeviceId: SHARED, guest: true },
+    { caller: 'another computer of the owner', agentDeviceId: 'dev-mac', guest: false },
+  ])('applies the host reserve to auxiliary text from $caller', async ({ agentDeviceId, guest }) => {
+    const { remote } = controller(executionHost());
+    const route = { ...sharedRoute, agentDeviceId };
+    mocks.hostedReserve.mockReturnValue(20);
+    mocks.utility.mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [{
+      providerId: 'team', model: 'small', transport: 'codex-responses', status: 'skipped', reason: 'not_authenticated',
+    }] });
+    await expect(remote.request(route, 'hello', requestOptions()))
+      .resolves.toEqual({ ok: false, status: 'skipped', reason: 'not_authenticated' });
+    expect(mocks.hostedReserve).toHaveBeenCalledExactlyOnceWith({ providerId: 'team', guest });
+    expect(mocks.utility).toHaveBeenLastCalledWith({}, 'hello', expect.objectContaining({ reservePercent: 20 }));
+
+    mocks.hostedReserve.mockReturnValue(undefined);
+    mocks.utility.mockResolvedValue({ ok: true, text: 'Sent', providerId: 'team', model: 'small', transport: 'codex-responses' });
+    await expect(remote.request(route, 'hello', requestOptions())).resolves.toEqual({ ok: true, text: 'Sent' });
+    expect(mocks.utility.mock.lastCall?.[2]).not.toHaveProperty('reservePercent');
+  });
+
   it('sends nothing when the share is paused, offline, disabled, or cancelled before dispatch', async () => {
     const { remote, invoke, state } = controller(executionHost());
     state.share = { ...share, status: 'paused' };
@@ -247,6 +277,86 @@ describe('remote auxiliary models', () => {
     await expect(remote.request(sharedRoute, 'hello', requestOptions())).resolves.toEqual({ ok: true, text: 'From member' });
     expect(invokeOld).toHaveBeenCalledOnce();
     expect(invokeMember).toHaveBeenCalledWith([expect.objectContaining({ op: 'utility-text', action: 'start', providerId: 'member', prompt: 'hello' })]);
+    expect(mocks.utility).not.toHaveBeenCalled();
+  });
+
+  it('refuses cross-engine fallback to a same-named Pi model and marks the missing Codex route unavailable', async () => {
+    mocks.catalog = { providers: [provider('team', 'Custom Gateway', ['codex/gpt-6-luna'], ['pi'])] } as unknown as Catalog;
+    const codexRoute: RemoteUtilityRoute = { agentDeviceId: 'dev-mac', providerId: 'team', agentKind: 'codex', model: 'codex/gpt-6-luna' };
+    const piRoute: RemoteUtilityRoute = { ...codexRoute, agentKind: 'pi' };
+    const { remote } = controller(executionHost());
+    await remote.refresh();
+    expect(remote.describe(codexRoute).status).toBe('missing');
+    expect(remote.describe(piRoute).status).toBe('ready');
+
+    await expect(remote.request(codexRoute, 'Plan a weekend ride', requestOptions()))
+      .resolves.toEqual({ ok: false, status: 'skipped', reason: 'model_unavailable' });
+    expect(mocks.utility).not.toHaveBeenCalled();
+
+    mocks.utility.mockResolvedValueOnce({
+      ok: true, text: 'Weekend ride', providerId: 'team', model: 'codex/gpt-6-luna', transport: 'litellm-chat-completions',
+    });
+    await expect(remote.request(piRoute, 'Plan a weekend ride', requestOptions()))
+      .resolves.toEqual({ ok: true, text: 'Weekend ride' });
+    expect(mocks.utility).toHaveBeenCalledExactlyOnceWith({}, 'Plan a weekend ride', expect.objectContaining({
+      providerId: 'team', agentKind: 'pi', model: 'codex/gpt-6-luna',
+    }));
+  });
+
+  it('preserves exact and chatgpt-prefixed matching within the same engine without crossing engines', () => {
+    const models = [
+      { id: 'gpt-6-luna', agentKind: 'pi' },
+      { id: 'chatgpt/gpt-6-luna', agentKind: 'codex' },
+    ];
+    expect(pickHostedUtilityModel(models, { model: 'gpt-6-luna', agentKind: 'codex' }))
+      .toEqual({ id: 'chatgpt/gpt-6-luna', agentKind: 'codex' });
+    expect(pickHostedUtilityModel(
+      [...models, { id: 'gpt-6-luna', agentKind: 'codex' }],
+      { model: 'gpt-6-luna', agentKind: 'codex' },
+    )).toEqual({ id: 'gpt-6-luna', agentKind: 'codex' });
+    expect(pickHostedUtilityModel(
+      [{ id: 'chatgpt/gpt-6-luna', agentKind: 'pi' }],
+      { model: 'gpt-6-luna', agentKind: 'codex' },
+    )).toBeUndefined();
+  });
+
+  it('skips provider-group local and remote members that only offer another engine for the requested model', async () => {
+    mocks.catalog = { providers: [provider('team', 'Local Pi Only', ['small'], ['pi'])] } as unknown as Catalog;
+    const reply = { state: 'complete', model: 'small', providerId: 'member', result: { ok: true, text: 'From codex member' } };
+    const invokePiOnly = vi.fn(async ([request]: unknown[]) => {
+      const { op, action } = request as { op: string; action?: string };
+      if (op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, utilityText: true };
+      if (action === 'list') return { models: [{ id: 'small', providerId: 'member', agentKind: 'pi', modelName: 'Small Pi' }] };
+      throw new Error('pi-only member should not be started for codex request');
+    });
+    const invokeCodex = vi.fn(async ([request]: unknown[]) => {
+      const { op, action } = request as { op: string; action?: string };
+      if (op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, utilityText: true };
+      if (action === 'list') return { models: [{ id: 'small', providerId: 'member', agentKind: 'codex', modelName: 'Small Codex' }] };
+      return action === 'start' ? { accepted: true } : action === 'read' ? reply : {};
+    });
+    const plan = vi.fn(async ({ exclude }: { kind: string; exclude?: ReadonlySet<string> }) => {
+      if (!exclude?.has('local')) return { kind: 'local' as const };
+      if (!exclude?.has('pi-only')) {
+        return { kind: 'member' as const, sameAccount: true, memberKey: 'pi-only', agentDeviceId: 'pi-computer', providerId: 'member' };
+      }
+      return { kind: 'member' as const, sameAccount: true, memberKey: 'codex-ok', agentDeviceId: 'codex-computer', providerId: 'member' };
+    });
+    const { remote } = controller(executionHost({
+      groupRelay: {
+        plan,
+        connect: deviceId => ({ invoke: deviceId === 'pi-computer' ? invokePiOnly : invokeCodex, poller: {} as never }),
+        noteStartFailure: () => false, noteRunFailure: () => false,
+        trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+      },
+      decisionMemberAllowed: () => true,
+    }));
+    await expect(remote.request(sharedRoute, 'hello', requestOptions())).resolves.toEqual({ ok: true, text: 'From codex member' });
+    expect(plan.mock.calls.every(([arg]) => arg.kind === 'codex')).toBe(true);
+    expect(invokePiOnly).toHaveBeenCalledWith([expect.objectContaining({ op: 'utility-text', action: 'list' })]);
+    expect(invokeCodex).toHaveBeenCalledWith([expect.objectContaining({
+      op: 'utility-text', action: 'start', providerId: 'member', agentKind: 'codex', model: 'small', prompt: 'hello',
+    })]);
     expect(mocks.utility).not.toHaveBeenCalled();
   });
 });
