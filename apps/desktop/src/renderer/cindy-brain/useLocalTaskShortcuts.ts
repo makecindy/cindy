@@ -4,7 +4,7 @@ import { canOfferGhostCardTaskShortcut, GHOST_CARD_CONTEXTUAL_ACTION_ATTRS } fro
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { GHOST_CARD_ACTION_ID_RE } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
-import { getGhostCardSnapshot, retainLocalCardSession, subscribeGhostCards } from './ghostCardStore';
+import { getGhostCardSnapshot, retainLocalCardSession, subscribeGhostCards, type GhostCardEntry } from './ghostCardStore';
 import { TASK_SHORTCUT_LIMIT, taskShortcutLabel, type LocalTaskShortcut, type TaskShortcuts } from './taskShortcuts';
 import { useInstalledGhosts } from './useInstalledGhosts';
 
@@ -39,8 +39,13 @@ export function readCardTaskShortcut(html: string): CardShortcut | null {
 
 function listShortcuts(sessionId: string, plugins: ReadonlySet<string>): LocalTaskShortcut[] {
   const items: LocalTaskShortcut[] = [];
-  for (const [callId, entry] of [...getGhostCardSnapshot().byCallId].reverse()) {
+  const candidates: Array<[string, Extract<GhostCardEntry, { status: 'ready' }>]> = [];
+  for (const [callId, entry] of getGhostCardSnapshot().byCallId) {
     if (entry.status !== 'ready' || entry.remote || entry.sessionId !== sessionId || !plugins.has(entry.ghostId)) continue;
+    candidates.push([callId, entry]);
+  }
+  candidates.reverse().sort(([, a], [, b]) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  for (const [callId, entry] of candidates) {
     let shortcut = parsed.get(entry);
     if (shortcut === undefined) {
       shortcut = readCardTaskShortcut(entry.html);

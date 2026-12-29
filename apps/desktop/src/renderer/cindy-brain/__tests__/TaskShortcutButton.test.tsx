@@ -441,7 +441,8 @@ const previewHtml = (title = 'Orbit') =>
   `<div>Local preview<button data-ghost-action="play" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="${title}" ` +
   'aria-label="Play" data-ghost-pending-label="Opening">Play</button><button data-ghost-action="stop">Stop</button></div>';
 const stoppedHtml = '<div>Local preview stopped</div>';
-const localCard = (callId = 'one', html = previewHtml(), ghostId = 'studio') => ({ callId, ghostId, html, height: 100, v: 2 });
+const localCard = (callId = 'one', html = previewHtml(), ghostId = 'studio', updatedAt?: number) =>
+  ({ callId, ghostId, html, height: 100, v: 2, updatedAt });
 const plugin = (id = 'studio', extra = {}) => ({
   manifest: { id, name: id, card: {} }, enabled: true, approval: { state: 'approved' }, dir: '/' + id, ...extra,
 });
@@ -467,8 +468,8 @@ function stubLocal(cards: Record<string, ReturnType<typeof localCard>[]> = { gam
   });
   return {
     listCardsBySession, dispatchCardAction, getCardPendingSnapshot, invoke,
-    update: (callId: string, html: string, sessionId = 'game', ghostId = 'studio') =>
-      act(() => update({ callId, sessionId, ghostId, toolUseId: null, html, animatedHtml: null, height: 100 })),
+    update: (callId: string, html: string, sessionId = 'game', ghostId = 'studio', updatedAt?: number) =>
+      act(() => update({ callId, sessionId, ghostId, toolUseId: null, html, animatedHtml: null, height: 100, updatedAt })),
     pending: (callId: string, view: unknown) => act(() => pending({ callId, pending: view })),
     plugins: (next: unknown[]) => act(() => changed({ ghosts: next })),
   };
@@ -538,6 +539,49 @@ describe('local task shortcuts', () => {
       host.plugins([blocked]);
       expect(screen.queryByRole('button')).toBeNull();
     }
+  });
+
+  it('keeps fresh pushes and updated history cards ahead of older shortcuts at the menu limit', async () => {
+    const host = stubLocal();
+    const history = Promise.withResolvers<{ cards: ReturnType<typeof localCard>[] }>();
+    host.listCardsBySession.mockReturnValueOnce(history.promise);
+    render(<LocalHeader />);
+    host.update('new', previewHtml('New'), 'game', 'studio', 20);
+    await act(async () => history.resolve({
+      cards: Array.from({ length: 16 }, (_, i) => localCard(`old-${i}`, previewHtml(`Game ${i}`), 'studio', i + 1)),
+    }));
+
+    fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
+    const initial = await screen.findAllByRole('menuitem');
+    expect(initial).toHaveLength(16);
+    expect(initial[0].textContent).toBe('Play · New');
+    expect(initial[1].textContent).toBe('Play · Game 15');
+    expect(screen.queryByRole('menuitem', { name: 'Play · Game 0' })).toBeNull();
+
+    host.update('old-0', previewHtml('Restarted'), 'game', 'studio', 21);
+    const refreshed = screen.getAllByRole('menuitem');
+    expect(refreshed).toHaveLength(16);
+    expect(refreshed[0].textContent).toBe('Play · Restarted');
+    expect(refreshed[1].textContent).toBe('Play · New');
+    expect(screen.queryByRole('menuitem', { name: 'Play · Game 1' })).toBeNull();
+  });
+
+  it('keeps a shortcut without a pending label locked after delivery until the host unlocks it', async () => {
+    const html = previewHtml().replace(' data-ghost-pending-label="Opening"', '');
+    const host = stubLocal({ game: [localCard('one', html)] });
+    render(<LocalHeader />);
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Play · Orbit' });
+    host.dispatchCardAction.mockImplementationOnce(async () => {
+      host.pending('one', { clickId: 'click', actionId: 'play', phase: 'pending', startedAt: Date.now() });
+      return { ok: true };
+    });
+
+    await act(async () => { fireEvent.click(button); });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(host.dispatchCardAction).toHaveBeenCalledTimes(1);
+    host.pending('one', null);
+    expect(button.disabled).toBe(false);
   });
 
   it('waits while the card is already opening and reports only a click that was not delivered', async () => {

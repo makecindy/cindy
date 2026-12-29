@@ -14,6 +14,7 @@ export type GhostCardEntry =
       html: string;
       animatedHtml?: string;
       height: number;
+      updatedAt?: number;
       state?: 'working' | 'done' | null;
       remote?: GhostRemoteCardSource;
     }
@@ -180,6 +181,7 @@ export function ingestCardPush(payload: {
   height: number;
   state?: 'working' | 'done' | null;
   turnCard?: boolean;
+  updatedAt?: number;
 }): void {
   const now = Date.now();
   sweepLive(now);
@@ -191,6 +193,7 @@ export function ingestCardPush(payload: {
     html: payload.html,
     ...(payload.animatedHtml ? { animatedHtml: payload.animatedHtml } : {}),
     height: payload.height,
+    updatedAt: payload.updatedAt ?? now,
     ...(payload.state ? { state: payload.state } : {}),
   });
   if (payload.turnCard) {
@@ -231,7 +234,7 @@ export function ensureSessionCards(sessionId: string): void {
     electronAPI?: {
       ghosts?: {
         listCardsBySession?: (id: string) => Promise<{
-          cards: Array<{ callId: string; ghostId: string; html: string; height: number }>;
+          cards: Array<{ callId: string; ghostId: string; html: string; height: number; updatedAt?: number }>;
         }>;
       };
     };
@@ -247,7 +250,7 @@ export function ensureSessionCards(sessionId: string): void {
           if (!cur.sessionId) { setReady(c.callId, { ...cur, sessionId }); changed = true; }
           continue;
         }
-        setReady(c.callId, { status: 'ready', sessionId, ghostId: c.ghostId, html: c.html, height: c.height }, true);
+        setReady(c.callId, { status: 'ready', sessionId, ghostId: c.ghostId, html: c.html, height: c.height, updatedAt: c.updatedAt }, true);
         changed = true;
       }
       if (changed) bump();
@@ -465,7 +468,7 @@ export function ensureCard(callId: string, sessionId?: string): void {
     electronAPI?: {
       ghosts?: {
         getCard?: (id: string) => Promise<{
-          card: { ghostId: string; html: string; height: number } | null;
+          card: { ghostId: string; html: string; height: number; updatedAt?: number } | null;
         }>;
       };
     };
@@ -480,7 +483,7 @@ export function ensureCard(callId: string, sessionId?: string): void {
     .then(({ card }) => {
       const current = byCallId.get(callId);
       if (current && current.status === 'ready') return;
-      if (card) setReady(callId, { status: 'ready', sessionId, ghostId: card.ghostId, html: card.html, height: card.height }, true);
+      if (card) setReady(callId, { status: 'ready', sessionId, ghostId: card.ghostId, html: card.html, height: card.height, updatedAt: card.updatedAt }, true);
       else byCallId.set(callId, { status: 'missing' });
       bump();
     })

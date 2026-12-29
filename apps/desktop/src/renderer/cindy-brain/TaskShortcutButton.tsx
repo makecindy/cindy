@@ -32,8 +32,7 @@ const sendShortcut = (item: LocalTaskShortcut | RemoteTaskShortcut, isCurrent: (
 
 const isOpeningHere = (item: LocalTaskShortcut | RemoteTaskShortcut) => {
   if (item.deviceId !== null) return false;
-  const pending = getGhostCardPending(item.callId);
-  return !!pending?.label && isGhostCardPendingLocking(pending);
+  return isGhostCardPendingLocking(getGhostCardPending(item.callId));
 };
 
 export function TaskShortcutButton({ shortcuts, className }: {
@@ -47,7 +46,7 @@ export function TaskShortcutButton({ shortcuts, className }: {
   const opening = useSyncExternalStore(subscribeGhostCards, () => items.some(isOpeningHere));
   const busy = sending || opening;
   const open = async (item: LocalTaskShortcut | RemoteTaskShortcut) => {
-    if (sendingTasks.has(key) || !isCurrent()) return;
+    if (sendingTasks.has(key) || !isCurrent() || items.some(isOpeningHere)) return;
     setSending(key, true);
     try {
       const result = await sendShortcut(item, isCurrent);
