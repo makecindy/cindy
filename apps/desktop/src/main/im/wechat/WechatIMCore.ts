@@ -6,6 +6,7 @@ import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
 import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatStopAll, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
+import { isDbTransportOutcomeUnknown } from '../../localDb/client/DbTransport.js';
 import { findImQuestionReply } from '../shared/questionPresentation';
 import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -1282,7 +1283,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
               ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
               : undefined);
           } catch (error) {
-            if (allFileAttachments.length > 0 && isScopeCurrent(scope)) {
+            if (allFileAttachments.length > 0 && !isDbTransportOutcomeUnknown(error) && isScopeCurrent(scope)) {
               await this.media.removeUncommittedWechatFiles(allFileAttachments, new Set()).catch(() => undefined);
             }
             throw error;

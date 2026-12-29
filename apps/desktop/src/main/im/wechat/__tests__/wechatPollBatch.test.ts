@@ -9,6 +9,7 @@ import { createBlobStore } from '../../../cindy-media/blobStore';
 import { createMediaIngest } from '../../../cindy-media/ingestCore';
 import * as ledger from '../../../cindy-media/ledger';
 import type { DbClient } from '../../../localDb/client/DbClient';
+import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../localDb/client/DbTransport';
 import * as schema from '../../../localDb/schema';
 import { tx as runTx } from '../../../localDb/worker/opHandlers/tx';
 import { WechatIM } from '../WechatIM';
@@ -32,6 +33,7 @@ function openDatabase() {
   sql.exec(fs.readFileSync(path.resolve(process.cwd(), 'drizzle/0082_daffy_calypso.sql'), 'utf8')
     .replaceAll('--> statement-breakpoint', ''));
   const failures: Error[] = [];
+  const postCommitFailures: Error[] = [];
   let onCommitSettled: (() => void) | undefined;
   const db = fakeDb({
     query: (async (q: string, p: unknown[] = []) => sql.prepare(q).all(...p)) as DbClient['query'],
@@ -41,7 +43,9 @@ function openDatabase() {
       if (name !== 'wechatCommitPollBatch') return runTx(sql, { name, args } as never);
       try {
         if (failures.length) throw failures.shift();
-        return runTx(sql, { name, args } as never);
+        const result = runTx(sql, { name, args } as never);
+        if (postCommitFailures.length) throw postCommitFailures.shift();
+        return result;
       } finally {
         const notify = onCommitSettled;
         onCommitSettled = undefined;
@@ -53,6 +57,7 @@ function openDatabase() {
     sql,
     db,
     failures,
+    postCommitFailures,
     waitCommitSettled: () => new Promise<void>((resolve) => { onCommitSettled = resolve; }),
   };
 }
@@ -226,7 +231,7 @@ it.each([
 
 async function setupWithRealMedia(downloads: Record<string, Uint8Array>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-poll-media-'));
-  const { sql, db, failures, waitCommitSettled } = openDatabase();
+  const { sql, db, failures, postCommitFailures, waitCommitSettled } = openDatabase();
   const ledgerDb = drizzle(sql, { schema });
   const blobStore = createBlobStore({ getUserDataDir: () => root });
   const mediaIngest = createMediaIngest({
@@ -284,7 +289,7 @@ async function setupWithRealMedia(downloads: Record<string, Uint8Array>) {
   let sequence = 500;
   let cursor = 0;
   return {
-    root, sql, ledgerDb, blobStore, failures, dispatched,
+    root, sql, ledgerDb, blobStore, failures, postCommitFailures, dispatched,
     message(text: string, mediaRefs: WechatInboundMessage['media'] = []): WechatInboundMessage {
       sequence += 1;
       return { messageId: `message:${sequence}`, senderId: 'owner', contextToken: 'ctx', text, media: mediaRefs, createdAt: Date.now() + sequence };
@@ -361,6 +366,21 @@ it('removes staged file attachments when poll batch commit throws so retries do 
 
     await f.deliver(batch);
     expect(f.cursor()).toBe('c2');
+    expect(f.stagedFiles()).toHaveLength(1);
+    expect(f.dispatched).toHaveLength(1);
+    expect(fs.readFileSync(f.dispatched[0]!.attachments[0]!.absPath)).toEqual(docBytes);
+  } finally { await f.close(); }
+});
+
+it('preserves staged file attachments when poll batch commit outcome is unknown after committing', async () => {
+  const docBytes = Buffer.from('committed before reply lost');
+  const f = await setupWithRealMedia({ 'report.txt': docBytes });
+  try {
+    f.postCommitFailures.push(
+      createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'db worker RPC timeout'),
+    );
+    await f.deliver([f.message('read file', [{ kind: 'file', fileName: 'report.txt' }])]);
+    expect(f.cursor()).toBe('c1');
     expect(f.stagedFiles()).toHaveLength(1);
     expect(f.dispatched).toHaveLength(1);
     expect(fs.readFileSync(f.dispatched[0]!.attachments[0]!.absPath)).toEqual(docBytes);
