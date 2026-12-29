@@ -3536,6 +3536,22 @@
       "harnessUpdateAvailable": "Mise à jour disponible",
       "harnessCheck": "Vérifier les mises à jour",
       "harnessCheckedAt": "Dernière vérification : {{time}}",
+      "harnessUninstallButton": "Désinstaller {{name}}",
+      "harnessCleanupResidualButton": "Nettoyer les fichiers restants",
+      "harnessUninstallTitle": "Désinstaller {{name}}",
+      "harnessUninstallDescription": "Supprime les fichiers locaux de la CLI {{name}} gérés par Cindy, arrête les tâches locales actives utilisant {{name}} et désactive les téléchargements automatiques en arrière-plan. Vous pourrez le réinstaller ici à tout moment.",
+      "harnessUninstallConfirm": "Désinstaller {{name}}",
+      "harnessUninstalling": "Désinstallation…",
+      "harnessUninstalledToast": "{{name}} désinstallé et téléchargements automatiques désactivés",
+      "harnessUninstallPartialToast": "Les téléchargements automatiques de {{name}} sont désactivés, mais certains fichiers sont encore utilisés. Redémarrez Cindy puis relancez la désinstallation pour terminer le nettoyage.",
+      "harnessUninstallFailed": "Impossible de désinstaller {{name}}. Réessayez plus tard.",
+      "harnessUninstalledFootnote": "Désinstallé de cet ordinateur. Les téléchargements automatiques sont désactivés.",
+      "harnessEnvDisabledFootnote": "Désactivé par variable d’environnement. Les téléchargements automatiques sont désactivés.",
+      "harnessInstallButton": "Installer {{name}}",
+      "harnessInstalling": "Installation…",
+      "harnessInstalledToast": "{{name}} installé",
+      "harnessInstallFailed": "Impossible d’installer {{name}}. Vérifiez votre réseau et réessayez.",
+      "harnessUninstalledError": "Désinstallé de cet ordinateur. Réinstallez-le dans Paramètres → À propos pour l’utiliser.",
       "logsDirLabel": "Répertoire des journaux",
       "openLogsDir": "Ouvrir",
       "openLogsDirTooltip": "Ouvrir le répertoire des journaux dans le gestionnaire de fichiers du système",
@@ -3651,7 +3667,8 @@
       "version": {
         "loading": "Détection…",
         "notReady": "Pas encore prêt",
-        "unknown": "Inconnue"
+        "unknown": "Inconnue",
+        "uninstalled": "Désinstallé"
       },
       "storage": {
         "dialogueDirectoryTitle": "Espace de travail des conversations",
@@ -4510,7 +4527,41 @@
       "timeRange7d": "7 derniers jours",
       "timeRange30d": "30 derniers jours",
       "quickSelect7d": "Sélectionner les 7 derniers jours ({{count}})",
-      "quickSelectExistingDir": "Uniquement dossiers existants"
+      "quickSelectExistingDir": "Uniquement dossiers existants",
+      "original": {
+        "title": "Ouvrir les conversations d’origine",
+        "description": "Conversations conservées par vos moteurs de plugins. Elles ne sont lues que lorsque vous dépliez un moteur. Contrairement à un import, poursuivre dans Cindy écrit dans la conversation d’origine.",
+        "refresh": "Actualiser la liste",
+        "loading": "Lecture des conversations…",
+        "empty": "Aucune conversation à afficher",
+        "notListable": "Ce moteur ne fournit pas de liste de conversations.",
+        "cannotContinue": "Ce moteur ne fait que lister ses conversations et ne permet pas de les poursuivre. Elles ne peuvent donc pas être ouvertes dans Cindy.",
+        "truncated": "La liste est incomplète. Seules les conversations déjà lues sont affichées.",
+        "copied": "Copie déjà importée",
+        "open": "Ouvrir l’original",
+        "openTask": "Ouvrir la tâche",
+        "more": "Afficher plus",
+        "confirm": {
+          "title": "Ouvrir la conversation d’origine ?",
+          "body": "Poursuivre dans Cindy écrit dans la conversation d’origine de {{engine}}. Si elle est en cours ailleurs, attendez qu’elle se termine."
+        },
+        "issue": {
+          "engine-unavailable": "Ce moteur n’est pas disponible pour le moment. Vérifiez-le dans Paramètres → Fournisseurs, puis réessayez.",
+          "signed-out": "Ce moteur demande une nouvelle connexion. Connectez-vous, puis réessayez.",
+          "timeout": "Le moteur n’a pas répondu à temps. Réessayez.",
+          "not-listed": "Cette conversation n’est plus dans la liste. Actualisez la liste.",
+          "missing-dir": "Le dossier d’origine n’existe plus, cette conversation ne peut donc pas être ouverte.",
+          "directory-unconfirmed": "Impossible de confirmer que le dossier d’origine existe. Réessayez.",
+          "cannot-continue": "Ce moteur ne permet pas de poursuivre ses conversations.",
+          "other-account": "Elle appartient déjà à un autre compte de ce moteur et ne peut pas être ouverte avec le compte par défaut.",
+          "failed": "Connexion à la conversation d’origine impossible. Elle n’a pas été modifiée. Réessayez."
+        },
+        "marker": {
+          "from": "Conversation d’origine de {{source}} · {{date}}",
+          "shown": "Tout ce qui précède vient de la conversation d’origine. Les nouveaux messages y sont écrits.",
+          "unavailable": "Connecté à la conversation d’origine, mais {{source}} n’a pas fourni son historique : les messages précédents ne sont pas visibles ici. Les nouveaux messages y sont écrits."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -14435,6 +14486,7 @@
     "browser": {
       "newTab": "Nouvel onglet",
       "audible": "Lecture audio en cours",
+      "agentControlling": "L’Agent contrôle cet onglet",
       "urlPlaceholder": "URL ou recherche",
       "goBack": "Précédent",
       "goForward": "Suivant",
@@ -15622,6 +15674,7 @@
       "actionFailed": "L'action n'a pas abouti. Réessayez dans un instant.",
       "deleteFailed": "L’ami n'a pas été supprimé.",
       "localCopyDeleted": "Seule la copie de l’ami sur cet ordinateur a été supprimée.",
+      "importedAutomationsNotRestored": "Ces automatisations dans l’application d’origine n’ont pas été restaurées : {{names}}.",
       "restart": "Redémarrer l’ami",
       "restartDescription": "Arrête l'exécution en cours et prépare un nouveau départ. L'historique des conversations, les mémoires et les fichiers sont conservés.",
       "restarting": "Redémarrage…",
@@ -17739,7 +17792,8 @@
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",
       "rootUnavailable": "Le message d'origine ne figure plus dans cette conversation, il est donc impossible de démarrer un fil ici",
-      "openFailed": "Le fil ne s'est pas ouvert. Réessayez."
+      "openFailed": "Le fil ne s'est pas ouvert. Réessayez.",
+      "empty": "Aucun fil pour le moment"
     },
     "projects": {
       "title": "Projets liés",
@@ -17862,7 +17916,7 @@
         "remoteOffline": "{{device}} est hors ligne. Remettez-le en ligne puis réessayez.",
         "remoteControlOff": "{{device}} n’autorise pas le contrôle à distance.",
         "remoteMainTaskUnavailable": "La tâche principale de l’ami sélectionné est indisponible. Ouvrez {{target}} sur {{device}}, puis réessayez.",
-        "remoteModelUnavailable": "Définissez un modèle par défaut disponible sur {{device}}, puis réessayez.",
+        "remoteModelUnavailable": "Sur « {{device}} », ouvrez Fournisseurs → Routage intelligent → Modèles des amis. Choisissez un modèle par défaut disponible, puis réessayez de copier l’ami.",
         "cindyBlocked": "L’identité Cindy par défaut ne peut pas être copiée vers un autre ordinateur.",
         "failed": "Impossible de copier la configuration de « {{name}} » vers {{device}}.",
         "partialRemoteCreate": "« {{createdName}} » a été créé sur « {{device}} », mais l’application des paramètres a échoué. Confirmez ci-dessous pour réessayer la mise à jour."
@@ -21031,7 +21085,8 @@
       "usageLimitReachedWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation",
       "usageLimitReachedWithResetWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation. Réinitialisation prévue le {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation. Attendez la réinitialisation ou changez de modèle.",
-      "invalidEncryptedContentWithProvider": "{{provider}} ne peut pas lire une partie de l’historique chiffré. Revenez au fournisseur d’origine ou continuez dans une nouvelle tâche."
+      "invalidEncryptedContentWithProvider": "{{provider}} ne peut pas lire une partie de l’historique chiffré. Revenez au fournisseur d’origine ou continuez dans une nouvelle tâche.",
+      "acpPolicyRefusal": "Le moteur a refusé ce tour selon sa politique d’accès."
     },
     "backgroundActivity": {
       "status": "Sous-tâches en arrière-plan en cours d'exécution, consommation du modèle toujours en cours…",
@@ -25306,6 +25361,7 @@
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
     },
+    "permissionAutoPaused": "Mise en pause automatique après {{runs}} exécutions consécutives sans approbation de l’outil{{tools}}. Activez « Revue auto » ou autorisez l’outil, puis relancez la planification.",
     "groupRunPending": "Exécution réussie. L’envoi au groupe attend une confirmation. Ouvrez l’automatisation sur l’ordinateur qui l’a exécutée.",
     "groupRunHistory": "Un résultat est resté dans l’historique en attente de confirmation de l’envoi au groupe. La confirmation vaut pour les prochaines exécutions.",
     "groupConfirmOnDevice": "Ouvrez cette automatisation sur {{device}} pour vérifier le groupe et l’expéditeur.",
@@ -28204,7 +28260,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 et Linux x64/arm64 sont pris en charge. Compilez sur le système d'exploitation correspondant.",
-      "git": "Nécessite une installation fonctionnelle de Git 2.x ou plus récent. Aucun compte GitHub n'est nécessaire.",
+      "git": "Nécessite une installation fonctionnelle de Git 2.36 ou plus récent (mettez Git à jour si votre version est plus ancienne). Aucun compte GitHub n'est nécessaire.",
       "gitLfs": "Nécessite Git LFS pour récupérer les fichiers volumineux des sources.",
       "node": "Nécessite Node.js ≥ 22.12.",
       "pnpm": "Nécessite pnpm ≥ 10.7 et < 11 ; 10.33.2 est recommandé. Les téléchargements automatiques sont désactivés pour cette vérification.",
@@ -30198,6 +30254,7 @@
   "crashDiagnosis": {
     "title": "Cindy s’est fermée de manière inattendue",
     "description": "Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi. Un arrêt forcé ou une coupure de courant peut aussi en être la cause.",
+    "windowsHangHint": "Si l’Observateur d’événements Windows affiche un événement AppHang pour Cindy à l’heure de la fermeture, l’application ne répondait plus.",
     "windowProcessKilled": {
       "title": "Le processus de fenêtre de Cindy a été arrêté de l’extérieur",
       "description": "Le processus de fenêtre a été arrêté de force par un autre programme ou par le système, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
@@ -30355,7 +30412,7 @@
     "title": "Routage intelligent",
     "description": "Regroupez des sources déjà présentes dans Fournisseurs de modèles en un seul choix. Sélectionnez-le sous « Routage intelligent » dans le sélecteur de modèles et Cindy décide quelle source utiliser.",
     "routes": "Routes",
-    "routesDescription": "Regroupez plusieurs sources en un seul choix. Un modèle intelligent réunit plusieurs modèles précis et en choisit un. Un fournisseur intelligent réunit plusieurs comptes ou ordinateurs d’un même fournisseur : choisissez un modèle comme d’habitude et la route décide lequel l’exécute. Les fournisseurs d’une même marque sont regroupés automatiquement.",
+    "routesDescription": "Un modèle intelligent choisit parmi les modèles que vous indiquez. Un fournisseur intelligent regroupe automatiquement les comptes et ordinateurs du même fournisseur. Vous choisissez le modèle, la route choisit la source. Pour changer de modèle selon l’heure, créez deux routes de modèles intelligents, puis choisissez « Une plage horaire » dans « Exceptions » sur la route habituelle.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_many": "{{count}} sources",
     "sourceCount_other": "{{count}} sources",
