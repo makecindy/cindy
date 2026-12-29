@@ -3178,6 +3178,7 @@
       "displayMissing": "Monitor terputus {{id}}",
       "skinLabel": "Karakter",
       "skinHint": "Karakter yang tampil di Agent Notch dan Dynamic Island.",
+      "playWithoutDisplay": "Putar suara meski tugas disembunyikan di Agent Notch dan Dynamic Island",
       "soundLabel": "Suara peristiwa",
       "soundHint": "Ketika suara peristiwa diatur, hanya suara itu yang diputar; ketika belum diatur atau dimatikan, mengikuti pengaturan notifikasi sistem.",
       "soundAria": "Alihkan suara Agent Notch",

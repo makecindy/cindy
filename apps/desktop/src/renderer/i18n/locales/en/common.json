@@ -3181,6 +3181,7 @@
       "displayMissing": "Disconnected display {{id}}",
       "skinLabel": "Character",
       "skinHint": "The character shown in Agent Notch and the Dynamic Island.",
+      "playWithoutDisplay": "Play sounds even when Agent Notch and Dynamic Island tasks are off",
       "soundLabel": "Event sounds",
       "soundHint": "Choose an 8-bit sound for each alert, shared by Agent Notch and the Dynamic Island. The tap sound plays only when you tap Agent Notch.",
       "soundAria": "Toggle Agent Notch sounds",

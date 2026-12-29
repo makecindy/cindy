@@ -5,6 +5,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_AGENT_ISLAND_SOUND_SETTINGS } from '../../../../shared/agentIsland';
 
+let enabled = true;
+const setPlayWithoutDisplay = vi.fn();
 const setSoundVolume = vi.fn();
 
 vi.mock('react-i18next', () => ({
@@ -16,7 +18,8 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/hooks/useAgentIslandSettings', () => ({
   useAgentIslandSettings: () => ({
-    enabled: true,
+    enabled,
+    setPlayWithoutDisplay,
     setEnabled: vi.fn(),
     subtleReminders: false,
     subtleRemindersCustomized: false,
@@ -59,10 +62,21 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  enabled = true;
   setSoundVolume.mockClear();
 });
 
 describe('AgentIslandSection sound volume', () => {
+  it('offers sound-only playback when the capsule is off and Live Activities are unsupported', () => {
+    enabled = false;
+    render(<AgentIslandSection />);
+    const toggle = screen.getByLabelText('settings.agentIsland.playWithoutDisplay');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    expect(setPlayWithoutDisplay).toHaveBeenCalledWith(true);
+    expect(screen.getByRole('slider', { name: 'settings.agentIsland.soundVolume' })).toBeTruthy();
+  });
+
   it('shows the shared volume and updates it from the slider', () => {
     render(<AgentIslandSection />);
     const slider = screen.getByRole('slider', { name: 'settings.agentIsland.soundVolume' });

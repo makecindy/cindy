@@ -123,6 +123,7 @@ export type AgentIslandSoundChoice =
 export const DEFAULT_AGENT_ISLAND_SOUND_VOLUME = 0.58;
 
 export interface AgentIslandSoundSettings {
+  playWithoutDisplay?: boolean;
   enabled: boolean;
   volume: number;
   sounds: Record<AgentIslandSoundEvent, AgentIslandSoundChoice>;
@@ -232,6 +233,7 @@ export function normalizeAgentIslandSoundVolume(value: unknown): number {
 export function cloneAgentIslandSoundSettings(settings: AgentIslandSoundSettings): AgentIslandSoundSettings {
   return {
     enabled: settings.enabled,
+    ...(settings.playWithoutDisplay === true ? { playWithoutDisplay: true } : {}),
     volume: normalizeAgentIslandSoundVolume(settings.volume),
     sounds: Object.fromEntries(
       AGENT_ISLAND_SOUND_EVENTS.map((event) => [
@@ -371,6 +373,7 @@ export function normalizeAgentIslandSoundSettings(raw: unknown): AgentIslandSoun
   }
   return {
     enabled: typeof record.enabled === 'boolean' ? record.enabled : fallback.enabled,
+    ...(record.playWithoutDisplay === true ? { playWithoutDisplay: true } : {}),
     volume: normalizeAgentIslandSoundVolume(record.volume),
     sounds,
   };

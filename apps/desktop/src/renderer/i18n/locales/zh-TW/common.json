@@ -3143,6 +3143,7 @@
       "displayMissing": "已斷開的顯示器 {{id}}",
       "skinLabel": "角色",
       "skinHint": "任務膠囊和動態島裡顯示的角色。",
+      "playWithoutDisplay": "任務膠囊和動態島都不顯示任務時仍播放音效",
       "soundLabel": "事件音效",
       "soundHint": "為每類提醒選擇 8-bit 音效，任務膠囊和動態島共用；點按的音效只在點任務膠囊時播放。",
       "soundAria": "切換任務膠囊音效",

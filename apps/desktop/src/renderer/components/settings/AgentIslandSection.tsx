@@ -177,6 +177,7 @@ export function AgentIslandSection() {
     displayTarget,
     displayOptions,
     setSoundEnabled,
+    setPlayWithoutDisplay,
     setSoundVolume,
     setSound,
     resetSoundSettings,
@@ -383,108 +384,118 @@ export function AgentIslandSection() {
         )}
 
         {sharedVisible && (
-          <>
-            <SettingsCard className="flex flex-col">
-              <SettingsRow
-                data-setting-id={agentIslandSettings.skinLabel.id}
-                aria-expanded={skinsOpen}
-                aria-controls="settings-agent-island-skins"
-                onClick={() => setSkinsOpen((open) => !open)}
-                title={<span id={agentIslandSettings.skinLabel.targetId}>{t(agentIslandSettings.skinLabel.titleKey)}</span>}
-                hint={t(agentIslandSettings.skinLabel.descriptionKey)}
-                trailing={
-                  <span className="flex shrink-0 items-center gap-2">
-                    <span className="relative h-8 w-9 overflow-hidden rounded-lg" aria-hidden="true">
-                      <span className="absolute left-0 top-0 origin-top-left scale-[0.64]">
-                        <MascotPreview skin={mascotSkin} mode={animationModeForStep(animationSteps[mascotSkin])} />
-                      </span>
+          <SettingsCard className="flex flex-col">
+            <SettingsRow
+              data-setting-id={agentIslandSettings.skinLabel.id}
+              aria-expanded={skinsOpen}
+              aria-controls="settings-agent-island-skins"
+              onClick={() => setSkinsOpen((open) => !open)}
+              title={<span id={agentIslandSettings.skinLabel.targetId}>{t(agentIslandSettings.skinLabel.titleKey)}</span>}
+              hint={t(agentIslandSettings.skinLabel.descriptionKey)}
+              trailing={
+                <span className="flex shrink-0 items-center gap-2">
+                  <span className="relative h-8 w-9 overflow-hidden rounded-lg" aria-hidden="true">
+                    <span className="absolute left-0 top-0 origin-top-left scale-[0.64]">
+                      <MascotPreview skin={mascotSkin} mode={animationModeForStep(animationSteps[mascotSkin])} />
                     </span>
-                    <span className="text-13 text-[var(--text-secondary)]">
-                      {t(`settings.agentIsland.skins.${mascotSkin}.name`)}
-                    </span>
-                    <ChevronDown
-                      size={15}
-                      className={cn('text-[var(--text-secondary-mid)] transition-transform', skinsOpen && 'rotate-180')}
-                      aria-hidden="true"
-                    />
                   </span>
-                }
-              />
-              {skinsOpen && (
-                <>
-                  <SettingsBlock id="settings-agent-island-skins" className="grid gap-2">
-                    {AGENT_ISLAND_MASCOT_SKINS.map((skin) => (
-                      <AgentIslandSkinRow
-                        key={skin}
-                        skin={skin}
-                        animationMode={animationModeForStep(animationSteps[skin])}
-                        onNextAnimation={handleNextMascotAnimation}
-                        selected={mascotSkin === skin}
-                        onSelect={setMascotSkin}
-                      />
-                    ))}
-                  </SettingsBlock>
-                </>
-              )}
-            </SettingsCard>
-
-            <SettingsCard className="flex flex-col">
-              <SettingsRow
-                title={<span id={agentIslandSettings.soundLabel.targetId}>{t(agentIslandSettings.soundLabel.titleKey)}</span>}
-                hint={t(agentIslandSettings.soundLabel.descriptionKey)}
-                trailing={
-                  <div className="flex shrink-0 items-center gap-2">
-                    <DefaultOverrideControls
-                      isCustomized={soundCustomized}
-                      disabled={soundResetPending}
-                      onReset={() => void handleResetSoundSettings()}
-                    />
-                    <Switch data-setting-id={agentIslandSettings.soundLabel.id}
-                      checked={soundSettings.enabled}
-                      disabled={soundResetPending}
-                      onCheckedChange={setSoundEnabled}
-                      aria-label={t('settings.agentIsland.soundAria')}
-                    />
-                  </div>
-                }
-              />
-
-              {soundSettings.enabled && (
-                <SettingsBlock className="grid gap-2">
-                  <TrackbarRow
-                    label={t('settings.agentIsland.soundVolume')}
-                    value={t('settings.agentIsland.soundVolumeValue', {
-                      percent: Math.round(soundSettings.volume * 100),
-                    })}
-                  >
-                    <Slider
-                      data-setting-id={agentIslandSettings.soundLabel.id}
-                      aria-label={t('settings.agentIsland.soundVolume')}
-                      aria-valuetext={t('settings.agentIsland.soundVolumeValue', {
-                        percent: Math.round(soundSettings.volume * 100),
-                      })}
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={[soundSettings.volume]}
-                      onValueChange={([volume]) => setSoundVolume(volume)}
-                    />
-                  </TrackbarRow>
-                  {AGENT_ISLAND_SOUND_EVENTS.map((event) => (
-                    <AgentIslandSoundRow
-                      key={event}
-                      event={event}
-                      value={soundSettings.sounds[event]}
-                      onChange={(sound) => setSound(event, sound)}
-                      onSelectCustom={selectSoundFile}
-                      onPreview={previewSound}
+                  <span className="text-13 text-[var(--text-secondary)]">
+                    {t(`settings.agentIsland.skins.${mascotSkin}.name`)}
+                  </span>
+                  <ChevronDown
+                    size={15}
+                    className={cn('text-[var(--text-secondary-mid)] transition-transform', skinsOpen && 'rotate-180')}
+                    aria-hidden="true"
+                  />
+                </span>
+              }
+            />
+            {skinsOpen && (
+              <>
+                <SettingsBlock id="settings-agent-island-skins" className="grid gap-2">
+                  {AGENT_ISLAND_MASCOT_SKINS.map((skin) => (
+                    <AgentIslandSkinRow
+                      key={skin}
+                      skin={skin}
+                      animationMode={animationModeForStep(animationSteps[skin])}
+                      onNextAnimation={handleNextMascotAnimation}
+                      selected={mascotSkin === skin}
+                      onSelect={setMascotSkin}
                     />
                   ))}
                 </SettingsBlock>
-              )}
-            </SettingsCard>
-          </>
+              </>
+            )}
+          </SettingsCard>
         )}
+
+        <SettingsCard className="flex flex-col">
+          <SettingsRow
+            title={<span id={agentIslandSettings.soundLabel.targetId}>{t(agentIslandSettings.soundLabel.titleKey)}</span>}
+            hint={t(agentIslandSettings.soundLabel.descriptionKey)}
+            trailing={
+              <div className="flex shrink-0 items-center gap-2">
+                <DefaultOverrideControls
+                  isCustomized={soundCustomized}
+                  disabled={soundResetPending}
+                  onReset={() => void handleResetSoundSettings()}
+                />
+                <Switch data-setting-id={agentIslandSettings.soundLabel.id}
+                  checked={soundSettings.enabled}
+                  disabled={soundResetPending}
+                  onCheckedChange={setSoundEnabled}
+                  aria-label={t('settings.agentIsland.soundAria')}
+                />
+              </div>
+            }
+          />
+
+          {soundSettings.enabled && (
+            <SettingsBlock className="grid gap-2">
+              <SettingsRow
+                title={t('settings.agentIsland.playWithoutDisplay')}
+                trailing={
+                  <Switch
+                    data-setting-id={agentIslandSettings.soundLabel.id}
+                    checked={soundSettings.playWithoutDisplay === true}
+                    disabled={soundResetPending}
+                    onCheckedChange={setPlayWithoutDisplay}
+                    aria-label={t('settings.agentIsland.playWithoutDisplay')}
+                  />
+                }
+              />
+              <TrackbarRow
+                label={t('settings.agentIsland.soundVolume')}
+                value={t('settings.agentIsland.soundVolumeValue', {
+                  percent: Math.round(soundSettings.volume * 100),
+                })}
+              >
+                <Slider
+                  data-setting-id={agentIslandSettings.soundLabel.id}
+                  aria-label={t('settings.agentIsland.soundVolume')}
+                  aria-valuetext={t('settings.agentIsland.soundVolumeValue', {
+                    percent: Math.round(soundSettings.volume * 100),
+                  })}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={[soundSettings.volume]}
+                  onValueChange={([volume]) => setSoundVolume(volume)}
+                />
+              </TrackbarRow>
+              {AGENT_ISLAND_SOUND_EVENTS.map((event) => (
+                <AgentIslandSoundRow
+                  key={event}
+                  event={event}
+                  value={soundSettings.sounds[event]}
+                  onChange={(sound) => setSound(event, sound)}
+                  onSelectCustom={selectSoundFile}
+                  onPreview={previewSound}
+                />
+              ))}
+            </SettingsBlock>
+          )}
+        </SettingsCard>
       </SettingsSection>
     </SettingsSection>
   );

@@ -74,7 +74,7 @@ export const agentIslandSettings = defineSettings({
     })),
   },
   soundLabel: {
-    isVisible: areSharedControlsVisible,
+    isVisible: ({ agentIsland }) => agentIsland?.supported === true,
     id: 'settings.agentIsland.soundLabel',
     fallbackTargetId: 'settings-panel-agent-island',
     tab: 'agent-island',

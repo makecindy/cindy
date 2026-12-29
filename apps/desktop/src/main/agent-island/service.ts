@@ -968,8 +968,13 @@ export class AgentIslandService {
     return kind !== 'error' && this.deps.liveActivity?.ownsAlerts() === true;
   }
 
+  private isSoundOnlyEnabled(): boolean {
+    return this.enabledSynced && !this.enabled && !!this.deps.playSoundWithoutHelper
+      && this.soundSettings.enabled && this.soundSettings.playWithoutDisplay === true;
+  }
+
   shouldSilenceTaskNotification(kind: 'done' | 'needs-reply' | 'error'): boolean {
-    if (!this.isEnabled() && this.deps.liveActivity?.ownsAlerts() !== true) return false;
+    if (!this.isEnabled() && this.deps.liveActivity?.ownsAlerts() !== true) return this.isSoundOnlyEnabled();
     return hasAgentIslandNotificationSound(this.soundSettings, kind);
   }
 
@@ -3294,7 +3299,7 @@ export class AgentIslandService {
       taskUrl,
     ));
     if (!this.enabled || isAwayCoverActive()) {
-      if (this.deps.liveActivity?.ownsAlerts()) {
+      if (this.deps.liveActivity?.ownsAlerts() || this.isSoundOnlyEnabled()) {
         this.playSoundForDisplayTransition(this.lastSoundDisplayState, soundDisplayState, now);
       }
       this.mutedCompletionSoundSessionIds.clear();

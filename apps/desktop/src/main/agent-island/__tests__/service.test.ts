@@ -4007,6 +4007,44 @@ describe('AgentIslandService native publishing', () => {
     expect(playSound).toHaveBeenCalledExactlyOnceWith({ type: 'builtin', id: 'startup-chime' }, 0.58);
   });
 
+  it.each([undefined, false, true])('respects sound-only opt-in without a display (%s)', async (playWithoutDisplay) => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const playSound = vi.fn(() => true);
+    const playSoundWithoutHelper = vi.fn();
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound, suspend: () => undefined },
+      playSoundWithoutHelper,
+    });
+    service.setEnabled(false);
+    service.registerIpc();
+    const none = { type: 'builtin', id: 'none' } as const;
+    const complete = { type: 'builtin', id: 'gem-collect' } as const;
+    const settings = {
+      enabled: true, playWithoutDisplay, volume: 0.35,
+      sounds: { start: none, attention: none, complete, error: none, select: none },
+    };
+    await registeredIpcHandler(AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL)(null, settings);
+    const meta = { sessionId: 'background', agentKind: 'codex' as const };
+    service.handleUserPrompt(meta, 'start');
+    expect(playSoundWithoutHelper).not.toHaveBeenCalled();
+    expect(service.ownsTaskAlert('done')).toBe(false);
+    expect(service.shouldSilenceTaskNotification('done')).toBe(playWithoutDisplay === true);
+    expect(service.shouldSilenceTaskNotification('error')).toBe(playWithoutDisplay === true);
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleAgentEvent(meta, doneEvent());
+    expect(playSoundWithoutHelper.mock.calls).toEqual(playWithoutDisplay ? [[complete, 0.35]] : []);
+    expect(publish).not.toHaveBeenCalled();
+    expect(playSound).not.toHaveBeenCalled();
+    service.setEnabled(true);
+    expect(playSoundWithoutHelper).toHaveBeenCalledTimes(playWithoutDisplay ? 1 : 0);
+    expect(playSound).not.toHaveBeenCalled();
+    service.setEnabled(false);
+    service.setSoundSettings({ ...settings, enabled: false });
+    expect(service.shouldSilenceTaskNotification('done')).toBe(false);
+  });
+
   it.each([false, true])('plays start, attention, complete and error sounds at the configured volume (liveOnly=%s)', async (liveOnly) => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn(() => true);

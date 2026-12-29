@@ -3143,6 +3143,7 @@
       "displayMissing": "接続されていないディスプレイ {{id}}",
       "skinLabel": "キャラクター",
       "skinHint": "Agent Notch と Dynamic Island に表示するキャラクター。",
+      "playWithoutDisplay": "Agent Notch と Dynamic Island のタスク表示がオフでもサウンドを再生",
       "soundLabel": "イベントサウンド",
       "soundHint": "アラートごとに 8-bit サウンドを選べます。Agent Notch と Dynamic Island で共通です。タップ音は Agent Notch をタップしたときだけ鳴ります。",
       "soundAria": "Agent Notch サウンドを切り替え",

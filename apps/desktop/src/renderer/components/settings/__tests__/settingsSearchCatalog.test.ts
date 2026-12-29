@@ -229,7 +229,7 @@ describe('settings discoverability regressions', () => {
     { supported: true, enabled: true, soundEnabled: true },
   ])('indexes sound row labels only when mounted: %j', (agentIsland) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform: 'darwin', agentIsland });
-    const visible = agentIsland.supported && agentIsland.enabled && agentIsland.soundEnabled;
+    const visible = agentIsland.supported && agentIsland.soundEnabled;
     for (const lng of ['zh-CN', 'en']) {
       for (const key of [
         ...AGENT_ISLAND_SOUND_EVENTS.map((event) => `soundEvents.${event}`),
@@ -431,7 +431,8 @@ describe('settings discoverability regressions', () => {
           .not.toContain('settings.agentIsland.skinLabel');
       }
     }
-    for (const field of ['subtleRemindersLabel', 'displayLabel', 'soundLabel']) {
+    expect(documents.some(({ entry }) => entry.id === 'settings.agentIsland.soundLabel')).toBe(agentIsland.supported);
+    for (const field of ['subtleRemindersLabel', 'displayLabel']) {
       expect(documents.some(({ entry }) => entry.id === `settings.agentIsland.${field}`))
         .toBe(agentIsland.supported && agentIsland.enabled);
     }

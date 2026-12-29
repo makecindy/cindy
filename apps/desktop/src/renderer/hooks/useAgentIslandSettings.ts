@@ -495,6 +495,7 @@ export function useAgentIslandSettings(): {
   displayTarget: AgentIslandDisplayTarget;
   displayOptions: AgentIslandDisplayOption[];
   setSoundEnabled: (next: boolean) => void;
+  setPlayWithoutDisplay: (next: boolean) => void;
   setSoundVolume: (volume: number) => void;
   setSound: (event: AgentIslandSoundEvent, sound: AgentIslandSoundChoice) => void;
   resetSoundSettings: () => Promise<boolean>;
@@ -524,6 +525,10 @@ export function useAgentIslandSettings(): {
   const setSoundEnabled = useCallback((next: boolean) => {
     const current = getAgentIslandSoundSettings();
     void setAgentIslandSoundSettings({ ...current, enabled: next });
+  }, []);
+
+  const setPlayWithoutDisplay = useCallback((next: boolean) => {
+    void setAgentIslandSoundSettings({ ...getAgentIslandSoundSettings(), playWithoutDisplay: next });
   }, []);
 
   const setSoundVolume = useCallback((volume: number) => {
@@ -645,6 +650,7 @@ export function useAgentIslandSettings(): {
     displayTarget,
     displayOptions,
     setSoundEnabled,
+    setPlayWithoutDisplay,
     setSoundVolume,
     setSound,
     resetSoundSettings,

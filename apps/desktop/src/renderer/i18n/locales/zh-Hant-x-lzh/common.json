@@ -3143,6 +3143,7 @@
       "displayMissing": "已斷之顯示器 {{id}}",
       "skinLabel": "角色",
       "skinHint": "任務膠囊與動態島中所顯之角色。",
+      "playWithoutDisplay": "任務膠囊與動態島皆隱時仍發聲",
       "soundLabel": "事之音",
       "soundHint": "為諸類提醒擇 8-bit 之音，任務膠囊與動態島共之；點按之音唯觸任務膠囊時鳴。",
       "soundAria": "切換任務膠囊之音",

@@ -3229,6 +3229,7 @@
       "displayMissing": "Écran déconnecté {{id}}",
       "skinLabel": "Personnage",
       "skinHint": "Le personnage affiché dans Agent Notch et la Dynamic Island.",
+      "playWithoutDisplay": "Jouer les sons même si les tâches sont masquées dans Agent Notch et la Dynamic Island",
       "soundLabel": "Sons des événements",
       "soundHint": "Choisissez un son 8 bits pour chaque alerte, partagé par Agent Notch et la Dynamic Island. Le son de toucher ne retentit que lorsque vous touchez Agent Notch.",
       "soundAria": "Activer ou désactiver les sons d'Agent Notch",

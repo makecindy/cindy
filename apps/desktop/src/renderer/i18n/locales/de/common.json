@@ -3181,6 +3181,7 @@
       "displayMissing": "Getrennter Bildschirm {{id}}",
       "skinLabel": "Figur",
       "skinHint": "Die Figur in Agent Notch und in der Dynamic Island.",
+      "playWithoutDisplay": "Töne auch bei ausgeblendeten Aufgaben in Agent Notch und Dynamic Island abspielen",
       "soundLabel": "Ereignistöne",
       "soundHint": "Wähle für jeden Hinweis einen 8-Bit-Sound, gemeinsam für Agent Notch und die Dynamic Island. Der Tipp-Sound ertönt nur beim Tippen auf Agent Notch.",
       "soundAria": "Töne für Agent Notch ein-/ausschalten",

@@ -209,6 +209,23 @@ describe('agent island settings', () => {
     expect(getAgentIslandSoundSettings().volume).toBe(0.58);
   });
 
+  it('only restores explicit sound-only opt-in and clears it on reset', async () => {
+    const setSoundSettings = vi.fn(async () => ({ ok: true as const }));
+    installElectronApi({ setSoundSettings });
+    expect(normalizeAgentIslandSoundSettings({ playWithoutDisplay: 'true' }).playWithoutDisplay).toBeFalsy();
+    const initial = renderHook(() => useAgentIslandSettings());
+    expect(initial.result.current.soundSettings.playWithoutDisplay).toBeFalsy();
+    await act(async () => initial.result.current.setPlayWithoutDisplay(true));
+    initial.unmount();
+    const restarted = renderHook(() => useAgentIslandSettings());
+    expect(restarted.result.current.soundSettings.playWithoutDisplay).toBe(true);
+    await act(async () => {
+      await expect(restarted.result.current.resetSoundSettings()).resolves.toBe(true);
+    });
+    expect(getAgentIslandSoundSettings().playWithoutDisplay).toBeFalsy();
+    restarted.unmount();
+  });
+
   it('persists sound volume after main accepts it and clears it on reset', async () => {
     const setSoundSettings = vi.fn(async () => ({ ok: true as const }));
     installElectronApi({ setSoundSettings });
