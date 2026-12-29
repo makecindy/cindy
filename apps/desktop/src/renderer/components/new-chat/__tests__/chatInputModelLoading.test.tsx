@@ -32,7 +32,7 @@ import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectM
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
-import { getToastSnapshot, toast } from '@/lib/toast';
+import { __resetToastStoreForTest, getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   COMPOSER_FOLLOW_UP_STORAGE_KEY,
@@ -255,8 +255,7 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
 function resetToasts() {
-  toast.dismissAll();
-  getToastSnapshot().splice(0).forEach((item) => item.onClose?.());
+  __resetToastStoreForTest();
   expect(getToastSnapshot()).toEqual([]);
 }
 

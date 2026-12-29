@@ -104,11 +104,16 @@ class FakeChrome extends EventEmitter {
 }
 let children: FakeChrome[];
 
-function launch(executablePath?: string, profileExecutablePath?: string, headless = true, localLaunchTimeoutMs?: number) {
+function launch(
+  executablePath?: string,
+  profileExecutablePath?: string,
+  headless = true,
+  options?: { localLaunchTimeoutMs?: number; spawnWithoutShell?: boolean },
+) {
   const resolved = resolveBrowserConfig({
     headless,
     executablePath,
-    localLaunchTimeoutMs,
+    ...options,
     defaultProfile: 'Cindy',
     profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5', executablePath: profileExecutablePath } },
   });
@@ -224,7 +229,7 @@ it('keeps waiting for Windows Chrome discovery after the launcher exits cleanly'
 
 describe('Windows Chrome launcher handoff', () => {
   function withProcessControl(control: WindowsChromeProcessControl, timeoutMs?: number) {
-    return runWithManagedLaunchGuard(undefined, () => launch(undefined, undefined, true, timeoutMs), control);
+    return runWithManagedLaunchGuard(undefined, () => launch(undefined, undefined, true, { localLaunchTimeoutMs: timeoutMs }), control);
   }
 
   const listener = { pid: 2001, createdAt: 1 };
@@ -687,7 +692,7 @@ describe('managed Chrome startup failures', () => {
     }
   });
 
-  it('uses the refreshed live DISPLAY and XAUTHORITY when the virtual display changes before spawn', async () => {
+  it.each([false, true])('uses the refreshed live DISPLAY and XAUTHORITY before spawn (direct: %s)', async (direct) => {
     useLinux();
     vi.stubEnv('DISPLAY', '');
     vi.stubEnv('WAYLAND_DISPLAY', '');
@@ -704,7 +709,8 @@ describe('managed Chrome startup failures', () => {
     });
     try {
       plans = ['ready'];
-      const running = await launch(undefined, undefined, false);
+      const running = await launch(direct ? linuxChrome : undefined, undefined, false, { spawnWithoutShell: direct });
+      if (direct) expect(vi.mocked(spawn).mock.calls[0]?.[0]).toBe(linuxChrome);
       expect(running.headless).toBe(false);
       const chromeSpawnOptions = vi.mocked(spawn).mock.calls[0]?.[2] as {
         env?: NodeJS.ProcessEnv;
@@ -931,6 +937,29 @@ describe('managed Chrome startup failures', () => {
     await expect(scope === 'global' ? launch(linuxChrome) : launch(undefined, linuxChrome))
       .rejects.toMatchObject({ exitCode: 127 });
     expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('spawns a locally approved application directly for bootstrap and launch on Linux', async () => {
+    useLinux();
+    preferencesExist = false;
+    plans = ['bootstrap', 'ready'];
+    const launching = launch(linuxChrome, undefined, true, { spawnWithoutShell: true });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(launching).resolves.toMatchObject({ exe: { path: linuxChrome } });
+    expect(vi.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([linuxChrome, linuxChrome]);
+  });
+
+  it('does not launch the selected app after admission is revoked during bootstrap', async () => {
+    useLinux();
+    preferencesExist = false;
+    plans = ['bootstrap', 'ready'];
+    const denied = new Error('profile hold applied');
+    const refusal = expect(runWithManagedLaunchGuard(() => {
+      if (children.length > 0) throw denied;
+    }, () => launch(linuxChrome, undefined, true, { spawnWithoutShell: true }))).rejects.toMatchObject({ cause: denied });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refusal;
+    expect(vi.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([linuxChrome]);
   });
 
   it('does not interpret an unwrapped application exit 127 as a shell exec failure', async () => {

@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   loadRecipes: vi.fn(),
   runtimeCall: vi.fn(async (request: { action: string }) => ({ ok: true, action: request.action })),
 }));
-vi.mock('electron', () => ({ app: { getPath: vi.fn() }, ipcMain: { handle: mocks.handle } }));
+vi.mock('electron', () => ({ app: { getPath: () => '/user-data' }, ipcMain: { handle: mocks.handle } }));
 vi.mock('../../ai-virtual-display/index.js', () => ({ aiVirtualDisplay: {}, setManagedBrowserIdentityProvider: vi.fn() }));
 vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'test-device' }));
 vi.mock('../browser-runtime-env.js', () => ({}));
@@ -41,7 +41,9 @@ it('registers IPC, keeps recipe loading lazy, shares one runtime across concurre
   desktop.setUserBrowserPageControlProvider(control);
   desktop.registerBrowserBackendIpc();
   desktop.registerBrowserBackendIpc();
-  expect(mocks.handle).toHaveBeenCalledTimes(9);
+  expect(mocks.handle).toHaveBeenCalledTimes(11);
+  expect(mocks.handle).toHaveBeenCalledWith('browser-backend:pick-custom-browser', expect.any(Function));
+  expect(mocks.handle).toHaveBeenCalledWith('browser-backend:reset-custom-browser', expect.any(Function));
 
   const deps = desktop.getBrowserMcpDeps();
   await deps.getUserRecipes();

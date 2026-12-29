@@ -27,7 +27,7 @@ import { Switch } from '@/components/ui/switch';
 import { Spinner } from '@/components/ui/spinner';
 import { DownloadMeter } from '@/components/ui/download-meter';
 import { SETTINGS_HINT, SettingsBlock, SettingsCard, SettingsField, SettingsPageHeader, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
-import { withDefaultOverride, type DefaultOverrideReset } from './DefaultOverrideControls';
+import { DefaultOverrideControls, withDefaultOverride, type DefaultOverrideReset } from './DefaultOverrideControls';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   DropdownMenu,
@@ -44,6 +44,7 @@ import {
   RECOMMENDED_PAGE_CONTROL_PLUGIN_ID,
   REAL_PROFILE_READ_DENIED,
   type BrowserBackendHealth,
+  type BrowserBackendSettingsState,
 } from '../../../shared/browserBackend';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import {
@@ -403,13 +404,14 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   }, [handleCancelPermissionGuide]);
   const driverUpdateCheckedRef = useRef(false);
 
-  const backendRead = useAutomationSettingsRead(
+  const backendRead = useAutomationSettingsRead<Pick<BrowserBackendSettingsState, 'active' | 'useRealProfile' | 'customBrowser'>>(
     'browser backend configuration',
     useCallback(async () => {
       const state = await window.electronAPI.browserBackend?.getState?.();
       return {
         active: state?.active ?? 'external',
         useRealProfile: state?.useRealProfile === true,
+        customBrowser: state?.customBrowser,
       };
     }, []),
   );
@@ -456,6 +458,8 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     null,
   );
   const useRealProfile = backendConfig?.useRealProfile ?? false;
+  const isHostClientMode = window.electronAPI?.hostClientMode === true;
+  const customBrowser = isHostClientMode ? undefined : backendConfig?.customBrowser;
   const setUseRealProfile = useCallback(
     (enabled: boolean) => {
       setBackendConfig((current) => (current ? { ...current, useRealProfile: enabled } : current));
@@ -682,6 +686,27 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     },
     [browserBackendKind, browserSelectionDisabled, setBrowserBackendKind, t],
   );
+
+  const handleCustomBrowserChange = useCallback(async (reset: boolean) => {
+    if (isHostClientMode || browserBackendPending || useRealProfilePending) return;
+    setBrowserBackendPending(true);
+    try {
+      if (reset) {
+        setBackendConfig(await window.electronAPI.browserBackend.resetCustomBrowser());
+      } else {
+        const result = await window.electronAPI.browserBackend.pickCustomBrowser();
+        if (result.canceled) return;
+        setBackendConfig(result.state);
+      }
+      retryAvailability();
+    } catch (error) {
+      const code = browserOpenForLoginErrorCode(error);
+      const fallback = 'settings.computerUse.customBrowser.saveFailed';
+      toast.error(t(code ? browserOpenForLoginToastKey(code, fallback) : fallback));
+    } finally {
+      setBrowserBackendPending(false);
+    }
+  }, [isHostClientMode, browserBackendPending, retryAvailability, setBackendConfig, t, useRealProfilePending]);
 
   const handleToggleRealProfile = useCallback(
     async (next: boolean) => {
@@ -1532,7 +1557,39 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               onSetUpUserBrowser={() => void handleSetUpUserBrowser()}
             />
           ) : null}
-          {standaloneActive ? (
+          {!isHostClientMode && browserBackendKind === 'external' && typeof window.electronAPI.browserBackend?.pickCustomBrowser === 'function' ? (
+            <SettingsRow
+              id={computerUseSettings.customBrowser.targetId}
+              wrap
+              title={t(computerUseSettings.customBrowser.titleKey)}
+              hint={(
+                <>
+                  {t(computerUseSettings.customBrowser.descriptionKey)}
+                  {customBrowser?.executablePath && (
+                    <span className="mt-1 block [overflow-wrap:anywhere]" dir="ltr">{customBrowser.executablePath}</span>
+                  )}
+                </>
+              )}
+              trailing={(
+                <div className="flex flex-wrap items-center gap-2">
+                  <DefaultOverrideControls
+                    isCustomized={Boolean(customBrowser)}
+                    label={t('settings.computerUse.customBrowser.reset')}
+                    disabled={browserBackendPending || useRealProfilePending}
+                    onReset={() => void handleCustomBrowserChange(true)}
+                  />
+                  <Button variant="secondary" size="sm" compact type="button"
+                    data-setting-id={computerUseSettings.customBrowser.id}
+                    disabled={browserBackendPending || useRealProfilePending}
+                    onClick={() => void handleCustomBrowserChange(false)}
+                  >
+                    {t('settings.computerUse.customBrowser.choose')}
+                  </Button>
+                </div>
+              )}
+            />
+          ) : null}
+          {standaloneActive && !customBrowser ? (
             <BrowserRealProfileSubsection
               enabled={useRealProfile}
               pending={useRealProfilePending || availability === null}
@@ -1550,17 +1607,16 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
               <p className={cn('min-w-0', SETTINGS_HINT)}>
                 {availability.detected
-                  ? t(
-                      availability.snapPackaged
-                        ? 'settings.computerUse.browser.snapDetected'
-                        : 'settings.computerUse.browser.detected',
-                      {
-                        browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
-                          c.toUpperCase(),
-                        ),
-                      },
-                    )
-                  : t('settings.computerUse.browser.notDetected')}
+                  ? availability.snapPackaged
+                    ? t('settings.computerUse.browser.snapDetected', {
+                        browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) => c.toUpperCase()),
+                      })
+                    : customBrowser
+                      ? t('settings.computerUse.customBrowser.isolated')
+                      : t('settings.computerUse.browser.detected', {
+                          browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) => c.toUpperCase()),
+                        })
+                  : t(customBrowser ? 'settings.computerUse.customBrowser.invalid' : 'settings.computerUse.browser.notDetected')}
               </p>
               {availability.detected && !availability.snapPackaged ? (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
@@ -1599,7 +1655,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                     {t('settings.computerUse.browser.download')}
                   </Button>
                 </div>
-              ) : (
+              ) : !customBrowser ? (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
                   size="sm"
@@ -1610,7 +1666,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                   <Download size={12} className="shrink-0" />
                   {t('settings.computerUse.browser.download')}
                 </Button>
-              )}
+              ) : null}
             </SettingsBlock>
           ) : null}
         </SettingsCard>

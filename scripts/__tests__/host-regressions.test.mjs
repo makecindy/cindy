@@ -171,14 +171,15 @@ test('the duration plan simulates each platform with its own weights, test worke
     'windows 3x3': ['1 1 8.0 8.0', '2 3 8.0 8.0', '3 3 10.0 7.0'],
   });
 });
-test('Windows isolates both live termination suites and preserves failures from every batch', t => {
+test('Windows isolates Host startup and live termination suites and preserves failures from every batch', t => {
   const cwd = fixture(t);
   const windows = join(cwd, 'windows.mjs');
   writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
   mkdirSync(join(cwd, 'src/assembly'));
-  const suites = ['ordinary', 'agent-termination-executor', 'wave4-worker-lifecycle'];
+  const suites = ['ordinary', 'archived-input', 'startup-account', 'agent-termination-executor', 'wave4-worker-lifecycle'];
   for (const name of suites) {
-    writeFileSync(join(cwd, 'src/assembly', name + '.test.ts'), `
+    const file = name === 'archived-input' || name === 'startup-account' ? `src/${name}.test.mjs` : `src/assembly/${name}.test.ts`;
+    writeFileSync(join(cwd, file), `
       console.log('BATCH', '${name}', process.ppid);
       if (process.env.FAIL_BATCH === '${name}') process.exitCode = 1;
     `);
@@ -227,8 +228,14 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
   const weight = file => weights.get(file) ?? 1000;
   assert.equal(new Set(listed).size, listed.length);
   for (const file of listed) assert.ok(existsSync(join(cwd, file)), `listed suite is missing: ${file}`);
-  const isolated = new Set(['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts']);
+  const isolated = new Set([
+    'src/archived-input.test.mjs',
+    'src/startup-account.test.mjs',
+    'src/assembly/agent-termination-executor.test.ts',
+    'src/assembly/wave4-worker-lifecycle.test.ts',
+  ]);
   const ran = [];
+  const shardSizes = [];
   const walls = [];
   const splittable = [];
   for (const shard of shardArgs(ciHostShards.windows)) {
@@ -244,6 +251,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
       assert.equal(mode, listed.includes(file) ? '--test-concurrency=1' : 'parallel', `${shard} ${file}`);
     }
     ran.push(...files.map(({ file }) => file));
+    shardSizes.push(files.length);
     const serial = ({ file, mode }) => isolated.has(file) || mode === '--test-concurrency=1';
     const lanes = [0, 0, 0];
     for (const { file } of files.filter(entry => !serial(entry)).sort((a, b) => a.file < b.file ? -1 : 1)) {
@@ -253,6 +261,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
     if (files.length > 1) splittable.push(walls.at(-1));
   }
   assert.equal(new Set(ran).size, ran.length);
+  assert.ok(Math.max(...shardSizes) <= 2 * Math.ceil(ran.length / ciHostShards.windows), shardSizes.join(', '));
   assert.deepEqual(ran.filter(file => listed.includes(file)).sort(), [...listed].sort());
   const mean = walls.reduce((sum, ms) => sum + ms, 0) / walls.length;
   const seconds = walls.map(ms => Math.round(ms / 1000)).join(', ');
