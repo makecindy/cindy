@@ -1,3 +1,5 @@
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
+import { isAcpSpeedNotOfferedError } from '@cindy/maker-shared/error-redaction';
 import { getImMaker as getMaker, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import type { DesktopCcPrefs } from '../index.js';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
@@ -302,7 +304,7 @@ export function createCardActionHandler(
         return new PluginEngineUnsupportedError('IM channels').message;
       }
       const isPiSession = sessionAgentKind === 'pi';
-      let admittedPluginTarget: { model: string; effort: Effort | '' } | null = null;
+      let admittedPluginTarget: { model: string; effort: Effort | ''; fastMode: FastMode } | null = null;
       if (isPluginEngineSession) {
         const targetProviderId = previousRoute?.providerId ?? (providerId ?? null);
         const agentDeviceId = previousRoute?.agentDeviceId ?? null;
@@ -312,15 +314,15 @@ export function createCardActionHandler(
             : await listPluginEngineViewsForAdmission(targetProviderId, modelId);
           const admitted = agentDeviceId
             ? admitPluginEngineSwitchTarget(
-                { providerId: targetProviderId, model: modelId, effort },
+                { providerId: targetProviderId, model: modelId, effort, carriedFastMode: previousRoute?.fastMode },
                 engines,
                 undefined,
               )
             : admitLocalPluginEngineSwitchTargetFromEngines(
-                { providerId: targetProviderId, model: modelId, effort },
+                { providerId: targetProviderId, model: modelId, effort, carriedFastMode: previousRoute?.fastMode },
                 engines,
               );
-          admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
+          admittedPluginTarget = { model: admitted.model, effort: admitted.effort, fastMode: admitted.fastMode };
         } catch (error) {
           if (isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') {
             return '模型列表暂无法确认，已保留所选模型，稍后刷新重试。';
@@ -348,6 +350,7 @@ export function createCardActionHandler(
             previousRoute.model,
             previousRoute.effort,
             providerId !== undefined ? previousRoute.providerId : undefined,
+            ...(isPluginEngineSession ? [previousRoute.fastMode ?? false] as const : []),
           );
         } catch (restoreErr) {
           const restoreMsg = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
@@ -370,6 +373,10 @@ export function createCardActionHandler(
           if (liveForRollback && effort && previousRoute.effort) {
             await liveForRollback.setEffort(previousRoute.effort);
           }
+          if (isPluginEngineSession && liveForRollback
+            && (liveForRollback.getFastMode?.() ?? false) !== (previousRoute.fastMode ?? false)) {
+            await liveForRollback.setFastMode(previousRoute.fastMode ?? false);
+          }
         } catch (rollbackErr) {
           const rollbackMsg =
             rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
@@ -383,7 +390,8 @@ export function createCardActionHandler(
           const nextEffort = admittedPluginTarget
             ? admittedPluginTarget.effort
             : (effort ?? (isPluginEngineSession ? '' : 'high'));
-          await updateModelEffort(sessionId, nextModel, nextEffort, isPluginEngineSession ? undefined : providerId);
+          await updateModelEffort(sessionId, nextModel, nextEffort, isPluginEngineSession ? undefined : providerId,
+            ...(admittedPluginTarget ? [admittedPluginTarget.fastMode] : []));
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error(`model:pick DB update failed: ${msg}`);
@@ -409,6 +417,18 @@ export function createCardActionHandler(
                 const nextEffort = admittedPluginTarget?.effort || undefined;
                 if (live) {
                   await live.setModel(nextModel, nextEffort ? { effort: nextEffort } : undefined);
+                  const speed = admittedPluginTarget?.fastMode ?? false;
+                  if ((live.getFastMode?.() ?? false) !== speed) {
+                    try {
+                      await live.setFastMode(speed);
+                    } catch (error) {
+                      const notOffered = isAcpSpeedNotOfferedError(error instanceof Error ? error.message : String(error));
+                      if (!notOffered) await rollbackRuntimeChange('setFastMode');
+                      if (!notOffered) throw error;
+                      log.warn(`model:pick speed is not offered: session=${sessionId.slice(-8)} code=ACP_SPEED_NOT_OFFERED`);
+                      await updateModelEffort(sessionId, nextModel, admittedPluginTarget?.effort ?? '', undefined, live.getFastMode() ?? false);
+                    }
+                  }
                 }
                 return { status: 'applied' as const };
               })()

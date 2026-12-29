@@ -6613,18 +6613,50 @@ async function runLoginAction(
       error instanceof Error &&
       (error.name === 'PiSubagentAccountBoundaryError' ||
         (error as { code?: unknown }).code === 'SUBAGENT_BOUNDARY_BLOCKED');
+    const errorLocalSessionBlock =
+      error instanceof Error &&
+      'localSessionBlock' in error &&
+      (error.localSessionBlock === 'other-instance' ||
+        error.localSessionBlock === 'unavailable')
+        ? error.localSessionBlock
+        : null;
     const code = error instanceof AuthApiError
       ? error.code
       : isSubagentBoundaryBlocked
         ? 'SUBAGENT_BOUNDARY_BLOCKED'
-        : 'AUTH_REQUEST_FAILED';
+        : errorLocalSessionBlock
+          ? 'AUTH_SERVICE_UNAVAILABLE'
+          : 'AUTH_REQUEST_FAILED';
     const status = error instanceof AuthApiError ? error.statusCode : 0;
     const serverCode = error instanceof AuthApiError ? (error.serverCode ?? 'none') : 'none';
     const retryKnown = error instanceof AuthApiError && error.retryAt !== undefined ? 'yes' : 'no';
     const requestId = error instanceof AuthApiError ? (error.requestId ?? 'none') : 'none';
+    const rawErrorName = error instanceof Error ? error.name : '';
+    const safeErrorName = /^[A-Za-z0-9_]{1,64}$/.test(rawErrorName) ? rawErrorName : 'unknown';
+    const nonApiDiagnostic = errorLocalSessionBlock
+      ? ` localSessionBlock=${errorLocalSessionBlock}`
+      : !(error instanceof AuthApiError) && !isSubagentBoundaryBlocked
+        ? ` errorName=${safeErrorName}`
+        : '';
     log.warn(
-      `login action failed action=${action.type} status=${status} code=${code} serverCode=${serverCode} retryKnown=${retryKnown} requestId=${requestId}`,
+      `login action failed action=${action.type} status=${status} code=${code} serverCode=${serverCode} retryKnown=${retryKnown} requestId=${requestId}${nonApiDiagnostic}`,
     );
+    if (
+      errorLocalSessionBlock &&
+      !accessToken &&
+      !coldStartAuthInFlight &&
+      getActiveAppSession().mode === 'signed-out'
+    ) {
+      localSessionBlock = errorLocalSessionBlock;
+      coldStartRecoveryStopped = false;
+      loginFlowState = loginPreparingErrorState(code);
+      notifyRenderer();
+      return {
+        success: false,
+        code,
+        state: loginFlowState,
+      };
+    }
     const flowCannotRetry = [
       'INVALID_LOGIN_TICKET',
       'INVALID_BIND_TICKET',

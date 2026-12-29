@@ -83,6 +83,7 @@ function applyPermissionModeToSnapshot(next: NewMakerDraftSnapshot, mode: Shared
       modelId: next.selectedPluginEngine.modelId,
       ...(pluginPermission ? { permissionMode: pluginPermission } : {}),
       ...(next.selectedPluginEngine.effort ? { effort: next.selectedPluginEngine.effort } : {}),
+      ...(next.selectedPluginEngine.fastMode ? { fastMode: next.selectedPluginEngine.fastMode } : {}),
       ...(next.selectedPluginEngine.deviceId ? { deviceId: next.selectedPluginEngine.deviceId } : {}),
     };
   }
@@ -314,6 +315,10 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       }
       effort = rawEffort;
     }
+    if (pref.fast !== undefined && typeof pref.fast !== 'boolean' && pref.fast !== 'ultrafast') {
+      throwIpcError('INVALID_PARAMS', 'fast must be boolean or ultrafast');
+    }
+    const fast: boolean | 'ultrafast' | undefined = pref.fast;
     let deviceId: string | undefined;
     if (pref.deviceId !== undefined) {
       const rawDeviceId = requireString(pref.deviceId, 'deviceId').trim();
@@ -329,6 +334,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         previous.modelId === modelId &&
         (previous.deviceId ?? undefined) === deviceId;
       const resolvedEffort = effort ?? (sameEngineModel ? previous?.effort : undefined);
+      const resolvedFast = fast ?? (sameEngineModel ? previous?.fastMode : undefined);
       const carriedPermission = permissionMode ?? previous?.permissionMode ?? next.permissionMode;
       next.selectedPluginEngine = {
         providerId,
@@ -337,6 +343,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
           ? { permissionMode: carriedPermission }
           : {}),
         ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
+        ...(resolvedFast ? { fastMode: resolvedFast } : {}),
         ...(deviceId ? { deviceId } : {}),
       };
       delete next.selectedModelGroup;

@@ -452,6 +452,7 @@
     "localStorageFull": "O armazenamento local do Cindy neste celular está cheio, então não foi possível salvar a mensagem. Tente novamente.",
     "commandWaitsForSession": "A tarefa ainda está sendo criada — este comando precisa que a tarefa esteja pronta. Tente novamente em instantes.",
     "locateMessageNotFound": "Não foi possível encontrar a mensagem para navegar até ela.",
+    "locateMessageTimedOut": "Não foi possível localizar a mensagem agora. Tente novamente.",
     "shareNoLocalImage": "Não foi possível obter o arquivo de imagem local",
     "shareFailedTitle": "Falha ao compartilhar",
     "shareImageFailed": "Não foi possível criar ou abrir a imagem de compartilhamento. Tente novamente.",
@@ -820,6 +821,11 @@
     "codexUnrecoverableToolCall": "O modelo retornou uma chamada de ferramenta irrecuperável. Verifique os resultados existentes antes de continuar e não execute novamente chamadas de ferramentas já entregues.",
     "worktreeReservationConflict": "Arquivos ou pastas extras impediram o checkout. Tudo foi mantido. Só se o checkout deste espaço de trabalho ainda estiver pendente, confira os itens ocultos no computador que executa a tarefa. Deixe .git no lugar, mova apenas os itens extras confirmados e tente novamente.",
     "unexecutedToolMarkup": "O modelo escreveu uma chamada de ferramenta como texto. Não foi possível confirmar a execução, por isso este turno não foi concluído.",
+    "codexCompactionNotConverging": "O Codex interrompeu este turno porque o tamanho informado do contexto quase não diminuiu após várias compactações. A causa é desconhecida. Antes de continuar, revise as mensagens na fila e consulte o status das ações externas no modo somente leitura. Se houver dúvida, não as envie novamente.",
+    "codexCompactionNotConvergingModelSwitch": "O Codex interrompeu este turno após várias compactações do contexto. O modelo mudou durante a tarefa. Você pode voltar ao modelo original. Antes de continuar, revise as mensagens na fila e consulte o status das ações externas no modo somente leitura. Se houver dúvida, não as envie novamente.",
+    "remoteRunWaiting": "A execução foi interrompida. Aguardando a recuperação do computador em que ela estava; depois, a conversa original continuará.",
+    "remoteRunEnded": "A execução foi interrompida. Se ela não continuar automaticamente, você pode continuar a conversa original manualmente.",
+    "remoteRunManual": "A execução foi interrompida e não continuará automaticamente. Confira os resultados existentes e continue a conversa original manualmente.",
     "codexReconnectStalled": "Não foi possível restabelecer a conexão com o modelo em 2 minutos.",
     "reconnectAutoResumeDisabled": "A continuação automática está desativada.",
     "reconnectAutoResumeExhausted": "O limite de tentativas de continuação automática foi atingido.",
@@ -863,7 +869,8 @@
     "providerRateLimited": "O provedor está limitando a frequência das solicitações. Aguarde um momento e tente novamente.",
     "providerQuotaExhausted": "Cota ou saldo insuficiente na conta do provedor de modelos. Verifique a conta do provedor.",
     "providerQuotaExhaustedWithProvider": "Sua conta {{provider}} está sem cota ou saldo suficiente. Verifique o status da conta.",
-    "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso"
+    "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso",
+    "acpPolicyRefusal": "O mecanismo recusou esta solicitação conforme sua política de acesso."
   },
   "row": {
     "markRead": "Marcar como lida",

@@ -449,6 +449,7 @@
     "localStorageFull": "Penyimpanan lokal Cindy di ponsel ini penuh, jadi pesan tidak bisa disimpan. Coba lagi nanti.",
     "commandWaitsForSession": "Tugas masih dibuat — perintah ini perlu tugas yang sudah siap. Kirim lagi sebentar lagi.",
     "locateMessageNotFound": "Pesan yang dituju tidak ditemukan.",
+    "locateMessageTimedOut": "Pesan belum bisa ditemukan. Coba lagi.",
     "shareNoLocalImage": "Tidak bisa mengambil berkas gambar lokal",
     "shareFailedTitle": "Gagal berbagi",
     "shareImageFailed": "Tidak bisa membuat atau membuka gambar untuk dibagikan. Coba lagi.",
@@ -814,6 +815,11 @@
     "codexUnrecoverableToolCall": "Model mengembalikan panggilan alat yang tidak dapat dipulihkan. Periksa hasil yang sudah ada sebelum melanjutkan, dan jangan jalankan ulang panggilan alat yang telah dikirim.",
     "worktreeReservationConflict": "File atau folder tambahan menghalangi checkout. Semuanya tetap tersimpan. Hanya jika ruang kerja tugas ini masih menunggu checkout, periksa juga item tersembunyi di komputer yang menjalankan tugas. Biarkan .git di tempatnya, pindahkan hanya item yang dipastikan tambahan, lalu coba lagi.",
     "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
+    "codexCompactionNotConverging": "Codex menghentikan giliran ini karena ukuran konteks yang dilaporkan hampir tidak berkurang setelah beberapa kali pemadatan. Penyebabnya belum diketahui. Sebelum melanjutkan, periksa antrean pesan dan lihat status tindakan eksternal dalam mode baca saja. Jangan kirim ulang jika statusnya belum jelas.",
+    "codexCompactionNotConvergingModelSwitch": "Codex menghentikan giliran ini setelah berulang kali memadatkan konteks. Model berubah selama tugas ini. Anda bisa kembali ke model awal. Sebelum melanjutkan, periksa antrean pesan dan lihat status tindakan eksternal dalam mode baca saja. Jangan kirim ulang jika statusnya belum jelas.",
+    "remoteRunWaiting": "Proses terhenti. Menunggu komputer yang menjalankannya pulih, lalu percakapan asli akan dilanjutkan.",
+    "remoteRunEnded": "Proses terhenti. Jika tidak berlanjut otomatis, Anda dapat melanjutkan percakapan asli secara manual.",
+    "remoteRunManual": "Proses terhenti dan tidak akan berlanjut otomatis. Periksa hasil yang sudah ada, lalu lanjutkan percakapan asli secara manual.",
     "codexReconnectStalled": "Koneksi model tidak pulih dalam 2 menit.",
     "reconnectAutoResumeDisabled": "Lanjutan otomatis dimatikan.",
     "reconnectAutoResumeExhausted": "Lanjutan otomatis mencapai batas percobaannya.",
@@ -857,7 +863,8 @@
     "providerRateLimited": "Penyedia membatasi frekuensi permintaan. Tunggu sebentar lalu coba lagi.",
     "providerQuotaExhausted": "Kuota atau saldo akun penyedia modelmu tidak cukup. Periksa akun penyedia.",
     "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",
-    "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian"
+    "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian",
+    "acpPolicyRefusal": "Engine menolak giliran ini berdasarkan kebijakan aksesnya."
   },
   "row": {
     "markRead": "Tandai sudah dibaca",

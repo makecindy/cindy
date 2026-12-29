@@ -41,7 +41,11 @@ const closingTabIds = new Set<string>();
 const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const REFRESH_DEBOUNCE_MS = 120;
 let tabsChangeSubscribed = false;
-const pendingTabCreates = new Map<string, Promise<boolean>>();
+interface PendingTabCreate {
+  persisted: Promise<boolean>;
+  activationSkipped: boolean;
+}
+const pendingTabCreates = new Map<string, PendingTabCreate>();
 const closeMutationQueues = new Map<string, Promise<void>>();
 
 function enqueueCloseMutation(sessionId: string, task: () => Promise<void>): Promise<void> {
@@ -647,14 +651,28 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
   return promise;
 }
 
+function existingTabId(tabs: readonly TabState[], tabId: string | null): string | null {
+  return tabs.some((tab) => tab.id === tabId) ? tabId : null;
+}
+
+async function persistRestoredActivation(sessionId: string, id: string | null, create?: PendingTabCreate): Promise<void> {
+  if (!create?.activationSkipped || !id || getBucket(sessionId).activeTabId !== id || !shouldPersist(sessionId)) return;
+  try {
+    await ipcApi()?.setActive({ sessionId, id });
+  } catch (err) {
+    log.warn('Failed to persist restored tab selection', { sessionId, id, err });
+  }
+}
+
 export async function addTab(
   sessionId: string,
   kind: TabKindId,
   initialState: unknown = null,
-  opts?: { onOptimisticAdd?: (tabId: string) => void; activate?: boolean; groupId?: TabGroupId; memoryOnlyTabId?: string },
+  opts?: { onOptimisticAdd?: (tabId: string) => void; onActivationRollback?: () => void; activate?: boolean; groupId?: TabGroupId; memoryOnlyTabId?: string },
 ): Promise<TabState> {
   const activate = opts?.activate !== false;
   const prev = getBucket(sessionId);
+  const previousCreate = prev.activeTabId ? pendingTabCreates.get(prev.activeTabId) : undefined;
   if (prev.tabs.length >= MAX_TABS_PER_SESSION) {
     throw createIpcError(
       'RIGHT_SIDEBAR_TOO_MANY_TABS',
@@ -681,15 +699,21 @@ export async function addTab(
       const create = (async () => {
         await ipc.upsert({ id, sessionId, kind, position, state: initialState });
         rowCommitted = true;
-        if (activate) await ipc.setActive({ sessionId, id });
+        const activeNow = getBucket(sessionId).activeTabId;
+        if (activate && (activeNow === id || activeNow === null)) {
+          await ipc.setActive({ sessionId, id });
+        } else if (activate) {
+          const pending = pendingTabCreates.get(id);
+          if (pending) pending.activationSkipped = true;
+        }
       })();
       const persisted = create.then(
         () => true,
         () => rowCommitted,
       );
-      pendingTabCreates.set(id, persisted);
+      pendingTabCreates.set(id, { persisted, activationSkipped: false });
       void persisted.then(() => {
-        if (pendingTabCreates.get(id) === persisted) pendingTabCreates.delete(id);
+        if (pendingTabCreates.get(id)?.persisted === persisted) pendingTabCreates.delete(id);
       });
       await create;
     }
@@ -700,7 +724,12 @@ export async function addTab(
       return newTab;
     }
     log.error('addTab IPC failed; rolling back cache', { sessionId, kind, err });
-    setBucket(sessionId, { tabs: prev.tabs, activeTabId: prev.activeTabId });
+    const now = getBucket(sessionId);
+    setBucket(sessionId, {
+      tabs: now.tabs.filter((tab) => tab.id !== id),
+      activeTabId: now.activeTabId === id ? existingTabId(now.tabs, prev.activeTabId) : now.activeTabId,
+    });
+    if (now.activeTabId === id) opts?.onActivationRollback?.();
     forgetClosedTab(sessionId, id, kind);
     if (rowCommitted) {
       try {
@@ -709,6 +738,7 @@ export async function addTab(
       } catch {
       }
     }
+    if (now.activeTabId === id) await persistRestoredActivation(sessionId, prev.activeTabId, previousCreate);
     throw err;
   }
 }
@@ -881,7 +911,7 @@ export async function closeTab(
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });
-    const pendingCreate = pendingTabCreates.get(tabId);
+    const pendingCreate = pendingTabCreates.get(tabId)?.persisted;
     if (pendingCreate && !(await pendingCreate)) {
       await settleTabStateWrites(sessionId, tabId);
       await cleanupOrphanTabRow(sessionId, tabId, 'closeTab');
@@ -899,7 +929,7 @@ export async function closeTab(
           if (afterClose.hydrated) {
             let activeNow = afterClose.activeTabId;
             if (activeNow !== prev.activeTabId) {
-              const pendingActive = activeNow ? pendingTabCreates.get(activeNow) : undefined;
+              const pendingActive = activeNow ? pendingTabCreates.get(activeNow)?.persisted : undefined;
               let cacheStillOwned = true;
               if (pendingActive) {
                 await pendingActive.catch(() => undefined);
@@ -963,7 +993,12 @@ export async function closeAllTabs(sessionId: string): Promise<void> {
   }
 }
 
-export async function setActiveTab(sessionId: string, tabId: string | null, options?: { userInitiated?: boolean; navigate?: boolean }): Promise<void> {
+export async function setActiveTab(
+  sessionId: string,
+  tabId: string | null,
+  options?: { userInitiated?: boolean; navigate?: boolean },
+  onRollback?: () => void,
+): Promise<void> {
   const prev = getBucket(sessionId);
   if (tabId !== null && !isSidebarTabWindow() && isTabPoppedOut(tabId)) {
     const focus = window.electronAPI?.sidebarTabWindow?.focus;
@@ -973,6 +1008,7 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
   }
   if (tabId === prev.activeTabId) return;
   if (tabId !== null && !prev.tabs.some((t) => t.id === tabId)) return;
+  const previousCreate = prev.activeTabId ? pendingTabCreates.get(prev.activeTabId) : undefined;
   setBucket(sessionId, { activeTabId: tabId });
   try {
     const ipc = ipcApi();
@@ -983,7 +1019,12 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
       return;
     }
     log.error('setActiveTab IPC failed; rolling back cache', { sessionId, tabId, err });
-    setBucket(sessionId, { activeTabId: prev.activeTabId });
+    const now = getBucket(sessionId);
+    if (now.activeTabId === tabId) {
+      setBucket(sessionId, { activeTabId: existingTabId(now.tabs, prev.activeTabId) });
+      onRollback?.();
+      await persistRestoredActivation(sessionId, prev.activeTabId, previousCreate);
+    }
     throw err;
   }
 }

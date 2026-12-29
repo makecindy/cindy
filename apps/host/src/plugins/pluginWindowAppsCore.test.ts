@@ -11,7 +11,9 @@ import { createPluginSettingsSections, pluginSettingsEntries } from '../../../de
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createPluginUiActions } from '../../../desktop/src/main/mcp-apps/hostUiCore.js';
 import type { McpAppRecord } from '../../../desktop/src/shared/mcpApps.js';
-import { createHostPluginWindowApps, type PluginAppWindow } from './pluginWindowAppsCore.js';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { createHostPluginWindowApps, type HostPluginWindowAppsPorts, type PluginAppWindow } from './pluginWindowAppsCore.js';
+import { createHostRemotePluginUi } from './remotePluginUiCore.js';
 
 const appData = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-window-apps-'));
 after(() => fs.rm(appData, { recursive: true, force: true }));
@@ -31,7 +33,7 @@ function pluginConfig(id: string): AppServerConfig {
   };
 }
 
-function fixture(t: TestContext, options: { retentionV2?: boolean } = {}) {
+function fixture(t: TestContext, options: { retentionV2?: boolean; remote?: HostPluginWindowAppsPorts['remote']; onAssertSession?: (id: string) => void } = {}) {
   const state = { held: false, generation: 0, owner: { userId: 'owner' } as object, runtime: true, draining: false, tracked: 0 };
   const calls: Array<{ plugin: string; arguments: Record<string, unknown>; signal: AbortSignal }> = [];
   const gate = { call: undefined as Promise<unknown> | undefined };
@@ -54,8 +56,16 @@ function fixture(t: TestContext, options: { retentionV2?: boolean } = {}) {
       } }),
     resource: async () => ({ result: { contents: [{ uri: resourceUri, mimeType: 'text/html;profile=mcp-app', text: `<main>${config.id}</main>` }] } }),
   }) as unknown as AppConnection;
-  const entries = new Map([...configs].map(([id, config]) => [id, { config, ghost: { manifest: { name: id } }, host: {
-    views: [{ id: 'task', title: 'Task', resourceUri, scope: 'task' as const }, { id: 'page', title: 'Page', resourceUri }],
+  const entries = new Map([...configs].map(([id, config]) => [id, { config, ghost: {
+    enabled: true,
+    approval: { state: 'approved', revision: 'approved' },
+    manifest: { name: id, agent: { hostTools: ['history'] } },
+  }, host: {
+    views: [
+      { id: 'task', title: 'Task', resourceUri, scope: 'task' as const },
+      { id: 'page', title: 'Page', resourceUri },
+      { id: 'remote-pop', title: 'Remote Pop', resourceUri, scope: 'task' as const },
+    ],
     settings: [{ id: 'color', title: 'Color', type: 'string', default: 'red', maxLength: 8 }], capabilities: [],
     commands: [{ id: `run-${id}`, title: 'Run', tool: 'open', arguments: { from: 'manifest' } }],
     contributions: [
@@ -63,17 +73,20 @@ function fixture(t: TestContext, options: { retentionV2?: boolean } = {}) {
       { id: 'live', title: 'Live', position: 'composer.header', dynamicItems: true, tool: 'open' },
       { id: 'complete', title: 'Complete', position: 'composer.completion', trigger: '#', tool: 'open' },
       { id: 'file', title: 'File', position: 'composer.attachment', accept: { extensions: ['.txt'] }, tool: 'open' },
+      { id: 'remote-btn', title: 'Remote', position: 'statusbar', kind: 'button', view: 'remote-pop', presentation: 'popover', remoteSessions: true },
     ],
   } }]));
   const sessions = new Map([['session-a', { title: 'A', workingDir: null, model: null, clearedAt: null }],
     ['session-b', { title: 'B', workingDir: null, model: null, clearedAt: null }]]);
   const apps = createHostPluginWindowApps({
     service: () => ({ host, assertSession: async (id: string) => {
+      options.onAssertSession?.(id);
       const session = sessions.get(id);
       if (!session) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
       return { owner: state.owner, session };
     } }) as never,
     readHostUi: id => entries.get(id) as never,
+    remote: options.remote,
     openSession: async () => { throw new Error('MCP_APP_SESSION_UNAVAILABLE'); },
     currentOwner: () => state.owner as never,
     snapshot: key => snapshots.get(key),
@@ -629,4 +642,123 @@ test('an open card outlives a long hold but not an account change during it', as
   await sweep();
   assert.equal(views.size, 0, 'the card of the former account is dropped even during a hold');
   await assert.rejects(a.call('session-a', context), /MCP_APP_/);
+});
+
+test('viewer-side open-resource runs on a remote task without touching a local session of the same id, rejects other remote ops, and invalidates on disconnect or account switch', async t => {
+  const localLookups: string[] = [];
+  const remoteInvokes: Array<{ peer: string; channel: string; args: unknown[]; noResultCache?: boolean }> = [];
+  let targetOnline = true;
+  let closeEpoch = 1;
+  let bumpCloseEpochInFlight = false;
+  let linkCurrent = true;
+  let canUseDeviceLink = true;
+  let remoteRow: Record<string, unknown> | null = { id: 'session-a', status: 'active', remoteHostId: null };
+  const link = {
+    isRemotePluginTargetAvailable: (deviceId: string) => targetOnline && deviceId === 'device-b',
+    getRemoteLinkCloseEpoch: () => closeEpoch,
+    invokeRemoteWorker: async (peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) => {
+      assertRequestCurrent?.();
+      remoteInvokes.push({ peer, channel, args, noResultCache });
+      if (bumpCloseEpochInFlight) {
+        bumpCloseEpochInFlight = false;
+        closeEpoch += 1;
+      }
+      return { ok: true, result: remoteRow };
+    },
+  };
+  const remote = createHostRemotePluginUi({
+    link: () => link,
+    canUseDeviceLink: () => canUseDeviceLink,
+    isCurrent: () => linkCurrent,
+  });
+  const f = fixture(t, { remote, onAssertSession: id => localLookups.push(id) });
+  const a = f.openWindow();
+
+  const opened = await a.call('session-a', {
+    op: 'open-resource',
+    openId: 'remote-open-1',
+    source: { instanceId: 'plugin-a', viewId: 'remote-pop' },
+    deviceId: 'device-b',
+  }) as { viewId: string; html: string };
+  assert.ok(opened.viewId);
+  assert.deepEqual(localLookups, []);
+  assert.ok(remoteInvokes.length >= 1);
+  for (const invoke of remoteInvokes) {
+    assert.deepEqual(invoke, { peer: 'device-b', channel: 'local-db:sessions:get', args: ['session-a'], noResultCache: true });
+  }
+
+  const page = await a.connectView('session-a', opened.viewId);
+  await page.tool(2, 'open', { probe: 'remote-ok' });
+  const firstReply = await page.reply(2);
+  assert.equal(firstReply.result?.isError, undefined);
+  assert.equal(firstReply.result?.content?.[0]?.text, 'plugin-a');
+  assert.deepEqual(localLookups, []);
+
+  for (const input of [
+    { op: 'open', clientId: 'card-a', openId: 'bad-1', deviceId: 'device-b' },
+    { op: 'open-session', openId: 'bad-2', deviceId: 'device-b' },
+    { op: 'plugin-action', instanceId: 'plugin-a', id: 'pick', deviceId: 'device-b' },
+    { op: 'plugin-settings', instanceId: 'plugin-a', operation: 'get', deviceId: 'device-b' },
+    { op: 'context', viewId: opened.viewId, context: {}, deviceId: 'device-b' },
+    { op: 'teardown', viewId: opened.viewId, deviceId: 'device-b' },
+    { op: 'open-resource', openId: 'bad-type', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 42 },
+  ]) {
+    await assert.rejects(a.call('session-a', input), /MCP_APP_REMOTE_DEVICE_UNSUPPORTED/);
+  }
+
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'undeclared', source: { instanceId: 'plugin-a', viewId: 'page' }, deviceId: 'device-b',
+  }), /MCP_APP_SOURCE_UNAVAILABLE/);
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'shared-peer', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: sharedTaskHostPeer('shared', 'host'),
+  }), /MCP_APP_OWNER_ONLY/);
+
+  remoteRow = { id: 'session-a', status: 'active', remoteHostId: 'ssh-host' };
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'ssh-task', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }), /MCP_APP_SESSION_UNAVAILABLE/);
+  remoteRow = null;
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'missing-task', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }), /MCP_APP_SESSION_UNAVAILABLE/);
+  remoteRow = { id: 'session-a', status: 'deleted', remoteHostId: null };
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'deleted-task', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }), /MCP_APP_SESSION_UNAVAILABLE/);
+  remoteRow = { id: 'session-a', status: 'active', remoteHostId: null };
+
+  const callsBeforeDisconnect = f.calls.length;
+  bumpCloseEpochInFlight = true;
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'in-flight-close-epoch', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }), /MCP_APP_SESSION_UNAVAILABLE/);
+
+  targetOnline = false;
+  closeEpoch += 1;
+  await page.tool(3, 'open', { probe: 'after-disconnect' });
+  await assert.rejects(page.reply(3), /MCP_APP_(?:SESSION|VIEW)_UNAVAILABLE/);
+  assert.equal(f.calls.length, callsBeforeDisconnect);
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'after-disconnect', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }), /MCP_APP_SESSION_UNAVAILABLE/);
+
+  targetOnline = true;
+  const second = await a.call('session-a', {
+    op: 'open-resource', openId: 'remote-open-2', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }) as { viewId: string };
+  const secondPage = await a.connectView('session-a', second.viewId);
+  linkCurrent = false;
+  canUseDeviceLink = false;
+  await secondPage.tool(4, 'open', { probe: 'after-account-switch' });
+  await assert.rejects(secondPage.reply(4), /MCP_APP_(?:SESSION|VIEW)_UNAVAILABLE/);
+  assert.equal(f.calls.length, callsBeforeDisconnect);
+  await assert.rejects(a.call('session-a', {
+    op: 'open-resource', openId: 'after-account-switch', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }), /MCP_APP_SESSION_UNAVAILABLE/);
+
+  const unconfigured = fixture(t);
+  const w = unconfigured.openWindow();
+  await assert.rejects(w.call('session-a', {
+    op: 'open-resource', openId: 'no-remote', source: { instanceId: 'plugin-a', viewId: 'remote-pop' }, deviceId: 'device-b',
+  }), /MCP_APP_REMOTE_DEVICE_UNSUPPORTED/);
 });

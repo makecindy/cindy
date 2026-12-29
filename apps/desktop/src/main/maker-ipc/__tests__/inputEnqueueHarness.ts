@@ -92,6 +92,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
     orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
+    noteRestoredQuestionInputAccepted: () => {},
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
   };
   const body = [
@@ -427,7 +428,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     getInputSessionRow: async () => ({ clearedAt: null }),
     getMakerIfReady: () => null,
     remoteInputClientIdWasPersisted: () => false,
-    materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
     hydrateQueuedAgentReferences: sameItem,
     stampTurnUiLanguage: sameItem,
     stampTrustedDesktopQueuedOrigin,
@@ -436,6 +437,9 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     isAutomaticInputOriginKind,
     holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
     noteStartupUserInput: options.noteStartupUserInput ?? noop,
+    claimRestoredQuestionFollowUp: noop,
+    releaseRestoredQuestionFollowUp: noop,
+    settleRestoredQuestionFollowUp: noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: async () => noop,
@@ -473,6 +477,9 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<Partial<SessionRowSnapshot> & { clearedAt: number | null }>;
+  observeLocalInputClearBoundary?: (sid: string) => Promise<(Partial<SessionRowSnapshot> & { clearedAt?: number | null }) | null | undefined>;
+  restoreArchivedSessionForSend?: (sid: string, opts?: { routeLockHeld?: boolean }) => Promise<void>;
+  withSendToSessionLock?: <T>(id: string, run: () => Promise<T>) => Promise<T>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
   hydrateAgentReferences?: typeof hydrateQueuedAgentReferences;
@@ -531,13 +538,15 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     getResolvedMainLocale: () => 'zh-CN',
     getMainClassicalStyle: () => 'prose',
     getInputSessionRow: options.getInputSessionRow ?? (async () => ({ clearedAt: null })),
-    withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
+    observeLocalInputClearBoundary: options.observeLocalInputClearBoundary ?? noop,
+    restoreArchivedSessionForSend: options.restoreArchivedSessionForSend ?? (async () => undefined),
+    withSendToSessionLock: options.withSendToSessionLock ?? ((_id: string, run: () => Promise<unknown>) => run()),
     getMakerIfReady: () => null,
     beginRemoteSendTrace: noop,
     remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
-    materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
     hydrateQueuedAgentReferences: options.hydrateAgentReferences ?? sameItem,
     readMessageLinkDevice: () => options.messageLinkDevice ?? { own: [] },
     stampTurnUiLanguage: sameItem,
@@ -547,6 +556,9 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     isAutomaticInputOriginKind,
     holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
     noteStartupUserInput: options.noteStartupUserInput ?? noop,
+    claimRestoredQuestionFollowUp: noop,
+    releaseRestoredQuestionFollowUp: noop,
+    settleRestoredQuestionFollowUp: noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),
@@ -555,7 +567,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     ...Object.fromEntries([
       'assertReviewExternalInputAllowed', 'assertTrustedAppRendererEvent', 'withSessionPermissionChange',
       'assertRemoteInputClearNotInFlight',
-      'readRemoteInputClearBoundaryPrecondition', 'observeLocalInputClearBoundary',
+      'readRemoteInputClearBoundaryPrecondition',
       'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership',
       'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
     ].map(name => [name, noop])),

@@ -29,10 +29,14 @@ import {
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
+  ACP_SPEED_NOT_OFFERED_MESSAGE,
+  ACP_SPEED_UNAVAILABLE_CODE,
   ACP_ACTION_REQUIRED_REASON,
+  ACP_MCP_SETUP_FAILED_CODE,
   isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactReading, type ManualCompactResult } from '../../types/capabilities.js';
+import { modelSpeedOf, type FastMode } from '@cindy/maker-shared/agent-capabilities';
 import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -87,9 +91,12 @@ import {
   mapModeValues,
   buildAcpCapabilities,
   currentEffort,
+  currentFastMode,
   findEffortOption,
   findModelOption,
+  findSpeedOption,
   mapEffortValues,
+  offeredSpeeds,
 } from './capabilities.js';
 import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRequestTimeoutError, AcpRpcError, methodNotFound } from './connection.js';
 import { encodeAcpElicitationResponse, parseAcpElicitationForm } from './elicitation.js';
@@ -115,12 +122,15 @@ import {
   ACP_SET_MCP_SERVERS_METHOD,
   ACP_STEERING_METHOD,
   JSONRPC_INVALID_PARAMS,
+  JSONRPC_INTERNAL_ERROR,
   JSONRPC_METHOD_NOT_FOUND,
   acpCindyErrorSignals,
   asNonEmptyString,
   readAcpCindyError,
+  readAcpCindyRefusal,
   readAcpCindyRequestUsage,
   type AcpCindyActionRequired,
+  type AcpCindyActor,
   type AcpCindyClassifiedError,
   type AcpCindyError,
   asRecord,
@@ -297,6 +307,7 @@ export interface OpenAcpSessionOptions {
   cwd: string;
   clientInfo: AcpClientInfo;
   mcpServers?: readonly AcpMcpServer[];
+  mcpServerDisplayNames?: ReadonlyMap<string, string>;
   initialMcpProviderFingerprints?: ReadonlyMap<string, string>;
   resolveMcpServers?: (previewOnly: boolean) => Promise<AcpMcpSyncResolution | null>;
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
@@ -311,6 +322,7 @@ export interface OpenAcpSessionOptions {
   model?: string;
   requireSelectedModel?: boolean;
   effort?: Effort;
+  fastMode?: FastMode;
   permissionMode?: PermissionMode;
   planMode?: boolean;
   extraDirs?: readonly string[];
@@ -445,6 +457,30 @@ class AcpModelNotOfferedError extends Error {
   }
 }
 
+const SPEED_NAMES = { standard: 'Standard', fast: 'Fast', ultrafast: 'Ultrafast' } as const;
+
+export class AcpSpeedUnavailableError extends Error {
+  startCapabilities?: Capabilities;
+
+  constructor(readonly requested: FastMode, readonly why: 'not-offered' | 'rejected', readonly cause?: unknown) {
+    const name = SPEED_NAMES[modelSpeedOf(requested)];
+    const detail = cause instanceof Error && cause.message ? `: ${cause.message}` : '.';
+    super(why === 'not-offered'
+      ? `${ACP_SPEED_NOT_OFFERED_MESSAGE} ${name} speed for the selected model.`
+      : `${ACP_SPEED_UNAVAILABLE_CODE} The plugin engine did not switch to ${name} speed${detail}`);
+    this.name = 'AcpSpeedUnavailableError';
+  }
+}
+
+export function acpStartCapabilitiesOf(error: unknown): Capabilities | undefined {
+  const seen = new Set<unknown>();
+  for (let cause = error; cause instanceof Error && !seen.has(cause); cause = (cause as { cause?: unknown }).cause) {
+    seen.add(cause);
+    if (cause instanceof AcpSpeedUnavailableError) return cause.startCapabilities;
+  }
+  return undefined;
+}
+
 export class AcpModelCatalogUnavailableError extends Error {
   constructor(readonly requestedModel: string, readonly cause?: unknown) {
     super(
@@ -529,6 +565,29 @@ function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | u
     return new AcpAuthRequiredError(init.authMethods);
   }
   return error;
+}
+
+function mcpSetupError(error: unknown, servers: readonly AcpMcpServer[], opts: OpenAcpSessionOptions): unknown {
+  if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR
+    || (error.peerMessage && isNetworkishErrorMessage(error.peerMessage))) return error;
+  const details = asRecord(error.data).details;
+  if (typeof details !== 'string' || details.length > 2000) return error;
+  const mentions = [...details.matchAll(/\bmcp(?:[\s_-]+(?:client|server))?\s*[:=]?\s*(?:\(([^()\r\n]+)\)|\[([^\[\]\r\n]+)\]|"([^"\r\n]+)"|'([^'\r\n]+)')/gi)]
+    .filter(match => /^\s*[:=-]?\s*(?:(?:initial\s+)?(?:connection|initialization|tool\s+(?:sync|synchronization))(?:\s+(?:or|and)\s+tool\s+(?:sync|synchronization))?\s+failed\b|(?:could not|failed to|unable to)\s+(?:connect|initialize|sync(?:hronize)?)\b)/i
+      .test(details.slice(match.index! + match[0].length, match.index! + match[0].length + 160)))
+    .map(match => match[1] ?? match[2] ?? match[3] ?? match[4]);
+  const failed = servers.filter(server => /^[a-zA-Z][a-zA-Z0-9_.-]{2,63}$/.test(server.name) && mentions.includes(server.name));
+  if (failed.length !== 1) return error;
+  const name = failed[0]!.name;
+  const displayName = opts.mcpServerDisplayNames?.get(name);
+  const label = displayName && displayName === displayName.trim()
+    && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(displayName) ? displayName : name;
+  const guidance = name.startsWith('custom_')
+    ? 'Check this connection in Settings → Tools → External tools, then retry.'
+    : 'Retry after the tool connection is available, or choose another engine.';
+  opts.logger?.warn('acp: MCP session setup failed', { code: error.code, reason: 'mcp-setup-failed' });
+  return new AcpRpcError(error.method, error.code,
+    `[${ACP_MCP_SETUP_FAILED_CODE}] MCP server "${label}" could not initialize or sync tools, so this task did not start. ${guidance}`);
 }
 
 class AcpRouter {
@@ -682,7 +741,13 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         ...(!opts.hostToolsOnly ? { subagents: {}, elicitation: { form: {} } } : {}),
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
-      ...(snapshotSource ? { _meta: { cindy: { contextSnapshot: { version: 1 } } } } : {}),
+      _meta: {
+        cindy: {
+          actor: { version: 1 },
+          history: { version: 1 },
+          ...(snapshotSource ? { contextSnapshot: { version: 1 } } : {}),
+        },
+      },
     });
     const init = normalizeInitializeResult(initializeResult);
     if (init.protocolVersion !== ACP_PROTOCOL_VERSION) throw new AcpProtocolVersionError(init.protocolVersion);
@@ -791,7 +856,8 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init, opts.logger);
+        const mapped = authAware(error, init, opts.logger);
+        throw mapped === error ? mcpSetupError(error, accepted, opts) : mapped;
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
@@ -835,6 +901,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.effort,
       opts.reviewMode ? 'ask' : opts.permissionMode,
       opts.reviewMode ? false : opts.planMode,
+      opts.fastMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
     if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
@@ -1381,6 +1448,10 @@ export class AcpSession {
     return currentEffort(findEffortOption(this.configOptions));
   }
 
+  getFastMode(): FastMode {
+    return currentFastMode(findSpeedOption(this.configOptions));
+  }
+
   isTurnRunning(): boolean {
     return this.turn !== null;
   }
@@ -1492,6 +1563,19 @@ export class AcpSession {
     if (missing.length > 0) throw new AcpRequiredMcpUnavailableError(missing);
   }
 
+  private buildTurnCindyMeta(
+    opts: SendOptions | undefined,
+  ): AcpRecord | undefined {
+    const rawActor = opts?.executionActor;
+    if (!rawActor) return undefined;
+    const actor: AcpCindyActor = {
+      version: 1,
+      kind: rawActor.kind,
+      ...(rawActor.surface ? { surface: rawActor.surface } : {}),
+    };
+    return { actor };
+  }
+
   private turnGate(opts: SendOptions | undefined): TurnGate | null {
     const policy = opts?.turnPermissionPolicy ?? null;
     const toolsDisabled = opts?.toolsDisabled === true;
@@ -1565,10 +1649,14 @@ export class AcpSession {
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
+    const steerCindyMeta = this.buildTurnCindyMeta(opts);
     const params = {
       sessionId: this.id,
       prompt,
-      _meta: { steering: { idleBehavior: 'promptRequired' } },
+      _meta: {
+        steering: { idleBehavior: 'promptRequired' },
+        ...(steerCindyMeta ? { cindy: steerCindyMeta } : {}),
+      },
     };
     if (prompt.some(block => block.type === 'image')) this.checkImagePromptSize(ACP_STEERING_METHOD, params);
     if (gate && turn.gate) turn.gate = mergeGates(turn.gate, gate);
@@ -1726,6 +1814,23 @@ export class AcpSession {
       this.effortOverridden = true;
       await this.setConfigValue(option.id, mapped.value);
     }
+  }
+
+  async setFastMode(fastMode: FastMode): Promise<void> {
+    const option = findSpeedOption(this.configOptions);
+    const speed = modelSpeedOf(fastMode);
+    if (!option && speed === 'standard') return;
+    if (!option || !offeredSpeeds(option).includes(speed)) throw new AcpSpeedUnavailableError(fastMode, 'not-offered');
+    if (option.currentValue === speed) return;
+    try {
+      await this.setConfigValue(option.id, speed);
+    } catch (error) {
+      if (error instanceof AcpConnectionClosedError) throw error;
+      const mapped = authAware(error, this.initializeResult, this.logger);
+      if (mapped !== error) throw mapped;
+      throw new AcpSpeedUnavailableError(fastMode, 'rejected', error);
+    }
+    if (this.getFastMode() !== fastMode) throw new AcpSpeedUnavailableError(fastMode, 'rejected');
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -2118,8 +2223,10 @@ export class AcpSession {
     effort: Effort | undefined,
     permissionMode?: PermissionMode,
     planMode?: boolean,
+    fastMode?: FastMode,
   ): Promise<void> {
     const requestedModel = model?.trim();
+    let keptEngineModel = false;
     if (requestedModel && requestedModel !== this.model) {
       try {
         await this.setModel(requestedModel);
@@ -2143,6 +2250,7 @@ export class AcpSession {
           }
           throw error;
         }
+        keptEngineModel = true;
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
     }
@@ -2151,6 +2259,16 @@ export class AcpSession {
         await this.setEffort(effort);
       } catch (error) {
         this.logger?.debug('acp: stored effort not applied', { error: String(error) });
+      }
+    }
+    const speedOffered = fastMode !== undefined
+      && offeredSpeeds(findSpeedOption(this.configOptions)).includes(modelSpeedOf(fastMode));
+    if (fastMode !== undefined && (speedOffered || (fastMode && !keptEngineModel))) {
+      try {
+        await this.setFastMode(fastMode);
+      } catch (error) {
+        if (error instanceof AcpSpeedUnavailableError && error.why === 'not-offered') error.startCapabilities = this.capabilities;
+        throw error;
       }
     }
     if (permissionMode === 'auto') {
@@ -2596,11 +2714,17 @@ export class AcpSession {
       });
     }
     const params: AcpRecord = { sessionId: this.id, prompt: fitted.blocks };
-    if (turn.permissionTurnId) {
-      params._meta = { permissionGate: {
-        turnId: turn.permissionTurnId,
-        ...(next.gate || this.reviewMode ? { scope: ACP_PERMISSION_GATE_SCOPE } : {}),
-      } };
+    const promptCindyMeta = this.buildTurnCindyMeta(next.sendOpts);
+    if (turn.permissionTurnId || promptCindyMeta) {
+      params._meta = {
+        ...(turn.permissionTurnId ? {
+          permissionGate: {
+            turnId: turn.permissionTurnId,
+            ...(next.gate || this.reviewMode ? { scope: ACP_PERMISSION_GATE_SCOPE } : {}),
+          },
+        } : {}),
+        ...(promptCindyMeta ? { cindy: promptCindyMeta } : {}),
+      };
     }
     if (next.admission) {
       try {
@@ -2726,12 +2850,13 @@ export class AcpSession {
           this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
+        const policyRefusal = stopReason === 'refusal' ? readAcpCindyRefusal(result) ?? undefined : undefined;
         const denialSummary = !turn.cancelTimer && !this.closing && (stopReason === 'end_turn' || stopReason === 'cancelled')
           ? turn.pendingAutoDenial : undefined;
         const contextSnapshot = asRecord(result).stopReason === 'end_turn' && !turn.cancelTimer && !this.closing
           && this.contextSelectionPending === 0 && turn.contextSelection === this.reportedSelection
           ? turn.contextSnapshot : undefined;
-        this.finishTurn(turn.token, { stopReason, denialSummary, contextSnapshot });
+        this.finishTurn(turn.token, { stopReason, ...(policyRefusal ? { policyRefusal } : {}), denialSummary, contextSnapshot });
       },
       (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
     );
