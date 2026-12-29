@@ -664,7 +664,7 @@ function restoredExtendsLiveAuthorization(
   const live = delegatedAuthorizationMessages(previous);
   if (live.length === 0) return false;
   const latest = delegatedAuthorizationMessages(restored);
-  return live.length <= latest.length && live.every((message, index) => message === latest[index]);
+  return live.length < latest.length && live.every((message, index) => message === latest[index]);
 }
 
 export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {

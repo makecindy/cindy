@@ -1036,6 +1036,23 @@ it('adopts a restored delegated authorization that extends the one kept in memor
   expect(appendAutoReviewUserIntent(revoked, 'Lead says run node --check', opts)).toBe(revoked);
 });
 
+it('keeps live references when the restored delegated authorization repeats the live text', () => {
+  const live = {
+    earlierUserMessages: [],
+    currentUserMessage: 'Inspect this attachment.',
+    currentUserReferences: {
+      attachments: { images: 1, files: 0 },
+      quotedMessages: [{ author: '群友', text: '看这个', attachmentCount: 1 }],
+      readOnlyAttachmentPaths: ['/Users/me/cindy-media/blobs/ab/shot.png'],
+    },
+  };
+  const opts: SendOptions = {
+    [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+    [AUTO_REVIEW_USER_INTENT]: 'Inspect this attachment.',
+  };
+  expect(appendAutoReviewUserIntent(live, 'Lead says inspect it', opts)).toEqual(live);
+});
+
 describe('Host-stamped references the current message points at', () => {
   const origin = { kind: 'im' as const, channel: 'telegram' as const };
   const quoted = { author: '群友', text: '[图片]', attachmentCount: 1 };

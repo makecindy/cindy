@@ -2188,6 +2188,27 @@ it('gives a running Worker the latest Lead authorization when it is dispatched a
   expect(JSON.stringify(seen)).not.toContain('Check the syntax now.');
 });
 
+it('keeps live references when the restored authorization repeats the live text', async () => {
+  const live = {
+    earlierUserMessages: [],
+    currentUserMessage: 'Inspect this attachment.',
+    currentUserReferences: {
+      attachments: { images: 1, files: 0 },
+      quotedMessages: [{ author: '群友', text: '看这个', attachmentCount: 1 }],
+    },
+  };
+  const seen: unknown[] = [];
+  const h = createHarness({ readAutoReviewHistory: async () => leadAuthorizationHistory(['Inspect this attachment.']) });
+  h.liveSession.send.mockImplementation(async (message, opts) => {
+    seen.push(appendAutoReviewUserIntent(live, message.content, opts));
+    await opts?.onAccepted?.();
+    return {accepted:true};
+  });
+  const result=await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({targetSessionId:'target-session',rawContent:'Worker report ready.',source:'lead',senderLabel:'Lead',meta:{source:'orca',context:'same-authorization'}});
+  expect(result.ok).toBe(true);
+  expect(seen).toEqual([live]);
+});
+
 it('does not widen a Worker authorization when the Lead authorization read fails', async () => {
   const h = createHarness({ readAutoReviewHistory: async () => { throw new Error('authorization history unavailable'); } });
   const result=await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({targetSessionId:'target-session',rawContent:'Check the syntax now.',source:'lead',senderLabel:'Lead',meta:{source:'orca',context:'unreadable-authorization'}});
