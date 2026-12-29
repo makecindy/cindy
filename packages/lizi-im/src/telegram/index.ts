@@ -80,6 +80,7 @@ const OFFLINE_SECRET_KEY = 'telegram-bot-offline';
 
 const POLL_TIMEOUT_SEC = 50;
 const CONNECT_HANDSHAKE_TIMEOUT_MS = 15_000;
+const PENDING_UPDATE_REPOLL_MS = 150;
 const ALBUM_SETTLE_MS = 1_000;
 const FORWARD_BURST_SETTLE_MS = 600;
 const FORWARD_BURST_MAX_MESSAGES = 6;
@@ -1742,15 +1743,18 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const backoff = new ConnectionBackoff({ jitterMinRatio: 1 });
     while (!abort.signal.aborted && this.configVersion === generation) {
       try {
-        const updates = await api.call<TgUpdate[]>(
+        const acknowledgedOffset = this.completedOffset();
+        const batch = await api.call<TgUpdate[]>(
           'getUpdates',
           {
-            offset,
+            offset: acknowledgedOffset,
             timeout: POLL_TIMEOUT_SEC,
             allowed_updates: ['message', 'callback_query', 'my_chat_member'],
           },
           abort.signal,
         );
+        if (abort.signal.aborted || this.configVersion !== generation) return;
+        const updates = batch.filter(update => update.update_id >= offset);
         backoff.reset();
         if (this.status.kind !== 'connected') {
           this.setStatus({ kind: 'connected', appId: String(this.botId) });
@@ -1805,6 +1809,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           this.lastSeenOffset = offset;
         }
         if (updates.length > 0) this.persistOffsetCapped();
+        if (batch.length > 0 && this.completedOffset() < offset) {
+          await sleep(PENDING_UPDATE_REPOLL_MS, abort.signal);
+        }
       } catch (err) {
         if (abort.signal.aborted || this.configVersion !== generation) return;
         if (err instanceof TelegramGroupAdmissionStorageError) {
@@ -1831,6 +1838,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async stopPolling(): Promise<void> {
     this.connectionRetry.reset();
     this.clearPendingAlbums();
+    this.inflightUpdates.clear();
+    this.chatQueues.clear();
     this.pollAbort?.abort();
     this.pollAbort = null;
     if (this.pollLoop) {
@@ -3154,7 +3163,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private persistOffsetCapped(): void {
+  private completedOffset(): number {
     let floor = Number.POSITIVE_INFINITY;
     for (const album of this.albumsInFlight) {
       floor = Math.min(floor, album.firstUpdateId);
@@ -3165,7 +3174,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     for (const updateId of this.inflightUpdates.values()) {
       floor = Math.min(floor, updateId);
     }
-    this.persistOffset(Math.min(this.lastSeenOffset, floor));
+    return Math.min(this.lastSeenOffset, floor);
+  }
+
+  private persistOffsetCapped(): void {
+    this.persistOffset(this.completedOffset());
   }
 
   private maybeSendStrangerNotice(

@@ -10,6 +10,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refreshProviderShareFavoriteMembership, refreshProviderShareReceived, resetProviderShareStoreForTests, useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { invalidateRemoteCatalogSnapshots, refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
 import * as providers from '@/hooks/useDeviceProviders';
+import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import {
   ROUTED_CATALOG_NEGATIVE_TTL_MS,
   isRoutedCatalogAuthoritativelyAbsent,
@@ -140,6 +141,26 @@ afterEach(async () => {
   providers.evictAllDeviceProviders();
   resetControlledModelLocationsForTests();
   resetProviderShareStoreForTests();
+});
+
+it('updates the supplier continuity stamp for the open tab and cross-device favorites', async () => {
+  let stale = true;
+  const invoke = vi.fn(async () => ({ providers: [provider('anthropic')], providerContinuity: { stale, remainingMs: 120000 } }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: { invoke } } });
+  const { result } = await renderHookFixture(() => [
+    providers.useDeviceProviders('supplier'),
+    useDevicesProviders(['supplier'], { retainDisplaySnapshot: true }).get('supplier'),
+  ]);
+  await flushMounted();
+  for (const snapshot of result.current) expect(snapshot).toMatchObject({ providerContinuity: { stale: true } });
+  stale = false;
+  await act(async () => {
+    providers.evictDeviceProviders('supplier', { retainDisplaySnapshot: true });
+    await providers.prefetchDeviceProviders('supplier', { revalidate: true });
+  });
+  expect(invoke).toHaveBeenCalledTimes(2);
+  await flushMounted();
+  for (const snapshot of result.current) expect(snapshot).toMatchObject({ providerContinuity: { stale: false } });
 });
 
 describe('mounted provider catalog permanent failures', () => {

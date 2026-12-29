@@ -9553,6 +9553,27 @@ test('a hosted member portrait outside the home filter loads from that computer'
   assert.equal(app.home.peers.has('mac-a'), false);
 });
 
+test('task list keeps interrupted blocking questions awaiting across automation folding', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, groupHomeRows } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#interrupted-questions');
+  const row = { id: 'asking', title: '[Schedule] Daily', status: 'active', source: 'scheduler', workingDir: '/work',
+    activeTurnStartedAt: 2000, interruptedTurnStartedAt: 2000, interruptedAwaitingAnswerAt: 2000 };
+  const task = (patch, signal) => ({ ...homeTask({ ...row, ...patch }, signal, { scheduleId: 'daily' }), host: 'desktop' });
+  const asking = task({});
+  assert.equal(asking.rightStatus, 'awaiting');
+  assert.equal(asking.running, false);
+  assert.equal(asking.pendingInteractionCount, undefined);
+  const ended = task({ id: 'ended', lastTurnEndedAt: 2000, updatedAt: '2026-01-01T00:00:00Z' });
+  assert.equal(ended.rightStatus, 'time');
+  const folded = groupHomeRows([asking, ended], false, false, false)[0].head;
+  assert.equal(folded.automationGroup.total, 2);
+  assert.equal(folded.rightStatus, 'awaiting');
+  assert.equal(folded.id, 'asking');
+  assert.equal(task({ interruptedAwaitingAnswerAt: 1000 }).rightStatus, 'error');
+  assert.equal(task({}, { activityPhase: 'error', activityAttention: true }).rightStatus, 'error');
+});
+
 test('task list folds repeated automation runs before project collapse while inbox keeps runs unfolded', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

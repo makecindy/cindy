@@ -416,6 +416,15 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugi
   gap: var(--space-1);
 }
 
+@container plugin-management-content (max-width: 360px) {
+  [data-catalog-region='market'] .plugin-catalog-source-tabs {
+    column-gap: var(--space-1);
+  }
+  [data-catalog-region='market'] .plugin-catalog-borderless-control {
+    padding-inline: var(--space-1);
+  }
+}
+
 .plugin-catalog-filters > .plugin-catalog-source-tabs {
   margin-inline-end: var(--space-1_5);
 }
@@ -683,8 +692,7 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugi
     gap: var(--space-1);
   }
   .plugin-market-row-name-group .plugin-catalog-name {
-    overflow: visible;
-    text-overflow: clip;
+    white-space: nowrap;
   }
   .plugin-market-row-facts {
     display: flex;

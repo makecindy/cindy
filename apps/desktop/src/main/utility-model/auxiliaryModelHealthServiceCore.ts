@@ -14,6 +14,7 @@ export interface AuxiliaryModelHealthServicePorts {
   hasCredential: AuxiliaryChainAvailabilityInput['hasCredential'];
   isCindyAiPaymentRequired: AuxiliaryChainAvailabilityInput['isCindyAiPaymentRequired'];
   cindyAiProviderName(): string;
+  describeRemote?: AuxiliaryChainAvailabilityInput['describeRemote'];
   notify(): void;
   ownerKey(): string | null;
   log: { warn(message: string, details: { error: unknown }): void };
@@ -29,6 +30,7 @@ export function createAuxiliaryModelHealthService(ports: AuxiliaryModelHealthSer
       hasCredential: ports.hasCredential,
       isCindyAiPaymentRequired: (model, agentKind) => ports.isCindyAiPaymentRequired(model, agentKind),
       cindyAiName: ports.cindyAiProviderName(),
+      describeRemote: ports.describeRemote,
     }),
     notify: () => ports.notify(),
     now: () => Date.now(),
