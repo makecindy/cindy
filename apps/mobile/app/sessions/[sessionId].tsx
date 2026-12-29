@@ -12055,8 +12055,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     stableUpdatePendingRouteDeferredEffort,
     t,
   ]);
+  const isCurrentComposerTask = useStableReturningCallback(
+    (taskDeviceId: string, taskSessionId: string) => taskDeviceId === deviceId && taskSessionId === sessionId,
+    RETURN_FALSE,
+  );
   const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
     if (!canConfigureSessionModel || composerSelectedSourceDisconnected) return null;
+    const forThisTask = <Args extends unknown[], Result>(run: (...args: Args) => Result) => (...args: Args) => (
+      isCurrentComposerTask(deviceId, sessionId) && run(...args)
+    );
+    const runTaskControl = forThisTask(stableRunControlAction);
+    const writeTaskAgentSwitchIntent = forThisTask(stableWriteSessionAgentSwitchIntent);
+    const selectTaskPluginEngine = forThisTask(stableSelectComposerPluginEngine);
+    const updateTaskRouteEffort = forThisTask(stableUpdatePendingRouteDeferredEffort);
     const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
     const speedLabelOf = (value: boolean | 'ultrafast') =>
       value === 'ultrafast'
@@ -12092,14 +12103,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const applyBuiltinFast = (next: boolean | 'ultrafast') => {
       if (agentSwitchIntent) {
         return rememberComposerChoice(
-          stableWriteSessionAgentSwitchIntent({ ...agentSwitchIntent, fastMode: next }),
+          writeTaskAgentSwitchIntent({ ...agentSwitchIntent, fastMode: next }),
           shownSource,
           { fast: next },
         );
       }
       if (!pluginEngineTask) {
         return rememberComposerChoice(
-          stableRunControlAction(
+          runTaskControl(
             () => maker.setFastMode(sessionId, next),
             { fastMode: next },
             { recover: 'refetch', protectModelSelection: true },
@@ -12120,7 +12131,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         recommended: activeManagedRouteQuickEffort.recommendedEffort ?? null,
         recommendedLabel: t('models.modelGroups.picker.routeDefault'),
         labelOf,
-        onEffortChange: activeManagedRouteQuickEffort.onChange,
+        onEffortChange: forThisTask(activeManagedRouteQuickEffort.onChange),
         speed: !activeSessionModelGroupBinding.pendingSwitch && !pluginEngineTask && canFastBuiltin
           ? {
               value: composerPillFastOn,
@@ -12142,7 +12153,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         effort: pendingEffort,
         labelOf,
         onEffortChange: (next) => rememberComposerChoice(
-          stableUpdatePendingRouteDeferredEffort(next),
+          updateTaskRouteEffort(next),
           pendingMergedSourceInfo.source,
           { effort: next },
         ),
@@ -12181,7 +12192,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }
             : null;
           if (pluginEngineSwitchIntent) {
-            return rememberComposerChoice(stableSelectComposerPluginEngine({
+            return rememberComposerChoice(selectTaskPluginEngine({
               providerId: pluginEngineSwitchIntent.providerId,
               modelId: pluginEngineSwitchIntent.model,
               effort: valid,
@@ -12190,7 +12201,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (currentSession) {
             const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
-            return rememberComposerChoice(stableRunControlAction(async () => {
+            return rememberComposerChoice(runTaskControl(async () => {
               const result = await maker.setModel(sessionId, model, undefined, { effort: valid, fastMode: false, taskChoice: true });
               if (isModelSetSuperseded(result)) {
                 showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
@@ -12217,13 +12228,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       onEffortChange: (next) => {
         if (agentSwitchIntent) {
           return rememberComposerChoice(
-            stableWriteSessionAgentSwitchIntent({ ...agentSwitchIntent, effort: next }),
+            writeTaskAgentSwitchIntent({ ...agentSwitchIntent, effort: next }),
             shownSource,
             { effort: next },
           );
         }
         return rememberComposerChoice(
-          stableRunControlAction(
+          runTaskControl(
             () => maker.setEffort(sessionId, next, { taskChoice: true }),
             { effort: next },
             { recover: 'refetch', protectModelSelection: true },
@@ -12259,6 +12270,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     composerPluginEngine,
     composerSelectedSourceDisconnected,
     currentSession,
+    deviceId,
+    isCurrentComposerTask,
     maker,
     nextAgentDeviceId,
     pendingMergedSourceInfo,
@@ -12497,7 +12510,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const stagedSafetySelectionKey = activeSessionModelGroupBinding?.pendingSwitch
     ? `${activeSessionModelGroupBinding.selection.type}:${activeSessionModelGroupBinding.selection.id}`
     : null;
-  const triggerPendingSafetySwitchRetry = useCallback((): boolean => {
+  const triggerPendingSafetySwitchRetry = (): boolean => {
     const episode = safetyRefusalEpisodeRef.current;
     if (!episode || !sessionId || episode.sessionId !== sessionId || !episode.pendingAutoRetry) {
       return false;
@@ -12534,18 +12547,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       void continueTailBanner();
     }
     return true;
-  }, [
-    sessionId,
-    controlBusy,
-    updateSafetyRefusalEpisode,
-    continueTailBanner,
-    inputProjection.errorRetryText,
-    inputProjection.tailRecovery?.id,
-    currentRecoveryClientId,
-    retryQueueErrorWithRecovery,
-    canContinueError,
-    continueQueueError,
-  ]);
+  };
   useEffect(() => {
     updateSafetyRefusalEpisode((prev) =>
       syncSafetyRefusalEpisode(prev, {
@@ -12585,7 +12587,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     controlBusy,
     modelSheetOpen,
     safetySwitchSettledSeq,
-    triggerPendingSafetySwitchRetry,
+    sessionId,
+    currentSession,
+    maker,
+    t,
+    tailBannerState,
+    tailBannerBusy,
+    inputProjection.errorRetryText,
+    inputProjection.tailRecovery?.id,
+    currentRecoveryClientId,
+    canContinueError,
+    queueAvailabilityReason,
+    queueBusy,
+    outboxConnectionDispatchBlocked,
+    isHistoryRecoveryPending,
+    invalidateHistoryRecoveryNavigation,
     updateSafetyRefusalEpisode,
   ]);
   const openSafetySwitchModelPicker = useStableCallback((source: 'queue' | 'tail') => {

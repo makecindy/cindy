@@ -290,7 +290,7 @@
       "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx": 1
     },
     "mobileCallbackOnLiveTaskState": {
-      "apps/mobile/app/sessions/[sessionId].tsx": 2
+      "apps/mobile/app/sessions/[sessionId].tsx": 1
     }
   }
 }

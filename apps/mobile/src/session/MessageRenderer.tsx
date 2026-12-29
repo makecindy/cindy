@@ -850,11 +850,16 @@ const readingTailCheck = (fresh: boolean | (() => boolean)) => typeof fresh === 
 
 const DISCLOSURE_TAIL_ROWS = 6;
 
-function createListScrollHandler<Position>(
-  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>, position: Position) => void,
+function bindReadingPosition<Event, Position>(run: (event: Event, position: Position) => void, position: Position) {
+  return (event: Event) => run(event, position);
+}
+
+function usePositionBoundHandler<Event, Position>(
   position: Position,
+  run: (event: Event, isCurrentPosition: boolean) => void,
 ) {
-  return (event: NativeSyntheticEvent<NativeScrollEvent>) => onScroll(event, position);
+  const runForPosition = useStableCallback((event: Event, bound: Position) => run(event, bound === position));
+  return useMemo(() => bindReadingPosition(runForPosition, position), [runForPosition, position]);
 }
 
 function createMessageItemRenderer({ actions, companionContinuationKeys, focusedItemKey }: {
@@ -3524,7 +3529,7 @@ export function MessageRenderer(incomingProps: {
   const handleScroll = (
     event: NativeSyntheticEvent<NativeScrollEvent>,
     isFinalDragSample = false,
-    canSaveReadingPosition = true,
+    isCurrentPosition = true,
   ) => {
     messageListVisibility.viewportChanged();
     richContent?.onScroll();
@@ -3597,7 +3602,7 @@ export function MessageRenderer(incomingProps: {
       && Math.min(metrics.offsetY, previousOffsetY) >= 0
       && Math.max(metrics.offsetY, previousOffsetY) <= metrics.contentHeight - metrics.viewportHeight
       && Math.abs(metrics.offsetY - previousOffsetY) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-      if (canSaveReadingPosition) takeOverEntryPosition();
+      if (isCurrentPosition) takeOverEntryPosition();
     }
     const debugFlags = Number(isDragSample) | (Number(isMomentumScrollingRef.current) << 1)
       | (Number(readingOlderRef.current) << 2) | (Number(nearBottomRef.current) << 3);
@@ -3620,10 +3625,10 @@ export function MessageRenderer(incomingProps: {
           && (readingPositionActiveRef.current?.() ?? true)) {
           const anchor = captureCurrentHistoryAnchor(true);
           const tail = readingTailRef.current;
-          if (anchor && canSaveReadingPosition) readingPosition?.write({ anchor, atEnd: false, ...(tail ? { readingTail: tail } : {}) });
+          if (anchor && isCurrentPosition) readingPosition?.write({ anchor, atEnd: false, ...(tail ? { readingTail: tail } : {}) });
         }
       }
-      attemptAutoLoadEarlier(metrics);
+      if (isCurrentPosition) attemptAutoLoadEarlier(metrics);
       if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
       return;
     }
@@ -3713,23 +3718,19 @@ export function MessageRenderer(incomingProps: {
       runStickToLatestVerify();
     }
     acknowledgeCompanionReadRef.current();
-    attemptAutoLoadEarlier(metrics);
+    if (isCurrentPosition) attemptAutoLoadEarlier(metrics);
     if (shareSelectionActiveRef.current) scheduleStickyShareCheck();
-    if (canSaveReadingPosition) saveCurrentReadingPosition();
+    if (isCurrentPosition) saveCurrentReadingPosition();
   };
 
-  const handleScrollForPosition = useStableCallback((
+  const handleListScroll = usePositionBoundHandler(readingPosition, (
     event: NativeSyntheticEvent<NativeScrollEvent>,
-    position: typeof readingPosition,
+    isCurrentPosition,
   ) => {
     scrollMotion.note(event.nativeEvent.contentOffset.y,
       programmaticScrollInFlightRef.current && reopeningAnchorRef.current !== null);
-    handleScroll(event, false, position === readingPosition);
+    handleScroll(event, false, isCurrentPosition);
   });
-  const handleListScroll = useMemo(
-    () => createListScrollHandler(handleScrollForPosition, readingPosition),
-    [handleScrollForPosition, readingPosition],
-  );
 
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
     if (!historyPositioningRef.current) return;
@@ -3809,13 +3810,16 @@ export function MessageRenderer(incomingProps: {
   const onUserScrollBeginRef = useRef(onUserScrollBegin);
   onUserScrollBeginRef.current = onUserScrollBegin;
 
-  const handleScrollBeginDrag = useStableCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const handleScrollBeginDrag = usePositionBoundHandler(readingPosition, (
+    event: NativeSyntheticEvent<NativeScrollEvent>,
+    isCurrentPosition,
+  ) => {
     onUserScrollBeginRef.current?.();
     if (!historyPositioningRef.current) return;
     disclosureResizePendingRef.current.clear();
     disclosureFollowSuspendedRef.current = false;
     disclosureViewportRef.current = null;
-    takeOverEntryPosition();
+    if (isCurrentPosition) takeOverEntryPosition();
     richContent?.onScroll();
     const nativeMetrics = {
       contentHeight: event.nativeEvent.contentSize.height,
@@ -3833,12 +3837,15 @@ export function MessageRenderer(incomingProps: {
     }
     lastAutoLoadEarlierKeyRef.current = null;
     lastLoadNewerKeyRef.current = null;
-    attemptAutoLoadEarlier(nativeMetrics);
+    if (isCurrentPosition) attemptAutoLoadEarlier(nativeMetrics);
     handoffHistoryPrependToUser();
   });
 
-  const handleScrollEndDrag = useStableCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    handleScroll(event, true);
+  const handleScrollEndDrag = usePositionBoundHandler(readingPosition, (
+    event: NativeSyntheticEvent<NativeScrollEvent>,
+    isCurrentPosition,
+  ) => {
+    handleScroll(event, true, isCurrentPosition);
     isDraggingRef.current = false;
     dragStartOffsetYRef.current = null;
     if (nearBottomRef.current) {
@@ -3867,8 +3874,11 @@ export function MessageRenderer(incomingProps: {
     handoffHistoryPrependToUser();
   }, [handoffHistoryPrependToUser]);
 
-  const handleMomentumScrollEnd = useStableCallback((event?: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (event) handleScroll(event);
+  const handleMomentumScrollEnd = usePositionBoundHandler(readingPosition, (
+    event: NativeSyntheticEvent<NativeScrollEvent> | undefined,
+    isCurrentPosition,
+  ) => {
+    if (event) handleScroll(event, false, isCurrentPosition);
     isMomentumScrollingRef.current = false;
     scheduleHistoryPrependUserHandoffSettle();
     scheduleAndroidHistoryPrependCommitCheck();

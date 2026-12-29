@@ -131,7 +131,7 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     const beginLoadEarlierSource = source.slice(beginLoadEarlierStart, beginLoadEarlierEnd);
     expect(beginLoadEarlierSource).toContain('if (userScrollForOlderRef.current)');
     expect(beginLoadEarlierSource).toContain('nearBottomRef.current = false');
-    const dragStart = source.indexOf('const handleScrollBeginDrag = useStableCallback');
+    const dragStart = source.indexOf('const handleScrollBeginDrag = usePositionBoundHandler');
     const dragEnd = source.indexOf('const handleScrollEndDrag', dragStart);
     const dragSource = source.slice(dragStart, dragEnd);
     expect(dragSource).not.toContain('readingOlderRef.current = false');

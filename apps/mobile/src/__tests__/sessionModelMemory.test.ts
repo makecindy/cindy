@@ -161,6 +161,10 @@ const effortControlSource = ts.transpileModule(
    return (${pageCallbacks.get('composerEffortShortcut')})();`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
+const isCurrentComposerTaskSource = ts.transpileModule(
+  `return (${pageCallbacks.get('isCurrentComposerTask')});`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
 
 const account = (providerId: string) => ({ agentKind: 'codex' as const, providerId, model: 'gpt-6' });
 const mergedTask = {
@@ -179,7 +183,7 @@ function effortControl(state: Record<string, unknown> = {}) {
   const applied = vi.fn(async () => true);
   const env = {
     canConfigureSessionModel: true, composerSelectedSourceDisconnected: false, t: (key: string) => key,
-    sessionId: 'task', currentSession: { model: 'gpt-6' }, maker: {}, showTransientNotice: vi.fn(),
+    sessionId: 'task', deviceId: 'mac', isCurrentComposerTask: () => true, currentSession: { model: 'gpt-6' }, maker: {}, showTransientNotice: vi.fn(),
     composerDisplaySession: { providerId: 'account-a', model: 'gpt-6', effort: 'medium' },
     composerDisplayAgentKind: 'codex', composerActiveSourceProvider: { id: 'account-a' },
     composerCatalogModel: { efforts: ['medium', 'high'], supportsFastMode: true },
@@ -245,6 +249,31 @@ describe('the effort and speed control beside the input box', () => {
     expect(otherComputerMemory.remoteAgentModelMemoryFor('studio').getEffort('codex', 'account-a', 'gpt-6')).toBe('high');
     expect(onMac().getEffort('codex', 'account-a', 'gpt-6')).toBeUndefined();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the running model', {}],
+    ['a model picked for the next message', { agentSwitchIntent: { targetAgentKind: 'codex' } }],
+    ['a merged model picked for the next message', { pendingMergedSourceInfo: { efforts: ['medium', 'high'], effortLabel: '', source: null } }],
+    ['a plugin engine model', { composerPluginEngine: { modelId: 'gemini', engine: { providerId: 'acp-plugin:agy', models: [{ id: 'gemini', efforts: ['low', 'high'] }] } } }],
+    ['a custom route', { activeSessionModelGroupBinding: { selection: { type: 'route', id: 'mine' } }, activeManagedRouteQuickEffort: { efforts: ['medium', 'high'], effort: 'medium' } }],
+  ])('does nothing for %s once the page shows another task or computer', async (_name, state) => {
+    const isShowing = (deviceId: string, sessionId: string) => new Function(
+      'deviceId', 'sessionId', isCurrentComposerTaskSource,
+    )(deviceId, sessionId) as (deviceId: string, sessionId: string) => boolean;
+    for (const [showing, applies] of [[isShowing('mac', 'next-task'), false], [isShowing('studio', 'task'), false], [isShowing('mac', 'task'), true]] as const) {
+      const apply = vi.fn(async () => true);
+      const { control } = effortControl({
+        stableRunControlAction: apply, stableWriteSessionAgentSwitchIntent: apply,
+        stableSelectComposerPluginEngine: apply, stableUpdatePendingRouteDeferredEffort: apply,
+        ...state, isCurrentComposerTask: showing,
+        ...('activeManagedRouteQuickEffort' in state
+          ? { activeManagedRouteQuickEffort: { ...state.activeManagedRouteQuickEffort, onChange: apply } } : {}),
+      });
+      expect(await control.onEffortChange('high')).toBe(applies);
+      expect(await control.speed?.onChange(true) ?? applies).toBe(applies);
+      expect(apply.mock.calls.length > 0).toBe(applies);
+    }
   });
 
   it('remembers a plugin engine model', async () => {

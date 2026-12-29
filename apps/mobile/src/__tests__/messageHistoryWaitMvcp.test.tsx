@@ -1810,7 +1810,7 @@ describe('memory held by a message list that stays open', () => {
     try {
       for (let round = 0; round < renders; round += 1) renderOnce(round);
       act(() => { vi.runOnlyPendingTimers(); });
-      await collectGarbage();
+      await act(collectGarbage);
       expect(countAlive(refs)).toBeLessThanOrEqual(8);
     } finally {
       view.unmount();
