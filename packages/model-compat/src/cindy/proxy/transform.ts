@@ -1560,16 +1560,21 @@ export function createResponsesCumulativeAudioRecoveryRule(): RecoveryRule {
   };
 }
 
+const RESPONSES_AUDIO_FORMAT_CLAUSE_RE =
+  /^\s+(?:for|in|with)\b[^.!?;,)\]}]*\b(?:formats?|codecs?|encodings?|mime|media\s+types?|mp3|wav|ogg|flac|aac|m4a|opus|webm|pcm)\b/i;
+
 const RESPONSES_AUDIO_INPUT_UNSUPPORTED_RE =
-  /\baudio inputs? (?:is|are) (?:not (?:available|supported)|unsupported)\b|\b(?:does not|doesn't) (?:support|accept) (?:audio inputs?\b|['"`]?input_audio['"`]?(?=$|[\s.,;)\]"'`]))/i;
+  /\baudio inputs? (?:is|are) (?:not (?:available|supported)|unsupported)\b|\b(?:does not|doesn't) (?:support|accept) (?:audio inputs?|(?:'input_audio'|"input_audio"|`input_audio`|input_audio)(?: (?:content (?:type|part)s?|inputs?))?)(?=$|[,;!?)\]}]|[."'`](?![\w$])|\s+(?:for|in|on|at|by|from|via|through|yet|here|currently|now)\b)/i;
 
 const RESPONSES_INPUT_AUDIO_PART_UNSUPPORTED_RE =
-  /(?:^|[\s:(["'`])input_audio['"`]?(?: (?:content (?:type|part)s?|inputs?))? (?:is|are) (?:not (?:available|supported)|unsupported)\b|\bunsupported (?:input )?(?:content )?(?:type|part)\s*(?::\s*|\s+)['"`]?input_audio['"`]?(?=$|[\s.,;)\]"'`])/i;
+  /(?:^|[\s:(["'`])(?:'input_audio'|"input_audio"|`input_audio`|input_audio)(?: (?:content (?:type|part)s?|inputs?))? (?:is|are) (?:not (?:available|supported)|unsupported)\b|\bunsupported (?:input )?(?:content )?(?:type|part)\s*(?::\s*|\s+)(?:'input_audio'|"input_audio"|`input_audio`|input_audio)(?=$|[,;!?)\]}]|[."'`](?![\w$])|\s+(?:for|in|on|at|by|from|via|through|yet|here|currently|now)\b)/i;
 
 function matchesResponsesToolAudioRejection(text: string): boolean {
   const normalized = text.replace(/\\+(?=["'])/g, '');
-  return RESPONSES_AUDIO_INPUT_UNSUPPORTED_RE.test(normalized)
-    || RESPONSES_INPUT_AUDIO_PART_UNSUPPORTED_RE.test(normalized);
+  const match = RESPONSES_AUDIO_INPUT_UNSUPPORTED_RE.exec(normalized)
+    ?? RESPONSES_INPUT_AUDIO_PART_UNSUPPORTED_RE.exec(normalized);
+  if (!match) return false;
+  return !RESPONSES_AUDIO_FORMAT_CLAUSE_RE.test(normalized.slice(match.index + match[0].length));
 }
 
 export function createResponsesToolAudioRecoveryRule(opts: {
