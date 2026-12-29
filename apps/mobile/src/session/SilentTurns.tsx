@@ -21,10 +21,11 @@ interface TurnSegment {
   items: MobileMessageRenderItem[];
 }
 
-function SilentTurnSegment({ open, arriving, replacesRows, instant, onResize, onVisibleHeight, onClosed, children }: {
+function SilentTurnSegment({ open, arriving, replacesRows, animates, instant, onResize, onVisibleHeight, onClosed, children }: {
   open: boolean;
   arriving: boolean;
   replacesRows: boolean;
+  animates: boolean;
   instant: boolean;
   onResize(): void;
   onVisibleHeight(height: number): void;
@@ -35,7 +36,7 @@ function SilentTurnSegment({ open, arriving, replacesRows, instant, onResize, on
   const { height: screenHeight } = useWindowDimensions();
   return (
     <ProcessDisclosureBody open={open || !landed} instant={instant} onVisibleHeight={onVisibleHeight}
-      travel={arriving ? undefined : screenHeight} onResize={open ? undefined : onResize}
+      travel={arriving ? undefined : screenHeight} onResize={open && animates ? undefined : onResize}
       onMeasured={() => setLanded(true)} onClosed={onClosed}>
       <View style={replacesRows ? MESSAGE_STACK : SPACED_MESSAGE_STACK}>{children()}</View>
     </ProcessDisclosureBody>
@@ -110,7 +111,7 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
         </View>
       </ProcessDisclosureBody>
       {segments.map((segment, index) => (
-        <SilentTurnSegment key={segment.key} open={open} arriving={segment.arriving} instant={revealing} onResize={syncLayout}
+        <SilentTurnSegment key={segment.key} open={open} arriving={segment.arriving} animates={animates} instant={revealing} onResize={syncLayout}
           replacesRows={segment.arriving && replacesRows && index === 0}
           onClosed={() => {
             segmentHeights.delete(segment.key);

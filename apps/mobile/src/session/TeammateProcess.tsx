@@ -77,7 +77,8 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   const bounded = travel !== undefined;
   const furthest = bounded ? Math.min(contentHeight, travel) : contentHeight;
   const [disclosure, setDisclosure] = useState({ revision, open, moving: false });
-  if (disclosure.revision !== revision || disclosure.open !== open) setDisclosure({ revision, open, moving: !instant });
+  const still = onResize !== undefined && reduceMotion !== false;
+  if (disclosure.revision !== revision || disclosure.open !== open) setDisclosure({ revision, open, moving: !instant && !still });
   const onClosedRef = useRef(onClosed);
   useLayoutEffect(() => { onClosedRef.current = onClosed; });
   useLayoutEffect(() => {
@@ -88,27 +89,20 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       return;
     }
     if (open && contentHeight === 0) return;
-    const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
-    const finishClosing = () => {
-      setMounted(false);
-      setUncovered(0);
-      onClosedRef.current?.();
-    };
-    if (!open && onResize && reduceMotion !== false) {
-      finishClosing();
-      settled();
-      onResize();
-      return;
-    }
     if (atRest.current && !open) height.setValue(furthest);
     atRest.current = false;
+    const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
     if (open && bounded && reduceMotion === false) return animateDisclosureOpening(height, furthest, settled);
     const resizing = onResize ? height.addListener(onResize) : null;
     const animation = Animated.timing(height, { toValue: open ? furthest : 0,
       duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
     animation.start(({ finished }) => {
       if (!finished) return;
-      if (!open) finishClosing();
+      if (!open) {
+        setMounted(false);
+        setUncovered(0);
+        onClosedRef.current?.();
+      }
       settled();
     });
     return () => {
@@ -116,6 +110,17 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       animation.stop();
     };
   }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving, onResize]);
+  const laidOutOpen = useRef(open);
+  useLayoutEffect(() => {
+    if (laidOutOpen.current === open) return;
+    laidOutOpen.current = open;
+    if (!still) return;
+    if (!open) {
+      setUncovered(0);
+      onClosedRef.current?.();
+    }
+    onResize();
+  }, [open, still, onResize]);
   if (!open && !mounted) return null;
   const opacity = !shownWhole || !disclosure.moving ? undefined : contentHeight === 0 ? 0
     : height.interpolate({ inputRange: [contentHeight - SUMMARY_TITLE_CLEARANCE, contentHeight], outputRange: [0, 1], extrapolate: 'clamp' });

@@ -24,15 +24,15 @@ function flatten(style: unknown): Style {
 
 class Value {
   static moved = (_value: Value) => {};
-  private listeners = new Map<string, () => void>();
+  private listeners = new Map<string, (state: { value: number }) => void>();
   private nextListener = 0;
   constructor(public current: number) {}
   setValue(next: number) {
     this.current = next;
     Value.moved(this);
-    for (const listener of [...this.listeners.values()]) listener();
+    for (const listener of [...this.listeners.values()]) listener({ value: next });
   }
-  addListener(listener: () => void) {
+  addListener(listener: (state: { value: number }) => void) {
     const id = String(++this.nextListener);
     this.listeners.set(id, listener);
     return id;
@@ -211,9 +211,9 @@ async function mountChat(os: 'android' | 'ios', arrives = false) {
       const { height } = (container('last').parentElement as Laid).laidStyle!;
       return typeof height === 'number' ? height - row('last').bottom : 'moves apart from the rows';
     },
-    tapWatchingWhatShowsAheadOfReact: async () => {
+    whatShowsAheadOfReact: async (run: () => Promise<unknown>) => {
       const shown: { fold: number; gap: number }[] = shownAheadOfReact = [];
-      await act(async () => root.querySelector<HTMLElement>('[data-tap]')!.click());
+      await run();
       shownAheadOfReact = null;
       return shown;
     },
@@ -238,11 +238,33 @@ describe.each(['ios', 'android'] as const)('rows below a folded row that closes 
     await chat.pass(400);
     expect([chat.foldHeight() > MESSAGE, chat.gapBelow()]).toEqual([true, 0]);
     const headerTop = chat.headerTop();
-    const shown = await chat.tapWatchingWhatShowsAheadOfReact();
+    const shown = await chat.whatShowsAheadOfReact(chat.tap);
     expect(shown.filter(({ gap }) => gap !== 0)).toEqual([]);
     expect(chat.foldHeight()).toBe(HEADER);
     expect(chat.gapBelow()).toBe(0);
     expect(chat.headerTop()).toBe(headerTop);
+  });
+
+  it('make room for it in the same frame it opens under reduced motion', async () => {
+    phone.reduceMotion = true;
+    const chat = await mountChat(os);
+    const headerTop = chat.headerTop();
+    for (const visit of ['first', 'second']) {
+      const frames: { fold: number; gap: number }[] = [];
+      const shown = await chat.whatShowsAheadOfReact(async () => {
+        await chat.tap();
+        for (let frame = 0; frame < 12; frame += 1) {
+          frames.push({ fold: chat.foldHeight(), gap: chat.gapBelow() });
+          await chat.pass(FRAME);
+        }
+      });
+      expect([visit, ...[...shown, ...frames].filter(({ gap }) => gap !== 0)]).toEqual([visit]);
+      expect(chat.foldHeight()).toBeGreaterThan(MESSAGE);
+      expect(chat.headerTop()).toBe(headerTop);
+      await chat.tap();
+      await chat.pass(400);
+      expect([chat.foldHeight(), chat.gapBelow()]).toEqual([HEADER, 0]);
+    }
   });
 
   it('stay attached to it through every step of the motion', async () => {
