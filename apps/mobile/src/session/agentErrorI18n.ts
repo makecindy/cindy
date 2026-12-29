@@ -1,5 +1,6 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
+import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
@@ -178,6 +179,7 @@ export function localizeAgentError(
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
+  if (shouldExplainUnreadableAcpMedia(message, reasonStr)) return i18n.t('session.tail.acpUnreadableMedia');
   if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return i18n.t('session.tail.claudeRefusalFallbackUnavailable');

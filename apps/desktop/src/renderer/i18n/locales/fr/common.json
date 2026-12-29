@@ -21003,6 +21003,7 @@
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "acpInlineMediaLimit": "Le volume des images et autres médias de cette conversation dépasse la limite du moteur.",
       "continueWithText": "Continuer avec le texte seul",
+      "acpUnreadableMedia": "Le moteur n’a pas pu lire un fichier ou un média de la conversation. Envoyez un message contenant uniquement du texte pour continuer. Si le problème persiste, créez une tâche.",
       "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
