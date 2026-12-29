@@ -9729,6 +9729,14 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       createdByGroup: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
     }, rules)).toBe(true);
     expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Group Cindy root', pinnedAt: null, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(true);
+    expect(isLocalSessionHiddenByFallbackRules({
+      source: 'desktop', title: 'Pinned group Cindy root', pinnedAt: 1, hasCreatedBySession: false,
+      isGroupAssistant: true, workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    }, rules)).toBe(false);
+    expect(isLocalSessionHiddenByFallbackRules({
       source: 'desktop', title: 'Private buddy child', pinnedAt: null, hasCreatedBySession: true,
       createdByGroup: false, workingDir: '/repo', projectDir: '/repo', companionRole: null,
     }, rules)).toBe(false);

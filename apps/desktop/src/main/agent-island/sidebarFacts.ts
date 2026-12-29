@@ -13,6 +13,7 @@ import { isTeammateTaskSession } from '../../shared/sessionSource.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { IM_SESSION_CHANNEL_SQL } from '../localDb/sessionQueries.js';
+import { isGroupCindyTask } from '../maker-ipc/groupCollaborationSkill.js';
 
 const LEGACY_SCHEDULE_TITLE_PREFIX = '[Schedule] ';
 
@@ -23,6 +24,7 @@ export interface AgentIslandSessionSidebarFacts {
   pinnedAt: number | null;
   hasCreatedBySession: boolean;
   createdByGroup?: boolean;
+  isGroupAssistant?: boolean;
   workingDir: string | null;
   projectDir: string | null;
   companionRole: string | null;
@@ -55,6 +57,7 @@ export async function readAgentIslandSessionSidebarFacts(
       pinnedAt: row.pinnedAt ?? null,
       hasCreatedBySession: Boolean(row.createdBySession),
       createdByGroup: Boolean(createdBy?.groupId || createdBy?.groupName),
+      isGroupAssistant: isGroupCindyTask(sessionId),
       workingDir: row.workingDir ?? null,
       projectDir: row.projectDir ?? null,
       companionRole: row.companionRole ?? null,
@@ -107,6 +110,7 @@ export function isLocalSessionHiddenByFallbackRules(
     rules.hideGroupChat
     && (
       facts.createdByGroup === true
+      || facts.isGroupAssistant === true
       || isGroupChatSidebarSession({
         source: facts.source,
         companion: facts.companionRole ? { role: facts.companionRole } : null,
