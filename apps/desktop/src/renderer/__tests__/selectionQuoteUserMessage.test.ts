@@ -670,6 +670,37 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     },
   );
 
+  it.each(['copy', 'scroll'] as const)('reopens the menu when a new drag selects the same text after %s', async (dismissTrigger) => {
+    const stream = await renderMessages(vi.fn(async () => true));
+    const answer = screen.getByText(assistantText);
+    const selection = selectText(answer);
+    expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+
+    if (dismissTrigger === 'copy') {
+      fireEvent.copy(stream);
+    } else {
+      fireEvent.scroll(document);
+    }
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+    expect(selection.toString()).toBe(assistantText);
+
+    fireEvent.mouseDown(answer);
+    if (dismissTrigger === 'copy') {
+      selection.removeAllRanges();
+      fireEvent(document, new Event('selectionchange'));
+      setTextSelection(answer);
+    } else {
+      vi.spyOn(selection, 'anchorOffset', 'get').mockReturnValue(assistantText.length);
+      vi.spyOn(selection, 'focusOffset', 'get').mockReturnValue(0);
+    }
+    fireEvent.mouseUp(answer);
+    act(() => { vi.advanceTimersByTime(16); });
+
+    expect(selection.toString()).toBe(assistantText);
+    expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'chat.sideChat.title' })).toBeTruthy();
+  });
+
   it('opens the menu when a drag releases outside and a queued scroll arrives before paint', async () => {
     await renderMessages(vi.fn(async () => true));
     const answer = screen.getByText(assistantText);

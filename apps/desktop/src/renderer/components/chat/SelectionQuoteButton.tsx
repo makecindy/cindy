@@ -230,10 +230,10 @@ export function readSelectionRangeText(range: Range): string {
 }
 
 interface SelectionRangeKey {
-  startContainer: Node;
-  startOffset: number;
-  endContainer: Node;
-  endOffset: number;
+  anchorNode: Node;
+  anchorOffset: number;
+  focusNode: Node;
+  focusOffset: number;
 }
 
 function dropEmptyTail(range: Range, container: HTMLElement): Range {
@@ -244,23 +244,22 @@ function dropEmptyTail(range: Range, container: HTMLElement): Range {
 }
 
 function readSelectionRangeKey(selection: Selection | null): SelectionRangeKey | null {
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
-  const range = selection.getRangeAt(0);
+  if (!selection?.anchorNode || !selection.focusNode || selection.isCollapsed) return null;
   return {
-    startContainer: range.startContainer,
-    startOffset: range.startOffset,
-    endContainer: range.endContainer,
-    endOffset: range.endOffset,
+    anchorNode: selection.anchorNode,
+    anchorOffset: selection.anchorOffset,
+    focusNode: selection.focusNode,
+    focusOffset: selection.focusOffset,
   };
 }
 
 function sameSelectionRangeKey(a: SelectionRangeKey | null, b: SelectionRangeKey | null): boolean {
   return Boolean(
     a && b &&
-    a.startContainer === b.startContainer &&
-    a.startOffset === b.startOffset &&
-    a.endContainer === b.endContainer &&
-    a.endOffset === b.endOffset,
+    a.anchorNode === b.anchorNode &&
+    a.anchorOffset === b.anchorOffset &&
+    a.focusNode === b.focusNode &&
+    a.focusOffset === b.focusOffset,
   );
 }
 
@@ -374,9 +373,9 @@ export function SelectionQuoteButton({
       const currentContainer = containerRef.current;
       const insideContainer = Boolean(target && currentContainer?.contains(target));
       pointerOriginRef.current = insideContainer ? 'inside' : 'outside';
+      cancelAnimationFrame(selectionFrame);
       selectionAtMouseDown = readSelectionRangeKey(window.getSelection());
       if (!insideContainer) {
-        cancelAnimationFrame(selectionFrame);
         dismissedSelectionRef.current = selectionAtMouseDown;
         setAnchor(null);
       }
@@ -389,9 +388,10 @@ export function SelectionQuoteButton({
       const currentContainer = containerRef.current;
       const targetInsideContainer = Boolean(target && currentContainer?.contains(target));
       if (origin === 'outside' && !targetInsideContainer) return;
-      const previousSelection = origin === 'inside' ? selectionAtMouseDown : null;
       cancelAnimationFrame(selectionFrame);
       selectionFrame = requestAnimationFrame(() => {
+        const previousSelection = origin === 'inside' ? selectionAtMouseDown : null;
+        selectionAtMouseDown = null;
         const currentSelection = readSelectionRangeKey(window.getSelection());
         if (sameSelectionRangeKey(currentSelection, previousSelection)) {
           dismissedSelectionRef.current = currentSelection;
@@ -411,8 +411,11 @@ export function SelectionQuoteButton({
       setAnchor(null);
     };
     const onSelectionChange = () => {
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed) {
+      const currentSelection = readSelectionRangeKey(window.getSelection());
+      if (!sameSelectionRangeKey(currentSelection, selectionAtMouseDown)) {
+        selectionAtMouseDown = null;
+      }
+      if (!currentSelection) {
         dismissedSelectionRef.current = null;
         cancelAnimationFrame(selectionFrame);
         if (anchorRef.current) setAnchor(null);
@@ -420,7 +423,7 @@ export function SelectionQuoteButton({
       }
       if (
         dismissedSelectionRef.current &&
-        !sameSelectionRangeKey(readSelectionRangeKey(sel), dismissedSelectionRef.current)
+        !sameSelectionRangeKey(currentSelection, dismissedSelectionRef.current)
       ) {
         dismissedSelectionRef.current = null;
       }
