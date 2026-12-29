@@ -181,6 +181,7 @@ export struct TaskErrorCard {
   @Prop cardId: string = 'task-error';
   @Prop @Watch('rawChanged') rawError: string = '';
   @Prop reason: string = '';
+  @Prop waitingForComputer: boolean = false;
   @Prop retryable: boolean = false;
   @Prop dismissable: boolean = false;
   @Prop busy: boolean = false;
@@ -207,7 +208,7 @@ export struct TaskErrorCard {
           .fontSize(16)
           .fontColor([(this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.status_error'))])
           .margin({ top: 2 })
-        Text(taskErrorTitle(this.interfaceLocale, this.reason))
+        Text(taskErrorTitle(this.interfaceLocale, this.reason, this.rawError, this.waitingForComputer))
           .id(this.cardId + '-title')
           .fontSize(14 * this.uiScale)
           .lineHeight(20 * this.uiScale)

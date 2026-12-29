@@ -6809,6 +6809,19 @@ export interface GhostPipeBadge {
   type: 'badge';
   unread: boolean;
   summary?: string;
+  needsAction?: boolean;
+}
+
+export interface GhostUnreadEntry {
+  ghostId: string;
+  summary?: string;
+  needsAction?: boolean;
+  at: number;
+}
+
+export interface GhostBadgePush extends Partial<GhostUnreadEntry> {
+  ghostId: string;
+  unread: boolean;
 }
 
 export type GhostPipeBadgeResult = { ok: true } | { ok: false; message: string };
@@ -6917,7 +6930,7 @@ export const GHOST_CINDY_EMBED_MAX_TOTAL_CHARS = 65_536;
 export const GHOST_CINDY_EMBED_TIMEOUT_MS = 60_000;
 
 export const GHOST_DIRECT_MEDIA_OPERATIONS = [
-  'image.generate', 'video.generate', 'video.poll', 'video.content',
+  'image.generate', 'image.edit', 'video.generate', 'video.poll', 'video.content',
   'audio.speech', 'audio.transcribe',
 ] as const;
 export type GhostDirectMediaOperation = (typeof GHOST_DIRECT_MEDIA_OPERATIONS)[number];
@@ -6927,7 +6940,12 @@ export type GhostDirectMediaRequest = {
   kind: 'media_request';
   model: string;
 } & (
-  | { operation: 'image.generate' | 'video.generate' | 'audio.speech'; body: Record<string, unknown> }
+  | { operation: 'image.generate' | 'image.edit' | 'video.generate' | 'audio.speech'; body: Record<string, unknown> }
+  | {
+      operation: 'image.edit';
+      body: Record<string, string | number | boolean | null | undefined>;
+      files: Record<string, string | string[]>;
+    }
   | { operation: 'audio.transcribe'; body: Record<string, string>; audioHash: string }
   | { operation: 'video.poll' | 'video.content'; jobRef: string }
 );

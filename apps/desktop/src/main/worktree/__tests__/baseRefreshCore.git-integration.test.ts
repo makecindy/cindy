@@ -606,4 +606,31 @@ describe('baseRefreshCore git integration', () => {
       }),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
+
+  it('allows base refresh when orphan REBASE_HEAD remains while still blocking active rebase-merge', async () => {
+    const f = await createWorktreeFixture();
+    const v2Commit = await f.advanceRemote('README.md', 'v2\n', 'remote update');
+    const wtGitDir = await runGit(f.wtDir, ['rev-parse', '--path-format=absolute', '--git-dir']);
+
+    await fs.mkdir(path.join(wtGitDir, 'rebase-merge'), { recursive: true });
+    expect(await refreshWorktreeBaseForSession('sess-1', f.ports)).toMatchObject({
+      ok: false,
+      status: 'fetched-not-fast-forwarded',
+      blockedReason: 'git-operation-in-progress',
+    });
+
+    await fs.rm(path.join(wtGitDir, 'rebase-merge'), { recursive: true, force: true });
+    await fs.writeFile(path.join(wtGitDir, 'REBASE_HEAD'), `${f.v1Commit}\n`, 'utf8');
+
+    const result = await refreshWorktreeBaseForSession('sess-1', f.ports);
+    expect(result).toEqual({
+      ok: true,
+      status: 'updated',
+      previousCommit: f.v1Commit,
+      currentCommit: v2Commit,
+      updatedCommits: 1,
+      targetRef: 'refs/remotes/origin/main',
+    });
+    expect(await runGit(f.wtDir, ['rev-parse', 'HEAD'])).toBe(v2Commit);
+  });
 });

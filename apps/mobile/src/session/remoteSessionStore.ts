@@ -1,3 +1,4 @@
+import { timedStallWork } from '@/debug/stallWork';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
@@ -1975,6 +1976,7 @@ const SESSION_METADATA_FIELDS = new Set([
   'lastActivityAt',
   'activeTurnStartedAt',
   'interruptedTurnStartedAt',
+  'interruptedAwaitingAnswerAt',
   'lastTurnEndedAt',
   'clearedAt',
   'sdkSessionId',
@@ -2194,7 +2196,7 @@ let publishedHomeSessions = homeSessions;
 let publishedHomeStatusVersion = homeStatusVersion;
 let backgroundUpdateDepth = 0;
 
-function publishHomeList(): void {
+const publishHomeList = timedStallWork('store_notify', function (): void {
   if (homeListPublishTimer !== null) {
     clearTimeout(homeListPublishTimer);
     homeListPublishTimer = null;
@@ -2205,7 +2207,7 @@ function publishHomeList(): void {
   homeListUpdates = [];
   for (const update of updates) update();
   for (const sub of homeListSubs) sub();
-}
+});
 
 function publishHomeListSoon(): void {
   homeListPublishTimer ??= setTimeout(publishHomeList,
@@ -2221,7 +2223,7 @@ function updateInBackground<T>(work: () => T): T {
   }
 }
 
-function emitNow(): void {
+const emitNow = timedStallWork('store_notify', function (): void {
   if (runningActivityEmitTimer !== null) {
     clearTimeout(runningActivityEmitTimer);
     runningActivityEmitTimer = null;
@@ -2322,7 +2324,7 @@ function emitNow(): void {
     }
   }
   for (const sub of previewCallbacks) sub();
-}
+});
 
 function emit(): void {
   if (emitBatchDepth > 0) {
@@ -2476,6 +2478,11 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
     else delete next.clearBoundary;
   } else if (known?.deviceId === incoming.deviceId && known.value !== null) {
     incoming.value = Math.max(known.value, incoming.value ?? 0);
+  }
+  if (next.sessionId === sessionId && next.restoredQuestionClientIds === undefined && previous?.restoredQuestionClientIds
+    && (!known || !incoming || known.deviceId === incoming.deviceId)) {
+    next.restoredQuestionClientIds = previous.restoredQuestionClientIds;
+    if (previous.restoredQuestionBatch) next.restoredQuestionBatch = previous.restoredQuestionBatch;
   }
   if (next.sessionId === sessionId && next.pendingQueue.length) {
     const ids = next.pendingQueue.map(item => item.clientId);
@@ -6833,12 +6840,14 @@ export const remoteSessionStore = {
       changed = writeSessionLiveActivity(sessionId, next) || changed;
       bumpSessionActivityIncomingEpoch(deviceId, sessionId);
       const current = readSessionRunStatus(sessionId);
-      changed = writeSessionRunStatus(sessionId, clearLiveGenerationOnWideRunStart(current, {
-        ...current,
-        isRunning: true,
-        sideTaskRunning: current.sideTaskRunning,
-        startedAt: current.startedAt ?? Date.now(),
-      })) || changed;
+      changed = writeSessionRunStatus(sessionId, phase === 'needs-interaction' && payload.isTurnRunning === false
+        ? { ...current, isRunning: false }
+        : clearLiveGenerationOnWideRunStart(current, {
+          ...current,
+          isRunning: true,
+          sideTaskRunning: current.sideTaskRunning,
+          startedAt: current.startedAt ?? Date.now(),
+        })) || changed;
       if (phase === 'needs-interaction') {
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
       }

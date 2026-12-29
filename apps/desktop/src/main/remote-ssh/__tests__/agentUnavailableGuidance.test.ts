@@ -1,5 +1,5 @@
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
+import os, { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -10,7 +10,7 @@ import {
 } from '@cindy/maker-remote-ssh';
 
 vi.mock('electron', () => ({
-  app: { getPreferredSystemLanguages: () => ['en'], getPath: () => os.tmpdir() },
+  app: { isReady: () => true, getPreferredSystemLanguages: () => ['en'], getPath: () => os.tmpdir() },
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] },
 }));
@@ -34,9 +34,9 @@ vi.mock('../../maker-host/rehydrateCloseSuppression.js', () => ({
 vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: vi.fn(),
 }));
-vi.mock('../../device-link/networkChanges.js', () => ({
-  nudgeNetworkWatch: vi.fn(),
-  watchNetworkChanges: vi.fn(() => () => {}),
+vi.mock('node:os', async (original) => ({
+  ...await original<typeof import('node:os')>(),
+  networkInterfaces: vi.fn(),
 }));
 vi.mock('../../powerMonitorHub.js', () => ({
   onPowerMonitorEvent: vi.fn(() => () => {}),
@@ -50,7 +50,8 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 
 import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
 import { setMainLocale } from '../../i18n.desktop.js';
-import { formatAgentUnavailableError } from '../index.js';
+import { NETWORK_POLL_ACTIVE_MS, watchNetworkChanges } from '../../device-link/networkChanges.js';
+import { disposeRemoteSshPool, formatAgentUnavailableError, getRemoteSshPool, registerRemoteSshIpc } from '../index.js';
 import { reconcileSshDirectory } from '../remoteSshReloadCore.js';
 
 const LOCALES_DIR = path.resolve(__dirname, '../../../renderer/i18n/locales');
@@ -338,4 +339,39 @@ describe('SSH_AGENT_UNAVAILABLE opt-in key guidance', () => {
     expect(pool.get('managed-st')?.config.identityFile).toBe(keyPath);
     expect(pool.get('managed-st')?.config.managedByCindy).toBe(true);
   });
+});
+
+it('retries SSH when an IPv6-only VPN returns without rebinding Device Link', async () => {
+  vi.useFakeTimers();
+  const read = vi.mocked(networkInterfaces).mockReturnValue({});
+  const rebind = vi.fn();
+  const refresh = vi.fn();
+  const stop = watchNetworkChanges(rebind, { onTunnelAddressesChanged: refresh });
+  try {
+    registerRemoteSshIpc();
+    const retry = vi.spyOn(getRemoteSshPool(), 'retryAfterNetworkChange').mockReturnValue([]);
+    const address = {
+      internal: false, family: 'IPv6' as const, address: 'fd12::1', cidr: 'fd12::1/64',
+      netmask: 'ffff:ffff:ffff:ffff::', mac: '00:00:00:00:00:00', scopeid: 0,
+    };
+    read.mockReturnValue({ utun4: [address] });
+    vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(rebind).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    read.mockReturnValue({ utun5: [address] });
+    vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    read.mockReturnValue({ en0: [{ ...address, address: '2001:db8::1', cidr: '2001:db8::1/64' }] });
+    vi.advanceTimersByTime(NETWORK_POLL_ACTIVE_MS);
+    expect(rebind).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledTimes(2);
+  } finally {
+    stop();
+    vi.useRealTimers();
+    await disposeRemoteSshPool();
+  }
 });

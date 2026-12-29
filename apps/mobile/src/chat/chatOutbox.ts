@@ -369,14 +369,17 @@ export function createChatOutboxDelivery(deps: {
       elapsedMs: Date.now() - startedAt,
     });
     const code = (error as { code?: string })?.code ?? message;
+    const operationConflict = stage === 'post' && status === 409 && code === 'OPERATION_CONFLICT';
     const attachmentRejected = stage === 'post' && row.enqueueStarted === true && !previouslyStarted
       && row.chat?.input.conversationKind === undefined && !!row.chat?.input.attachments?.length
       && (status === 400 || status === 413 || status === 422)
-      && ['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(code);
+      && ['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(code)
+      && row.chat?.operationConflict !== true;
     try {
       await store.update(row, { state: refused ? 'failed' : 'queued', error: message,
         ...(refused && !previouslyStarted && !row.chat!.messageId
-          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined, attachmentRejected: attachmentRejected || undefined } } : {}),
+          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined, attachmentRejected: attachmentRejected || undefined,
+            ...(operationConflict ? { operationConflict: true } : {}) } } : {}),
         ...(lost ? { suspended: true } : {}) });
     } catch { }
     try {

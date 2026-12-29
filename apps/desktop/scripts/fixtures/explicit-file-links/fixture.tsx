@@ -7,11 +7,15 @@ let restored = false;
 const content = '[查看报告](/fixture/report.html)\n\n[下载 PDF](/fixture/report.pdf)\n\n自动识别：/fixture/missing.txt\n\n行内代码：`/fixture/missing.txt`';
 const htmlShortcutContent = '[demo.html](documents/demo.html)';
 const htmlShortcutSessionId = 'fixture';
+const markdownContent = '[查看安装说明](docs/guide.md#安装说明) · [查看英文标题](guide.md#setup)';
 
 mountPage({
   route: '/sessions/fixture',
   host: ctx => ({
     resolvePath: ctx.case === 'remote' ? forbid('resolvePath on remote file') : async ({ href, refresh }: { href: string; refresh?: boolean }) => {
+      if (ctx.case === 'markdown' && refresh && (href === 'docs/guide.md' || href === 'guide.md')) {
+        return { status: 'unique', candidates: ['/fixture/docs/guide.md'], kind: 'file' };
+      }
       const path = ctx.case === 'html-shortcut' && href === 'documents/demo.html'
         ? '/fixture/documents/demo.html'
         : href.endsWith('.pdf') ? href : undefined;
@@ -19,6 +23,9 @@ mountPage({
         ? { status: 'unique', candidates: [path], kind: 'file' }
         : { status: 'none', candidates: [] };
     },
+    readTextFilePreview: async ({ filePath }: { filePath: string }) => filePath === '/fixture/docs/guide.md'
+      ? { success: true, data: '# 安装说明\n\nSetup guide', size: 27 }
+      : { success: false, reason: 'read_failed' },
     openFileInBrowser: async (path: string) => {
       document.documentElement.dataset.openedInBrowser = path;
       return { success: true };
@@ -41,7 +48,7 @@ mountPage({
     return <main style={{ padding: '120px 24px 24px', maxWidth: 560, margin: '0 auto' }}>
       <ChatSessionFileProvider value={{ sessionId, workingDir: '/fixture', origin: ctx.case === 'remote' ? { kind: 'device', deviceId: 'fixture-device' } : { kind: 'local' } }}>
         <MarkdownRenderer
-          content={htmlShortcut ? htmlShortcutContent : content}
+          content={ctx.case === 'markdown' ? markdownContent : htmlShortcut ? htmlShortcutContent : content}
           workingDir="/fixture"
           currentSessionId={sessionId}
           allowPrivilegedLinks={ctx.case !== 'untrusted'}
