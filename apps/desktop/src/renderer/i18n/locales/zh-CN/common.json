@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "有更新",
       "harnessCheck": "检查更新",
       "harnessCheckedAt": "上次检查：{{time}}",
+      "harnessUninstallButton": "卸载 {{name}}",
+      "harnessCleanupResidualButton": "清理残留文件",
+      "harnessUninstallTitle": "卸载 {{name}}",
+      "harnessUninstallDescription": "将删除 Cindy 在本机托管的 {{name}} CLI 文件，停止正在使用 {{name}} 的本机任务，并关闭自动后台下载。以后随时可以在这里重新安装。",
+      "harnessUninstallConfirm": "确认卸载",
+      "harnessUninstalling": "卸载中…",
+      "harnessUninstalledToast": "已卸载 {{name}} 并关闭自动下载",
+      "harnessUninstallPartialToast": "已关闭 {{name}} 自动下载，但部分文件仍被占用，重启 Cindy 后可再次卸载清理。",
+      "harnessUninstallFailed": "卸载 {{name}} 失败，请稍后重试。",
+      "harnessUninstalledFootnote": "已从本机卸载，不会自动预下载或更新。",
+      "harnessEnvDisabledFootnote": "已通过环境变量禁用，不会自动下载。",
+      "harnessInstallButton": "安装 {{name}}",
+      "harnessInstalling": "安装中…",
+      "harnessInstalledToast": "已安装 {{name}}",
+      "harnessInstallFailed": "安装 {{name}} 失败，请检查网络后重试。",
+      "harnessUninstalledError": "已从本机卸载。如需使用，请在「设置 → 关于」重新安装。",
       "logsDirLabel": "日志目录",
       "openLogsDir": "打开",
       "openLogsDirTooltip": "在系统文件管理器中打开日志目录",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "检测中…",
         "notReady": "尚未就绪",
-        "unknown": "未知"
+        "unknown": "未知",
+        "uninstalled": "已卸载"
       },
       "storage": {
         "dialogueDirectoryTitle": "对话工作区",
@@ -17592,7 +17609,7 @@
         "remoteOffline": "「{{device}}」已离线，请上线后重试。",
         "remoteControlOff": "「{{device}}」未开放远程控制。",
         "remoteMainTaskUnavailable": "目标伙伴的主任务暂不可用。请在「{{device}}」上打开「{{target}}」后重试。",
-        "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+        "remoteModelUnavailable": "请在「{{device}}」打开「模型供应商 → 智能路由 → 伙伴的模型」，选择一个可用的默认模型，再重试复制。",
         "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
         "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
         "partialRemoteCreate": "已在「{{device}}」创建「{{createdName}}」，但写入配置失败。确认下方选项后可继续更新该伙伴。"
@@ -27710,7 +27727,7 @@
     },
     "requirements": {
       "platform": "支持 Windows x64、macOS x64/arm64、Linux x64/arm64，在对应系统上构建。",
-      "git": "需要可运行的 Git 2.x 或更新版本，不需要 GitHub 账号。",
+      "git": "需要可运行的 Git 2.36 或更新版本，版本过低时请先升级 Git；不需要 GitHub 账号。",
       "gitLfs": "需要 Git LFS，用于获取源码中的大文件。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；推荐 10.33.2。检查时禁止自动下载。",

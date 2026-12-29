@@ -393,8 +393,8 @@ test('a quiet apply conflict restores the original branch and OID', async t => {
   assert.equal(fs.existsSync(path.join(f.writer.gitDir, 'rebase-apply')), false);
 });
 
-for (const backend of ['merge', 'apply']) test('a signing failure during ' + backend + ' rebase restores the original branch', async t => {
-  const f = await fixture(t);
+for (const [backend, reflog] of [['merge', true], ['apply', true], ['merge', false], ['apply', false]] as const) test('a signing failure during ' + backend + ' rebase restores the original branch with reflog ' + reflog, async t => {
+  const f = await fixture(t, reflog);
   git(f.repo, 'switch', '-qc', 'upstream-change');
   fs.writeFileSync(path.join(f.repo, 'upstream.txt'), 'upstream only\n');
   git(f.repo, 'add', 'upstream.txt');
@@ -406,7 +406,7 @@ for (const backend of ['merge', 'apply']) test('a signing failure during ' + bac
   git(f.repo, 'commit', '-qam', 'local');
   const before = f.snapshot();
   git(f.repo, 'config', 'rebase.backend', backend);
-  git(f.repo, 'config', 'core.logAllRefUpdates', 'true');
+  git(f.repo, 'config', 'core.logAllRefUpdates', String(reflog));
   git(f.repo, 'config', 'gpg.format', 'openpgp');
   git(f.repo, 'config', 'gpg.openpgp.program', path.join(f.root, 'missing-signer'));
   git(f.repo, 'config', 'commit.gpgsign', 'true');
