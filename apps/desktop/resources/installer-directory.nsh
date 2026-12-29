@@ -115,52 +115,117 @@ Var cindyDirectoryMessage
       Push $1
       Push $2
       Push $3
+      Push $4
 
       StrCpy $0 $INSTDIR
-      ${Do}
+      cindy_norm_strip:
         StrCpy $1 $0 1 -1
         ${If} $1 == "\"
         ${OrIf} $1 == "/"
           StrCpy $0 $0 -1
-        ${Else}
-          ${ExitDo}
+          Goto cindy_norm_strip
         ${EndIf}
-      ${Loop}
 
-      ${If} $0 != ""
-        ${For} $3 0 3
-          ${GetRoot} "$0" $1
-          ${If} $0 != $1
-            ${GetFileName} "$0" $1
-            ${If} $1 == "${APP_FILENAME}"
-              System::Call 'kernel32::GetFileAttributesW(w r0) i.r1 ?e'
-              Pop $2
-              ${If} $1 == -1
-                ${If} $2 == 2
-                ${OrIf} $2 == 3
-                  ${ExitFor}
-                ${EndIf}
-              ${Else}
-                IntOp $1 $1 & 0x10
-                ${If} $1 != 0
-                  ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
-                  ${OrIf} ${FileExists} "$0\${UNINSTALL_FILENAME}"
-                    ${ExitFor}
-                  ${EndIf}
-                  ${DirState} "$0" $2
-                  ${If} $2 == 0
-                    ${ExitFor}
-                  ${EndIf}
-                ${EndIf}
-              ${EndIf}
-            ${EndIf}
-          ${EndIf}
-          StrCpy $0 "$0\${APP_FILENAME}"
-        ${Next}
-        StrCpy $INSTDIR $0
+      ${If} $0 == ""
+        Goto cindy_norm_done
       ${EndIf}
 
+      StrCpy $3 0
+      cindy_norm_loop:
+        StrCpy $1 $0 1 -1
+        ${If} $1 == ":"
+          Goto cindy_norm_append
+        ${EndIf}
+
+        StrCpy $1 $0 2
+        ${If} $1 == "\\"
+          StrCpy $2 2
+          StrCpy $4 0
+          cindy_norm_unc_scan:
+            StrCpy $1 $0 1 $2
+            ${If} $1 != ""
+              ${If} $1 == "\"
+                IntOp $4 $4 + 1
+              ${EndIf}
+              IntOp $2 $2 + 1
+              Goto cindy_norm_unc_scan
+            ${EndIf}
+          ${If} $4 < 2
+            Goto cindy_norm_append
+          ${EndIf}
+        ${EndIf}
+
+        StrCpy $2 0
+        cindy_norm_basename:
+          IntOp $2 $2 - 1
+          StrCpy $1 $0 1 $2
+          ${If} $1 == ""
+            StrCpy $1 $0
+            Goto cindy_norm_basename_done
+          ${EndIf}
+          ${If} $1 == "\"
+            IntOp $2 $2 + 1
+            StrCpy $1 $0 "" $2
+            Goto cindy_norm_basename_done
+          ${EndIf}
+          Goto cindy_norm_basename
+        cindy_norm_basename_done:
+
+        ${If} $1 != "${APP_FILENAME}"
+          Goto cindy_norm_append
+        ${EndIf}
+
+        ${IfNot} ${FileExists} "$0\*.*"
+          ${If} ${FileExists} "$0"
+            Goto cindy_norm_append
+          ${EndIf}
+          Goto cindy_norm_keep
+        ${EndIf}
+
+        ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+        ${OrIf} ${FileExists} "$0\${UNINSTALL_FILENAME}"
+          Goto cindy_norm_keep
+        ${EndIf}
+
+        ClearErrors
+        FindFirst $1 $2 "$0\*.*"
+        ${IfNot} ${Errors}
+          StrCpy $4 0
+          cindy_norm_find_loop:
+            ${If} $2 == ""
+              Goto cindy_norm_find_done
+            ${EndIf}
+            ${If} $2 != "."
+            ${AndIf} $2 != ".."
+              StrCpy $4 1
+              Goto cindy_norm_find_done
+            ${EndIf}
+            ClearErrors
+            FindNext $1 $2
+            ${If} ${Errors}
+              Goto cindy_norm_find_done
+            ${EndIf}
+            Goto cindy_norm_find_loop
+          cindy_norm_find_done:
+          FindClose $1
+          ${If} $4 == 0
+            Goto cindy_norm_keep
+          ${EndIf}
+        ${EndIf}
+
+        cindy_norm_append:
+        StrCpy $0 "$0\${APP_FILENAME}"
+        IntOp $3 $3 + 1
+        ${If} $3 < 4
+          Goto cindy_norm_loop
+        ${EndIf}
+
+      cindy_norm_keep:
+      StrCpy $INSTDIR $0
+
+      cindy_norm_done:
       ClearErrors
+      Pop $4
       Pop $3
       Pop $2
       Pop $1

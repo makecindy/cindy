@@ -26,24 +26,37 @@ describe('Windows NSIS installer directory normalization and removal guard', () 
     expect(directoryNsh).not.toContain('${StrContains}');
 
     const normalizeFn = sliceBetween(directoryNsh, 'Function CindyNormalizeDirectory', 'FunctionEnd');
+    expect(normalizeFn).not.toContain('System::Call');
+    expect(normalizeFn).not.toContain('${DirState}');
+    expect(normalizeFn).not.toContain('${GetRoot}');
+    expect(normalizeFn).not.toContain('${GetFileName}');
     expect(normalizeFn).toContain('${If} $1 == "\\"');
     expect(normalizeFn).toContain('${OrIf} $1 == "/"');
-    expect(normalizeFn).toContain('${GetRoot} "$0" $1');
-    expect(normalizeFn).toContain('${If} $0 != $1');
-    expect(normalizeFn).toContain('${GetFileName} "$0" $1');
-    expect(normalizeFn).toContain('${If} $1 == "${APP_FILENAME}"');
-    expect(normalizeFn).toContain("System::Call 'kernel32::GetFileAttributesW(w r0) i.r1 ?e'");
-    expect(normalizeFn).toContain('${If} $2 == 2');
-    expect(normalizeFn).toContain('${OrIf} $2 == 3');
-    expect(normalizeFn).toContain('IntOp $1 $1 & 0x10');
+    expect(normalizeFn).toContain('${If} $1 == ":"');
+    expect(normalizeFn).toContain('${If} $1 == "\\\\"');
+    expect(normalizeFn).toContain('${If} $1 != "${APP_FILENAME}"');
+    expect(normalizeFn).toContain('${IfNot} ${FileExists} "$0\\*.*"');
+    expect(normalizeFn).toContain('${If} ${FileExists} "$0"');
     expect(normalizeFn).toContain('${If} ${FileExists} "$0\\${APP_EXECUTABLE_FILENAME}"');
     expect(normalizeFn).toContain('${OrIf} ${FileExists} "$0\\${UNINSTALL_FILENAME}"');
-    expect(normalizeFn).toContain('${DirState} "$0" $2');
-    expect(normalizeFn).toContain('${If} $2 == 0');
+    expect(normalizeFn).toContain('FindFirst $1 $2 "$0\\*.*"');
+    expect(normalizeFn).toContain('FindNext $1 $2');
+    expect(normalizeFn).toContain('FindClose $1');
     expect(normalizeFn).toContain('StrCpy $0 "$0\\${APP_FILENAME}"');
     expect(normalizeFn).toContain('ClearErrors');
+    expect(normalizeFn.match(/^\s*Push \$[0-4]$/gm)).toHaveLength(5);
+    expect(normalizeFn.match(/^\s*Pop \$[0-4]$/gm)).toHaveLength(5);
     expect(normalizeFn).not.toMatch(/StrCmp[^\n]+\+[0-9]+/);
     expect(normalizeFn).not.toMatch(/IfFileExists[^\n]+\+[0-9]+/);
+
+    const definedLabels = [...normalizeFn.matchAll(/^\s*(\w+):$/gm)].map((m) => m[1]);
+    expect(definedLabels.length).toBeGreaterThan(0);
+    for (const label of definedLabels) {
+      expect(
+        normalizeFn,
+        `label ${label} must be jumped to so makensis /WX never warns`,
+      ).toContain(`Goto ${label}`);
+    }
   });
 
   it('preserves --updated upgrade paths in CindyDirectoryBeforeInstall', () => {
