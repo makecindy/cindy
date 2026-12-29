@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import {
   addSessionAttention,
@@ -200,12 +200,14 @@ export function useSessionRunningStatus(
           void refreshPendingAlerts();
         }
 
+        const completionOwner = getDataOwnerGeneration();
         const existing = pendingDoneTimersRef.current.get(sessionId);
         if (existing !== undefined) clearTimeout(existing);
         const wasActiveAtCompletion = sessionId === activeSessionId;
         const wasViewedInForeground = wasActiveAtCompletion && document.hasFocus();
         const timer = setTimeout(() => {
           pendingDoneTimersRef.current.delete(sessionId);
+          if (!isDataOwnerGenerationCurrent(completionOwner)) return;
           if (makerChatStore.hasSessionRecoveryPending(sessionId)) return;
           if (
             isSessionCompletionHeldByAgentIsland(
@@ -241,7 +243,10 @@ export function useSessionRunningStatus(
           ) {
             const groupReply = makerChatStore.getLastGroupTaskReply(sessionId);
             if (groupReply) addSessionAttention(sessionId, 'done', groupReply);
-            else addSessionAttention(sessionId, 'done');
+            else if (info?.completionTurn) {
+              const { runtime, seq } = info.completionTurn;
+              addSessionAttention(sessionId, 'done', undefined, { eventId: JSON.stringify(['turn', runtime, seq]) });
+            } else addSessionAttention(sessionId, 'done');
           }
           if (!wasViewedInForeground && !ownedNow && !hasTerminalError && !isRunning) {
             onSessionDoneRef.current?.(sessionId);

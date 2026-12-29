@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getToastSnapshot, subscribeToastStore, toast } from '@/lib/toast';
 import { Toast } from '@/components/ui/toast/Toast';
 import { useTeammateMarks } from '@/features/bots/sidebarUnread';
@@ -88,8 +88,11 @@ it('exposes equal-count replacements and never restores an actively read topic',
   expect(badges()).toBe('1|1|3|1|done');
 });
 
-function Source({ data, source = 'fixture' }: { data: string[]; source?: string }) {
-  const hidden = useLocalUnreadSource(new Map(data.map(id => [id, id || null])), source, unreadSnapshot(data));
+function Source({ data, source = 'fixture', read = false }: { data: string[]; source?: string; read?: boolean }) {
+  const hidden = useLocalUnreadSource(new Map(data.map(id => [id, id || null])), source, unreadSnapshot(data), {
+    positions: new Map([['a', { scope: 'chat', through: 1n }]]),
+    watermarks: new Map(read ? [['chat', 1n]] : []),
+  });
   return <output>{data.filter(id => !hidden.has(id)).join(',') || 'empty'}</output>;
 }
 
@@ -105,7 +108,7 @@ it('retires a read event before a late response and does not undo it', () => {
   const batch = hide();
   expect(batch.cleared).toBe(2);
   expect(hide().cleared).toBe(0);
-  view.rerender(<Source data={['b']} />);
+  view.rerender(<Source data={['b']} read />);
   view.rerender(<Source data={first} />);
   act(() => batch.undo());
   expect(screen.getByText('b')).toBeTruthy();
@@ -190,4 +193,103 @@ it.each([false, true])('counts successful runs apart from done and preserves fai
   render(<TaskFixture failed={failed} />);
   expect(hide()).toMatchObject({ cleared: failed ? 3 : 4, skipped: failed ? 6 : 5 });
   expect(screen.getByText(failed ? '1' : '0')).toBeTruthy();
+});
+
+it.each([2, 4097])('keeps undo across late partial snapshots of %i active IDs', size => {
+  const ids = Array.from({ length: size }, (_, i) => String(i));
+  const view = render(<Source data={ids} />);
+  const batch = hide();
+  view.rerender(<Source data={['0']} />);
+  view.rerender(<Source data={[...ids]} />);
+  expect(screen.getByText('empty')).toBeTruthy();
+  act(() => batch.undo());
+  expect(screen.getByRole('status').textContent?.split(',')).toHaveLength(size);
+});
+
+it('does not retire marks when just one source loses coverage', () => {
+  const renderBoth = (data: string[]) => <><Source data={data} /><Source source="second" data={['a']} /></>;
+  const view = render(renderBoth(['a']));
+  const batch = hide();
+  view.rerender(renderBoth([]));
+  act(() => batch.undo());
+  expect(screen.getByText('a')).toBeTruthy();
+});
+
+function GroupList({ size }: { size: number }) {
+  const group = {
+    id: 'group', serverUnread: { count: 0, mentioned: false },
+    ...(size >= 100 ? { unreadEventsTruncated: true } : {
+      unreadEvents: Array.from({ length: size }, (_, i) => ({
+        root: 'root', id: String(i), mentioned: false, listed: false,
+      })),
+    }),
+  } as BotGroupSummary;
+  useTeammateMarks([], {}, [group], [], '');
+  return null;
+}
+
+it('reports a truncated unmounted thread and keeps undo through the cap', () => {
+  const view = render(<GroupList size={1} />);
+  const batch = hide();
+  view.rerender(<GroupList size={100} />);
+  expect(hide().skipped).toBe(1);
+  view.rerender(<GroupList size={99} />);
+  act(() => batch.undo());
+  expect(hide().cleared).toBe(99);
+});
+
+it('counts missing canonical sessions separately', () => {
+  function Missing() {
+    useTeammateMarks(['x', 'y'].map(id => ({ id, sessions: [] } as unknown as BotProfile)), { x: 1, y: 1 }, [], [], '');
+    return null;
+  }
+  render(<Missing />);
+  expect(hide().skipped).toBe(2);
+});
+
+it('retires only the root covered by an authoritative group read position', () => {
+  function Groups({ read }: { read: boolean }) {
+    const group = {
+      id: 'g', serverUnread: { count: 0, mentioned: false },
+      unreadReadPositions: read ? [{ root: 'a', seq: '5' }] : [],
+      unreadEvents: (read ? ['b'] : ['a', 'b']).map(root => ({
+        id: root, root, seq: '5', listed: false, mentioned: false,
+      })),
+    } as BotGroupSummary;
+    useTeammateMarks([], {}, [group], [], '');
+    return null;
+  }
+  const view = render(<Groups read={false} />);
+  const batch = hide();
+  view.rerender(<Groups read />);
+  view.rerender(<Groups read={false} />);
+  act(() => batch.undo());
+  expect(hide().cleared).toBe(1);
+});
+
+it('rejects a response stamped at request time before its first render on a different account', () => {
+  const owner = getDataOwnerGeneration();
+  setDataOwnerGeneration('new');
+  const old = ['first-seen-late'];
+  unreadSnapshot(old, owner);
+  const view = render(<Source data={old} />);
+  expect(hide().cleared).toBe(0);
+  view.rerender(<Source data={['first-seen-late']} />);
+  expect(hide().cleared).toBe(1);
+});
+
+it('never evicts another source’s retired read while 4097 IDs are still hidden', () => {
+  const ids = Array.from({ length: 4097 }, (_, i) => String(i));
+  const peers = (read: boolean, extra: string[]) => <>
+    <Source data={['a']} read={read} /><Source source="extra" data={extra} />
+  </>;
+  const view = render(peers(false, ids));
+  const batch = hide();
+  view.rerender(peers(true, ids));
+  view.rerender(peers(false, []));
+  view.rerender(peers(false, ids));
+  expect(screen.getAllByText('empty')).toHaveLength(2);
+  act(() => batch.undo());
+  expect(screen.getByText('empty')).toBeTruthy();
+  expect(hide().cleared).toBe(4097);
 });

@@ -1,3 +1,4 @@
+import { completionKey, runKey } from '@/lib/unreadSnapshot';
 import { useMemo } from 'react';
 import { unreadSnapshot, useHiddenMarks, useLocalUnreadSource } from '@/components/sidebar/localUnread';
 import { sessionDoneEvent, useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
@@ -5,8 +6,10 @@ import type { AutomationScheduleSessionInfo } from '../lib/automationSidebarGrou
 
 type Index = ReadonlyMap<string, AutomationScheduleSessionInfo>;
 type Hidden = ReadonlyMap<string, unknown>;
-const taskKey = (id: string) => JSON.stringify(['done', id, sessionDoneEvent(id)]);
-const runKey = (run: string) => JSON.stringify(['run', 'local', run]);
+
+function taskKey(id: string) {
+  return completionKey(id, sessionDoneEvent(id));
+}
 
 export function runMarks(index: Index, remote = false) {
   const items = new Map<string, string | null>();
@@ -35,7 +38,8 @@ export function useTaskMarks(schedules: Index, remote: Index, plugins: readonly 
   const tasks = useMemo(() => {
     const items = new Map<string, string | null>();
     for (const [id, kind] of kinds) {
-      items.set(taskKey(id), id && kind === 'done' ? sessionDoneEvent(id) ?? null : null);
+      const event = kind === 'done' && id ? sessionDoneEvent(id) : undefined;
+      items.set(taskKey(id), (event?.startsWith('run:') ? event.slice(4) : event) || null);
     }
     return items;
   }, [kinds]);
@@ -49,10 +53,10 @@ export function visibleNotifications(
   notifications: ReadonlySet<string>, kinds: ReadonlyMap<string, AttentionKind>, schedules: Index,
   remote: Index, plugins: readonly string[], leads: ReadonlyMap<string, unknown>, hidden: Hidden,
 ) {
-  if (!hidden.size) return notifications;
+  if (!hidden.size && !remote.size) return notifications;
   const visible = new Set(notifications);
   for (const id of notifications) {
-    if (plugins.includes(id) || leads.has(id) || remote.get(id)?.hasUnreadRun) continue;
+    if (plugins.includes(id) || leads.has(id)) continue;
     const info = schedules.get(id);
     const kind = kinds.get(id);
     if (kind && (kind !== 'done' || !hidden.has(taskKey(id)))) continue;

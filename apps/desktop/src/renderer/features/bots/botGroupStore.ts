@@ -1,3 +1,4 @@
+import { unreadSnapshot } from '@/lib/unreadSnapshot';
 import { newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
 import { clearBotGroupDetails, forgetBotGroupDetail, patchBotGroupDetailRead, preloadBotGroupDetail } from './botGroupDetailCache';
 import { useCallback, useSyncExternalStore } from 'react';
@@ -134,6 +135,7 @@ function schedulePushRefresh(): void {
 }
 
 function applySnapshot(next: BotGroupListSnapshot): void {
+  unreadSnapshot(next.groups, owner);
   snapshot = next;
   emit();
 }
@@ -289,7 +291,9 @@ function runRefreshBotGroups(mode: 'passive' | 'explicit'): void {
           const detail = concurrentDetails.get(group.id);
           if (!detail || !group.serverBacked || group.conversationKind === 'direct' || newerGroupSummary(group, detail)) return group;
           if (!newerGroupSummary(detail, group)) return withBotGroupMembership(group, detail);
-          return { ...detail, serverUnread: group.serverUnread, unreadEvents: group.unreadEvents,
+          return detail.serverUnread ? detail : { ...detail, serverUnread: group.serverUnread,
+            unreadEvents: group.unreadEvents, unreadEventsTruncated: group.unreadEventsTruncated,
+            unreadReadPositions: group.unreadReadPositions,
             incomingMessageTimes: group.incomingMessageTimes, incomingMessageIds: group.incomingMessageIds,
             lastMessage: group.lastMessage, lastReplyAt: group.lastReplyAt };
         });

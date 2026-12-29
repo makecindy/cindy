@@ -2,7 +2,7 @@
   "localUnread": {
     "clear": "Masquer les badges dans cette fenêtre sans accusé de lecture. Les non-lus reviennent au rechargement ou au redémarrage.",
     "result": "Masqués {{cleared}}",
-    "kept": "Conservés car en attente ou non vérifiés {{skipped}}"
+    "kept": "{{skipped}} marques en attente ou non vérifiées conservées. Chaque groupe à liste incomplète compte une fois."
   },
   "unattendedService": {
     "title": "Démarrage sans session",

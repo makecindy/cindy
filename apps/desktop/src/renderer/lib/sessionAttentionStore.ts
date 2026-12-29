@@ -1,3 +1,4 @@
+import { completionKey, confirmLocalRead, unreadSnapshot } from '@/lib/unreadSnapshot';
 import { useMemo, useSyncExternalStore } from 'react';
 import {
   getDataOwnerGeneration,
@@ -208,7 +209,6 @@ function dropErrorExpiry(sessionId: string): void {
   scheduleErrorExpiryTimer();
 }
 
-let nextDoneEvent = 0;
 const doneEvents = new Map<string, string>();
 
 export function sessionDoneEvent(sessionId: string) {
@@ -217,11 +217,9 @@ export function sessionDoneEvent(sessionId: string) {
 
 function emit(): void {
   for (const id of doneEvents.keys()) if (attentionMap.get(id) !== 'done') doneEvents.delete(id);
-  for (const [id, kind] of attentionMap) {
-    if (kind === 'done' && !doneEvents.has(id)) doneEvents.set(id, String(++nextDoneEvent));
-  }
   idSnapshot = new Set(attentionMap.keys());
   kindSnapshot = new Map(attentionMap);
+  unreadSnapshot(kindSnapshot);
   for (const l of listeners) l();
 }
 
@@ -770,6 +768,8 @@ type GroupReply = { clientId: string; content: string };
 const groupReplyAttention = new Map<string, GroupReply>();
 const readGroupReplies = new WeakSet<GroupReply>();
 subscribeDataOwnerGeneration(() => {
+  attentionMap.clear();
+  hydratedAttentionOwners.clear();
   doneEvents.clear();
   groupReplyAttention.clear();
   manualUnreadHeldRows.clear();
@@ -786,6 +786,7 @@ subscribeDataOwnerGeneration(() => {
   inflightReceiptSessions.clear();
   pendingActivitySigSeen.clear();
   receiptFlushSeqByDevice.clear();
+  emit();
 });
 
 export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
@@ -828,7 +829,8 @@ export function addSessionAttention(
   if (kind === 'done') {
     const event = reply?.clientId ? 'reply:' + reply.clientId : options?.eventId;
     if (event && doneEvents.get(sessionId) === event && attentionMap.get(sessionId) === kind) return;
-    doneEvents.set(sessionId, event || String(++nextDoneEvent));
+    if (event) doneEvents.set(sessionId, event);
+    else doneEvents.delete(sessionId);
   }
   if (attentionMap.get(sessionId) === kind) {
     if (kind === 'done') emit();
@@ -1016,12 +1018,19 @@ export function clearSessionAttention(
   localManualUnreadTokens.delete(sessionId);
   groupReplyAttention.delete(sessionId);
   dropErrorExpiry(sessionId);
-  const removed = attentionMap.delete(sessionId);
+  const removed = removeReadAttention(sessionId);
   if (removed) emit();
   if (removed || intent === 'explicit') persistDoneState([sessionId]);
   if (removed || intent === 'explicit') {
     clearSystemAttention(sessionId, intent);
   }
+  return removed;
+}
+
+function removeReadAttention(sessionId: string) {
+  const event = doneEvents.get(sessionId);
+  const removed = attentionMap.delete(sessionId);
+  if (removed && event) confirmLocalRead(completionKey(sessionId, event));
   return removed;
 }
 
@@ -1043,7 +1052,10 @@ export function applyMainSessionAttentionMarked(
   if (isSessionCurrentlyViewed(sessionId)) {
     manualUnreadHeldRows.add(sessionAttentionRowKey(sessionId));
   }
-  if (completionToken) localManualUnreadTokens.set(sessionId, completionToken);
+  if (completionToken) {
+    localManualUnreadTokens.set(sessionId, completionToken);
+    doneEvents.set(sessionId, 'manual:' + completionToken);
+  }
   attentionMap.set(sessionId, 'done');
   emit();
   persistDoneState([sessionId]);
@@ -1085,7 +1097,7 @@ export function applyMainSessionAttentionCleared(
   localManualUnreadTokens.delete(sessionId);
   groupReplyAttention.delete(sessionId);
   dropErrorExpiry(sessionId);
-  if (attentionMap.delete(sessionId)) emit();
+  if (removeReadAttention(sessionId)) emit();
   persistDoneState([sessionId]);
 }
 
@@ -1216,7 +1228,7 @@ export function clearSessionAttentionMany(
     localManualUnreadTokens.delete(sessionId);
     groupReplyAttention.delete(sessionId);
     if (errorAttentionExpiresAt.delete(sessionId)) errorExpiryRemoved = true;
-    const removed = attentionMap.delete(sessionId);
+    const removed = removeReadAttention(sessionId);
     if (removed) changed += 1;
     if (removed || intent === 'explicit') bridgeSessionIds.push(sessionId);
   }

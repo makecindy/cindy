@@ -1649,7 +1649,7 @@ export function ProjectsSection({
           activeSessionId={activeSessionId}
           runningSessionIds={runningSessionIds}
           attachedSessionIds={attachedSessionIds}
-          notifications={inboxPriorityContext?.attentionSessionIds ?? notifications}
+          notifications={notifications}
           selectedSessionIds={selectedSessionIds}
           onSessionClick={onSessionClick}
           onAction={onInboxAction ?? onAction}

@@ -71,6 +71,7 @@ import {
 import { AutomationTimerIcon } from './AutomationTimerIcon';
 import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 import { SessionCard } from './SessionCard';
+import { useRemoteUnreadScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { sessionRowKey } from './sessionRowKey';
 import { useExpandLocatedGroup } from './useSidebarSessionLocator';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
@@ -235,11 +236,13 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     );
     const groupAttentionKinds = useVisibleTaskKinds(useSessionsAttentionKindMap(groupSessionIds));
     const groupUrgentSessionIds = useSessionsAttentionUrgencyIdSet(groupSessionIds);
+    const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
     const groupRemotePhases = useRemoteSessionsPhaseMap(group.sessions);
     const collapsedAttention = useMemo(
       () =>
         resolveCollapsedAttention({
           sessions: group.sessions,
+          remoteUnreadScheduleRows,
           runningSessionIds,
           notifications,
           attentionKinds: groupAttentionKinds,
@@ -248,6 +251,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
         }),
       [
         group.sessions,
+        remoteUnreadScheduleRows,
         groupAttentionKinds,
         groupRemotePhases,
         groupUrgentSessionIds,
@@ -262,13 +266,13 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
         if (
           remotePhase === 'needs-interaction' ||
           remotePhase === 'completed' ||
-          (!remotePhase && notifications.has(session.id))
+          (!remotePhase && (session.deviceLinkDeviceId ? remoteUnreadScheduleRows.has(sessionRowKey(session)) : notifications.has(session.id)))
         ) {
           ids.add(session.id);
         }
       }
       return ids;
-    }, [collapsedAttention, group.sessions, groupRemotePhases, notifications]);
+    }, [collapsedAttention, group.sessions, groupRemotePhases, notifications, remoteUnreadScheduleRows]);
     const canMarkRead = collapsedAttention.tone != null;
     const isRemoteGroup = !!group.deviceLinkDeviceId;
     const teammateRoutine = group.teammateRoutine;
@@ -326,7 +330,9 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       Number.isFinite(group.nextFireAt) &&
       group.nextFireAt > countdownNowMs;
     const ToggleIcon = collapsed ? ChevronRight : ChevronDown;
-    const latestHasNotification = latestSessionId != null && notifications.has(latestSessionId);
+    const latestHasNotification = latestSession?.deviceLinkDeviceId
+      ? remoteUnreadScheduleRows.has(sessionRowKey(latestSession))
+      : latestSessionId != null && notifications.has(latestSessionId);
     const groupActivity = projectSidebarSessionActivity({
       interruption: latestSession,
       sessionId: latestSessionId ?? '',

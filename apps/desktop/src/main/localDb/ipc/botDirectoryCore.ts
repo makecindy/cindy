@@ -146,6 +146,7 @@ export async function countCanonicalUnread(
   running: boolean,
   assertCurrent: () => void,
   unreadMessageIds?: string[],
+  unreadMessageTimes?: number[],
 ): Promise<number> {
   if (!canonicalSessionId || lastReadAt === null) return 0;
   const boundary = clearedAt !== null ? Math.max(clearedAt, lastReadAt) : lastReadAt;
@@ -153,7 +154,7 @@ export async function countCanonicalUnread(
   let offset = 0;
   for (;;) {
     const rows = await db
-      .select({ id: messages.id, content: messages.content, parentUuid: sql<unknown>`json_extract(${messages.agentMeta}, '$.parentUuid')` })
+      .select({ id: messages.id, createdAt: messages.createdAt, content: messages.content, parentUuid: sql<unknown>`json_extract(${messages.agentMeta}, '$.parentUuid')` })
       .from(messages)
       .where(
         and(
@@ -176,6 +177,7 @@ export async function countCanonicalUnread(
       if (extractMessagePreview(row.content, 'assistant')) {
         count++;
         unreadMessageIds?.push(String(row.id));
+        unreadMessageTimes?.push(row.createdAt);
       }
     });
     if (count >= CANONICAL_UNREAD_SCAN || rows.length < CANONICAL_UNREAD_SCAN) return Math.min(count, CANONICAL_UNREAD_SCAN);
@@ -187,6 +189,7 @@ const TOPIC_BATCH = 100;
 
 export interface BotTopicActivity {
   unreadMessageIds?: string[];
+  unreadMessageTimes?: number[];
   unreadCount: number;
   lastMessagePreview: string | null;
   lastMessageAt: number | null;
@@ -296,14 +299,17 @@ export async function readBotTopicActivity(
     const unreadIds = batch.filter(id => (activity.get(id)?.lastMessageAt ?? 0) > (options.readPositions.get(botTopicReadKey(id)) ?? 0));
     const counted = unreadIds.length ? await db.select({
       topicId: sessions.id,
-      ids: sql<string>`(SELECT json_group_array(id) FROM (SELECT ${messages.id} AS id ${rowsOf(true, true)} LIMIT ${CANONICAL_UNREAD_SCAN}))`,
+      ids: sql<string>`(SELECT json_group_array(json_array(id, at_ms)) FROM (SELECT ${messages.id} AS id, ${messages.createdAt} AS at_ms ${rowsOf(true, true)} LIMIT ${CANONICAL_UNREAD_SCAN}))`,
     }).from(sessions).where(inArray(sessions.id, unreadIds)) : [];
     options.assertCurrent();
     for (const { topicId, ids } of counted) {
       const topic = activity.get(topicId)!;
-      const keys = (JSON.parse(ids) as (number | string)[]).map(String);
-      topic.unreadCount = keys.length;
-      if (keys.length && keys.length < CANONICAL_UNREAD_SCAN) topic.unreadMessageIds = keys;
+      const rows = JSON.parse(ids) as [number | string, number][];
+      topic.unreadCount = rows.length;
+      if (rows.length && rows.length < CANONICAL_UNREAD_SCAN) {
+        topic.unreadMessageIds = rows.map(([id]) => String(id));
+        topic.unreadMessageTimes = rows.map(([, at]) => at);
+      }
     }
     for (let ids = counted.filter(topic => activity.get(topic.topicId)!.unreadCount < CANONICAL_UNREAD_SCAN).map(topic => topic.topicId), offset = 0;
       ids.length; offset += CANONICAL_UNREAD_SCAN) {
@@ -311,8 +317,13 @@ export async function readBotTopicActivity(
       for (const [id, { visible }] of page) {
         const topic = activity.get(id)!;
         topic.unreadCount = Math.min(topic.unreadCount + visible.length, CANONICAL_UNREAD_SCAN);
-        if (topic.unreadCount === CANONICAL_UNREAD_SCAN) delete topic.unreadMessageIds;
-        else if (visible.length) (topic.unreadMessageIds ??= []).push(...visible.map(row => row.id));
+        if (topic.unreadCount === CANONICAL_UNREAD_SCAN) {
+          delete topic.unreadMessageIds;
+          delete topic.unreadMessageTimes;
+        } else if (visible.length) {
+          (topic.unreadMessageIds ??= []).push(...visible.map(row => row.id));
+          (topic.unreadMessageTimes ??= []).push(...visible.map(row => row.createdAt));
+        }
       }
       ids = ids.filter(id => page.get(id)?.fetched === CANONICAL_UNREAD_SCAN && activity.get(id)!.unreadCount < CANONICAL_UNREAD_SCAN);
     }
@@ -408,6 +419,7 @@ export async function readBotProfileProjection(
   const assertCurrent = () => owner.assertCurrent();
   const latestMessage = await readBotDirectoryChatPreview(db, canonicalSessionId, canonicalClearedAt, running, false, assertCurrent);
   const unreadMessageIds: string[] = [];
+  const unreadMessageTimes: number[] = [];
   const unreadCount = await countCanonicalUnread(
     db,
     canonicalSessionId,
@@ -415,7 +427,7 @@ export async function readBotProfileProjection(
     lastReadAt,
     running,
     assertCurrent,
-    unreadMessageIds,
+    unreadMessageIds, unreadMessageTimes,
   );
   const config = normalizeBotToolCapabilities(parseJson(version?.capabilitiesJson ?? '{}'));
   const modelChain = await ports.readModelChain(config);
@@ -458,7 +470,7 @@ export async function readBotProfileProjection(
     lastMessageAt: latestMessage.createdAt,
     lastMessageRole: latestMessage.role,
     unreadCount,
-    ...(unreadCount > 0 && unreadCount < CANONICAL_UNREAD_SCAN ? { unreadMessageIds } : {}),
+    ...(unreadCount > 0 && unreadCount < CANONICAL_UNREAD_SCAN ? { unreadMessageIds, unreadMessageTimes } : {}),
     ...(byId.get(canonicalSessionId ?? '') ? { inboxSnooze: botInboxSnooze(byId.get(canonicalSessionId ?? '')!, latestMessage) } : {}),
     createdAt: profile.createdAt,
     updatedAt: profile.updatedAt,

@@ -304,6 +304,8 @@ it('keeps distinct unread identities for simultaneous direct replies and topics'
     say(id, 60, 'second');
   }
   const result = await read();
+  expect(result.unreadMessageTimes).toEqual([60, 60]);
+  expect(topicOf(result, 't1')?.unreadMessageTimes).toEqual([60, 60]);
   expect(result.unreadMessageIds?.slice().sort()).toEqual(['main-60-first', 'main-60-second']);
   expect(topicOf(result, 't1')?.unreadMessageIds?.slice().sort()).toEqual(['t1-60-first', 't1-60-second']);
 });

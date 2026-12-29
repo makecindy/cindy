@@ -2,7 +2,7 @@
   "localUnread": {
     "clear": "Sembunyikan penanda belum dibaca di jendela ini tanpa mengirim tanda baca. Penanda kembali setelah memuat ulang atau memulai ulang.",
     "result": "Disembunyikan {{cleared}}",
-    "kept": "Tertunda atau belum terverifikasi {{skipped}}"
+    "kept": "{{skipped}} penanda tertunda atau belum terverifikasi tetap ada. Grup dengan daftar parsial dihitung satu kali."
   },
   "unattendedService": {
     "title": "Mulai tanpa pengawasan",

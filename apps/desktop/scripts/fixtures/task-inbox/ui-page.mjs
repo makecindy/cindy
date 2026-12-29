@@ -11,6 +11,11 @@ export default {
     },
   },
   cases: {
+    'local-unread': {
+      about: 'Hide a completion in ProjectsSection and undo it without changing the raw inbox priority',
+      storage: { 'sidebar.taskListMode': 'inbox', 'sidebar.cardMode': 'list' },
+      viewport: { width: 800, height: 640 },
+    },
     'bound-im': { about: 'A bound IM conversation can move from Pending to Done and back without archiving' },
     'worktree-roundtrip': {
       about: 'A dismissed worktree group stays hidden after switching to the list and back',
@@ -67,6 +72,30 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'local-unread') {
+      const row = page.locator('[data-task-inbox-section] [data-session-id="ready"]');
+      const dot = row.locator('[data-sidebar-right-status="done"]');
+      const top = page.locator('[data-fixture-top-row]');
+      await dot.waitFor();
+      assert.equal(await top.getAttribute('data-unread'), 'true');
+      const order = () => page.locator('[data-task-inbox-section] [data-session-id]').evaluateAll(
+        nodes => nodes.map(node => node.dataset.sessionId));
+      const before = await order();
+      await ui.capture('before');
+      await page.getByRole('button', { name: await ui.t('localUnread.clear') }).click();
+      const undo = page.getByRole('button', { name: await ui.t('shortcuts.toast.undo') });
+      await undo.waitFor();
+      assert.equal(await dot.count(), 0);
+      assert.equal(await top.getAttribute('data-unread'), 'false');
+      assert.deepEqual(await order(), before);
+      await ui.capture('cleared');
+      await undo.click();
+      await dot.waitFor();
+      assert.equal(await top.getAttribute('data-unread'), 'true');
+      assert.deepEqual(await order(), before);
+      await ui.capture('undo');
+      return;
+    }
     if (ui.case === 'bound-im') {
       const target = section => page.locator(`[data-task-inbox-section="${section}"] [data-session-id="im-task"]`);
       const pending = target('inbox');

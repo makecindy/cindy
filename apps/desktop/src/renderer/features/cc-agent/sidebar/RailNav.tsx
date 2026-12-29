@@ -261,7 +261,7 @@ export function RailNav({
         const isRunning =
           (session.deviceLinkDeviceId == null && runningSessionIds.has(session.id)) ||
           remoteLamp?.running === true;
-        const hasUnread = notifications.has(session.id) || remoteLamp?.tone != null;
+        const hasUnread = session.deviceLinkDeviceId ? remoteLamp?.tone != null : notifications.has(session.id);
         const displayTitle = getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t);
         return (
           <button

@@ -1165,7 +1165,9 @@ export interface BotGroupSummary {
   lastReplyAt?: number;
   incomingMessageTimes?: string[];
   incomingMessageIds?: string[];
-  unreadEvents?: Array<{ id: string; root: string; mentioned: boolean; listed: boolean }>;
+  unreadEventsTruncated?: boolean;
+  unreadReadPositions?: Array<{ root: string; seq: string }>;
+  unreadEvents?: Array<{ id: string; seq?: string; root: string; mentioned: boolean; listed: boolean }>;
   speakingBotIds: string[];
   planningBotId: string | null;
   openPlan: BotGroupOpenPlanSummary | null;

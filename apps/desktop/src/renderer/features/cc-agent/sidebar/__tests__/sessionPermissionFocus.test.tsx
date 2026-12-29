@@ -35,6 +35,7 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => {
   const EMPTY: unknown[] = [];
   return {
     useSessionBoundSchedules: () => EMPTY,
+    useActiveFollowUpSessions: () => new Set(),
     scheduleFocusPath: (id: string) => `/cc-agent/scheduled?focus=${id}`,
   };
 });
@@ -60,7 +61,7 @@ vi.mock('@/contexts/WorktreeContext', () => {
 });
 
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('@/lib/makerChatStore', () => ({
@@ -73,6 +74,13 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: () => new Map(),
   },
 }));
+
+import { TaskInbox } from '../TaskInbox';
+import { ClearLocalUnread } from '@/components/sidebar/ClearLocalUnread';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { addSessionAttention, useSessionAttentionSnapshot } from '@/lib/sessionAttentionStore';
+import { useTaskMarks, useVisibleNotifications } from '../localTaskMarks';
+import { toast } from '@/lib/toast';
 
 import { SessionItem, hasSessionSelectionModifier } from '../SessionItem';
 import { SessionCard } from '../SessionCard';
@@ -384,3 +392,32 @@ describe.each([
     });
   },
 );
+
+it('clears and undoes the real inbox row without changing its priority', async () => {
+  const prior = getDataOwnerGeneration();
+  setDataOwnerGeneration('inbox-test');
+  addSessionAttention('A', 'done', undefined, { eventId: 'turn-1' });
+  const empty = new Map();
+  function Inbox() {
+    useTaskMarks(empty, empty, []);
+    const raw = useSessionAttentionSnapshot();
+    const visible = useVisibleNotifications(raw, empty, empty, [], empty);
+    const priorityContext = { runningSessionIds: new Set<string>(), attentionSessionIds: raw };
+    return <><ClearLocalUnread /><TaskInbox sessions={[sessions[0]]} priorityContext={priorityContext}
+      runningSessionIds={new Set()} attachedSessionIds={new Set()} notifications={visible}
+      onSessionClick={noop} onAction={noop} onRename={noop} onTogglePin={noop} onScheduleAction={noop} /></>;
+  }
+  try {
+    const view = render(<Inbox />);
+    const dot = () => view.container.querySelector('[data-sidebar-right-status="done"]');
+    expect(dot()).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'localUnread.clear' }));
+    expect(dot()).toBeNull();
+    const options = vi.mocked(toast.info).mock.calls.at(-1)?.[1];
+    act(() => { options?.action?.onClick(); });
+    expect(dot()).toBeTruthy();
+    view.unmount();
+  } finally {
+    setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+  }
+});

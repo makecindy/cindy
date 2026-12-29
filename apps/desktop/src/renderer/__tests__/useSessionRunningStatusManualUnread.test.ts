@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import {
+  sessionDoneEvent,
   clearSessionAttention,
   clearSessionAttentionMany,
   clearSystemSessionAttention,
@@ -84,6 +85,24 @@ describe('useSessionRunningStatus manual unread lifecycle', () => {
   afterEach(() => {
     clearSessionAttentionMany(['s-open', 's-other'], { intent: 'explicit' });
     vi.clearAllMocks();
+  });
+
+  it('uses only a stamped completion and keeps unstamped replays unidentifiable', async () => {
+    vi.useFakeTimers();
+    const hook = renderHook(() => useSessionRunningStatus('s-open'));
+    try {
+      for (const seq of [1, 1, 2, undefined, undefined]) {
+        await emitStatus(new Map([['s-other', runningInfo(true)]]));
+        await emitStatus(new Map([['s-other', { ...runningInfo(false),
+          completionTurn: seq ? { runtime: 'host', seq } : undefined }]]));
+        act(() => { vi.advanceTimersByTime(600); });
+        expect(getSessionAttentionKind('s-other')).toBe('done');
+        expect(sessionDoneEvent('s-other')).toBe(seq ? JSON.stringify(['turn', 'host', seq]) : undefined);
+      }
+    } finally {
+      hook.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps an open session unread after manual mark, preserves it on switch away, and clears on reopen', () => {

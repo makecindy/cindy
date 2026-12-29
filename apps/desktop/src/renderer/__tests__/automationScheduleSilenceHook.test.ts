@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { createElement, type PropsWithChildren } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -838,4 +839,24 @@ describe('useAutomationScheduleSessionIndex marker reconciliation', () => {
       });
     });
   });
+});
+
+it('discards an old schedule response first observed after changing accounts', async () => {
+  const prior = getDataOwnerGeneration();
+  setDataOwnerGeneration('old');
+  const oldRun = { runId: 'old', scheduleId: 'job', scheduleName: 'task',
+    sessionId: 'session-1', status: 'success', firedAt: 100 };
+  const pending = Promise.withResolvers<{ runs: Array<typeof oldRun> }>();
+  vi.mocked(window.electronAPI.maker.schedule.listSidebarIndexRuns)
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ runs: [] });
+  const hook = renderHook(() => useAutomationScheduleSessionIndex());
+  try {
+    await act(async () => { setDataOwnerGeneration('new'); });
+    await act(async () => { pending.resolve({ runs: [oldRun] }); });
+    expect(hook.result.current.size).toBe(0);
+  } finally {
+    hook.unmount();
+    setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+  }
 });

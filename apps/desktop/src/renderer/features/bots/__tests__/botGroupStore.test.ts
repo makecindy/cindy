@@ -329,7 +329,9 @@ describe('group list mirror', () => {
 
   it.each([false, true])('keeps concurrent detail across an older list (summary present: %s)', async warm => {
     const old = { ...summary('Atlas'), serverBacked: true, revision: 5 };
-    const detail: BotGroupDetail = { ...old, revision: 6, archived: true, members: [{
+    const detail: BotGroupDetail = { ...old, revision: 6, archived: true,
+      serverUnread: { count: 1, mentioned: false },
+      unreadEvents: [{ id: 'new', root: '', listed: true, mentioned: false }], members: [{
       botId: 'self', name: 'Robin', avatar: '', avatarColor: 'gray', status: 'active',
     }], messages: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } };
     if (warm) {
@@ -345,7 +347,7 @@ describe('group list mirror', () => {
     finish({ ok: true, groups: [old, other] });
     await vi.advanceTimersByTimeAsync(0);
     expect(getBotGroupListSnapshot().groups).toEqual([
-      expect.objectContaining({ revision: 6, archived: true, members: detail.members }), other,
+      expect.objectContaining({ revision: 6, archived: true, members: detail.members, unreadEvents: detail.unreadEvents }), other,
     ]);
     const restored = { ...old, revision: 7, archived: false };
     listBotGroups.mockResolvedValueOnce({ ok: true, groups: [restored] });

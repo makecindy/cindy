@@ -103,6 +103,67 @@ describe('sessionAttentionStore clear intents', () => {
     }
   });
 
+  it('does not undo a confirmed task read when the same completion is delivered late', () => {
+    const prior = getDataOwnerGeneration();
+    setDataOwnerGeneration('task-replay');
+    const send = () => addSessionAttention('s1', 'done', undefined, { eventId: 'turn-a' });
+    send();
+    const empty = new Map();
+    const hook = renderHook(() => {
+      useTaskMarks(empty, empty, []);
+      return useVisibleNotifications(useSessionAttentionSnapshot(), empty, empty, [], empty);
+    });
+    try {
+      let batch!: ReturnType<typeof clearLocalUnread>;
+      act(() => { batch = clearLocalUnread(); });
+      act(() => { clearSessionAttention('s1'); });
+      act(send);
+      act(() => batch.undo());
+      expect(hook.result.current.has('s1')).toBe(false);
+      act(() => { addSessionAttention('s1', 'done', undefined, { eventId: 'turn-b' }); });
+      expect(hook.result.current.has('s1')).toBe(true);
+    } finally {
+      hook.unmount();
+      setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+    }
+  });
+
+  it('isolates the real attention store on owner changes', () => {
+    const prior = getDataOwnerGeneration();
+    try {
+      setDataOwnerGeneration('old');
+      addSessionAttention('s1', 'done', undefined, { eventId: 'old' });
+      setDataOwnerGeneration('new');
+      addSessionAttention('s2', 'done', undefined, { eventId: 'new' });
+      expect(getSessionAttentionKind('s1')).toBeUndefined();
+      expect(getSessionAttentionKind('s2')).toBe('done');
+    } finally {
+      setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+    }
+  });
+
+  it.each([['run:R', 1, 0], ['independent', 2, 0], [undefined, 1, 1]] as const)(
+    'distinguishes completion %s from schedule R', (eventId, cleared, skipped) => {
+      const prior = getDataOwnerGeneration();
+      setDataOwnerGeneration('task-test');
+      const index = new Map([['s1', { scheduleId: 'auto', scheduleName: 'job', hasUnreadRun: true,
+        unreadRunIds: ['R'], unreadFailedRunIds: [], hasUnreadFailedRun: false }]]);
+      addSessionAttention('s1', 'done', undefined, { eventId });
+      const hook = renderHook(() => useTaskMarks(index, new Map(), []));
+      try {
+        let batch!: ReturnType<typeof clearLocalUnread>;
+        act(() => { batch = clearLocalUnread(); });
+        expect(batch).toMatchObject({ cleared, skipped });
+        act(() => { addSessionAttention('s1', 'done', undefined, { eventId }); });
+        act(() => { batch = clearLocalUnread(); });
+        expect(batch).toMatchObject({ cleared: 0, skipped });
+      } finally {
+        hook.unmount();
+        setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+      }
+    },
+  );
+
   it('passive clear (default) refuses to remove an error badge and sends no IPC', () => {
     addSessionAttention('s1', 'error');
     ipcMarkMock.mockClear();

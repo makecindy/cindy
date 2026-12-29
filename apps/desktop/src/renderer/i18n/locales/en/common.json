@@ -2,7 +2,7 @@
   "localUnread": {
     "clear": "Temporarily hide unread badges in this window. No receipts are sent. Unread badges return on reload or restart.",
     "result": "Hidden {{cleared}}",
-    "kept": "Kept {{skipped}} pending or unverified"
+    "kept": "Kept {{skipped}} pending or unverified marks. Each group with a partial list counts once."
   },
   "unattendedService": {
     "title": "Unattended startup",

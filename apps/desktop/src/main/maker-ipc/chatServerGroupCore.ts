@@ -503,7 +503,7 @@ export function createChatGroupProjection(ports: {
               if (BigInt(m.seq) <= BigInt(read?.read_seq ?? '0')) return false;
               const mentioned = isUnreadGroupMentionForSelf(m, selfId, s.mentionReadIds);
               const listed = !m.threadRootId || read?.following === true || mentioned;
-              if (unreadEvents.length < 100) unreadEvents.push({ id: m.id, root: m.threadRootId ?? '', mentioned, listed });
+              if (unreadEvents.length < 100) unreadEvents.push({ id: m.id, seq: m.seq, root: m.threadRootId ?? '', mentioned, listed });
               return listed;
             }))
       : null;
@@ -594,6 +594,10 @@ export function createChatGroupProjection(ports: {
       lastReplyAt: s.messages.reduce((latest, m) => !m.deleted && m.origin !== 'system' && m.authorId !== selfId
         ? Math.max(latest, Date.parse(m.createdAt)) : latest, 0),
       incomingMessageTimes: incomingMessageTimes(s.messages, s.members),
+      ...(unreadEvents.length >= 100 ? { unreadEventsTruncated: true } : {}),
+      ...(s.reads?.length ? { unreadReadPositions: s.reads.map(read => ({
+        root: read.thread_key === 'main' ? '' : read.thread_key, seq: read.read_seq,
+      })) } : {}),
       ...(unreadEvents.length > 0 && unreadEvents.length < 100 ? { unreadEvents } : {}),
       ...(unread ? { serverUnread: { count: Math.min(99, unread.length), mentioned: unread.some(m => isUnreadGroupMentionForSelf(m, selfId, s.mentionReadIds)) } } : {}),
       createdAt: Date.parse(s.room.created_at), updatedAt: Date.parse(s.room.updated_at ?? s.room.created_at),

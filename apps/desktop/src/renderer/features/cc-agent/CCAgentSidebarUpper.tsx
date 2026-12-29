@@ -751,15 +751,15 @@ export function CCAgentSidebarUpper() {
     [rawAttentionNotifications, orcaLeadWorkerAttention],
   );
   const { search } = useLocation();
-  const remoteScheduleIndex = useRemoteScheduleIndex();
-  useTaskMarks(scheduleSessionIndex, useUnreadSchedulesByDevice(), unreadPluginPageIds);
+  const remoteByDevice = useUnreadSchedulesByDevice();
+  useTaskMarks(scheduleSessionIndex, remoteByDevice, unreadPluginPageIds);
   const unreadFailedScheduleSessionIds = useMemo(() => {
     const next = new Set<string>();
-    for (const [sessionId, info] of [...scheduleSessionIndex, ...remoteScheduleIndex]) {
+    for (const [sessionId, info] of scheduleSessionIndex) {
       if (info.hasUnreadFailedRun) next.add(sessionId);
     }
     return next;
-  }, [scheduleSessionIndex, remoteScheduleIndex]);
+  }, [scheduleSessionIndex]);
   const navigate = useNavigate();
 
   const filesDeviceId = filesSessionId ? new URLSearchParams(search).get('device') : null;
@@ -891,15 +891,15 @@ export function CCAgentSidebarUpper() {
 
   const railNotifications = useMemo(() => {
     const unread = new Set<string>();
-    for (const [sessionId, info] of [...scheduleSessionIndex, ...remoteScheduleIndex]) {
+    for (const [sessionId, info] of scheduleSessionIndex) {
       if (info.hasUnreadRun) unread.add(sessionId);
     }
     if (unread.size === 0) return attentionNotifications;
     return new Set([...attentionNotifications, ...unread]);
-  }, [attentionNotifications, scheduleSessionIndex, remoteScheduleIndex]);
+  }, [attentionNotifications, scheduleSessionIndex]);
 
   const visibleRailNotifications = useVisibleNotifications(
-    railNotifications, scheduleSessionIndex, remoteScheduleIndex, unreadPluginPageIds, orcaLeadWorkerAttention,
+    railNotifications, scheduleSessionIndex, remoteByDevice, unreadPluginPageIds, orcaLeadWorkerAttention,
   );
   useOrcaWorkerAttentionWatcher(sessionsHook.sessions, activeSessionId);
 
@@ -2178,7 +2178,13 @@ function ExpandedView({
   ] : EMPTY_DEVICE_LAMP_SESSIONS, [inboxLampsShown, lampsNeedOtherDevices, inboxSessions, selectInboxRows, lampInboxGroups, lampScopeSessions,
     lampPinnedGroups, hiddenProjectKeys, projectKeyScope, pinnedProjectComparisonKeys]);
   const visibleSidebarNotifications = useVisibleNotifications(
-    sidebarNotifications, scheduleSessionIndex, remoteScheduleIndex, unreadPluginPageIds, orcaLeadWorkerAttention,
+    useMemo(() => {
+      const local = new Set(mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention));
+      for (const [id, info] of scheduleSessionIndex) if (info.hasUnreadRun) local.add(id);
+      for (const id of unreadPluginPageIds) local.add(id);
+      return local;
+    }, [notifications, orcaLeadWorkerAttention, scheduleSessionIndex, unreadPluginPageIds]),
+    scheduleSessionIndex, useUnreadSchedulesByDevice(), unreadPluginPageIds, orcaLeadWorkerAttention,
   );
   const visibleLampKinds = useVisibleTaskKinds(attentionKinds);
   const deviceLamps = useMemo(
