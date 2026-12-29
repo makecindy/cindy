@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
+import { assertBotHome, captureWorkspaceResources } from '../workspace-migration/service.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
 
@@ -65,20 +67,50 @@ function insideCanonicalRoot(root: string, file: string) {
   return file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
-async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>) {
+async function captureLinkedWorkspace(root: string, teammateId: string) {
+  if (!(await fs.lstat(root, { bigint: true })).isSymbolicLink()) return;
+  const home = path.dirname(root);
+  const owner = path.dirname(path.dirname(home));
+  const segment = teammateFolderName(teammateId);
+  if (!segment || path.relative(path.join(owner, 'bots', segment, 'workspace'), root)) reject('UNSAFE_FILE');
+  const homePin = pinDirectory(owner, home);
+  try {
+    await assertBotHome(owner, teammateId);
+    const workspace = await captureWorkspaceResources(owner, teammateId);
+    if (!workspace.completedRedirect) reject('UNSAFE_FILE');
+    return {
+      directory: workspace.directory,
+      assertCurrent() {
+        const pin = pinDirectory(owner, home);
+        try {
+          if (pin.stat.dev !== homePin.stat.dev || pin.stat.ino !== homePin.stat.ino) reject('FILE_CHANGED');
+          workspace.assertCurrent();
+        } finally { pin.close(); }
+      },
+    };
+  } finally { homePin.close(); }
+}
+
+async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>, teammateId: string) {
   const root = path.resolve(source.workingDir);
   const file = path.resolve(root, source.path);
   const relative = path.relative(root, file);
   if (!path.isAbsolute(source.workingDir) || isNetworkOrDevicePath(source.workingDir) ||
       isNetworkOrDevicePath(source.path) || !relative || path.isAbsolute(relative) ||
       relative === '..' || relative.startsWith('..' + path.sep)) reject('OUTSIDE_WORKSPACE');
+  const linked = await captureLinkedWorkspace(root, teammateId);
   const canonical = await fs.realpath(root);
+  if (linked && path.relative(linked.directory, canonical)) reject('FILE_CHANGED');
   return async () => {
+    linked?.assertCurrent();
     const real = await fs.realpath(file);
     if (!insideCanonicalRoot(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
     const logicalParent = path.join(root, path.relative(canonical, path.dirname(real)));
-    const parent = pinDirectory(root, logicalParent);
+    const parent = linked
+      ? pinDirectory(path.parse(canonical).root, path.dirname(real))
+      : pinDirectory(root, logicalParent);
     try {
+      linked?.assertCurrent();
       const pinnedFile = path.join(parent.path, path.basename(real));
       const expected = await fs.lstat(pinnedFile, { bigint: true });
       if (!expected.isFile() || expected.nlink !== 1n || !expected.ino) reject('UNSAFE_FILE');
@@ -98,6 +130,7 @@ async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>) {
         const after = await handle.stat({ bigint: true });
         if (after.nlink !== 1n || before.size !== after.size || before.ctimeNs !== after.ctimeNs ||
             before.mtimeNs !== after.mtimeNs) reject('FILE_CHANGED');
+        linked?.assertCurrent();
         return bytes;
       } finally {
         await handle.close();
@@ -121,7 +154,7 @@ export async function issueAttachmentRef(input: AttachmentTarget & { source: Sou
     const target = { sessionId, teammateId, groupId, threadRootId };
     const name = source.kind === 'workspace' ? path.basename(source.path) : source.name;
     if (!name || /[\\/\p{Cc}\p{Cf}]/u.test(name) || !/\.pdf$/i.test(name)) reject('INVALID_FILENAME');
-    const read = source.kind === 'workspace' ? await workspaceReader(source) : privateReader(source);
+    const read = source.kind === 'workspace' ? await workspaceReader(source, teammateId) : privateReader(source);
     const bytes = await read();
     const sha256 = digest(bytes);
     const now = Date.now();
