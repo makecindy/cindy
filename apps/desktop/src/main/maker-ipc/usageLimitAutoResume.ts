@@ -5,6 +5,7 @@ import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../shared/agentInputQue
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import type { AutomaticContinueOptions } from './automaticContinueEligibility.js';
+import type { SessionUsageReset } from './sessionUsageReset.js';
 
 export const USAGE_LIMIT_RESUME_BUFFER_MS = 60_000;
 export const USAGE_LIMIT_RESUME_JITTER_MS = 30_000;
@@ -52,7 +53,7 @@ export interface UsageLimitAutoResumeDeps {
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
   isEligible(sessionId: string, options?: AutomaticContinueOptions): Promise<boolean>;
-  resolveResetAt(sessionId: string, signals: InterruptedTurnErrorSignals): Promise<number | null>;
+  resolveResetAt(sessionId: string, signals: InterruptedTurnErrorSignals): Promise<SessionUsageReset>;
   canSwitchAccount?(sessionId: string): Promise<boolean>;
   arm(sessionId: string, token: number, resumeAt: number): boolean;
   isCurrent(sessionId: string, token: number): boolean;
@@ -145,13 +146,22 @@ export class UsageLimitAutoResume {
     retryAt: number | null,
   ): Promise<boolean> {
     const liveOnly = options.liveAcpResetAt !== undefined;
-    const switchAccount = !liveOnly && retryAt === null && signals.providerGroupUsageLimit === undefined
-      && !options.accountSwitchChecked
-      && (await this.deps.canSwitchAccount?.(sessionId).catch(() => false) ?? false);
+    const maySwitch = !liveOnly && retryAt === null && signals.providerGroupUsageLimit === undefined
+      && !options.accountSwitchChecked;
+    const canSwitch = () => this.deps.canSwitchAccount?.(sessionId).catch(() => false) ?? false;
+    let switchAccount = maySwitch && await canSwitch();
     if (!(switchAccount
       ? await this.deps.isEligible(sessionId, { accountSwitch: true })
       : await this.deps.isEligible(sessionId))) return false;
-    const resolvedResetAt = options.liveAcpResetAt ?? retryAt ?? (switchAccount ? null : await this.deps.resolveResetAt(sessionId, signals));
+    let resolvedResetAt = options.liveAcpResetAt ?? retryAt ?? (switchAccount ? null : await this.deps.resolveResetAt(sessionId, signals));
+    if (resolvedResetAt !== null && typeof resolvedResetAt === 'object') {
+      if (this.disposed || this.generations.get(sessionId) !== generation) return false;
+      if (maySwitch && resolvedResetAt.recheckAccountSwitch && await canSwitch()) {
+        if (!await this.deps.isEligible(sessionId, { accountSwitch: true })) return false;
+        switchAccount = true;
+      }
+      resolvedResetAt = resolvedResetAt.resetAt;
+    }
     const groupResetAt = retryAt === null && !switchAccount
       && typeof options.groupResetAtMs === 'number' && Number.isFinite(options.groupResetAtMs)
       ? options.groupResetAtMs

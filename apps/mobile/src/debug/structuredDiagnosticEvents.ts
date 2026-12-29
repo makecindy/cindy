@@ -9,6 +9,7 @@ import {
 import type { PeerPlaybackStage } from '@/device-link/peerPlaybackStart';
 import type { SubscriptionWaitPhase } from '@/device-link/subscriptionWait';
 import type { VoiceCallAudioFailure } from '@/session/mobileVoiceDiagnostics';
+import { stallPhases } from './stallWork';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
@@ -483,6 +484,28 @@ function healthMeasurements(fields: Record<string, unknown>): Record<string, num
   return Object.fromEntries(HEALTH_MEASUREMENTS.map((key) => [key, boundedCount(fields[key])]));
 }
 
+function stallMeasurements(fields: Record<string, unknown>, burst: boolean) {
+  const values = healthMeasurements(fields);
+  if (values.frameHandleMs === undefined) return values;
+  delete values.heapSizeMiBTotal;
+  delete values.externalMiBTotal;
+  delete values.gcCount;
+  if (burst) delete values.storeSubscriberCount;
+  let phase = 'none';
+  let phaseMs = 0;
+  for (const key of stallPhases) {
+    const ms = fields[key];
+    if (typeof ms !== 'number' || boundedCount(ms) === undefined) return values;
+    if (ms > phaseMs) {
+      phase = key;
+      phaseMs = ms;
+    }
+  }
+  delete values.historyConsumerCount;
+  delete values.mountedWebViewCount;
+  return { ...values, phase, phaseMs: Math.round(phaseMs) };
+}
+
 export function buildJsStallDiagnostic(
   stalledMs: number,
   context?: { route?: string | null; foregroundElapsedMs?: number } & Partial<JsStallContext>,
@@ -493,7 +516,7 @@ export function buildJsStallDiagnostic(
     code: 'JS_STALL_SEVERE',
     message: 'js thread stalled',
     ...(context?.route ? { route: mobileDiagnosticRoute(context.route) } : {}),
-    meta: compactMeta({ ...healthMeasurements({ ...context, durationMs: stalledMs }), appState: 'active' }),
+    meta: compactMeta({ ...stallMeasurements({ ...context, durationMs: stalledMs }, false), appState: 'active' }),
   };
 }
 
@@ -578,12 +601,6 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
   if (last !== undefined && now >= last && now - last < 60_000) return false;
   const accepted = emit(() => {
     const fields: Record<string, unknown> = { ...signal };
-    if (signal.code === 'JS_STALL_BURST' && signal.frameHandleMs !== undefined) {
-      delete fields.heapSizeMiBTotal;
-      delete fields.externalMiBTotal;
-      delete fields.gcCount;
-      delete fields.storeSubscriberCount;
-    }
     return {
       level: 'warn',
       ...HEALTH_EVENTS[code],
@@ -591,7 +608,7 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
       meta: compactMeta({
         appState: code.startsWith('MOBILE_VOICE_') ? undefined : 'active',
         action: healthLabel(fields.action),
-        phase: healthLabel(fields.phase),
+        phase: code === 'JS_STALL_BURST' ? undefined : healthLabel(fields.phase),
         ...(code === 'MOBILE_VOICE_CALL_DROPPED' ? {
           stage: healthLabel(fields.stage),
           reason: healthLabel(fields.reason),
@@ -604,7 +621,7 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
           capturedAudioMs: boundedCount(fields.capturedAudioMs),
         } : {}),
         ...(code === 'MOBILE_RECOVERY_SLOW' ? { retryCount: boundedCount(fields.retryCount) } : {}),
-        ...healthMeasurements(fields),
+        ...(code === 'JS_STALL_BURST' ? stallMeasurements(fields, true) : healthMeasurements(fields)),
       }),
     };
   });
