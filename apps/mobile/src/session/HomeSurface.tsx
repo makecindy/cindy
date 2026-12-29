@@ -16,6 +16,7 @@ import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { useHomePopupState } from './homePopupState';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
+import { isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
 import { buildInboxHomeSections } from './homeSections';
 import { startSessionOpen } from '@/debug/sessionOpen';
 import { recordHomeRowRender } from '@/debug/jankMetrics';
@@ -7024,7 +7025,7 @@ function HomeSessionRowInner({
     const primary = statusTarget;
     if (primary) onOpenSession(primary);
   };
-  const groupRowOpensPrimary = !!group && (attention || rightStatus === 'error') && !groupExpanded;
+  const groupRowOpensPrimary = !!group && (attention || isSessionRightStatusWaitingOrError(rightStatus)) && !groupExpanded;
   const accessibilityTitle = [item.title, pluginName, sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
     .filter(Boolean).join(', ');
   const attributedTo = !group && taskTeammate
