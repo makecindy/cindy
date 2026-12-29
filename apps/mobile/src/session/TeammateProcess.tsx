@@ -74,6 +74,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   const height = useRef(new Animated.Value(0)).current;
   const [uncovered, setUncovered] = useState(0);
   const [drawnHeight, setDrawnHeight] = useState(0);
+  const unboundHeight = useRef(new Animated.Value(0)).current;
   const atRest = useRef(true);
   const bounded = travel !== undefined;
   const furthest = bounded ? Math.min(contentHeight, travel) : contentHeight;
@@ -99,9 +100,15 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     atRest.current = false;
     const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
     if (open && bounded && reduceMotion === false) return animateDisclosureOpening(height, furthest, settled);
-    if (movesRowsBelow) height.stopAnimation(setDrawnHeight);
-    const drawing = movesRowsBelow ? height.addListener(({ value }) => setDrawnHeight(value)) : null;
-    const animation = Animated.timing(height, { toValue: open ? furthest : 0,
+    if (movesRowsBelow) height.stopAnimation(from => {
+      unboundHeight.setValue(from);
+      setDrawnHeight(from);
+    });
+    const drawing = movesRowsBelow ? unboundHeight.addListener(({ value }) => {
+      height.setValue(value);
+      setDrawnHeight(value);
+    }) : null;
+    const animation = Animated.timing(movesRowsBelow ? unboundHeight : height, { toValue: open ? furthest : 0,
       duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
     animation.start(({ finished }) => {
       if (!finished) return;
@@ -113,16 +120,16 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       settled();
     });
     return () => {
-      if (drawing !== null) height.removeListener(drawing);
+      if (drawing !== null) unboundHeight.removeListener(drawing);
       animation.stop();
     };
-  }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving, movesRowsBelow]);
+  }, [revision, open, contentHeight, bounded, furthest, height, unboundHeight, reduceMotion, disclosure.moving, movesRowsBelow]);
   const laidOut = useRef({ open, drawnHeight });
   useLayoutEffect(() => {
     const { open: wasOpen, drawnHeight: before } = laidOut.current;
     if (wasOpen === open && before === drawnHeight) return;
     laidOut.current = { open, drawnHeight };
-    if (still && !open) {
+    if (still && wasOpen && !open) {
       setUncovered(0);
       onClosedRef.current?.();
     }

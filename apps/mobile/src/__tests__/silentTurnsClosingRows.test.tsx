@@ -26,7 +26,16 @@ class Value {
   static moved = (_value: Value) => {};
   private listeners = new Map<string, (state: { value: number }) => void>();
   private nextListener = 0;
+  private boundStyles = 0;
+  stopMotion: (() => void) | null = null;
   constructor(public current: number) {}
+  bindStyle() {
+    this.boundStyles += 1;
+    return () => queueMicrotask(() => {
+      this.boundStyles -= 1;
+      if (this.boundStyles === 0) this.stopAnimation();
+    });
+  }
   setValue(next: number) {
     this.current = next;
     Value.moved(this);
@@ -38,7 +47,10 @@ class Value {
     return id;
   }
   removeListener(id: string) { this.listeners.delete(id); }
-  stopAnimation(read?: (value: number) => void) { read?.(this.current); }
+  stopAnimation(read?: (value: number) => void) {
+    this.stopMotion?.();
+    read?.(this.current);
+  }
   interpolate({ inputRange: [from, to], outputRange: [low, high] }: { inputRange: number[]; outputRange: (number | string)[] }) {
     if (typeof low !== 'number' || typeof high !== 'number') return low;
     const read = () => low + Math.min(1, Math.max(0, (this.current - from!) / (to! - from!))) * (high - low);
@@ -76,6 +88,8 @@ function reportLayouts(root: HTMLElement) {
 const Host = React.forwardRef<unknown, { style?: unknown; onLayout?: (event: unknown) => void; children?: React.ReactNode }>(
   ({ style, onLayout, children }, ref) => {
     const node = React.useRef<Laid | null>(null);
+    const { height } = flatten(style);
+    React.useInsertionEffect(() => height instanceof Value ? height.bindStyle() : undefined, [height]);
     React.useImperativeHandle(ref, () => ({
       measure(read: (x: number, y: number, width: number, height: number) => void) {
         if (node.current) read(0, 0, 400, heightOf(node.current));
@@ -94,21 +108,33 @@ const Pressable = ({ onPress, children }: { onPress(): void; children: React.Rea
 
 function timing(value: Value, { toValue, duration, useNativeDriver }: { toValue: number; duration: number; useNativeDriver: boolean }) {
   let frame = 0;
+  let stop = () => {};
   return {
     start(done?: (result: { finished: boolean }) => void) {
       if (useNativeDriver) return done?.({ finished: true });
+      const end = (finished: boolean) => {
+        if (value.stopMotion !== stop) return;
+        value.stopMotion = null;
+        done?.({ finished });
+      };
+      stop = () => {
+        cancelAnimationFrame(frame);
+        end(false);
+      };
+      value.stopMotion?.();
+      value.stopMotion = stop;
       const from = value.current;
       let elapsed = 0;
       const step = () => {
         const progress = duration === 0 ? 1 : Math.min(1, elapsed / duration);
         value.setValue(from + progress * (toValue - from));
-        if (progress === 1) return done?.({ finished: true });
+        if (progress === 1) return end(true);
         elapsed += FRAME;
         frame = requestAnimationFrame(() => act(step));
       };
       step();
     },
-    stop() { cancelAnimationFrame(frame); },
+    stop() { stop(); },
   };
 }
 
@@ -322,6 +348,27 @@ describe.each(['ios', 'android'] as const)('rows below a folded row that closes 
     expect(frames.filter(({ room }) => room > 0 && room < TITLE_BOTTOM).length).toBeGreaterThan(3);
     expect(frames.filter(({ room, opacity }) => opacity > 0 && room < TITLE_BOTTOM)).toEqual([]);
     expect(frames.at(-1)).toEqual({ room: HEADER, opacity: 1 });
+  });
+
+  it('close all the way from where it was when it is tapped again while opening', async () => {
+    phone.reduceMotion = false;
+    const chat = await mountChat(os);
+    await chat.tap();
+    while (chat.foldHeight() < MESSAGE) await chat.pass(FRAME);
+    const [reached, headerTop] = [chat.foldHeight(), chat.headerTop()];
+    expect(reached).toBeLessThan(MESSAGE * 2);
+    const heights: number[] = [];
+    const shown = await chat.whatShowsAheadOfReact(async () => {
+      await chat.tap();
+      for (let frame = 0; frame < 30; frame += 1) {
+        heights.push(chat.foldHeight());
+        await chat.pass(FRAME);
+      }
+    });
+    expect(heights[0]).toBe(reached);
+    expect([...heights].sort((a, b) => b - a)).toEqual(heights);
+    expect([chat.foldHeight(), chat.gapBelow(), chat.headerTop()]).toEqual([HEADER, 0, headerTop]);
+    expect(shown.filter(({ gap }) => Math.abs(gap) >= 0.5)).toEqual([]);
   });
 
   it('turn around with it when it is tapped again halfway', async () => {
