@@ -36,14 +36,12 @@ async function readLegacyVoiceReplyInput(
     const source = receipt?.kind === 'agent-request' ? readForwardedRequestSource(receipt.request) : null;
     if (!meta || !source?.plainBody || source.sessionId !== sessionId || source.clientId !== clientId) continue;
 
-    // Keep rewound handoffs visible until a retry of that same handoff replaces them.
     if (!handoffs.has(baseId)) handoffs.set(baseId, null);
     if (row.rewindAt !== null) continue;
     if (handoffs.get(baseId)) return null;
     handoffs.set(baseId, meta);
   }
   if (handoffs.size <= 1) return handoffs.values().next().value ?? null;
-  // Transcript counters restart on each call. Only active, local-only handoffs are interchangeable.
   for (const meta of handoffs.values()) {
     if (!meta || meta.imSource != null) return null;
   }
