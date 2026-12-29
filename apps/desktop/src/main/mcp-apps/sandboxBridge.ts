@@ -72,7 +72,6 @@ const finishTeardown=reply=>{
 const finalSaveReply=reply=>{
  if(stopped||finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId||!('result' in reply||'error' in reply))return;
  if(!pausedSave)return relay(reply);
- // The page has already released this request. Only the Host is waiting for teardown.
  pausedSave=undefined;
  if(teardownReply)finishTeardown(teardownReply);
 };
@@ -86,11 +85,8 @@ const releaseSaves=()=>{
  if(pausedSave&&pausedSave.generation!==generation)pausedSave=undefined;
  const save=pausedSave;
  if(closingRetained){
-  // The SDK serializes saves. Unblock its teardown flush before spending the Host's
-  // only write on a snapshot that may have been superseded while still visible.
   if(save){
    rejectUnavailable(save.message.id);
-   // A page that never answers teardown still gets a best-effort save at the SDK's deadline.
    pausedSaveTimer=setTimeout(()=>sendFinalSave(save.message),900);
   }else if(inFlightSaveId!==undefined)rejectUnavailable(inFlightSaveId);
   inFlightSaveId=undefined;
@@ -98,9 +94,7 @@ const releaseSaves=()=>{
  }
  if(!save)return;
  pausedSave=undefined;
- void forwardMessage(save.message).then(receipt=>{
-  if(receipt?.reply&&!stopped&&save.generation===generation)relay(receipt.reply);
- },fail);
+ sendAfterHandshake(save.message);
 };
 const deliverPendingTeardown=()=>{
  const reply=pendingTeardown;
@@ -213,6 +207,9 @@ window.addEventListener('message',event=>{
  if(message.method==='ui/initialize')localNotice('${mcpAppSandboxNotice.handshakeStarted}');
  if(message.method==='${mcpAppSandboxNotice.initialized}'){initialized=true;clearTimeout(initializationTimer);}
  state(message);
+ sendAfterHandshake(message);
+});
+const sendAfterHandshake=message=>{
  const current=generation;
  const handshake=message.method==='ui/initialize'||message.method==='${mcpAppSandboxNotice.initialized}';
  const send=async()=>{
@@ -241,7 +238,7 @@ window.addEventListener('message',event=>{
   void delivery.then(()=>{if(handshakeDelivery===delivery)handshakeDelivery=undefined;},()=>{});
  }
  void delivery.catch(fail);
-});
+};
 window.addEventListener('keydown',event=>{
  if(event.key==='Escape'&&!event.isComposing&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey)
   state({jsonrpc:'2.0',method:'${mcpAppSandboxNotice.escape}',params:{}});

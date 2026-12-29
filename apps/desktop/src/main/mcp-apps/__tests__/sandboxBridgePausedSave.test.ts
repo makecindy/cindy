@@ -398,6 +398,35 @@ it.each(sdks)('keeps a delayed save arriving after retained close before teardow
   expect(f.forwarded()).toEqual([save, { jsonrpc: '2.0', id: 41, result: {} }]);
 });
 
+it.each(sdks)('replays a paused save from the %s SDK after initialized when the initialize reply precedes its POST receipt', async (_, load) => {
+  const f = wrapper();
+  const app = page(f);
+  const initialize = { jsonrpc: '2.0', method: 'ui/initialize', id: 1, params: {} };
+  const initialized = { jsonrpc: '2.0', method: 'ui/notifications/initialized' };
+  const reply = { jsonrpc: '2.0', id: initialize.id, result: {} };
+  f.fromPage(initialize);
+  await f.poll([{ seq: 1, generation: 0, message: reply }]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(reply, resourceOrigin);
+  f.fromPage(initialized);
+
+  const state = load()(app, { version: 1, note: 'initial' });
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 100, params: { state: { version: 1, note: 'last edit' } } };
+  state.set(save.params.state);
+  await vi.advanceTimersByTimeAsync(99);
+  f.pause(true);
+  await vi.advanceTimersByTimeAsync(500);
+  f.pause(false);
+  expect(f.forwarded()).toEqual([initialize]);
+  await f.acknowledge();
+  expect(f.forwarded()).toEqual([initialize, initialized]);
+  await f.acknowledge();
+  expect(f.forwarded()).toEqual([initialize, initialized, save]);
+  await f.acknowledge();
+  await f.poll([{ seq: 2, generation: 0, message: { jsonrpc: '2.0', id: save.id, result: {} } }]);
+  await state.flush();
+  expect(f.forwarded()).toEqual([initialize, initialized, save]);
+});
+
 it.each(sdks)('holds a save queued behind the handshake receipt when the window pauses from the %s SDK', async (_, load) => {
   const f = wrapper();
   const state = load()(page(f), { version: 1, note: 'initial' });
