@@ -11,7 +11,7 @@ import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/mak
 import { mobileAgentNetRequiresEncryption } from '@/device-link/agentNetPreferences';
 import { useProjectArchiveAction } from './useProjectArchiveAction';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
-import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
+import { getEffectiveAppState, getSceneAppState, subscribeAppForegroundState, subscribeSceneAppState } from '@/platform/appForegroundState';
 import { playHaptic } from '@/platform/haptics';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { useHomePopupState } from './homePopupState';
@@ -981,7 +981,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const runDisclosure = disclosure.run;
   const prepareListDisclosure = disclosure.prepare;
   const animateListChange = useCallback((apply: () => void) => runDisclosure(apply, { nested: true }), [runDisclosure]);
-  const replayNoticeVisible = active && screenFocused && homeAppActive;
+  const [replayNoticeSceneActive, setReplayNoticeSceneActive] = useState(() => getSceneAppState() === 'active');
+  useEffect(() => {
+    const subscription = subscribeSceneAppState(state => setReplayNoticeSceneActive(state === 'active'));
+    setReplayNoticeSceneActive(getSceneAppState() === 'active');
+    return () => subscription.remove();
+  }, []);
+  const replayNoticeVisible = active && screenFocused && replayNoticeSceneActive;
   const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice(replayNoticeVisible);
   const scheduleIndexRef = useRef<ReadonlyMap<string, RemoteSessionScheduleInfo>>(new Map());
   const taskListModeRef = useRef<'tasks' | 'inbox'>('tasks');
