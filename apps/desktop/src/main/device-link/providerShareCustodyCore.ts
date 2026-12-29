@@ -44,6 +44,9 @@ export const CUSTODY_QUOTA_LABEL_MAX_LENGTH = 64;
 export const CUSTODY_QUOTA_INTERVAL_MS = 15 * 60_000;
 export const CUSTODY_QUOTA_INITIAL_JITTER_MS = 3 * 60_000;
 export const CUSTODY_QUOTA_REPEAT_JITTER_MS = 90_000;
+export const CUSTODY_STARTUP_RETRY_BASE_MS = 30_000;
+export const CUSTODY_STARTUP_RETRY_MAX_DELAY_MS = 10 * 60_000;
+export const CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS = 6;
 
 const NEWLINE_TAB_PATTERN = /[\r\n\t]+/g;
 const ZERO_WIDTH_BIDI_CONTROL_PATTERN = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
@@ -481,10 +484,19 @@ export function createProviderShareCustodyService(
   let consoleUrlPath = CUSTODY_DEFAULT_CONSOLE_PATH;
   const items = new Map<string, ProviderShareCustodyItem>();
   let loadFlight: Promise<void> | null = null;
+  let startupRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let startupRetryAttempts = 0;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const reporting = new Set<string>();
   const activitySeq = new Map<string, number>();
   const reportedActivitySeq = new Map<string, number>();
+
+  function cancelStartupRetryTimer(): void {
+    if (startupRetryTimer !== null) {
+      cancelTimer(startupRetryTimer);
+      startupRetryTimer = null;
+    }
+  }
 
   function cancelProviderTimer(providerId: string): void {
     const existing = timers.get(providerId);
@@ -495,6 +507,7 @@ export function createProviderShareCustodyService(
   }
 
   function clearAllTimers(): void {
+    cancelStartupRetryTimer();
     for (const handle of timers.values()) {
       cancelTimer(handle);
     }
@@ -505,6 +518,7 @@ export function createProviderShareCustodyService(
     epoch += 1;
     writeVersion += 1;
     clearAllTimers();
+    startupRetryAttempts = 0;
     activeScope = nextScope;
     loaded = false;
     featureEnabled = false;
@@ -514,6 +528,58 @@ export function createProviderShareCustodyService(
     reporting.clear();
     activitySeq.clear();
     reportedActivitySeq.clear();
+  }
+
+  function isRetryableStartupError(error: unknown): boolean {
+    const info = errorRecord(error);
+    if (info.code === 'SHARE_READ_FAILED' && info.message?.includes('CUSTODY_UNAVAILABLE')) return true;
+    if (info.code === 'PRECONDITION_FAILED' && (info.status === 429 || info.message?.includes('RATE_LIMITED'))) return true;
+    return false;
+  }
+
+  function nextStartupRetryDelayMs(attempt: number, retryAt?: number): number {
+    const exp = Math.min(
+      CUSTODY_STARTUP_RETRY_MAX_DELAY_MS,
+      CUSTODY_STARTUP_RETRY_BASE_MS * (2 ** Math.max(0, attempt - 1)),
+    );
+    const r = Math.max(0, Math.min(1, random()));
+    const jitter = Math.round((r * 2 - 1) * (exp * 0.2));
+    const backoffMs = Math.max(5_000, Math.min(CUSTODY_STARTUP_RETRY_MAX_DELAY_MS, exp + jitter));
+    if (retryAt !== undefined) {
+      const waitMs = Math.ceil(retryAt - Date.now());
+      if (waitMs > backoffMs) {
+        return Math.min(30 * 60_000, waitMs);
+      }
+    }
+    return backoffMs;
+  }
+
+  function scheduleStartupRetry(opEpoch: number, opScope: string, retryAt?: number): void {
+    if (stopped || loaded || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope) return;
+    if (boundaryPending() || !ports.isOrgMember()) return;
+    if (startupRetryAttempts >= CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS) return;
+    cancelStartupRetryTimer();
+    startupRetryAttempts += 1;
+    const delayMs = nextStartupRetryDelayMs(startupRetryAttempts, retryAt);
+    const handle = scheduleTimer(() => {
+      if (startupRetryTimer === handle) startupRetryTimer = null;
+      if (stopped || loaded || epoch !== opEpoch || activeScope !== opScope || ports.scopeKey() !== opScope) return;
+      if (boundaryPending() || !ports.isOrgMember()) return;
+      runStartupDiscovery(opEpoch, opScope);
+    }, delayMs);
+    startupRetryTimer = handle;
+  }
+
+  function runStartupDiscovery(opEpoch: number, opScope: string): void {
+    void refreshList().catch((error: unknown) => {
+      const info = errorRecord(error);
+      ports.logWarn?.('provider share custody startup sync failed', {
+        code: info.code ?? 'SYNC_FAILED',
+      });
+      if (isRetryableStartupError(error)) {
+        scheduleStartupRetry(opEpoch, opScope, info.retryAt);
+      }
+    });
   }
 
   function syncScope(): string {
@@ -600,6 +666,8 @@ export function createProviderShareCustodyService(
           consoleUrlPath = CUSTODY_DEFAULT_CONSOLE_PATH;
           items.clear();
           loaded = true;
+          cancelStartupRetryTimer();
+          startupRetryAttempts = 0;
           reconcileTimers();
           return;
         }
@@ -622,6 +690,8 @@ export function createProviderShareCustodyService(
         }
       }
       loaded = true;
+      cancelStartupRetryTimer();
+      startupRetryAttempts = 0;
       reconcileTimers();
     })();
     loadFlight = flight;
@@ -776,11 +846,7 @@ export function createProviderShareCustodyService(
       const scope = ports.scopeKey();
       resetForScope(scope);
       if (boundaryPending() || !ports.isOrgMember()) return;
-      void refreshList().catch((error: unknown) => {
-        ports.logWarn?.('provider share custody startup sync failed', {
-          code: errorRecord(error).code ?? 'SYNC_FAILED',
-        });
-      });
+      runStartupDiscovery(epoch, scope);
     },
 
     stop() {

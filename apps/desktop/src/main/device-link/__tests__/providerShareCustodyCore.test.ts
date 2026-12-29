@@ -9,6 +9,9 @@ import {
   createProviderShareCustodyService,
   CUSTODY_QUOTA_MAX_BYTES,
   CUSTODY_QUOTA_MAX_WINDOWS,
+  CUSTODY_STARTUP_RETRY_BASE_MS,
+  CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS,
+  CUSTODY_STARTUP_RETRY_MAX_DELAY_MS,
   executeProviderShareCustodyCommand,
   isCustodyStoppedError,
   mapCustodyServerError,
@@ -588,5 +591,135 @@ describe('providerShareCustodyCore', () => {
       status: 'stopped',
       everHosted: true,
     });
+  });
+
+  it('retries startup discovery after transient failures, recovers quota scheduling, and bounds attempts', async () => {
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    let calls = 0;
+    const { ports, timers } = makeCustodyPorts({
+      fetchCustodyList: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) throw new ServerApiError('NETWORK_ERROR', 0, 'offline');
+        if (calls === 2) throw new ServerApiError('HTTP_503', 503, 'unavailable');
+        return {
+          enabled: true,
+          consoleUrlPath: '/personal/provider-shares',
+          items: [makeItem({ providerId: 'anthropic', status: 'active' })],
+        };
+      }),
+    });
+    const service = createProviderShareCustodyService(ports);
+    service.start();
+    await flushMicrotasks();
+    expect(ports.fetchCustodyList).toHaveBeenCalledTimes(1);
+    expect(timers.size).toBe(1);
+    const retry1 = timers.get(1)!;
+    expect(retry1.delayMs).toBe(CUSTODY_STARTUP_RETRY_BASE_MS);
+    expect(retry1.cancelled).toBe(false);
+
+    retry1.fn();
+    await flushMicrotasks();
+    expect(ports.fetchCustodyList).toHaveBeenCalledTimes(2);
+    expect(timers.size).toBe(2);
+    const retry2 = timers.get(2)!;
+    expect(retry2.delayMs).toBe(CUSTODY_STARTUP_RETRY_BASE_MS * 2);
+
+    retry2.fn();
+    await flushMicrotasks();
+    expect(ports.fetchCustodyList).toHaveBeenCalledTimes(3);
+    expect(service.isEverHosted('anthropic')).toBe(true);
+    expect(timers.size).toBe(3);
+    const quotaTimer = timers.get(3)!;
+    quotaTimer.fn();
+    await flushMicrotasks();
+    expect(ports.putQuota).toHaveBeenCalledTimes(1);
+    service.stop();
+
+    const bounded = makeCustodyPorts({
+      fetchCustodyList: vi.fn(async () => {
+        throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
+      }),
+    });
+    const boundedSvc = createProviderShareCustodyService(bounded.ports);
+    boundedSvc.start();
+    await flushMicrotasks();
+    for (let attempt = 1; attempt <= CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS; attempt += 1) {
+      const entry = bounded.timers.get(attempt)!;
+      expect(entry).toBeDefined();
+      expect(entry.delayMs).toBeLessThanOrEqual(CUSTODY_STARTUP_RETRY_MAX_DELAY_MS);
+      entry.fn();
+      await flushMicrotasks();
+    }
+    expect(bounded.ports.fetchCustodyList).toHaveBeenCalledTimes(CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS + 1);
+    expect(bounded.timers.size).toBe(CUSTODY_STARTUP_RETRY_MAX_ATTEMPTS);
+    boundedSvc.stop();
+  });
+
+  it('cancels startup discovery retries on stop, scope change, manual recovery, and skips non-transient errors', async () => {
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    const stopCase = makeCustodyPorts({
+      fetchCustodyList: vi.fn(async () => {
+        throw new ServerApiError('HTTP_503', 503, 'unavailable');
+      }),
+    });
+    const stopSvc = createProviderShareCustodyService(stopCase.ports);
+    stopSvc.start();
+    await flushMicrotasks();
+    expect(stopCase.timers.size).toBe(1);
+    stopSvc.stop();
+    expect(stopCase.timers.get(1)!.cancelled).toBe(true);
+    stopCase.timers.get(1)!.fn();
+    await flushMicrotasks();
+    expect(stopCase.ports.fetchCustodyList).toHaveBeenCalledTimes(1);
+
+    let scope = 'org:user-a:dev-1';
+    const scopeCase = makeCustodyPorts({
+      scopeKey: () => scope,
+      fetchCustodyList: vi.fn(async () => {
+        throw new ServerApiError('HTTP_503', 503, 'unavailable');
+      }),
+    });
+    const scopeSvc = createProviderShareCustodyService(scopeCase.ports);
+    scopeSvc.start();
+    await flushMicrotasks();
+    expect(scopeCase.timers.size).toBe(1);
+    scope = 'org:user-b:dev-1';
+    scopeCase.timers.get(1)!.fn();
+    await flushMicrotasks();
+    expect(scopeCase.ports.fetchCustodyList).toHaveBeenCalledTimes(1);
+    scopeSvc.stop();
+
+    let recovered = false;
+    const manualCase = makeCustodyPorts({
+      fetchCustodyList: vi.fn(async () => {
+        if (!recovered) throw new ServerApiError('HTTP_503', 503, 'unavailable');
+        return { enabled: true, consoleUrlPath: '/personal/provider-shares', items: [] };
+      }),
+    });
+    const manualSvc = createProviderShareCustodyService(manualCase.ports);
+    manualSvc.start();
+    await flushMicrotasks();
+    expect(manualCase.timers.size).toBe(1);
+    recovered = true;
+    await manualSvc.getCustody('anthropic');
+    expect(manualCase.timers.get(1)!.cancelled).toBe(true);
+    manualSvc.stop();
+
+    const forbiddenCase = makeCustodyPorts({
+      fetchCustodyList: vi.fn(async () => {
+        throw new ServerApiError('FORBIDDEN', 403, 'forbidden');
+      }),
+    });
+    const forbiddenSvc = createProviderShareCustodyService(forbiddenCase.ports);
+    forbiddenSvc.start();
+    await flushMicrotasks();
+    expect(forbiddenCase.timers.size).toBe(0);
+    forbiddenSvc.stop();
   });
 });
