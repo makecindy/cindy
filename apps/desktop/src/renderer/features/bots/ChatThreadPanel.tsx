@@ -204,7 +204,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
   timelineDay?: number;
-  focus?: { messageId: string; nonce: number; personalMention?: boolean } | null;
+  focus?: { messageId: string; nonce: number; personalMention?: boolean; onLocated?: () => void } | null;
   sharedReplies?: BotGroupSharedReplies;
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
@@ -788,8 +788,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       const { scrollHeight, scrollTop, clientHeight } = scrollRef.current;
       stickToBottomRef.current = scrollHeight - scrollTop - clientHeight < STICK_TO_BOTTOM_PX;
     }
+    focus?.onLocated?.();
     return true;
-  }, [focus?.personalMention, mentionHistory, rootId]);
+  }, [focus, mentionHistory, rootId]);
 
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
