@@ -119,9 +119,11 @@ const DESKTOP_SOCIAL_LINKS = [
 function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
   state: AgentVersionState;
   check: () => void;
-  refresh: (checkLatest?: boolean) => Promise<void>;
+  refresh: (checkLatest?: boolean, preserveUpdateState?: boolean) => Promise<void>;
 } {
   const [state, setState] = useState<AgentVersionState>(INITIAL);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const mounted = useRef(false);
   const checkPending = useRef(false);
 
@@ -175,7 +177,7 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       });
   }, [kind]);
 
-  const refresh = useCallback(async (checkLatest = false) => {
+  const refresh = useCallback(async (checkLatest = false, preserveUpdateState = false) => {
     try {
       const res = await window.electronAPI.maker.agent.getBinaryVersion(kind);
       if (!mounted.current) return;
@@ -187,23 +189,42 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
         });
         return;
       }
-      setState((prev) => ({
-        ...prev,
-        loading: false,
-        version: res.version,
-        error: res.error,
-        latestVersion: null,
-        updateAvailable: false,
-        checkFailed: false,
-        checkedAt: null,
-      }));
-      if (checkLatest) check();
+      const wasDisabled = stateRef.current.error === 'engine_disabled';
+      const versionChanged = stateRef.current.version !== res.version;
+      setState((prev) => {
+        const keepDiscoveredUpdate =
+          preserveUpdateState &&
+          prev.error !== 'engine_disabled' &&
+          prev.version === res.version &&
+          prev.error === res.error;
+        if (keepDiscoveredUpdate) {
+          return {
+            ...prev,
+            loading: false,
+            version: res.version,
+            error: res.error,
+          };
+        }
+        return {
+          ...prev,
+          loading: false,
+          version: res.version,
+          error: res.error,
+          latestVersion: null,
+          updateAvailable: false,
+          checkFailed: false,
+          checkedAt: null,
+        };
+      });
+      if (checkLatest || (preserveUpdateState && (wasDisabled || versionChanged) && checkOnMount)) {
+        check();
+      }
     } catch (err: unknown) {
       if (!mounted.current) return;
       const message = err instanceof Error ? err.message : String(err);
       setState((prev) => ({ ...prev, loading: false, version: null, error: message }));
     }
-  }, [kind, check]);
+  }, [kind, check, checkOnMount]);
 
   useEffect(() => {
     mounted.current = true;
@@ -337,7 +358,7 @@ function AgentVersionRow({
   label: string;
   state: AgentVersionState;
   onCheck: () => void;
-  onRefresh: (checkLatest?: boolean) => Promise<void>;
+  onRefresh: (checkLatest?: boolean, preserveUpdateState?: boolean) => Promise<void>;
   hostClient: boolean;
   onManagedCliStateChange?: ManagedCliStateChangeHandler;
   onManagedCliAction?: (kind: ManagedCliKind, active: boolean) => void;
@@ -366,7 +387,7 @@ function AgentVersionRow({
     if (hostClient || kind === 'pi' || externalRefreshTick === undefined) return;
     if (externalRefreshTick === prevExternalRefreshTick.current) return;
     prevExternalRefreshTick.current = externalRefreshTick;
-    void onRefresh(false);
+    void onRefresh(false, true);
   }, [externalRefreshTick, hostClient, kind, onRefresh]);
   useEffect(() => {
     if (!managedCliApi || !isDisabled || kind === 'pi') {

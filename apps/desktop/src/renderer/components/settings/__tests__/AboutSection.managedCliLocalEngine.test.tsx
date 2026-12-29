@@ -280,4 +280,55 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
     });
   });
+
+  it('preserves a discovered CLI update when an auth-state broadcast arrives without changing the installed binary', async () => {
+    getBinaryVersion.mockImplementation((kind: ManagedKind, options?: { checkLatest?: boolean }) => {
+      const local = {
+        kind,
+        binaryPath: `C:\\managed\\${kind}.exe`,
+        version: '1.0.0',
+        latestCheckFailed: false,
+      };
+      if (kind === 'codex' && options?.checkLatest) {
+        return Promise.resolve({
+          ...local,
+          latestVersion: '1.1.0',
+          updateAvailable: true,
+        });
+      }
+      return Promise.resolve({
+        ...local,
+        latestVersion: null,
+        updateAvailable: false,
+      });
+    });
+
+    renderAbout();
+
+    await screen.findByText('settings.about.harnessUpdateAvailable');
+    const latestCallsBefore = getBinaryVersion.mock.calls.filter(
+      ([kind, options]) => kind === 'codex' && options?.checkLatest,
+    ).length;
+
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+
+    await waitFor(() => {
+      expect(
+        getBinaryVersion.mock.calls.filter(([kind, options]) => kind === 'codex' && !options?.checkLatest).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.getByText('settings.about.harnessUpdateAvailable')).toBeTruthy();
+    expect(
+      getBinaryVersion.mock.calls.filter(([kind, options]) => kind === 'codex' && options?.checkLatest).length,
+    ).toBe(latestCallsBefore);
+
+    await openHarnessMenu('Codex');
+    expect(
+      screen.getByRole('menuitem', { name: /harnessUpdateButton Codex.*1\.1\.0/ }).getAttribute('aria-disabled'),
+    ).not.toBe('true');
+  });
 });
