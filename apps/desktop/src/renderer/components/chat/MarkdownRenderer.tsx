@@ -1912,12 +1912,12 @@ const MarkdownRendererFull = memo(function MarkdownRendererFull({
     if (file && sharedPreviewHost && toWorkdirRel(workingDir ?? '', file.path)) {
       sharedPreviewHost.open({
         kind: 'document', sessionId: currentSessionId, filePath: file.path,
-        fileName: file.name, initialLine: file.line,
+        fileName: file.name, initialLine: file.line, file: sessionFileCtx,
       });
     } else {
       setLocalTextLightboxFile(file);
     }
-  }, [sharedPreviewHost, currentSessionId, workingDir]);
+  }, [sharedPreviewHost, currentSessionId, workingDir, sessionFileCtx]);
   useLayoutEffect(() => {
     activeFileOpener.current = setTextLightboxFile;
     return () => { activeFileOpener.current = null; };
