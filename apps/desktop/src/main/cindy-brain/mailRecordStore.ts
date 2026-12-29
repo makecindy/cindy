@@ -253,17 +253,13 @@ export function createMailDraftRecordStore(options: {
       let entries: string[];
       try {
         entries = fs.readdirSync(options.getRootDir());
-      } catch {
-        return paths;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return paths;
+        throw error;
       }
       for (const name of entries) {
         if (!name.endsWith('.json')) continue;
-        let doc: MailDraftRecordDocument | null = null;
-        try {
-          doc = this.readStrict(name.slice(0, -5));
-        } catch {
-          continue;
-        }
+        const doc = this.readStrict(name.slice(0, -5));
         if (!doc) continue;
         for (const record of Object.values(doc.records)) {
           if (!Array.isArray(record.pendingAttachments)) continue;

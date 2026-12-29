@@ -167,7 +167,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   const tempNonce = randomUUID();
   const tickets = new Map<string, MailPickTicket>();
   const createdTempDirs = new Set<string>();
-  const stagedFiles = new Set<string>();
+  const stagedFiles = new Map<string, HostPluginRuntime | undefined>();
 
   function tempLayout() {
     const base = ports.tempDir?.() ?? os.tmpdir();
@@ -523,14 +523,14 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     deny('Controlled mail attachment picker authorization required');
   }
 
-  async function stage(sessionId: string, bytes: Buffer, ext?: string): Promise<string> {
+  async function stage(sessionId: string, bytes: Buffer, ext?: string, runtime?: HostPluginRuntime): Promise<string> {
     assertSafeTempSessionId(sessionId);
     const safeExt = typeof ext === 'string' && /^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : '';
     const { root, sessionDir } = await ensureSessionDir(sessionId);
     createdTempDirs.add(root);
     const filePath = path.join(sessionDir, `${randomUUID()}${safeExt}`);
     await fs.writeFile(filePath, bytes, { flag: 'wx', mode: 0o600 });
-    stagedFiles.add(filePath);
+    stagedFiles.set(filePath, runtime);
     return filePath;
   }
 
@@ -591,14 +591,13 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       if (entry.runtime === runtime) entry.dispose();
     }
     if (ports.plugins() === runtime || !ports.plugins()?.current()) {
-      const isPending = (file: string) => ports.hasPendingAttachmentPath?.(runtime, file) === true;
-      for (const file of [...stagedFiles]) {
-        if (isPending(file)) continue;
+      for (const [file, fileRuntime] of [...stagedFiles]) {
+        if (ports.hasPendingAttachmentPath?.(fileRuntime ?? runtime, file) === true) continue;
         stagedFiles.delete(file);
         void fs.rm(file, { force: true }).catch(() => undefined);
       }
       for (const dir of [...createdTempDirs]) {
-        if ([...stagedFiles].some(file => file.startsWith(dir + path.sep))) continue;
+        if ([...stagedFiles.keys()].some(file => file.startsWith(dir + path.sep))) continue;
         createdTempDirs.delete(dir);
         void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
       }

@@ -462,9 +462,9 @@ it('removes staged attachment snapshots once a pending handoff is settled', asyn
   const f = fixture();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
   onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
-  const dir = path.join(tempRoot, 'cindy-card-mail-attachments');
-  fs.mkdirSync(dir);
-  const file = path.join(dir, 'staged.txt');
+  const dir = path.join(tempRoot, 'cindy-card-mail-attachments', 'v1-123-11111111-1111-4111-8111-111111111111', 'session-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, '22222222-2222-4222-8222-222222222222.txt');
   fs.writeFileSync(file, 'bytes');
   const record = {
     account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
@@ -477,4 +477,32 @@ it('removes staged attachment snapshots once a pending handoff is settled', asyn
     upsert: { key: { ...record, pendingAttachments: undefined } },
   }, () => true)).toEqual({ ok: true });
   expect(fs.existsSync(file)).toBe(false);
+});
+
+it('does not delete files outside the staging root or follow traversal paths', async () => {
+  const f = fixture();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-cards-test-'));
+  onTestFinished(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const bucket = path.join(tempRoot, 'cindy-card-mail-attachments');
+  const victim = path.join(tempRoot, 'victim.txt');
+  fs.mkdirSync(bucket, { recursive: true });
+  fs.writeFileSync(victim, 'keep');
+  const traversal = `${bucket}/v1-1-11111111-1111-4111-8111-111111111111/../../victim.txt`;
+  const record = {
+    account: 'account', draftId: 'draft', callId: 'call-1', state: 'draft' as const,
+    pendingAttachments: [{ path: traversal }],
+  };
+  expect(await f.service.handleRecords('gmail', { op: 'mutate', upsert: { key: record } }, () => true)).toEqual({ ok: true });
+  expect(await f.service.handleRecords('gmail', {
+    op: 'mutate', upsert: { key: { ...record, pendingAttachments: undefined } },
+  }, () => true)).toEqual({ ok: true });
+  expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
+});
+
+it('propagates pending attachment scan read failures', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-records-scan-'));
+  onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'gmail.json'), '{not-json');
+  const store = createMailDraftRecordStore({ getRootDir: () => dir });
+  expect(() => store.listPendingAttachmentPaths?.()).toThrow();
 });

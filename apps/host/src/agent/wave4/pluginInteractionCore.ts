@@ -288,7 +288,7 @@ export function createWave4PluginInteractionCore(ports: PluginInteractionCorePor
         usage: { recordAccepted: mailPicker.recordAccepted },
         available: route => runtime.taskPlugins.isPluginModelRouteAvailableNow(route),
         pick: mailPicker.pick,
-        stage: mailPicker.stage,
+        stage: (sessionId, bytes, ext) => mailPicker.stage(sessionId, bytes, ext, runtime),
         materialize: async () => unavailable('Card attachment upload requires mobile page transport'),
       });
       return {

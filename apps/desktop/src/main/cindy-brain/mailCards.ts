@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { GHOST_CARD_PENDING_LABEL_ATTR, normalizeGhostCardPendingLabel } from '@cindy/maker-shared/ghost-card-action';
 import { parseMailCard, readMailCard, mailCardStatus, mailSendRemainingFraction, MAIL_CARD_MAX_BYTES, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRecord } from './cardStoreDb.js';
@@ -21,8 +22,34 @@ import {
 const MAX_MUTATE_UPSERT = 64;
 const MAX_MUTATE_REMOVE = 256;
 
-function managedPendingDirectory(file: string): boolean {
-  return file.replace(/\\/g, '/').split('/').some(part => /^cindy-card-mail-attachments(?:-\d+)?$/.test(part));
+const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const STAGED_ROOT_PATTERN = new RegExp(`^v1-\\d+-${UUID_PATTERN}$`, 'i');
+const STAGED_FILE_PATTERN = new RegExp(`^${UUID_PATTERN}(?:\\.[a-z0-9]{1,12})?$`, 'i');
+
+function stagedAttachmentPath(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const file = (value as { path?: unknown }).path;
+  if (typeof file !== 'string' || !file || file.length > 4096 || file.includes('\0')) return null;
+  const normalized = file.replace(/\\/g, '/');
+  if (!normalized.startsWith('/') && !/^[A-Za-z]:\//.test(normalized)) return null;
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.some(part => part === '.' || part === '..')) return null;
+  const bucketIndex = parts.findIndex(part => /^cindy-card-mail-attachments(?:-\d+)?$/.test(part));
+  if (bucketIndex < 0 || parts.length !== bucketIndex + 4) return null;
+  if (!STAGED_ROOT_PATTERN.test(parts[bucketIndex + 1] ?? '')) return null;
+  if (!parts[bucketIndex + 2] || /[\x00-\x1f]/.test(parts[bucketIndex + 2]!)) return null;
+  if (!STAGED_FILE_PATTERN.test(parts[bucketIndex + 3] ?? '')) return null;
+  return file;
+}
+
+async function removeStagedAttachment(file: string): Promise<void> {
+  const root = path.dirname(path.dirname(path.dirname(file)));
+  const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(file)]);
+  const realRootForFile = path.dirname(path.dirname(path.dirname(realFile)));
+  if (realRootForFile !== realRoot) return;
+  const stat = await fs.lstat(realFile);
+  if (!stat.isFile()) return;
+  await fs.rm(realFile, { force: true });
 }
 
 function pendingAttachmentPaths(records: Record<string, MailDraftRecord>): Set<string> {
@@ -30,9 +57,8 @@ function pendingAttachmentPaths(records: Record<string, MailDraftRecord>): Set<s
   for (const record of Object.values(records)) {
     if (!Array.isArray(record.pendingAttachments)) continue;
     for (const attachment of record.pendingAttachments) {
-      if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)) continue;
-      const file = (attachment as { path?: unknown }).path;
-      if (typeof file === 'string' && file && managedPendingDirectory(file)) paths.add(file);
+      const file = stagedAttachmentPath(attachment);
+      if (file) paths.add(file);
     }
   }
   return paths;
@@ -449,7 +475,7 @@ export class MailCardService {
     const nextPendingPaths = pendingAttachmentPaths(nextDoc.records);
     await Promise.all([...priorPendingPaths]
       .filter(file => !nextPendingPaths.has(file))
-      .map(file => fs.rm(file, { force: true }).catch(() => undefined)));
+      .map(file => removeStagedAttachment(file).catch(() => undefined)));
     return { ok: true };
   }
 }
