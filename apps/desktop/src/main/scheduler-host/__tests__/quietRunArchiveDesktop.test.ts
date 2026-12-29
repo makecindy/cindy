@@ -26,6 +26,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
 }));
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { pendingTurnEndSnapshot, trackTurnEndSnapshot } from '../../git-snapshot/turnEndSnapshot.js';
+import { trackPendingPrPublishFallback } from '../../cindy-brain/prPublishFallback.js';
 import { operationCheckpoint } from '../../utils/operationBudget.js';
 import {
   archiveQuietScheduledTarget,
@@ -428,4 +429,58 @@ it('skips quiet archival and unused cleanup when another scheduled run is in-fli
   });
   await archiveQuietSilentTask('task', 1000, null);
   expect(wrote).toBe(false);
+});
+
+it('waits for pending turn-end PR publish fallback before archiving and keeps tasks with an active PR follow-up schedule open', async () => {
+  const fallback = Promise.withResolvers<void>();
+  trackPendingPrPublishFallback('pr-task', fallback.promise);
+
+  const db = new Database(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        target_session_id TEXT,
+        status TEXT NOT NULL,
+        pr_trigger TEXT
+      );
+      CREATE INDEX idx_schedules_target_session ON schedules(target_session_id);
+      CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT, completed_at INTEGER);
+      CREATE TABLE orca_workers (team_id TEXT, session_id TEXT, created_at INTEGER);
+      CREATE TABLE sessions (id TEXT, status TEXT);
+    `);
+    const plan = db.prepare(
+      `EXPLAIN QUERY PLAN SELECT 1 AS hit FROM schedules
+       WHERE target_session_id = ? AND status = 'active'
+         AND pr_trigger IS NOT NULL AND trim(pr_trigger) != ''
+       LIMIT 1`,
+    ).all('pr-task') as Array<{ detail: string }>;
+    expect(plan.some((row) => row.detail.includes('idx_schedules_target_session'))).toBe(true);
+
+    const queryCandidate = h.query.getMockImplementation()!;
+    h.query.mockImplementation(async (sql: string, params: string[]) =>
+      sql.includes('AND pr_trigger IS NOT NULL') || sql.includes('SELECT 1 FROM orca_teams')
+        ? db.prepare(sql).get(...params) ?? null
+        : queryCandidate(sql, params));
+
+    const archiving = archiveQuietSilentTask('pr-task', 1000, null);
+    await settleTurnEndWork();
+    expect(h.patch).not.toHaveBeenCalled();
+
+    db.prepare('INSERT INTO schedules VALUES (?, ?, ?, ?)').run(
+      'sched-pr-1',
+      'pr-task',
+      'active',
+      JSON.stringify({ url: 'https://github.com/xd/xd-games/pull/2377', change: 'any' }),
+    );
+    fallback.resolve();
+    await archiving;
+    expect(h.patch).not.toHaveBeenCalled();
+
+    db.prepare("UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr-1'").run();
+    await archiveQuietSilentTask('pr-task', 1000, null);
+    expect(h.patch).toHaveBeenCalledOnce();
+  } finally {
+    db.close();
+  }
 });

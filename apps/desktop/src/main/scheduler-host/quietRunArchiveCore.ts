@@ -41,6 +41,11 @@ const USED_SESSION_SQL = `SELECT 1 AS hit FROM sessions s
   )
   LIMIT 1`;
 
+const ACTIVE_PR_FOLLOW_SCHEDULE_SQL = `SELECT 1 AS hit FROM schedules
+  WHERE target_session_id = ? AND status = 'active'
+    AND pr_trigger IS NOT NULL AND trim(pr_trigger) != ''
+  LIMIT 1`;
+
 const ACTIVE_ORCA_COLLABORATION_SQL = `SELECT 1 AS hit
   WHERE EXISTS (
     SELECT 1 FROM orca_teams WHERE lead_session_id = ? AND status = 'active'
@@ -64,6 +69,7 @@ export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Pr
   const db = getDbClient();
   if (row.worktreePath && await isWorktreeDirty(row.worktreePath).catch(() => true)) return true;
   try {
+    if (await db.queryOne(ACTIVE_PR_FOLLOW_SCHEDULE_SQL, [row.id])) return true;
     return await db.queryOne(ACTIVE_ORCA_COLLABORATION_SQL, [row.id, row.id]) ? 'collaboration' : false;
   } catch {
     return true;
@@ -78,6 +84,7 @@ export interface QuietRunArchivePorts {
   isBusy(sessionId: string): boolean;
   hasPendingInput(sessionId: string): boolean;
   hasInflightScheduledRun(sessionId: string, excludeRunId?: string): boolean;
+  pendingTurnEndWork?(sessionId: string): Promise<void> | undefined;
   waitForSettlement?(sessionId: string, isUnattended: () => boolean, excludeRunId?: string): Promise<void>;
   flushQueueSnapshots?(sessionId: string): Promise<void>;
   shouldKeepOpen?(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> | QuietArchiveVeto;
@@ -102,7 +109,9 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
     return session ? pendingTurnEndSnapshot(session) : undefined;
   };
   const isSettled = (id: string, isUnattended: () => boolean, excludeRunId?: string) =>
-    isUnattendedAndIdle(id, isUnattended, excludeRunId) && !pendingSnapshot(id);
+    isUnattendedAndIdle(id, isUnattended, excludeRunId)
+    && !pendingSnapshot(id)
+    && !ports.pendingTurnEndWork?.(id);
   const settle = async (id: string, isUnattended: () => boolean, excludeRunId?: string): Promise<boolean> => {
     ports.assertOwner?.();
     if (ports.waitForSettlement) {
@@ -110,9 +119,12 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       ports.assertOwner?.();
     }
     if (!isUnattendedAndIdle(id, isUnattended, excludeRunId)) return false;
-    const snapshot = pendingSnapshot(id);
-    if (snapshot) {
-      await snapshot;
+    for (let pass = 0; pass < 4; pass++) {
+      const snapshot = pendingSnapshot(id);
+      const turnEndWork = ports.pendingTurnEndWork?.(id);
+      if (!snapshot && !turnEndWork) break;
+      if (snapshot) await snapshot;
+      if (turnEndWork) await turnEndWork;
       ports.assertOwner?.();
       if (!isUnattendedAndIdle(id, isUnattended, excludeRunId)) return false;
     }

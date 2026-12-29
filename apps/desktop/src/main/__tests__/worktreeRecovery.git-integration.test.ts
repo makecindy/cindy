@@ -1590,4 +1590,89 @@ process.stdin.on('end', () => process.exit(0));
       await fs.rm(gitattributesPath, { force: true }).catch(() => undefined);
     }
   }, 30_000);
+
+  it('restores a recycled worktree when passive non-owning tasks share its workingDir, while still blocking active leases and owning tasks', async () => {
+    const meta = await createFixture('shared-passive-deadlock');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const passiveA = {
+      id: 'follow-pr-2377',
+      status: 'active',
+      source: 'desktop',
+      currentDatabase: true,
+      workingDir: meta.path,
+      worktreePath: null,
+    };
+    const passiveB = {
+      id: 'follow-pr-2380',
+      status: 'active',
+      source: 'desktop',
+      currentDatabase: true,
+      workingDir: meta.path,
+      worktreePath: null,
+    };
+    const otherDbRef = {
+      id: 'other-profile-task',
+      status: 'active',
+      source: 'desktop',
+      currentDatabase: false,
+      workingDir: meta.path,
+      worktreePath: null,
+    };
+    state.refs.push(passiveA, passiveB, otherDbRef);
+    try {
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe('in-use');
+      state.refs.pop();
+
+      const otherOwner = {
+        id: 'other-owner',
+        status: 'active',
+        source: 'desktop',
+        currentDatabase: true,
+        workingDir: meta.path,
+        worktreePath: meta.path,
+      };
+      state.refs.push(otherOwner);
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe('in-use');
+      state.refs.pop();
+
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe(true);
+      expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('shared-passive-deadlock contents\n');
+    } finally {
+      state.refs = state.refs.filter(
+        (row) => !['follow-pr-2377', 'follow-pr-2380', 'other-profile-task', 'other-owner'].includes(
+          (row as { id: string }).id,
+        ),
+      );
+    }
+  }, 30_000);
+
+  it('safely adopts a manually recreated git worktree for a cleanly recycled record, but refuses plain dirs or dirty-snapshot mismatches', async () => {
+    const clean = await createFixture('manual-recreate-clean');
+    await fs.rm(path.join(clean.path, 'draft.txt'));
+    await fs.writeFile(path.join(clean.path, 'tracked.txt'), 'clean committed state\n');
+    await git(clean.path, 'commit', '-am', 'clean commit');
+    expect(await recycleManagedWorktree(clean, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(clean.path)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fs.mkdir(clean.path);
+    expect(await restoreRecordedWorktreeOutcome(clean.sessionId, clean.path)).toBe(false);
+    await fs.rm(clean.path, { recursive: true, force: true });
+
+    await git(repo, 'worktree', 'add', clean.path, clean.branch);
+    await fs.writeFile(path.join(clean.path, 'tracked.txt'), 'user manual follow-up\n');
+    expect(await restoreRecordedWorktreeOutcome(clean.sessionId, clean.path)).toBe(true);
+    expect(await fs.readFile(path.join(clean.path, 'tracked.txt'), 'utf8')).toBe('user manual follow-up\n');
+    expect((await readRecycleRecord(clean.path, clean.sessionId))?.phase).toBe('restored');
+    expect(state.registry.get(clean.sessionId)?.path).toBe(clean.path);
+
+    const dirty = await createFixture('manual-recreate-dirty');
+    expect(await recycleManagedWorktree(dirty, { canRemove: async () => true })).toBe(true);
+    const dirtyRecord = (await readRecycleRecord(dirty.path, dirty.sessionId))!;
+    await git(repo, 'worktree', 'add', dirty.path, dirty.branch);
+    expect(await restoreRecordedWorktreeOutcome(dirty.sessionId, dirty.path)).toBe(false);
+    expect((await readRecycleRecord(dirty.path, dirty.sessionId))?.phase).toBe('removed');
+    expect(await git(repo, 'rev-parse', dirtyRecord.snapshot!.ref)).toBe(dirtyRecord.snapshot!.commit);
+  }, 30_000);
 });

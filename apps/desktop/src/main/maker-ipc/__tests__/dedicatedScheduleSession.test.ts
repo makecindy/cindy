@@ -110,6 +110,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     projectDir?: string | null;
     resolveSessionProject?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['resolveSessionProject'];
     resolveGitHubRepos?: (dir: string) => Promise<ReadonlySet<string>>;
+    readRecycleRecord?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['readRecycleRecord'];
     createWorktree?: (req: { sessionId: string; baseRepo: string; name: string }) => Promise<CreateWorktreeResp>;
     modelGroupStart?: NonNullable<Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['modelGroupStart']>;
   } = {}) {
@@ -132,6 +133,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       }),
       validateWorkingDir: async (dir) => ({ ok: true as const, dir }),
       ...(opts.resolveGitHubRepos ? { resolveGitHubRepos: opts.resolveGitHubRepos } : {}),
+      readRecycleRecord: opts.readRecycleRecord ?? (async () => null),
       worktree: {
         getForSession: opts.getForSession ?? (() => null),
         listAll: opts.listAllWorktrees ?? (() => []),
@@ -879,5 +881,98 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(readSourceBinding).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  it('resolves baseRepo instead of inheriting a recycled managed worktree path under useWorktree="auto"', async () => {
+    const baseRepo = path.join(tmpDir, 'xd-games');
+    const recycledWorktree = path.join(baseRepo, '.cindy-worktrees', 'wise-pasteur');
+    await seedSourceSession('src-recycled', {
+      status: 'archived',
+      projectDir: baseRepo,
+      workingDir: recycledWorktree,
+      worktreePath: recycledWorktree,
+    });
+    const createdBaseRepos: string[] = [];
+    const seenGitHubRepoDirs: string[] = [];
+    const h = makeHarness({
+      projectDir: baseRepo,
+      getForSession: () => null,
+      listAllWorktrees: () => [],
+      detectCwd: async (cwd) => {
+        if (posix(cwd) === posix(recycledWorktree)) {
+          return { gitInstalled: true, isGitRepo: false, isInsideWorktree: false };
+        }
+        return { gitInstalled: true, isGitRepo: true, repoRoot: cwd, isInsideWorktree: false, currentBranch: 'main' };
+      },
+      resolveGitHubRepos: async (dir) => {
+        seenGitHubRepoDirs.push(dir);
+        return posix(dir) === posix(baseRepo) ? new Set(['xd/xd-games']) : new Set();
+      },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-recycled',
+      title: 'PR #2377 follow',
+      useWorktree: 'auto',
+      expectedRepo: 'xd/xd-games',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(seenGitHubRepoDirs.map(posix)).toEqual([posix(baseRepo)]);
+    expect(createdBaseRepos.map(posix)).toEqual([posix(baseRepo)]);
+    expect(posix(res.worktreePath)).toBe(posix(path.join(baseRepo, '.cindy-worktrees', 'pr-follow')));
+
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(posix(row!.workingDir)).toBe(posix(path.join(baseRepo, '.cindy-worktrees', 'pr-follow')));
+    expect(posix(row!.worktreePath)).toBe(posix(path.join(baseRepo, '.cindy-worktrees', 'pr-follow')));
+    expect(posix(row!.workingDir)).not.toBe(posix(recycledWorktree));
+  });
+
+  it('unwraps a recycled managed worktree path via recycle record and when useWorktree=false', async () => {
+    const realBaseRepo = path.join(tmpDir, 'canonical-repo');
+    const recycledWorktree = path.join(tmpDir, 'alias-repo', '.cindy-worktrees', 'wise-pasteur');
+    await seedSourceSession('src-recycled-record', {
+      status: 'archived',
+      projectDir: path.join(tmpDir, 'alias-repo'),
+      workingDir: recycledWorktree,
+      worktreePath: recycledWorktree,
+    });
+    const h = makeHarness({
+      projectDir: path.join(tmpDir, 'alias-repo'),
+      getForSession: () => null,
+      listAllWorktrees: () => [],
+      readRecycleRecord: async (worktreePath, sessionId) =>
+        posix(worktreePath) === posix(recycledWorktree) && sessionId === 'src-recycled-record'
+          ? {
+              version: 1,
+              id: 'a'.repeat(64),
+              generation: 'gen-1',
+              meta: makeWorktreeMeta('src-recycled-record', recycledWorktree, realBaseRepo),
+              requestedAt: new Date().toISOString(),
+              phase: 'removed',
+              attempts: 1,
+              nextAttemptAt: 0,
+            }
+          : null,
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-recycled-record',
+      title: 'No worktree after recycle',
+      useWorktree: false,
+    });
+
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(posix(row!.workingDir)).toBe(posix(realBaseRepo));
+    expect(row!.worktreePath).toBeNull();
   });
 });
