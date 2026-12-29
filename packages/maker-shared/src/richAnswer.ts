@@ -1707,7 +1707,22 @@ export class RichInteractionMemory {
     return entries;
   }
   private trim(): void {
-    this.trimmed(this.entries);
+    while (this.entries.size > 256 || this.serialize().length > 524288) {
+      const evicted = this.entries.keys().next().value!;
+      this.entries.delete(evicted);
+      this.dirty.delete(evicted);
+    }
+    this.trimmed(this.dirty);
+  }
+  private restoreDirty(pending: Map<string, RichValues>): void {
+    const restored = new Map<string, RichValues>();
+    for (const [key, patch] of pending) {
+      if (this.entries.has(key) && !this.dirty.has(key)) restored.set(key, patch);
+    }
+    for (const [key, patch] of this.dirty) {
+      if (this.entries.has(key)) restored.set(key, { ...pending.get(key), ...patch });
+    }
+    this.dirty = this.trimmed(restored);
   }
   flushSync(): void {
     clearTimeout(this.timer);
@@ -1726,11 +1741,7 @@ export class RichInteractionMemory {
         this.notify();
       }
     } catch {
-      for (const [key, patch] of pending) {
-        const restored = { ...patch, ...this.dirty.get(key) };
-        this.dirty.delete(key);
-        this.dirty.set(key, restored);
-      }
+      this.restoreDirty(pending);
     }
   }
   flush(): Promise<void> {
@@ -1755,11 +1766,7 @@ export class RichInteractionMemory {
           }
           await this.storage.write(serialized);
         } catch {
-          for (const [key, patch] of pending) {
-            const restored = { ...patch, ...this.dirty.get(key) };
-            this.dirty.delete(key);
-            this.dirty.set(key, restored);
-          }
+          this.restoreDirty(pending);
         }
       })
       .catch(() => undefined)

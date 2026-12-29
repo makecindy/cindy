@@ -931,6 +931,77 @@ describe('plugin data, tables and call actions', () => {
     expect(controller.state('single:call:run', request).status).toBe('done');
   });
 
+  it('bounds dirty patches alongside evicted entries when persistence fails', async () => {
+    let saved: string | null = null;
+    let shouldFail = true;
+    let rejectInFlight: ((err: Error) => void) | undefined;
+    let markInFlight!: () => void;
+    const inFlightStarted = new Promise<void>((resolve) => { markInFlight = resolve; });
+    let holdNextWrite = false;
+    const storage = {
+      read: async () => saved,
+      readSync: () => saved,
+      write: async (value: string) => {
+        if (holdNextWrite) {
+          holdNextWrite = false;
+          markInFlight();
+          await new Promise<void>((_, reject) => { rejectInFlight = reject; });
+        }
+        if (shouldFail) throw new Error('quota exceeded');
+        saved = value;
+      },
+      writeSync: (value: string) => {
+        if (shouldFail) throw new Error('quota exceeded');
+        saved = value;
+      },
+    };
+    const memory = new RichInteractionMemory(storage);
+    for (let i = 0; i < 280; i += 1) {
+      memory.set(`entry-${i}`, { v: i });
+      if (i === 100 || i === 279) await memory.flush();
+    }
+    memory.flushSync();
+    const getDirty = () => (memory as unknown as { dirty: Map<string, RichValues> }).dirty;
+    expect(getDirty().size).toBe(256);
+    expect(getDirty().has('entry-0')).toBe(false);
+    expect(getDirty().has('entry-23')).toBe(false);
+    expect(getDirty().has('entry-24')).toBe(true);
+    expect(getDirty().has('entry-279')).toBe(true);
+
+    holdNextWrite = true;
+    const failingFlush = memory.flush();
+    await inFlightStarted;
+    for (let i = 280; i < 300; i += 1) {
+      memory.set(`entry-${i}`, { v: i });
+    }
+    rejectInFlight!(new Error('quota exceeded'));
+    await failingFlush;
+    expect(getDirty().size).toBe(256);
+    expect(getDirty().has('entry-43')).toBe(false);
+    expect(getDirty().has('entry-44')).toBe(true);
+    expect(getDirty().has('entry-299')).toBe(true);
+
+    shouldFail = false;
+    await memory.flush();
+    const restored = new RichInteractionMemory(storage);
+    await restored.load();
+    expect(restored.get('entry-43')).toEqual({});
+    expect(restored.get('entry-44')).toEqual({ v: 44 });
+    expect(restored.get('entry-299')).toEqual({ v: 299 });
+
+    shouldFail = true;
+    const largeMemory = new RichInteractionMemory(storage);
+    const chunk = 'x'.repeat(50_000);
+    for (let i = 0; i < 14; i += 1) {
+      largeMemory.set(`big-${i}`, { payload: chunk });
+    }
+    await largeMemory.flush();
+    const largeDirty = (largeMemory as unknown as { dirty: Map<string, RichValues> }).dirty;
+    expect(JSON.stringify({ version: 1, entries: [...largeDirty] }).length).toBeLessThanOrEqual(524288);
+    expect(largeDirty.has('big-0')).toBe(false);
+    expect(largeDirty.has('big-13')).toBe(true);
+  });
+
   it('projects tables, steps and badges into readable text for channels without components', async () => {
     const { richAnswerText } = await import('../richAnswer');
     const source = '```cindy-ui\n' + [
