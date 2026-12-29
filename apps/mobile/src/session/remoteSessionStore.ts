@@ -102,7 +102,12 @@ import {
   type OfflineInboxSignalIndex,
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
-import { createSessionStartingTracker, isInputHeldByHost, setSessionStartingSink } from '@/session/sessionStarting';
+import {
+  createSessionStartingTracker,
+  isInputHeldByHost,
+  setSessionStartingSink,
+  type SessionStartMeta,
+} from '@/session/sessionStarting';
 import { clearRemoteHistoryViews, findRemoteHistoryView, resetRemoteHistoryViews } from '@/session/remoteHistoryViews';
 import { claimMessageDeletionReadingPosition, observeMessageDeletion, trackMessageDeletion, type MessageDeletionReceipt } from '@/session/messageDeletionReceipt';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
@@ -6774,10 +6779,17 @@ export const remoteSessionStore = {
     if (channel === 'maker:goal:status-changed' && isRecord(payload)) {
       const sessionId = readString(payload, 'sessionId');
       if (sessionId) {
-        this.setGoalStatus(
-          sessionId,
-          isRecord(payload.goal) ? (payload.goal as unknown as MobileGoalStatusPayload) : null,
-        );
+        const goal = isRecord(payload.goal) ? (payload.goal as unknown as MobileGoalStatusPayload) : null;
+        if (goal && goal.sessionId !== sessionId) return;
+        const startingDeviceId = startingSessions.deviceId(sessionId);
+        if (!sessionStateWriteAllowed(sessionId, deviceId)) return;
+        if (startingDeviceId && startingDeviceId !== deviceId) return;
+        const existing = sessionGoalStatus.get(sessionId);
+        const statusChanged = !(sessionGoalStatus.has(sessionId) && deepValueEqual(existing, goal));
+        if (statusChanged) sessionGoalStatus.set(sessionId, goal);
+        const settled = goal ? startingSessions.settleGoalTerminal(sessionId, goal, deviceId) : false;
+        if (settled) noteSessionStartingChanged(sessionId);
+        if (statusChanged || settled) emit();
       }
     }
   },
@@ -7794,14 +7806,14 @@ export const remoteSessionStore = {
     return sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources) && sessionRunning.get(sessionId) === true;
   },
 
-  markSessionStarting(sessionId: string, clientId: string): void {
+  markSessionStarting(sessionId: string, clientId: string, meta?: SessionStartMeta): void {
     if (!sessionId || !clientId || sessionRunning.get(sessionId) === true) return;
     const sentAt = sessionById(sessionId)?.userSendAt;
     const baseline = {
       completionToken: sessionLiveActivity.get(sessionId)?.completionToken ?? lastCompletionTokens.get(sessionId),
       userSendAtMs: (typeof sentAt === 'string' ? Date.parse(sentAt) : 0) || 0,
     };
-    if (!startingSessions.mark(sessionId, clientId, baseline)) return;
+    if (!startingSessions.mark(sessionId, clientId, baseline, meta)) return;
     noteSessionStartingChanged(sessionId);
     emit();
   },
@@ -8885,7 +8897,7 @@ export function useSessionInputProjection(sessionId: string): InputProjection {
 }
 
 setSessionStartingSink({
-  mark: (sessionId, clientId) => remoteSessionStore.markSessionStarting(sessionId, clientId),
+  mark: (sessionId, clientId, meta) => remoteSessionStore.markSessionStarting(sessionId, clientId, meta),
   clear: (sessionId, clientId) => remoteSessionStore.clearSessionStarting(sessionId, clientId),
 });
 

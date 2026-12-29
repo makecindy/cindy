@@ -1,4 +1,7 @@
-import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import {
+  isTransientRemoteError,
+  type MobileGoalStatusPayload,
+} from '@cindy/maker-shared/device-link-contract';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import type { InputProjection } from '@/session/types';
 
@@ -9,9 +12,23 @@ export interface StartingBaseline {
   userSendAtMs: number;
 }
 
+export interface GoalStartMeta {
+  objective: string;
+  maxTurns?: number | null;
+  noProgressLimit?: number | null;
+  budgetTokens?: number | null;
+}
+
+export interface SessionStartMeta {
+  deviceId?: string;
+  goal?: GoalStartMeta;
+}
+
 interface StartingSession {
   clientId: string;
   baseline: StartingBaseline;
+  deviceId?: string;
+  goal?: GoalStartMeta;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -24,7 +41,7 @@ export function isInputHeldByHost(projection: Partial<InputProjection> | null | 
 }
 
 export interface SessionStartingSink {
-  mark(sessionId: string, clientId: string): void;
+  mark(sessionId: string, clientId: string, meta?: SessionStartMeta): void;
   clear(sessionId: string, clientId?: string): void;
 }
 
@@ -34,8 +51,8 @@ export function setSessionStartingSink(next: SessionStartingSink): void {
   sink = next;
 }
 
-export function beginSessionStart(sessionId: string, clientId: string): void {
-  sink?.mark(sessionId, clientId);
+export function beginSessionStart(sessionId: string, clientId: string, meta?: SessionStartMeta): void {
+  sink?.mark(sessionId, clientId, meta);
 }
 
 export function goalStartId(sessionId: string): string {
@@ -55,8 +72,9 @@ export async function trackSessionStart<T>(
   clientId: string,
   send: () => Promise<T>,
   isHeld: (result: T) => boolean,
+  meta?: SessionStartMeta,
 ): Promise<T> {
-  beginSessionStart(sessionId, clientId);
+  beginSessionStart(sessionId, clientId, meta);
   try {
     const result = await send();
     if (isHeld(result)) cancelSessionStart(sessionId, clientId);
@@ -76,11 +94,13 @@ export function createSessionStartingTracker(onExpire: (sessionId: string) => vo
     return starting.delete(sessionId);
   };
   return {
-    mark(sessionId: string, clientId: string, baseline: StartingBaseline): boolean {
+    mark(sessionId: string, clientId: string, baseline: StartingBaseline, meta?: SessionStartMeta): boolean {
       const added = !clear(sessionId);
       starting.set(sessionId, {
         clientId,
         baseline,
+        deviceId: meta?.deviceId,
+        goal: meta?.goal,
         timer: setTimeout(() => {
           if (clear(sessionId, clientId)) onExpire(sessionId);
         }, SESSION_STARTING_TTL_MS),
@@ -88,8 +108,22 @@ export function createSessionStartingTracker(onExpire: (sessionId: string) => vo
       return added;
     },
     clear,
+    deviceId(sessionId: string): string | undefined {
+      return starting.get(sessionId)?.deviceId;
+    },
     settle(sessionId: string): boolean {
       return clear(sessionId);
+    },
+    settleGoalTerminal(sessionId: string, goal: MobileGoalStatusPayload, deviceId?: string): boolean {
+      const entry = starting.get(sessionId);
+      if (!entry || entry.clientId !== goalStartId(sessionId) || !entry.goal) return false;
+      if (goal.sessionId !== sessionId || goal.status !== 'budgetLimited') return false;
+      if (!entry.deviceId || !deviceId || entry.deviceId !== deviceId) return false;
+      if (goal.objective !== entry.goal.objective) return false;
+      if (entry.goal.maxTurns !== undefined && goal.maxTurns !== entry.goal.maxTurns) return false;
+      if (entry.goal.noProgressLimit !== undefined && goal.noProgressLimit !== entry.goal.noProgressLimit) return false;
+      if (entry.goal.budgetTokens !== undefined && goal.budgetTokens !== entry.goal.budgetTokens) return false;
+      return clear(sessionId, entry.clientId);
     },
     settleResult(sessionId: string, completionToken: string | undefined): boolean {
       const entry = starting.get(sessionId);
