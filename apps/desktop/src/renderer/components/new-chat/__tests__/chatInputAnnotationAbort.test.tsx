@@ -2452,6 +2452,7 @@ it('keeps team details above the bottom draft so they do not shift the input on 
 });
 
 it('does not leak previous task draft or overwrite target draft on undo after switching sessions', async () => {
+  supplyRangeGeometry();
   const taskA = 'undo-isolation-task-a';
   const taskBEmpty = 'undo-isolation-task-b-empty';
   const taskBExisting = 'undo-isolation-task-b-existing';
