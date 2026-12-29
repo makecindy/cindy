@@ -1042,10 +1042,14 @@ describe('rich answer delivery guide', () => {
     for (const [prompt, budget] of [[ANSWER_DELIVERY_PROMPT, 3353], [PI_ANSWER_DELIVERY_PROMPT, 3453], [RICH_ANSWER_GUIDE, 15449]] as const) {
       expect(new TextEncoder().encode(prompt).byteLength).toBeLessThan(budget);
       expect(prompt).toContain('last [客户端说明]');
+      expect(prompt).toContain('progress updates and concise results');
+      expect(prompt).toMatch(/plugin card or view already shows the status or data/i);
+      expect(prompt).toMatch(/do not duplicate it in cindy-ui/i);
     }
     for (const prompt of [ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT]) {
       expect(prompt).toContain('button: {label,send}');
       expect(prompt).toContain('rich-answers');
+      expect(prompt).toContain('wrap plain prose in text/markdown');
       expect(prompt).not.toContain(RICH_ANSWER_GUIDE);
       expect(prompt.length).toBeLessThan(4_000);
     }
