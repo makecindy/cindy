@@ -4801,7 +4801,7 @@ describe('AcpSession model and effort', () => {
     }
   });
 
-  it('treats queued prompts and async prompt preparation as running before a turn starts', async () => {
+  it('keeps the runtime open during async prompt preparation without marking an unstarted turn running', async () => {
     const image = deferred<Uint8Array>();
     const refresh = deferred<string>();
     const agent = createFakeAgent({
@@ -4822,7 +4822,8 @@ describe('AcpSession model and effort', () => {
       content: [{ type: 'image', path: '/w/pic.png' }],
     });
     try {
-      expect(handle.isTurnRunning()).toBe(true);
+      expect(handle.isTurnRunning()).toBe(false);
+      expect(handle.hasPendingHostOperation()).toBe(true);
       expect(await session.closeIfIdle()).toBe(false);
       image.resolve(new Uint8Array([1, 2, 3]));
       await preparing;
@@ -4838,6 +4839,7 @@ describe('AcpSession model and effort', () => {
       await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
       agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
       await vi.waitFor(() => expect(handle.isTurnRunning()).toBe(false));
+      expect(handle.hasPendingHostOperation()).toBe(false);
       expect(await session.closeIfIdle()).toBe(true);
     } finally {
       image.resolve(new Uint8Array([1, 2, 3]));
@@ -5210,6 +5212,68 @@ describe('AcpSession model and effort', () => {
         discard: vi.fn(),
       });
       await Promise.allSettled([modeChange, ...(sendPromise ? [sendPromise] : [])]);
+      await session.close();
+    }
+  });
+
+  it('preserves send reservation across ACP background events during prompt preparation so graceful stop cancels cleanly', async () => {
+    const image = deferred<Uint8Array>();
+    let readFileCalls = 0;
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      readFile: () => {
+        readFileCalls += 1;
+        return image.promise;
+      },
+    });
+    const session = new Session({
+      id: 'task',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      capabilities: handle.capabilities,
+      logger: silentLogger,
+    });
+    const observedEvents: AgentEvent[] = [];
+    session.onEvent((event) => observedEvents.push(event));
+    const sending = session.send({
+      type: 'user',
+      content: [{ type: 'image', path: '/w/pic.png' }],
+    });
+    let stopping: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(readFileCalls).toBe(1));
+      expect(handle.isTurnRunning()).toBe(false);
+      expect(handle.hasPendingHostOperation()).toBe(true);
+      expect(session.isTurnRunning()).toBe(true);
+
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'bg-prep',
+        title: 'background check',
+        status: 'in_progress',
+      });
+      await vi.waitFor(() => expect(observedEvents.some((event) => event.turnScope === 'background')).toBe(true));
+
+      stopping = session.requestGracefulStop();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(agent.sent.some((msg) => msg.method === 'session/cancel')).toBe(false);
+
+      image.resolve(new Uint8Array([1, 2, 3]));
+      await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      await expect(stopping).resolves.toEqual({ status: 'requested', turnGeneration: 1 });
+      expect(agent.prompts).toHaveLength(0);
+      expect(handle.hasPendingHostOperation()).toBe(false);
+      expect(handle.isTurnRunning()).toBe(false);
+      expect(session.isTurnRunning()).toBe(false);
+    } finally {
+      image.resolve(new Uint8Array([1, 2, 3]));
+      await Promise.allSettled([sending, ...(stopping ? [stopping] : [])]);
       await session.close();
     }
   });

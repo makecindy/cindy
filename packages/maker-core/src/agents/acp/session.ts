@@ -1473,12 +1473,12 @@ export class AcpSession {
 
   isTurnRunning(): boolean {
     if (this.ended) return false;
-    return this.turn !== null || this.pendingPrompts.length > 0 || this.pendingSends > 0;
+    return this.turn !== null || this.pendingPrompts.some((prompt) => !prompt.admission);
   }
 
   hasPendingHostOperation(): boolean {
     if (this.ended) return false;
-    return this.hostOperationsInFlight > 0 || this.connection.hasPendingRequests;
+    return this.hostOperationsInFlight > 0 || this.pendingSends > 0 || this.connection.hasPendingRequests;
   }
 
   onHostOperationSettled(listener: () => void): () => void {
@@ -1648,18 +1648,27 @@ export class AcpSession {
     this.assertOrcaTools();
     const gate = this.turnGate(opts);
     const generation = this.stopGeneration;
+    const assertNotAborted = (): void => {
+      if (opts?.signal?.aborted) {
+        throw new TurnDispatchRejectedError('ACP prompt cancelled before dispatch.');
+      }
+    };
     this.pendingSends += 1;
     const accepted = this.sendChain.then(async () => {
+      assertNotAborted();
       if (this.reviewMode) {
         await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
       }
+      assertNotAborted();
       const prompt = await this.toPrompt(message);
       if (prompt.length === 0) throw new Error('Cannot send an empty message');
       if (this.ended || this.closing) throw new Error('ACP session is closed');
       if (generation !== this.stopGeneration) return;
+      assertNotAborted();
       if (this.durableBriefingRefreshPending && !this.pendingDurableBriefingRefresh && this.refreshDurableBriefing) {
         await this.prefetchDurableBriefingRefresh();
         if (this.ended || this.closing || generation !== this.stopGeneration) return;
+        assertNotAborted();
       }
       this.assertOrcaTools();
       const queued: QueuedPrompt = {
@@ -2132,7 +2141,7 @@ export class AcpSession {
   }
 
   private assertIdleForCompaction(): void {
-    if (this.isTurnRunning() || this.hasBackgroundWork()) {
+    if (this.isTurnRunning() || this.pendingSends > 0 || this.hasBackgroundWork()) {
       throw Object.assign(new Error('Cannot compact while the plugin engine is working'), { code: 'SESSION_RUNNING' });
     }
   }
@@ -2727,6 +2736,10 @@ export class AcpSession {
     }
     let next: QueuedPrompt | undefined;
     while ((next = this.pendingPrompts.shift())) {
+      if (next.admission && next.sendOpts?.signal?.aborted) {
+        next.admission.reject(new TurnDispatchRejectedError('ACP prompt cancelled before dispatch.'));
+        continue;
+      }
       try {
         this.assertOrcaTools();
         break;
