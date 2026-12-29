@@ -3789,6 +3789,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return;
     }
 
+    const webSocketCtx = { url, headers, upstreamBase: formatUpstreamBase(target) };
     liveWebSockets += 1;
 
     let established = false;
@@ -3910,7 +3911,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         let outboundHeaders = headers;
         let preparedUpstreamPath: string | undefined;
         if (opts.prepareWebSocketRequest) {
-          const prepared = await opts.prepareWebSocketRequest({ url, headers });
+          const prepared = await opts.prepareWebSocketRequest(webSocketCtx);
           if (settled || clientSocket.destroyed) return;
           const revoke = (): void => {
             settle('host-authorization-revoked', 'cancelled');
@@ -4056,7 +4057,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         upstreamSocket.on('error', abort('upstream-error'));
 
         let guarded: ReturnType<NonNullable<ProxyOptions['webSocketTransforms']>> | undefined;
-        try { guarded = preparedTransforms?.() ?? opts.webSocketTransforms?.({ url, headers }); }
+        try { guarded = preparedTransforms?.() ?? opts.webSocketTransforms?.(webSocketCtx); }
         catch { abort('websocket-guard-failed')(); return; }
         if (guarded) {
           guarded.outbound.on('error', abort('websocket-outbound-rejected'));
