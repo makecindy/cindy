@@ -1,4 +1,4 @@
-export { RICH_COLOR_ROLES, richColor, richVisualStyle, richVector, type RichColorRole, type RichPalette } from "./richAnswerVisual";
+export { RICH_COLOR_ROLES, richColor, richVisualStyle, richVector, richWrappedHeight, type RichColorRole, type RichPalette } from "./richAnswerVisual";
 export { youtubeVideo } from "./youtubeVideo";
 export const RICH_ANSWER_LANGUAGE = "cindy-ui";
 export const DRAFT_FRAME_LANGUAGE = "cindy-draft";
@@ -528,6 +528,7 @@ export class RichAnswerStream {
           delete node.props.children;
           this.attachInlineChildren(node.id, inline, this.depth(node.id) + 1);
         }
+        this.noteInvalidColumns(node.id, node.kind, props.columns);
       } else if (op.op === "append") {
         if (!current) throw new RejectedOperation("invalid", "target");
         if (typeof op.text !== "string") throw new RejectedOperation("invalid", "text");
@@ -577,6 +578,7 @@ export class RichAnswerStream {
           ...current,
           props: { ...current.props, ...props },
         });
+        this.noteInvalidColumns(current.id, current.kind, props.columns);
       } else if (op.op === "remove") {
         if (!current) throw new RejectedOperation("invalid", "target");
         const remove = (id: string) => {
@@ -643,20 +645,28 @@ export class RichAnswerStream {
       this.revision++;
       return true;
     } catch (error) {
-      this.rejectedCount++;
-      if (this.rejectedLines.length < MAX_REJECTED_LINE_DETAILS) {
-        const fields = record(parsed) ? parsed : {};
-        this.rejectedLines = [...this.rejectedLines, {
-          line: this.lineNumber,
-          seq: Number.isSafeInteger(fields.seq) ? Number(fields.seq) : undefined,
-          id: typeof fields.id === "string" && ID.test(fields.id) ? fields.id : undefined,
-          reason: error instanceof RejectedOperation ? error.reason : "invalid",
-          field: error instanceof RejectedOperation ? error.message : "JSON",
-        }];
-      }
+      const fields = record(parsed) ? parsed : {};
+      this.noteRejection({
+        seq: Number.isSafeInteger(fields.seq) ? Number(fields.seq) : undefined,
+        id: typeof fields.id === "string" && ID.test(fields.id) ? fields.id : undefined,
+        reason: error instanceof RejectedOperation ? error.reason : "invalid",
+        field: error instanceof RejectedOperation ? error.message : "JSON",
+      });
       this.issues++;
       return false;
     }
+  }
+  private noteRejection(detail: Omit<RejectedLine, "line">) {
+    this.rejectedCount++;
+    if (this.rejectedLines.length < MAX_REJECTED_LINE_DETAILS)
+      this.rejectedLines = [...this.rejectedLines, { line: this.lineNumber, ...detail }];
+  }
+  private noteInvalidColumns(id: string, kind: RichAnswerKind, columns: unknown) {
+    if (kind !== "table" || !Array.isArray(columns)) return;
+    const fields = columns.slice(0, MAX_TABLE_COLUMNS).flatMap((column, index) =>
+      record(column) && validTableColumnKey(column.key) ? [] : [`columns[${index}].key`]);
+    if (fields.length)
+      this.noteRejection({ seq: this.seq, id, reason: "invalid", field: fields.join(", ") });
   }
   private attachInlineChildren(
     parentId: string,
@@ -704,6 +714,7 @@ export class RichAnswerStream {
         delete props.children;
         this.attachInlineChildren(id, nested, childDepth + 1);
       }
+      this.noteInvalidColumns(id, draft.kind as RichAnswerKind, props.columns);
     });
     this.nodes.set(parentId, { ...parent, children });
   }
@@ -803,11 +814,14 @@ export interface RichTableColumn {
   link?: string;
 }
 const MAX_TABLE_ROWS = 200;
-const TABLE_COLUMN_KEY = /^[a-zA-Z0-9_\p{Script=Han}-]{1,80}$/u;
+const MAX_TABLE_COLUMNS = 20;
+const TABLE_COLUMN_KEY = /^[^.]{1,80}$/u;
+const validTableColumnKey = (key: unknown): key is string =>
+  typeof key === "string" && TABLE_COLUMN_KEY.test(key) && !UNSAFE_KEYS.includes(key);
 export function richTableColumns(node: RichNode): RichTableColumn[] {
   if (!Array.isArray(node.props.columns)) return [];
-  return node.props.columns.slice(0, 20).filter(record).flatMap((column) => {
-    if (typeof column.key !== "string" || !TABLE_COLUMN_KEY.test(column.key) || UNSAFE_KEYS.includes(column.key)) return [];
+  return node.props.columns.slice(0, MAX_TABLE_COLUMNS).filter(record).flatMap((column) => {
+    if (!validTableColumnKey(column.key)) return [];
     const input = ["text", "number", "date", "select"].includes(String(column.input))
       ? (column.input as RichTableColumn["input"])
       : undefined;

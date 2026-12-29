@@ -27,3 +27,10 @@ export async function prepareLocalQueueEdit<Row extends { source?: string | null
   recheck();
   return stored;
 }
+
+export function queueEditBase<Row extends object>(row: Row) {
+  const { files: _files, sessionRefs: _refs, sessionRefDevices: _devices, agentReferences: _agents, ...base } = row as Row & {
+    files?: unknown; sessionRefs?: unknown; sessionRefDevices?: unknown; agentReferences?: unknown;
+  };
+  return base;
+}

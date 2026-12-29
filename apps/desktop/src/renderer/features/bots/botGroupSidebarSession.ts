@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupOwnWords,
+  groupPluginSummary,
   stripBotGroupAttachmentLinks,
   type BotGroupMemberView,
   type BotGroupMessageView,
@@ -347,6 +348,7 @@ export function formatGroupThreadTabTitle({
 
   if (!body) return undefined;
 
+  body = groupPluginSummary(body, translatedOrEmpty(t, 'settings.tabs.ghosts') || 'Plugin');
   const author = resolveGroupThreadAuthorName(root, summary, members, t);
   if (!author) return clipText(body, TITLE_LIMIT);
 

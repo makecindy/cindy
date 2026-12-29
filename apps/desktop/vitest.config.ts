@@ -65,6 +65,9 @@ export default defineConfig({
   },
   test: {
     globals: true,
+    env: {
+      VITE_CINDY_AUTH_REGION: clientBuildEnv.VITE_CINDY_AUTH_REGION,
+    },
     ...(localMaxWorkers !== undefined ? { maxWorkers: localMaxWorkers } : {}),
     ...(fileTimingReporters ? { reporters: fileTimingReporters } : {}),
     sequence: {

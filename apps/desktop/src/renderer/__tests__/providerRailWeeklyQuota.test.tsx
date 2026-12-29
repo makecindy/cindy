@@ -1006,7 +1006,7 @@ describe('provider rail weekly remaining bars', () => {
     expect(second.querySelector('[data-weekly-remaining="0"] span')?.getAttribute('style')).toBe(
       'width: 0%;',
     );
-    expect(reads.codex).toHaveBeenCalledWith(true, 'second');
+    expect(reads.codex).toHaveBeenCalledWith(true, 'second', { live: true });
   });
   it('uses Claude account weekly quota and hides expired xAI quota', () => {
     reads.codex.mockReturnValue({ snapshot: null });
@@ -1666,7 +1666,7 @@ describe('synthetic source-route rail guard', () => {
         routeUsageMember={() => null}
       />,
     );
-    expect(reads.codex).not.toHaveBeenCalledWith(true, virtualCodex.id);
+    expect(reads.codex.mock.calls.some(([enabled, id]) => enabled && id === virtualCodex.id)).toBe(false);
     expect(reads.remoteCodex).not.toHaveBeenCalledWith(expect.anything(), virtualCodex.id, expect.anything());
   });
 });

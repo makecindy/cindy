@@ -10,6 +10,7 @@ import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
 import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 
 const log = createLogger('ghost-skill-projection-boundary');
+const lockDiagnosticLog = createLogger('auth-boundary:projection-lock');
 const FILE_NAME = 'ghost-skill-projection-boundary.json';
 const QUARANTINE_FILE_NAME = 'ghost-skill-projection-boundary.quarantine.json';
 const MAX_BYTES = 16 * 1024;
@@ -320,7 +321,7 @@ function createStrictLock(
           waitMs: strictLockWaitMs,
           onFailure: (failure) => {
             checkHolder = failure.code === 'owner-active-stale-heartbeat' || failure.code === 'lock-fresh';
-            log.warn(
+            lockDiagnosticLog.warn(
               'Ghost skill projection boundary lock failure',
               `stage=${label}`,
               `reason=${failure.code}`,
