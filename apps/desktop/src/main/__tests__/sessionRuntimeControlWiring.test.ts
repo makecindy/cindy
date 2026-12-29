@@ -392,7 +392,10 @@ describe.each([
       updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
-      readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
+      readSessionRuntimeProfiles: async () => ({
+        baseline: { providerId: 'next-provider', agentDeviceId: null },
+        effective: { providerId: 'next-provider', agentDeviceId: null },
+      }),
       getSessionProvider: () => 'next-provider',
       getPendingCredentialSwitchHolder: () => null,
       createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
