@@ -548,7 +548,7 @@ describe('AppShortcutStore', () => {
     expect(JSON.parse(fs.readFileSync(filePath(), 'utf-8')).overrides['toggle-sidebar']).toEqual(
       combo('KeyJ', { meta: true }),
     );
-    expect(fs.existsSync(`${filePath()}.tmp`)).toBe(false);
+    expect(fs.readdirSync(dir).filter(name => name.endsWith('.tmp'))).toEqual([]);
     expect(makeStore('darwin').getOverrides()['toggle-sidebar']).toEqual(
       combo('KeyJ', { meta: true }),
     );
@@ -594,6 +594,144 @@ describe('AppShortcutStore', () => {
     );
     const store = makeStore('darwin');
     expect(Object.keys(store.getOverrides())).toEqual(['toggle-sidebar']);
+  });
+
+  it.each(['EACCES', 'EPERM', 'EBUSY', 'EIO'])('retries a failed %s read without overwriting the file', code => {
+    const file = filePath();
+    makeStore().setOverride('toggle-sidebar', null);
+    const read = fs.readFileSync;
+    const before = read(file);
+    const store = makeStore();
+    const failure = vi.spyOn(fs, 'readFileSync').mockImplementation((target, options) => {
+      if (target === file) throw Object.assign(new Error('unavailable'), { code });
+      return read(target, options);
+    });
+    const changed = vi.fn();
+    store.subscribe(changed);
+    store.getOverrides();
+    expect.soft(() => store.setOverride('save-file', null)).toThrow();
+    expect(read(file)).toEqual(before);
+    expect(changed).not.toHaveBeenCalled();
+    expect(store.getOverrides()).toEqual({});
+    failure.mockRestore();
+    store.setOverride('save-file', null);
+    expect(makeStore().getOverrides()).toEqual({ 'toggle-sidebar': null, 'save-file': null });
+  });
+
+  it('reloads both edits under the shortcut lock after a failed read', async () => {
+    const first = makeStore();
+    const second = makeStore();
+    makeStore().setOverride('toggle-sidebar', null);
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => { throw new Error('busy'); });
+    expect(first.getOverrides()).toEqual({});
+    await Promise.all([
+      first.editLocked(() => first.setOverride('save-file', null)),
+      second.editLocked(() => second.setOverride('rename-task', null)),
+    ]);
+    expect(makeStore().getOverrides()).toEqual({ 'toggle-sidebar': null, 'save-file': null, 'rename-task': null });
+  });
+
+  it('rejects a queued edit if its location changes before the lock is acquired', async () => {
+    let file = filePath();
+    const store = new AppShortcutStore({ getFilePath: () => file, platform: 'darwin' });
+    const edit = store.editLocked(() => store.setOverride('save-file', null));
+    file = path.join(dir, 'other.json');
+    await expect(edit).rejects.toThrow();
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  const kept = { 'toggle-sidebar': combo('KeyJ', { meta: true }) };
+  const damaged = JSON.stringify({ version: 1, overrides: { ...kept, 'rename-task': { bogus: true } } });
+
+  it.each(['clear', 'same', 'reject'])('retains usable bindings after a skipped %s', action => {
+    fs.writeFileSync(filePath(), damaged);
+    const store = makeStore();
+    if (action === 'clear') store.clearOverride('save-file');
+    if (action === 'same') store.setOverride('toggle-sidebar', kept['toggle-sidebar']);
+    if (action === 'reject') expect(store.setOverride('save-file', {})).not.toBeNull();
+    expect(makeStore().getOverrides()).toEqual(kept);
+    expect(fs.readFileSync(filePath(), 'utf8')).toBe(damaged);
+    expect(fs.readdirSync(dir).filter(name => name.includes('.corrupt-'))).toEqual([]);
+  });
+
+  it('keeps usable bindings and a single backup across failed replacements', () => {
+    fs.writeFileSync(filePath(), damaged);
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === filePath()) throw new Error('disk full');
+      rename(from, to);
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => makeStore().setOverride('save-file', null)).toThrow();
+      expect(makeStore().getOverrides()).toEqual(kept);
+      expect(fs.readFileSync(filePath(), 'utf8')).toBe(damaged);
+      const backups = fs.readdirSync(dir).filter(name => name.includes('.corrupt-'));
+      expect(backups).toHaveLength(1);
+      expect(fs.readFileSync(path.join(dir, backups[0]!), 'utf8')).toBe(damaged);
+    }
+  });
+
+  it('rejects stale replacement when another window saves during preservation', () => {
+    fs.writeFileSync(filePath(), damaged);
+    const store = makeStore();
+    const copy = fs.copyFileSync;
+    const external = { ...kept, 'rename-task': null };
+    vi.spyOn(fs, 'copyFileSync').mockImplementationOnce((from, to, flags) => {
+      copy(from, to, flags);
+      fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: external }));
+    });
+    expect(() => store.setOverride('save-file', null)).toThrow();
+    expect(makeStore().getOverrides()).toEqual(external);
+    store.setOverride('save-file', null);
+    expect(makeStore().getOverrides()).toEqual({ ...external, 'save-file': null });
+  });
+
+  it('reloads a valid file before editing after another window saves', () => {
+    makeStore().setOverride('toggle-sidebar', kept['toggle-sidebar']);
+    const store = makeStore();
+    expect(store.getOverrides()).toEqual(kept);
+    makeStore().setOverride('rename-task', null);
+    store.setOverride('save-file', null);
+    expect(makeStore().getOverrides()).toEqual({ ...kept, 'rename-task': null, 'save-file': null });
+  });
+
+  it.each(['clear', 'reject', 'reset'])('does not move damaged settings on a skipped %s', action => {
+    const original = '{"version":1,"overrides":[]}';
+    fs.writeFileSync(filePath(), original);
+    const store = makeStore();
+    if (action === 'clear') store.clearOverride('save-file');
+    if (action === 'reject') expect(store.setOverride('save-file', {})).not.toBeNull();
+    if (action === 'reset') store.resetAll();
+    expect(makeStore().getOverrides()).toEqual({});
+    expect(fs.readFileSync(filePath(), 'utf8')).toBe(original);
+    expect(fs.readdirSync(path.dirname(filePath())).filter(name => name.includes('.corrupt-'))).toEqual([]);
+  });
+
+  it('refuses to overwrite malformed overrides if preservation fails', () => {
+    const original = '{"overrides":[]}';
+    fs.writeFileSync(filePath(), original);
+    const store = makeStore();
+    vi.spyOn(fs, 'copyFileSync').mockImplementationOnce(() => { throw new Error('busy'); });
+    expect(() => store.setOverride('save-file', null)).toThrow();
+    expect(fs.readFileSync(filePath(), 'utf8')).toBe(original);
+    expect(store.setOverride('save-file', null)).toBeNull();
+    expect(makeStore().getOverrides()).toEqual({ 'save-file': null });
+  });
+
+  it('preserves the exact damaged bytes before rebuilding settings', () => {
+    const file = filePath();
+    const original = Buffer.from([123, 34, 255]);
+    fs.writeFileSync(file, original);
+    const store = makeStore();
+    store.getOverrides();
+    expect(fs.readFileSync(file)).toEqual(original);
+    store.setOverride('save-file', null);
+    makeStore().setOverride('toggle-sidebar', null);
+    expect(makeStore().getOverrides()).toEqual({ 'save-file': null, 'toggle-sidebar': null });
+    const backups = fs.readdirSync(path.dirname(file)).filter(name => name.startsWith(path.basename(file) + '.corrupt-'));
+    expect(backups).toHaveLength(1);
+    expect(fs.readFileSync(path.join(path.dirname(file), backups[0]!))).toEqual(original);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).version).toBe(1);
   });
 
   it('falls back to defaults on corrupt file', () => {

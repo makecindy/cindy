@@ -5,7 +5,7 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { createLogger } from '../logger.js';
 import { HostSettingsError } from '../host-settings/operations.js';
 import { ShortcutReservationError } from './ShortcutReservationError.js';
-import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
+import { inspectSettingsJson, isSettingsRecord, readSettingsRecord, settingsErrorCode, checkSettingsBeforeSave } from '../maker-host/inspect-settings-json.js';
 import {
   appShortcutCombosEqual,
   appShortcutOverridesOf,
@@ -69,6 +69,7 @@ function fileStamp(file: string): string | null {
 }
 
 export class AppShortcutStore {
+  private source?: ReturnType<typeof readSettingsRecord>;
   private overrides: AppShortcutOverrides | null = null;
   private stamp: string | null = null;
   private readonly changeListeners = new Set<(overrides: AppShortcutOverrides) => void>();
@@ -163,6 +164,7 @@ export class AppShortcutStore {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     return withCrossProcessLock(`${file}.lock`, { label: 'app-shortcuts-settings', waitMs: 12_000 }, async (lock) => {
       if (!lock.held) throw new Error('app-shortcuts settings are busy in another process');
+      if (this.options.getFilePath() !== file) throw new Error('Shortcut settings location changed');
       this.overrides = null;
       return edit();
     });
@@ -203,10 +205,13 @@ export class AppShortcutStore {
   }
 
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
-    const reason = this.validateOverride(id, combo, this.load());
+    const current = this.load('write');
+    const reason = this.validateOverride(id, combo, current);
     if (reason) return reason;
     const normalized = combo === null ? null : normalizeAppShortcutCombo(combo)!;
-    return this.replaceOverrides({ ...this.load(), [id as AppShortcutId]: normalized });
+    const previous = current[id as AppShortcutId];
+    if (previous === normalized || (previous && normalized && appShortcutCombosEqual(previous, normalized))) return null;
+    return this.replaceOverrides({ ...current, [id as AppShortcutId]: normalized });
   }
 
   private validateOverride(id: unknown, combo: unknown, current: AppShortcutOverrides): AppShortcutOverrideRejection | null {
@@ -241,7 +246,7 @@ export class AppShortcutStore {
 
   clearOverride(id: unknown): AppShortcutOverrideRejection | null {
     if (!isAppShortcutId(id)) return null;
-    const current = this.load();
+    const current = this.load('write');
     if (!(id in current)) return null;
     const next = { ...current };
     delete next[id];
@@ -257,7 +262,7 @@ export class AppShortcutStore {
   }
 
   resetAll(): AppShortcutOverrideRejection | null {
-    const current = this.load();
+    const current = this.load('write');
     const next = { ...current };
     const resetIds: AppShortcutId[] = [];
     for (const id of Object.keys(current)) {
@@ -342,18 +347,25 @@ export class AppShortcutStore {
     };
   }
 
-  private load(): AppShortcutOverrides {
-    if (this.overrides) return this.overrides;
+  private load(mode: 'read' | 'write' = 'read'): AppShortcutOverrides {
+    if (this.overrides && mode === 'read') return this.overrides;
+    this.overrides = null;
+    this.source = undefined;
     const filePath = this.options.getFilePath();
     this.stamp = fileStamp(filePath);
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
-      this.overrides = normalizeAppShortcutOverrides(appShortcutOverridesOf(parsed), this.options.platform);
+      this.source = readSettingsRecord(filePath, raw => {
+        const entries = appShortcutOverridesOf(raw);
+        return entries === undefined || (isSettingsRecord(entries) && Object.entries(entries).every(
+          ([id, combo]) => !isAppShortcutId(id) || combo === null || normalizeAppShortcutCombo(combo),
+        ));
+      });
+      this.overrides = normalizeAppShortcutOverrides(appShortcutOverridesOf(this.source.value), this.options.platform);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        log.warn('app shortcut overrides read failed, using defaults', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if (settingsErrorCode(error) !== 'ENOENT') {
+        log.warn('app shortcut overrides unavailable', { code: settingsErrorCode(error) });
+        if (mode === 'write') throw new Error('Cannot read shortcut settings');
+        return {};
       }
       this.overrides = {};
     }
@@ -379,7 +391,7 @@ export class AppShortcutStore {
 
   private save(overrides: AppShortcutOverrides): void {
     const filePath = this.options.getFilePath();
-    const tmp = `${filePath}.tmp`;
+    const tmp = `${filePath}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(
@@ -387,12 +399,11 @@ export class AppShortcutStore {
         JSON.stringify({ version: 1, overrides }, null, 2),
         'utf-8',
       );
+      checkSettingsBeforeSave(filePath, this.source);
       fs.renameSync(tmp, filePath);
       this.stamp = fileStamp(filePath);
     } catch (error) {
-      log.warn('app shortcut overrides write failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      log.warn('app shortcut overrides write failed', { code: settingsErrorCode(error) });
       try {
         fs.unlinkSync(tmp);
       } catch {
