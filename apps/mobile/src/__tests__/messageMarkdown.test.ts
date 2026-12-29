@@ -384,6 +384,47 @@ describe('messageMarkdown', () => {
     expect(JSON.stringify(blocks)).not.toContain('"inlines"');
   });
 
+  it('顶格围栏只接受合法缩进的关闭行,四空格和制表符仍留在代码中', () => {
+    expect(parseMobileMarkdown('```text\nbefore\n    ```\nafter\n```')).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before\n    ```\nafter',
+      },
+    ]);
+    expect(parseMobileMarkdown('~~~text\nbefore\n\t~~~\nafter\n~~~')).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before\n\t~~~\nafter',
+      },
+    ]);
+  });
+
+  it.each(['', ' ', '  ', '   '])('顶格围栏允许 %j 缩进关闭,并允许尾随空白', indent => {
+    expect(parseMobileMarkdown(`~~~text\nbefore\n${indent}~~~~ \t`)).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before',
+      },
+    ]);
+  });
+
+  it('顶格关闭行要求相同围栏字符且长度不少于开头', () => {
+    expect(parseMobileMarkdown('```text\nbefore\n~~\n``\nafter\n````')).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before\n~~\n``\nafter',
+      },
+    ]);
+  });
+
   it('keeps unclosed fenced code as a code block', () => {
     expect(parseMobileMarkdown('```bash\npnpm test')).toEqual([
       {
@@ -736,6 +777,36 @@ describe('messageMarkdown', () => {
     ]);
   });
 
+  it('preserves balanced parentheses in markdown link destinations', () => {
+    expect(parseMobileMarkdownInlines(
+      '见 [Python](https://en.wikipedia.org/wiki/Python_(programming_language)) 词条，另见 [Foo](https://example.com/a_(b)/c_(d)).',
+    )).toEqual([
+      { type: 'text', text: '见 ' },
+      {
+        type: 'link',
+        text: 'Python',
+        url: 'https://en.wikipedia.org/wiki/Python_(programming_language)',
+      },
+      { type: 'text', text: ' 词条，另见 ' },
+      {
+        type: 'link',
+        text: 'Foo',
+        url: 'https://example.com/a_(b)/c_(d)',
+      },
+      { type: 'text', text: '.' },
+    ]);
+  });
+
+  it('trims only terminal punctuation and keeps balanced URL parentheses', () => {
+    const segment = 'v1.2;'.repeat(1024);
+    for (const path of [segment + 'readme', segment + 'notes(en)']) {
+      const url = 'https://example.com/' + path;
+      expect(parseMobileMarkdownInlines(`[docs](${url}.,;:!?)`)).toEqual([
+        { type: 'link', text: 'docs', url },
+      ]);
+    }
+  });
+
   it('parses common inline formatting tokens', () => {
     expect(parseMobileMarkdownInlines(
       'Use **bold**, *em*, `code`, ~~gone~~, [docs](https://example.com/docs).',
@@ -931,6 +1002,85 @@ describe('messageMarkdown', () => {
         ],
       },
     ]);
+  });
+
+  it.each([0, 1, 2, 3, 4])('splits table pipes after %i consecutive backslashes with GFM escaping rules', slashCount => {
+    const table = parseMobileMarkdown([
+      '| First | Second | Third | Fourth |',
+      '| --- | --- | --- | --- |',
+      `| one | two${'\\'.repeat(slashCount)}|three | four |`,
+    ].join('\n'))[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe(slashCount % 2 === 0
+      ? `First\tSecond\tThird\tFourth\none\ttwo${'\\'.repeat(slashCount / 2)}\tthree\tfour`
+      : `First\tSecond\tThird\tFourth\none\ttwo${'\\'.repeat(Math.floor(slashCount / 2))}|three\tfour\t`);
+  });
+
+  it('applies escaped-pipe parity inside code spans and retains n minus one backslashes', () => {
+    const source = '| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | `two\\|inside` | three | four |';
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('First\tSecond\tThird\tFourth\none\ttwo|inside\tthree\tfour');
+  });
+
+  it.each([1, 3, 5])('keeps %i minus one backslashes before escaped pipes inside code spans', slashCount => {
+    const source = `| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | \`two${'\\'.repeat(slashCount)}|inside\` | three | four |`;
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe(`First\tSecond\tThird\tFourth\none\ttwo${'\\'.repeat(slashCount - 1)}|inside\tthree\tfour`);
+  });
+
+  it('splits unescaped pipes inside code spans', () => {
+    const source = '| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | `two|inside` | three | four |';
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('First\tSecond\tThird\tFourth\t\none\t`two\tinside`\tthree\tfour');
+  });
+
+  it.each([2, 4])('splits code span pipes preceded by %i backslashes', slashCount => {
+    const source = `| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | \`two${'\\'.repeat(slashCount)}|inside\` | three | four |`;
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe(`First\tSecond\tThird\tFourth\t\none\t\`two${'\\'.repeat(slashCount / 2)}\tinside\`\tthree\tfour`);
+  });
+
+  it('keeps code span slash handling within the current cell after an unmatched backtick in the prior cell', () => {
+    const slashRun = '\\'.repeat(3);
+    const source = [
+      '| A | B | C | D |',
+      '| --- | --- | --- | --- |',
+      `| \`one | \`two${slashRun}|mid\` | three | four |`,
+    ].join('\n');
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('A\tB\tC\tD\n`one\ttwo\\\\|mid\tthree\tfour');
+  });
+
+  it('does not pair unmatched backticks across cells when folding escaped pipes', () => {
+    const slashRun = '\\'.repeat(3);
+    const source = [
+      '| A | B | C | D |',
+      '| --- | --- | --- | --- |',
+      `| one\` | two${slashRun}|mid | three\` | four |`,
+    ].join('\n');
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('A\tB\tC\tD\none`\ttwo\\|mid\tthree`\tfour');
+  });
+
+  it('uses backslash parity to recognize a trailing table boundary', () => {
+    const source = '| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | two | three | four\\\\|';
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('First\tSecond\tThird\tFourth\none\ttwo\tthree\tfour\\');
   });
 
 
@@ -1558,6 +1708,40 @@ describe('local path links(文件 chip 链路的链接形态)', () => {
     ]);
     expect(parseMobileMarkdownInlines('[图](<docs/a b.png>)')).toEqual([
       { type: 'link', text: '图', url: 'docs/a b.png' },
+    ]);
+  });
+
+  it('keeps local destinations with unmatched parentheses inside angle brackets', () => {
+    expect(parseMobileMarkdownInlines('[a](<docs/a)b.md>) [b](docs/a(b).md) [c](<docs/c(d.md>)')).toEqual([
+      { type: 'link', text: 'a', url: 'docs/a)b.md' },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: 'b', url: 'docs/a(b).md' },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: 'c', url: 'docs/c(d.md' },
+    ]);
+  });
+
+  it('recovers after incomplete destinations and falls back to plain paths before a newline', () => {
+    const unfinished = '[draft](<notes'.repeat(4096) + '\n';
+    expect(parseMobileMarkdownInlines(unfinished + '[file](<docs/a.md)\n[next](<docs/b.md>)')).toEqual([
+      { type: 'text', text: unfinished },
+      { type: 'link', text: 'file', url: '<docs/a.md' },
+      { type: 'text', text: '\n' },
+      { type: 'link', text: 'next', url: 'docs/b.md' },
+    ]);
+  });
+
+  it('uses the last matching title opener and preserves an escaped closing quote', () => {
+    const path = 'docs/' + 'draft "part '.repeat(1024) + 'a.md';
+    expect(parseMobileMarkdownInlines(`[file](${path}\t"chapter \\"one\\"")`)).toEqual([
+      { type: 'link', text: 'file', url: path },
+    ]);
+    const incomplete = path + ' "notes\\"';
+    expect(parseMobileMarkdownInlines(`[file](${incomplete})`)).toEqual([
+      { type: 'link', text: 'file', url: incomplete },
+    ]);
+    expect(parseMobileMarkdownInlines("![photo](docs/a.png 'a \\'caption\\'')")).toEqual([
+      { type: 'image', alt: 'photo', url: 'docs/a.png' },
     ]);
   });
 
@@ -2235,6 +2419,54 @@ describe('LaTeX math(块级 $$ 围栏与 inline $ 定界符)', () => {
     expect(parseMobileMarkdown('$$\nE = mc^2\n$$')).toEqual([
       { type: 'math', key: 'math:0:0', text: 'E = mc^2' },
     ]);
+  });
+
+  it('LaTeX 双反斜线后仍闭合 display math，保留公式和后续段落（含行号与增量入口）', () => {
+    const source = String.raw`$$a \\
+b\\$$
+
+后续段落`;
+    const expected = [
+      { type: 'math', key: 'math:0:0', srcLine: 0, text: String.raw`a \\
+b\\` },
+      {
+        type: 'paragraph',
+        key: 'p:4:1',
+        srcLine: 3,
+        inlines: [{ type: 'text', text: '后续段落' }],
+      },
+    ];
+
+    const parsed = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(parsed.blocks).toEqual(expected);
+    expect(parsed.ranges.map(({ startLine, endLineExclusive }) => [startLine, endLineExclusive]))
+      .toEqual([[0, 2], [3, 4]]);
+    const prefix = String.raw`开头
+
+$$a \\
+b\\$$`;
+    const previous = parseMobileMarkdownDocument(prefix);
+    const appended = parseMobileMarkdownIncremental(`${previous.source}\n\n后续段落`, previous);
+    expect(appended.incremental).toBe(true);
+    expect(appended.blocks).toEqual(parseMobileMarkdownDocument(appended.source).blocks);
+    expect(parseMobileMarkdown(source)).toEqual([
+      { type: 'math', key: 'math:0:0', text: String.raw`a \\
+b\\` },
+      { type: 'paragraph', key: 'p:4:1', inlines: [{ type: 'text', text: '后续段落' }] },
+    ]);
+
+    const oddEscape = String.raw`$$a
+b\$$
+still math
+$$
+
+仍在公式后`;
+    const oddParsed = parseMobileMarkdown(oddEscape);
+    expect(oddParsed.map((block) => block.type)).toEqual(['math', 'paragraph']);
+    expect(oddParsed[0]).toMatchObject({ type: 'math', text: String.raw`a
+b\$$
+still math` });
+    expect(oddParsed[1]).toMatchObject({ type: 'paragraph' });
   });
 
   it('单行 $$x$$ 独占一行 → math 块', () => {

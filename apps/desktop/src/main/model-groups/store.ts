@@ -250,6 +250,15 @@ export function writeModelGroupsConfig(
   return saved;
 }
 
+export function readLocalModelGroupsSnapshot(): ModelGroupsConfig {
+  const snapshot = store.inspect();
+  const config = effectiveModelGroupsConfig(
+    snapshot.status === 'ready' ? snapshot.value : MODEL_GROUPS_DEFAULTS,
+    catalog?.scope === ownerScope() ? catalog.value : null,
+  );
+  return { ...config, localRevision: snapshot.revision };
+}
+
 export function inspectModelGroupsRevision(): string | null {
   store.invalidateIfChanged();
   const snapshot = store.inspect();

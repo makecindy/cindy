@@ -205,6 +205,7 @@ export class DingTalkApiClient {
   async createAndDeliverCard(
     target: DingTalkOutboundTarget,
     card: DingTalkCardSpec,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const extension = { dynamicSummary: "true" };
     const space = target.kind === "group"
@@ -233,6 +234,7 @@ export class DingTalkApiClient {
         userIdType: 1,
         ...space,
       },
+      assertCurrent,
     );
     const result = isRecord(response) && isRecord(response.result) ? response.result : null;
     const deliveries = Array.isArray(result?.deliverResults) ? result.deliverResults : [];

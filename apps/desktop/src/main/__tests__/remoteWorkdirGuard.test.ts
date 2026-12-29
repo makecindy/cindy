@@ -158,6 +158,12 @@ describe('isRemoteWorkingDirAllowed', () => {
     { label: 'Windows mixed separators stay under home', raw: '~//\\repo', homeDir: 'C:\\Users\\alice', pathApi: path.win32, expected: 'C:\\Users\\alice\\repo' },
     { label: 'other user ~bob/proj untouched', raw: '~bob/proj', homeDir: '/Users/alice', pathApi: path.posix, expected: '~bob/proj' },
     { label: 'relative path untouched', raw: 'sub/dir', homeDir: '/Users/alice', pathApi: path.posix, expected: 'sub/dir' },
+    { label: 'trailing space in the directory name is kept', raw: '~/proj ', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/proj ' },
+    { label: 'Windows trailing space is ignored', raw: '~/proj ', homeDir: 'C:\\Users\\alice', pathApi: path.win32, expected: 'C:\\Users\\alice\\proj' },
+    { label: 'leading space is ignored', raw: '  ~/proj', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice/proj' },
+    { label: 'padded ~ is home', raw: ' ~ ', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice' },
+    { label: 'blank remainder is home', raw: '~/ ', homeDir: '/Users/alice', pathApi: path.posix, expected: '/Users/alice' },
+    { label: 'trailing control char path untouched', raw: '~/bad\n', homeDir: '/Users/alice', pathApi: path.posix, expected: '~/bad\n' },
     { label: 'control char path untouched', raw: '~/bad\0dir', homeDir: '/Users/alice', pathApi: path.posix, expected: '~/bad\0dir' },
   ])('expandLocalHomeWorkingDir: $label', ({ raw, homeDir, pathApi, expected }) => {
     expect(expandLocalHomeWorkingDir(raw, { homeDir, pathApi })).toBe(expected);
@@ -189,6 +195,30 @@ describe('isRemoteWorkingDirAllowed', () => {
       allowed: true,
       source: 'filesystem',
     });
+  });
+
+  it.each([
+    { input: '/srv/proj ', probed: '/srv/proj ', workingDir: undefined },
+    { input: '~/proj ', probed: '/Users/alice/proj ', workingDir: '/Users/alice/proj ' },
+  ])('probes $input without falling back to its trimmed sibling', async ({ input, probed, workingDir }) => {
+    const options = { stat: h.statSpy, homeDir: '/Users/alice', pathApi: path.posix };
+    h.setStat(async (dir) => {
+      if (dir !== probed) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return { isDirectory: () => true };
+    });
+    const allowed = { allowed: true, source: 'filesystem', ...(workingDir ? { workingDir } : {}) };
+    await expect(checkRemoteWorkingDir(input, options)).resolves.toEqual(allowed);
+    const findSshHosts = vi.fn(async () => []);
+    const guard = createRemoteWorkingDirGuard({ findSshHosts, probeSshWorkingDirectory: vi.fn() }, options);
+    await expect(guard(input, { channel: 'maker:create-session' })).resolves.toEqual(allowed);
+    expect(h.statSpy.mock.calls).toEqual([[probed], [probed]]);
+    expect(findSshHosts).toHaveBeenCalledWith(probed);
+
+    h.setStat(async (dir) => {
+      if (dir === probed) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return { isDirectory: () => true };
+    });
+    await expect(checkRemoteWorkingDir(input, options)).resolves.toEqual({ allowed: false, reason: 'not-found' });
   });
 
   it('createRemoteWorkingDirGuard 隐式端点用展开后绝对路径反查 SSH 归属防歧义，显式 SSH 仍保留原始 ~', async () => {

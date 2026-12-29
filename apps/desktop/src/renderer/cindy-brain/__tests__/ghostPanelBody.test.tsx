@@ -179,7 +179,9 @@ describe('GhostWebviewBody 单活许可序列化', () => {
 
     second.unmount();
     distinctMain.unmount();
+    expect(registry.hasActiveHolderForInstance(instanceId)).toBe(true);
     multi.unmount();
+    await waitFor(() => expect(registry.hasActiveHolderForInstance(instanceId)).toBe(false));
     expect(registry.activeToken(instanceId, 'view:panel.html')).toBeNull();
     expect(registry.activeToken(instanceId, 'view:main-view.html')).toBeNull();
     registry.dispose();

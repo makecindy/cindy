@@ -340,6 +340,47 @@ describe('ClaudeCodeAgent.forkSdkSession', () => {
     expect(backups).toHaveLength(1);
   });
 
+  it('forks a source transcript whose last line was truncated mid-write', async () => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const projectsRoot = path.join(configDir, 'projects');
+    const workingDir = path.join(configDir, 'repo');
+    const projectDir = path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    await fs.mkdir(projectDir, { recursive: true });
+
+    const sourceSessionId = '99999999-9999-4999-8999-999999999991';
+    const newSessionId = '88888888-8888-4888-8888-888888888881';
+    const userUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    const assistantUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+    const sourcePath = path.join(projectDir, `${sourceSessionId}.jsonl`);
+    const newPath = path.join(projectDir, `${newSessionId}.jsonl`);
+    const source = [
+      line({ type: 'user', uuid: userUuid, sessionId: sourceSessionId }),
+      line({ type: 'assistant', uuid: assistantUuid, parentUuid: userUuid, sessionId: sourceSessionId }),
+      '{"type":"assistant","uuid":"cccccccc-cccc-4ccc-8ccc-ccccccccccc',
+    ].join('\n');
+    await fs.writeFile(sourcePath, source, 'utf8');
+    sdkMock.forkSession.mockImplementation(async () => {
+      await fs.writeFile(
+        newPath,
+        line({ type: 'user', uuid: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1', sessionId: newSessionId }) + '\n',
+        'utf8',
+      );
+      return { sessionId: newSessionId };
+    });
+
+    const result = await new ClaudeCodeAgent(createDeps()).forkSdkSession({
+      sourceSdkSessionId: sourceSessionId,
+      upToMessageId: assistantUuid,
+      title: '[Fork] source',
+      workingDir,
+    });
+
+    expect(result.newSdkSessionId).toBe(newSessionId);
+    expect(sdkMock.forkSession).toHaveBeenCalledOnce();
+    expect(await fs.readFile(sourcePath, 'utf8')).toBe(source);
+  });
+
   it('rejects oversized source JSONL before calling SDK fork on default and profile paths', async () => {
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;

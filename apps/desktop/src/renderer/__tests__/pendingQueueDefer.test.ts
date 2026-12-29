@@ -95,8 +95,10 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import {
   createRecoveredRemoteOptimisticFailureHandler,
   makerChatStore,
+  remoteErrorMessageForBanner,
   type QueuedMessage,
 } from '@/lib/makerChatStore';
+import i18n from '@/i18n';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   hydrateDesktopRemoteOutbox,
@@ -2788,5 +2790,461 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       cleanupStagedChatAttachments.mockImplementation(async () => undefined);
       await fs.rm(tmpProfile, { recursive: true, force: true });
     }
+  });
+
+  it('rolls back remote optimistic sends on AnnotationBurnInError with localized error and keeps later queued messages moving', async () => {
+    setDataOwnerGeneration('owner-crop-abort');
+    resetDesktopRemoteOutboxForTest();
+    const sid = 'remote-crop-abort';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        dispatched.push(item.text);
+        return projection(sid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+    const croppedFile = {
+      id: 'crop-1',
+      name: 'secret.png',
+      path: '/tmp/secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'4'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    const onRemoteOptimisticFailure = vi.fn();
+    const onRemoteInputRejected = vi.fn();
+    let rejectMaterialize!: (error: Error) => void;
+    const pendingMaterialize = new Promise<AttachedFile[] | undefined>((_resolve, reject) => {
+      rejectMaterialize = reject;
+    });
+    annotationBurnInMocks.materialize.mockClear();
+    annotationBurnInMocks.materialize.mockImplementationOnce(() => pendingMaterialize);
+
+    const firstAccepted = await makerChatStore.sendMessage(
+      sid,
+      'cropped message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+      undefined,
+      { annotationBurnFailure: 'abort', onRemoteOptimisticFailure, onRemoteInputRejected },
+    );
+    expect(firstAccepted).toBe(true);
+    const secondAccepted = await makerChatStore.sendMessage(
+      sid,
+      'follow-up plain message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(secondAccepted).toBe(true);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dispatched).toEqual([]);
+
+    rejectMaterialize(new AnnotationBurnInError('secret.png', new Error('decode failed')));
+
+    await vi.waitFor(() => {
+      expect(dispatched).toEqual(['follow-up plain message']);
+    });
+    expect(annotationBurnInMocks.materialize).toHaveBeenCalledWith(
+      [croppedFile],
+      sid,
+      expect.objectContaining({ burnFailure: 'abort', stripAnnotationMeta: true }),
+    );
+    expect(onRemoteOptimisticFailure).toHaveBeenCalledTimes(1);
+    expect(onRemoteInputRejected).toHaveBeenCalledTimes(1);
+    expect(remoteErrorMessageForBanner(new AnnotationBurnInError('secret.png'))).toBe(
+      i18n.t('chat.media.annotateBurnFailedNotSent'),
+    );
+    expect(
+      makerChatStore.getSnapshot(sid).messages.some((m) => m.content === 'cropped message'),
+    ).toBe(false);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('restores remote draft when burn-in fails without an explicit onRemoteOptimisticFailure callback', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-crop-restore');
+    const sid = 'remote-crop-abort-default-restore';
+    const deviceId = 'remote-dev-crop-restore';
+    remoteProjectsStore.pinSessionOrigin(deviceId, sid);
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const croppedFile = {
+      id: 'crop-default-restore',
+      name: 'secret-first.png',
+      path: '/tmp/secret-first.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'6'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('secret-first.png', new Error('decode failed')),
+    );
+
+    const accepted = await makerChatStore.sendMessage(
+      sid,
+      'remote first message without callback',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+    );
+    expect(accepted).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        sid,
+        expect.objectContaining({
+          attachments: [croppedFile],
+        }),
+      );
+    });
+    expect(
+      makerChatStore
+        .getSnapshot(sid)
+        .messages.some((m) => m.content === 'remote first message without callback'),
+    ).toBe(false);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('preserves explicit annotationBurnFailure abort policy across remote outbox replay', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-crop-replay');
+    const sid = 'remote-outbox-burn-abort-replay';
+    const deviceId = 'remote-dev-outbox-burn-abort';
+    remoteProjectsStore.pinSessionOrigin(deviceId, sid);
+    const persisted: DesktopRemoteOutboxMessageRecord[] = [];
+    const prevOutbox = window.electronAPI?.remoteOutbox;
+    (window.electronAPI as unknown as Record<string, unknown>).remoteOutbox = {
+      ...prevOutbox,
+      list: vi.fn(async () => ({ items: [...persisted] })),
+      upsert: vi.fn(async (record: DesktopRemoteOutboxMessageRecord) => {
+        persisted.push(record);
+        return { ok: true };
+      }),
+      remove: vi.fn(async () => ({ ok: true })),
+      removeSession: vi.fn(async () => ({ ok: true })),
+    };
+    try {
+      const annotatedFile = {
+        id: 'annot-outbox-1',
+        name: 'note.png',
+        path: '/tmp/note.png',
+        ext: '.png',
+        size: 100,
+        category: 'image' as const,
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'7'.repeat(64)}.png`,
+        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.5, y: 0.5 }] }],
+      };
+      annotationBurnInMocks.materialize.mockClear();
+      annotationBurnInMocks.materialize.mockImplementationOnce(() => new Promise(() => {}));
+      await makerChatStore.sendMessage(
+        sid,
+        'abort on burn fail',
+        MODEL,
+        EFFORT,
+        PERM,
+        WD,
+        [annotatedFile],
+        undefined,
+        { annotationBurnFailure: 'abort' },
+      );
+      expect(persisted[0]?.queued.annotationBurnFailure).toBe('abort');
+
+      const replayRecord: DesktopRemoteOutboxMessageRecord = {
+        ...persisted[0]!,
+        sessionId: `${sid}-replayed`,
+      };
+      annotationBurnInMocks.materialize.mockClear();
+      annotationBurnInMocks.materialize.mockRejectedValueOnce(
+        new AnnotationBurnInError('note.png', new Error('decode failed')),
+      );
+      composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+
+      makerChatStore.rehydratePersistedRemoteOptimisticSend(replayRecord);
+
+      await vi.waitFor(() => {
+        expect(annotationBurnInMocks.materialize).toHaveBeenCalledWith(
+          expect.arrayContaining([expect.objectContaining({ id: 'annot-outbox-1' })]),
+          `${sid}-replayed`,
+          expect.objectContaining({ burnFailure: 'abort', stripAnnotationMeta: true }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+          `${sid}-replayed`,
+          expect.objectContaining({
+            attachments: expect.arrayContaining([expect.objectContaining({ id: 'annot-outbox-1' })]),
+          }),
+        );
+      });
+    } finally {
+      (window.electronAPI as unknown as Record<string, unknown>).remoteOutbox = prevOutbox;
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it('aborts local sendMessage without dispatching when AnnotationBurnInError is thrown in default mode', async () => {
+    const sid = 'local-crop-abort';
+    const croppedFile = {
+      id: 'crop-local-1',
+      name: 'local-secret.png',
+      path: '/tmp/local-secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'5'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    const toastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const onLocalInputRejected = vi.fn();
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('local-secret.png', new Error('encode failed')),
+    );
+    try {
+      const accepted = await makerChatStore.sendMessage(
+        sid,
+        'local cropped message',
+        MODEL,
+        EFFORT,
+        PERM,
+        WD,
+        [croppedFile],
+        undefined,
+        { onLocalInputRejected },
+      );
+      expect(accepted).toBe(false);
+      expect(onLocalInputRejected).toHaveBeenCalledTimes(1);
+      expect(toastSpy).toHaveBeenCalledWith(i18n.t('chat.media.annotateBurnFailedNotSent'));
+      expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    } finally {
+      toastSpy.mockRestore();
+    }
+  });
+
+  it('releases persisted deferred team leadMessageClientId requirement when replayed remote outbox burn-in fails', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-replay-team-release');
+    const sid = 'remote-outbox-team-burn-fail';
+    const deviceId = 'remote-dev-team-burn-fail';
+    remoteProjectsStore.pinSessionOrigin(deviceId, sid);
+    const values = new Map<string, string>();
+    vi.stubGlobal('window', {
+      ...window,
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    });
+    try {
+      const clientId = 'lead-first-crop-client';
+      rememberDeferredUiAssignment(sid, {
+        workerSessionId: 'worker-replay-1',
+        initialTask: 'Review after lead first message',
+        snapshotBeforeMs: 1_000,
+        leadMessageClientId: clientId,
+        deviceId,
+      });
+      const replayRecord: DesktopRemoteOutboxMessageRecord = {
+        kind: 'message',
+        id: `message:${clientId}`,
+        sessionId: sid,
+        clientId,
+        deviceId,
+        deliveryMode: 'queue',
+        state: 'queued',
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        localSeq: 1,
+        expectedClearBoundaryMs: null,
+        needsDeliveryProof: false,
+        queued: {
+          clientId,
+          content: 'first cropped team message',
+          createdAt: '2026-12-23T00:00:00.000Z',
+          model: MODEL,
+          effort: EFFORT,
+          permissionModeAtSend: PERM,
+          workingDir: WD,
+          annotationBurnFailure: 'abort',
+          attachments: [
+            {
+              id: 'crop-replay-team-1',
+              name: 'secret-team.png',
+              path: '/tmp/secret-team.png',
+              ext: '.png',
+              size: 120,
+              category: 'image',
+              mimeType: 'image/png',
+              url: `cindy-media://blobs/${'8'.repeat(64)}.png`,
+              annotationStrokes: [
+                { kind: 'rect', points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+                { kind: 'crop', points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+              ],
+            },
+          ],
+        },
+      };
+      annotationBurnInMocks.materialize.mockRejectedValueOnce(
+        new AnnotationBurnInError('secret-team.png', new Error('decode failed')),
+      );
+      composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+
+      makerChatStore.rehydratePersistedRemoteOptimisticSend(replayRecord);
+
+      await vi.waitFor(() => {
+        expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+          sid,
+          expect.objectContaining({ clientId }),
+        );
+      });
+      const recovered = getRecoverableDeferredUiAssignment({
+        leadSessionId: sid,
+        deviceId,
+        messages: [
+          {
+            clientId: 'manual-resend-new-client',
+            role: 'user',
+            createdAt: new Date(2_000).toISOString(),
+          },
+        ],
+        remoteRouteUnavailable: false,
+      });
+      expect(recovered).toEqual({
+        workerSessionId: 'worker-replay-1',
+        initialTask: 'Review after lead first message',
+        snapshotBeforeMs: 1_000,
+        deviceId,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it('invokes onRemoteInputRejected when a remote first message with failure recovery is definitively refused by maintenance retry', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-maint-reject');
+    const sid = 'remote-maint-team-reject';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const onRemoteOptimisticFailure = vi.fn();
+    const onRemoteInputRejected = vi.fn();
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:input:enqueue') {
+        throw new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: remote host upgrading');
+      }
+      return undefined;
+    });
+
+    const accepted = await makerChatStore.sendMessage(
+      sid,
+      'first remote team message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      undefined,
+      undefined,
+      { onRemoteOptimisticFailure, onRemoteInputRejected },
+    );
+    expect(accepted).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(onRemoteOptimisticFailure).toHaveBeenCalledTimes(1);
+    });
+    expect(onRemoteInputRejected).toHaveBeenCalledTimes(1);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('preserves Plan mode when remote cropped annotation burn-in aborts and clears it once burn-in succeeds', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-plan-mode-crop');
+    const sid = 'remote-plan-mode-crop-abort';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        return projection(sid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+    makerChatStore.setSessionRuntime(sid, { planModeEnabled: true });
+    const croppedFile = {
+      id: 'crop-plan-1',
+      name: 'plan-secret.png',
+      path: '/tmp/plan-secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'9'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('plan-secret.png', new Error('decode failed')),
+    );
+
+    const aborted = await makerChatStore.sendMessage(
+      sid,
+      'plan with cropped image',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+    );
+    expect(aborted).toBe(true);
+    await vi.waitFor(() => {
+      expect(makerChatStore.getSnapshot(sid).error).toBe(i18n.t('chat.media.annotateBurnFailedNotSent'));
+    });
+    expect(makerChatStore.getSnapshot(sid).planModeEnabled).toBe(true);
+
+    annotationBurnInMocks.materialize.mockResolvedValueOnce([
+      { ...croppedFile, annotated: true, annotationStrokes: undefined },
+    ]);
+    const resent = await makerChatStore.sendMessage(
+      sid,
+      'plan with cropped image',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+    );
+    expect(resent).toBe(true);
+    await vi.waitFor(() => {
+      expect(makerChatStore.getSnapshot(sid).planModeEnabled).toBe(false);
+    });
+    resetDesktopRemoteOutboxForTest();
   });
 });

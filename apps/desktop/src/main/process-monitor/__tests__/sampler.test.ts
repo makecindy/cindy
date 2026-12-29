@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ProcessMonitorSample } from '../../../shared/processMonitor.js';
 import type { OsProcessRow, OsProcessSnapshot } from '../agent-scan.js';
-import { buildChildrenByParent } from '../agent-scan.js';
+import { formatWin32ProcessTableForAgentScan } from '../../utils/win32NativeProbe.js';
+import { buildChildrenByParent, parseWindowsProcessTable } from '../agent-scan.js';
 import {
   createProcessMonitorSampler,
   type ChromiumProcessMetric,
@@ -10,6 +11,31 @@ import {
 } from '../sampler.js';
 
 const SELF_PID = 100;
+
+it('tracks the registered task and all its children while reading current activity each sample', async () => {
+  let busy = false;
+  const { sampler } = makeHarness({
+    snapshot: snapshotOf([
+      osRow({ pid: 801, ppid: SELF_PID, cmdLineLower: 'codex-marker', memoryKb: 200 }),
+      osRow({ pid: 802, ppid: 801, memoryKb: 150, cpuPercent: 43 }),
+    ]),
+    deps: {
+      resolveAgentProcessRegistration: (_pid, purpose) => ({
+        kind: 'codex', role: 'task-host', sessionId: 'a', instanceId: 'one',
+        registeredAtMs: purpose === 'sample' ? 2000 : undefined,
+      }),
+      resolveSessionLabel: () => 'Build',
+      isSessionBusy: () => busy,
+    },
+  });
+  await sampler.sample();
+  expect(entryByPid(await sampler.sample(), 801)).toMatchObject({
+    sessionId: 'a', sessionLabel: 'Build', busy: false, registeredAtMs: 2000,
+    cpuPercent: 43, memoryKb: 350, processCount: 2,
+  });
+  busy = true;
+  expect(entryByPid(await sampler.sample(), 801)?.busy).toBe(true);
+});
 
 function osRow(partial: Partial<OsProcessRow> & { pid: number; ppid: number }): OsProcessRow {
   return {
@@ -91,6 +117,49 @@ function entryByPid(sample: ProcessMonitorSample, pid: number) {
 }
 
 describe('createProcessMonitorSampler', () => {
+  it('命令行保留目录联接时按系统映像路径采样', async () => {
+    const executable = 'D:\\codex\\1.2.3\\codex.exe';
+    const start = '638901092960000000';
+    const rows = parseWindowsProcessTable(formatWin32ProcessTableForAgentScan([{
+      pid: 301, ppid: SELF_PID, executableName: 'codex.exe', executablePath: executable,
+      commandLine: 'D:\\codex\\current\\codex.exe app-server', creationTimeTicks: start,
+      workingSetBytes: 4096, cpuTime100ns: 0,
+    }]));
+    const { sampler } = makeHarness({
+      snapshot: snapshotOf(rows),
+      deps: {
+        listLocalAgentProcesses: () => [{ pid: 301, kind: 'codex', executablePath: executable }],
+        resolveAgentProcessRegistration: () => ({
+          kind: 'codex', role: 'task-host', sessionId: null, instanceId: 'local',
+          osIdentity: { start, executable, commandHash: 'hash' },
+        }),
+      },
+    });
+    expect((await sampler.sample()).entries).toMatchObject([
+      { pid: 301, kind: 'agent-codex', memoryKb: 4, terminable: true },
+    ]);
+  });
+
+  it('按登记的本机路径采样，排除已复用的 PID 和仅参数中匹配的路径', async () => {
+    const executable = 'D:\\My Tools\\codex.exe';
+    const row = osRow({ pid: 301, ppid: SELF_PID, cmdLineLower: '"d:\\my tools\\codex.exe" app-server', memoryKb: 123 });
+    const { sampler } = makeHarness({
+      snapshot: snapshotOf([row, { ...row, pid: 302, startIdentity: 'other' },
+        { ...row, pid: 303, cmdLineLower: 'other.exe ' + row.cmdLineLower }, { ...row, pid: 304 }]),
+      deps: {
+        listLocalAgentProcesses: () => [301, 302, 303, 304].map(pid => ({ pid, kind: 'codex' as const, executablePath: executable })),
+        resolveAgentProcessRegistration: pid => ({
+          kind: 'codex', role: 'task-host', sessionId: null, instanceId: 'local',
+          osIdentity: pid === 304 ? null : { start: 'start:301', executable, commandHash: 'hash' },
+        }),
+      },
+    });
+    expect((await sampler.sample()).entries).toMatchObject([
+      { pid: 301, kind: 'agent-codex', memoryKb: 123, terminable: true, processInstanceId: 'local' },
+      { pid: 304, kind: 'agent-codex', terminable: false },
+    ]);
+  });
+
   it('Chromium 指标映射 kind 与标签;renderer 走注入的标签查询', async () => {
     const { sampler } = makeHarness({
       metrics: [

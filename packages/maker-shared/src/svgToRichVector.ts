@@ -181,6 +181,11 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   return [f(0) * 255, f(8) * 255, f(4) * 255];
 }
 
+function parseOpacity(value: string): number | undefined {
+  const n = value.endsWith('%') ? Number(value.slice(0, -1)) / 100 : Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : undefined;
+}
+
 function parseColor(raw: string): Rgb | 'current' | 'transparent' | undefined {
   const value = raw.trim().toLowerCase();
   if (value === 'currentcolor') return 'current';
@@ -199,7 +204,12 @@ function parseColor(raw: string): Rgb | 'current' | 'transparent' | undefined {
   let rgb: [number, number, number];
   if (fn[1].startsWith('rgb')) rgb = [channel(parts[0], 255), channel(parts[1], 255), channel(parts[2], 255)];
   else {
-    const h = Number(parts[0].replace(/deg$/, ''));
+    const hue = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(deg|grad|rad|turn)?$/i.exec(parts[0]);
+    if (!hue) return undefined;
+    const angle = Number(hue[1]);
+    const unit = hue[2]?.toLowerCase() ?? 'deg';
+    const scale: Record<string, number> = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
+    const h = angle * scale[unit];
     rgb = hslToRgb(((h % 360) + 360) % 360, channel(parts[1], 1) / (parts[1].endsWith('%') ? 1 : 100), channel(parts[2], 1) / (parts[2].endsWith('%') ? 1 : 100));
   }
   if (![...rgb, a].every(Number.isFinite)) return undefined;
@@ -782,9 +792,8 @@ class Converter {
         case 'opacity':
         case 'fill-opacity':
         case 'stroke-opacity': {
-          const n = value.endsWith('%') ? Number(value.slice(0, -1)) / 100 : Number(value);
-          if (!Number.isFinite(n)) break;
-          const clamped = Math.max(0, Math.min(1, n));
+          const clamped = parseOpacity(value);
+          if (clamped === undefined) break;
           if (name === 'opacity') next.opacity = parent.opacity * clamped;
           else if (name === 'fill-opacity') next.fillOpacity = clamped;
           else next.strokeOpacity = clamped;
@@ -1035,8 +1044,7 @@ class Converter {
     const colors = stops.map((stop) => {
       const decls = this.declarations(stop, attrMap(stop));
       const color = parseColor(decls.get('stop-color') ?? 'black');
-      const opacity = Number(decls.get('stop-opacity') ?? 1);
-      const alpha = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
+      const alpha = parseOpacity(decls.get('stop-opacity') ?? '1') ?? 1;
       if (color === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
       const rgb = color && color !== 'current' ? color : { r: 0, g: 0, b: 0, a: 1 };
       return { ...rgb, a: rgb.a * alpha };

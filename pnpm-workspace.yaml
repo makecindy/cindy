@@ -31,6 +31,7 @@ overrides:
   fast-uri: ^3.1.9
   sharp: ^0.35.6
   "@esbuild-kit/core-utils>esbuild": ^0.25.0
+  "tsup@8.5.1>esbuild": 0.28.1
   builder-util-runtime: ^9.7.0
   tinypool: ^2.2.0
   proxy-addr@^2.0.0: ^2.0.8
@@ -41,7 +42,7 @@ overrides:
   cross-spawn@^7.0.0: ^7.1.2
   undici@^6.0.0: ^6.29.2
   undici@^7.0.0: ^7.30.5
-  node-forge@^1.0.0: ^1.4.4
+  node-forge@^1.0.0: ^1.5.0
   dompurify@^3.0.0: ^3.5.1
   terser@^5.0.0: ^5.51.3
   exceljs>uuid: ^11.1.1
@@ -74,6 +75,7 @@ overrides:
   http-cache-semantics@^4.0.0: ^4.3.0
   plist@^3.0.0: 5.0.1
 patchedDependencies:
+  bonjour-service@1.4.4: dependency-patches/bonjour-service@1.4.4.patch
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
   harmonyos-sans-sc-webfont-splitted: dependency-patches/harmonyos-sans-sc-webfont-splitted.patch
@@ -96,6 +98,7 @@ patchedDependencies:
   '@electron-forge/plugin-vite@7.11.2': dependency-patches/@electron-forge__plugin-vite@7.11.2.patch
   sortablejs@1.15.7: dependency-patches/sortablejs@1.15.7.patch
   prosemirror-view@1.42.9: dependency-patches/prosemirror-view@1.42.9.patch
+  '@legendapp/list@3.3.3': dependency-patches/@legendapp__list@3.3.3.patch
 allowUnusedPatches: true
 allowBuilds:
   "@parcel/watcher": true

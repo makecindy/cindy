@@ -358,10 +358,27 @@ export interface DiffSelection {
   lines: DiffLineSelection[];
 }
 
+export interface ReviewFileDiscardSnapshot {
+  status: DiffChangeKind;
+  kind: DiffFileKind;
+  size: number | null;
+  oldOid: string | null;
+  newOid: string | null;
+  rawPatchSha256?: string | null;
+  modeOld?: string | null;
+  modeNew?: string | null;
+}
+
 export interface ReviewFileTarget {
   path: string;
   oldPath: string | null;
   source: 'staged' | 'unstaged';
+  expected?: ReviewFileDiscardSnapshot;
+}
+
+export interface ReviewFileOperationOptions {
+  expectedRepoRoot?: string | null;
+  ignoreWhitespace?: boolean;
 }
 
 export interface ReviewHunkOperationRequest {

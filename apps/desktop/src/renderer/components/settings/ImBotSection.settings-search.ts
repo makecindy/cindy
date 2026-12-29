@@ -47,6 +47,7 @@ export const imBotSettings = defineSettings({
       'settings.tina.prefs.worktreeModeOnDemandHint',
       'settings.tina.prefs.worktreeModeDirect',
       'settings.tina.prefs.worktreeModeDirectHint',
+      'settings.remoteControl.hook.removeProject.removedTitle',
     ],
     aliases: ['Git worktree', 'worktree', 'direct'],
   },
@@ -204,7 +205,10 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-wechat',
     titleKey: 'settings.wechatBot.title',
     sectionKey: 'settings.imBot.groups.personal',
-    keywordKeys: ['settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description'],
+    keywordKeys: [
+      'settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description',
+      'settings.wechatBot.syncDesktopReplies.title', 'settings.wechatBot.syncDesktopReplies.hint',
+    ],
     aliases: ['WeChat', '微信', '个人微信'],
   },
   wecom: {
@@ -240,6 +244,7 @@ export const imBotSettings = defineSettings({
       'settings.feishuBot.cardSetup.historyHint',
       'settings.feishuBot.cardSetup.callbackHint',
       'bots.channels.feishuReply.reactions',
+      'bots.channels.feishuReply.directTopics',
       'bots.channels.feishuReply.progressCard',
     ],
     aliases: ['Feishu', '飞书', '飞书机器人'],

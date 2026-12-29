@@ -580,7 +580,7 @@ it.each([
     await observer.drain();
     if (mode === 'stable') {
       await vi.waitFor(() => expect(remains(a)).toEqual({
-        image: keepTaskHistory, hook: false, turn: keepTaskHistory, workspace: false, im: keepTaskHistory,
+        image: keepTaskHistory, hook: keepTaskHistory, turn: keepTaskHistory, workspace: false, im: keepTaskHistory,
       }));
       expect(observer.events).toEqual(expect.arrayContaining(['patch', 'profile', 'island', keepTaskHistory ? 'ghost' : 'recycle']));
       expect(rows().media_refs).toHaveLength(keepTaskHistory ? 1 : 0);
@@ -680,7 +680,7 @@ it('postcommit drains an already dispatched recursive hook removal before instal
     return rm(where, options);
   });
   const observer = observeCleanup();
-  const work = remove(true);
+  const work = remove(false);
   let switching: Promise<void> | undefined;
   try {
     await entered.promise;

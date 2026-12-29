@@ -15,6 +15,7 @@ import { createLogger } from '../logger.js';
 import {
   CARD_PR_ATTR_LIKE, cardHtmlMayDeclarePr, extractCardPrRefs, extractPrRefs, messageContentToText, type PrRef,
 } from './prRefExtractor.js';
+import { invalidateShownCards, mayShowCard, readShownCardClientIds, shownCardId } from './shownCards.js';
 import { parseGithubPr, parseGithubReadArgs, prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -35,21 +36,6 @@ export interface SessionPrRef extends PrRef {
 }
 
 const SCANNED_ROLES = new Set(['user', 'assistant']);
-
-const CARD_ID_IN_CONTENT_RE = /xdt_card_id/;
-const CARD_ID_IN_CONTENT_LIKE = '%xdt_card_id%';
-
-function shownCardId(content: unknown): string | null {
-  const text = messageContentToText(content);
-  if (!CARD_ID_IN_CONTENT_RE.test(text)) return null;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    const id = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).xdt_card_id : undefined;
-    return typeof id === 'string' && id.length > 0 ? id : null;
-  } catch {
-    return null;
-  }
-}
 
 const LEGACY_PR_PRIORITY_THRESHOLD = 1000000000000;
 
@@ -87,7 +73,7 @@ export async function recordPrRefsForMessage(msg: {
 }, scope?: PrRefsRecomputeScope): Promise<void> {
   const text = messageContentToText(msg.content);
   const mentions = SCANNED_ROLES.has(msg.role) && /(?:\/pull\/|\/-\/merge_requests\/)/.test(text);
-  const showsCard = msg.role === 'tool_result' && CARD_ID_IN_CONTENT_RE.test(text);
+  const showsCard = msg.role === 'tool_result' && mayShowCard(msg.content);
   if (!mentions && !showsCard) return;
   try {
     const dbClient = scope?.dbClient ?? getDbClient();
@@ -310,11 +296,21 @@ interface PrMention {
   origin: 'message' | 'card';
 }
 
+const LOOKUP_ROWS = 500;
+
+function chunks<T>(values: Iterable<T>): T[][] {
+  const unique = [...new Set(values)];
+  return Array.from({ length: Math.ceil(unique.length / LOOKUP_ROWS) }, (_, index) =>
+    unique.slice(index * LOOKUP_ROWS, (index + 1) * LOOKUP_ROWS));
+}
+
 async function readVisibleCardMentions(
-  db: DbClient['drizzle'],
+  dbClient: DbClient,
   sessionId: string,
   clearedAt: number | null,
+  isCurrent: () => boolean,
 ): Promise<PrMention[]> {
+  const db = dbClient.drizzle;
   const cards = await db
     .select({ callId: ghostCards.callId, html: ghostCards.html })
     .from(ghostCards)
@@ -327,26 +323,36 @@ async function readVisibleCardMentions(
     .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
     .filter(card => card.refs.length > 0);
   if (declared.length === 0) return [];
-  const anchors = await db
-    .select({ clientId: messages.clientId, role: messages.role, content: messages.content, createdAt: messages.createdAt })
-    .from(messages)
-    .where(and(
-      eq(messages.sessionId, sessionId),
-      isNull(messages.rewindAt),
-      clearedAt !== null ? gt(messages.createdAt, clearedAt) : undefined,
-      or(
-        like(messages.content, CARD_ID_IN_CONTENT_LIKE),
-        inArray(messages.clientId, [...new Set(declared.map(card => card.root))]),
-      ),
-    ))
-    .orderBy(desc(messages.createdAt));
-  const mentions: PrMention[] = [];
-  for (const card of declared) {
-    const anchor = anchors.find(row => row.clientId === card.root
-      || (row.role === 'tool_result' && shownCardId(row.content) === card.root));
-    if (anchor) mentions.push({ at: anchor.createdAt, refs: card.refs, origin: 'card' });
+  const shownBy = await readShownCardClientIds(dbClient, sessionId, clearedAt, isCurrent);
+  if (!shownBy) return [];
+  const declaredRoots = [...new Set(declared.map(card => card.root))];
+
+  const shownAt = new Map<string, number>();
+  const noteShownAt = (root: string | null, createdAt: number) => {
+    if (root === null || (clearedAt !== null && createdAt <= clearedAt)) return;
+    shownAt.set(root, Math.max(createdAt, shownAt.get(root) ?? createdAt));
+  };
+  for (const roots of chunks(declaredRoots)) {
+    const drawnOn = await db
+      .select({ root: messages.clientId, createdAt: messages.createdAt })
+      .from(messages)
+      .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, roots), isNull(messages.rewindAt)));
+    for (const row of drawnOn) noteShownAt(row.root, row.createdAt);
   }
-  return mentions;
+  for (const clientIds of chunks(declaredRoots.flatMap(root => [...(shownBy.get(root) ?? [])]))) {
+    const results = await db
+      .select({ content: messages.content, createdAt: messages.createdAt })
+      .from(messages)
+      .where(and(
+        eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds),
+        eq(messages.role, 'tool_result'), isNull(messages.rewindAt),
+      ));
+    for (const row of results) noteShownAt(shownCardId(row.content), row.createdAt);
+  }
+  return declared.flatMap(({ root, refs }) => {
+    const at = shownAt.get(root);
+    return at === undefined ? [] : [{ at, refs, origin: 'card' as const }];
+  });
 }
 
 interface ReconcileTarget {
@@ -390,8 +396,9 @@ async function reconcilePrRefsForSession(
       .from(messages)
       .where(and(...conds))
       .orderBy(asc(messages.createdAt));
+    if (!target) invalidateShownCards(dbClient, sessionId);
     const cardMentions = !target || target.cards
-      ? await readVisibleCardMentions(db, sessionId, clearedAt)
+      ? await readVisibleCardMentions(dbClient, sessionId, clearedAt, () => !scope || scope.isCurrent())
       : [];
 
     if (scope && !scope.isCurrent()) return;

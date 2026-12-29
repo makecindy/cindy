@@ -108,14 +108,30 @@ export async function claudeProfileSessionStore(
         if (stat.size > maxLoadBytes) {
           throw new ClaudeSessionTooLargeError(stat.size, maxLoadBytes);
         }
-        await forEachHandleLine(handle, (bytes, _index, isLast) => {
-          loadedBytes += bytes.length + (isLast ? 0 : 1);
-          if (loadedBytes > maxLoadBytes) {
-            throw new ClaudeSessionTooLargeError(loadedBytes, maxLoadBytes);
-          }
-          const line = bytes.toString("utf8");
-          if (line.trim()) entries.push(JSON.parse(line) as SessionStoreEntry);
-        });
+        let malformedTailError: unknown;
+        const passSummary = await forEachHandleLine(
+          handle,
+          (rawLine, _index, isLast) => {
+            loadedBytes += rawLine.length + (isLast ? 0 : 1);
+            if (loadedBytes > maxLoadBytes) {
+              throw new ClaudeSessionTooLargeError(loadedBytes, maxLoadBytes);
+            }
+            const line = rawLine.toString("utf8");
+            if (!line.trim()) return;
+            try {
+              entries.push(JSON.parse(line) as SessionStoreEntry);
+            } catch (error) {
+              if (isLast && error instanceof SyntaxError) {
+                malformedTailError = error;
+                return;
+              }
+              throw error;
+            }
+          },
+        );
+        if (malformedTailError !== undefined && passSummary.hadTrailingNewline) {
+          throw malformedTailError;
+        }
         return entries;
       } finally {
         await handle.close();

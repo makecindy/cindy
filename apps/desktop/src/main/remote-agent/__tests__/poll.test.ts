@@ -795,6 +795,55 @@ describe('multiplexed poll', () => {
     }
   });
 
+  it('does not count sleep toward a temporary share refusal outage', async () => {
+    vi.useFakeTimers();
+    const power = new EventEmitter();
+    const stop = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => { power.on(event, listener); return () => { power.off(event, listener); }; },
+      now: Date.now, monotonicNow: Date.now, getSystemIdleTime: () => Infinity, startSampling: () => () => {}, log: vi.fn(),
+    });
+    const sink = collector(randomUUID());
+    const host = fakeHost();
+    const runLog = host.add(sink.run.runId);
+    runLog.append({ n: 1 });
+    let shareUnavailable = false;
+    const gate = {
+      now: remoteWakeNow,
+      shareRefusalNow: createSleepTimeoutGate('remote-agent-stream').now,
+      hold: REMOTE_AGENT_WAKE_GATE.isHeld,
+      subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
+    };
+    const poller = new RemoteAgentPoller(async args => {
+      if (shareUnavailable) throw new Error('[REMOTE_AGENT_SHARE_UNAVAILABLE] temporarily unavailable');
+      return host.invoke(args);
+    }, undefined, Date.now, undefined, undefined, undefined, undefined, undefined, gate);
+    try {
+      poller.register(sink.run);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sink.text()).toBe('{"n":1}\n');
+      shareUnavailable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sink.lost).toBeNull();
+      power.emit('suspend');
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      power.emit('resume');
+      power.emit('unlock-screen');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sink.lost).toBeNull();
+      shareUnavailable = false;
+      runLog.append({ n: 2 });
+      runLog.end();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sink.text()).toBe('{"n":1}\n{"n":2}\n');
+      expect(sink.done).toBe(true);
+      expect(sink.lost).toBeNull();
+    } finally {
+      poller.unregister(sink.run.runId);
+      stop();
+    }
+  });
+
   it.each(['DEVICE_UNRESPONSIVE', 'REMOTE_AGENT_SHARE_UNAVAILABLE', 'serialized-share-unavailable'])('keeps the cursor through a %s outage while another controller keeps polling', async code => {
     vi.useFakeTimers();
     const host = fakeHost();

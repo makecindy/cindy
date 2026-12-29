@@ -330,6 +330,21 @@ test('memoCustomComparatorPropCoverage catches omitted destructured props and al
   assert.equal(goodIgnored.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
 });
 
+test('mobile render guards catch whole device-link subscriptions and inline screen options', () => {
+  const rulesOf = (file, code) => scanFileSource(file, code).map((h) => h.rule).filter((rule) => rule.startsWith('mobile'));
+  const page = `export function Page({ enabled }) {
+    const { invoke } = useDeviceLink();
+    return <Stack.Screen options={{ gestureEnabled: enabled }} />;
+  }`;
+  assert.deepEqual(rulesOf('apps/mobile/src/session/Page.tsx', page), ['mobileWholeDeviceLinkSubscription', 'mobileInlineScreenOptions']);
+  assert.deepEqual(rulesOf('apps/desktop/src/renderer/Page.tsx', page), []);
+  assert.deepEqual(rulesOf('apps/mobile/src/session/Page.tsx', `export function Page({ enabled }) {
+    const { invoke } = useDeviceLinkActions();
+    return <Stack.Screen options={stackGestureOptions(enabled)} />;
+  }`), []);
+  assert.deepEqual(rulesOf('apps/mobile/app/_layout.tsx', `export default () => <Stack.Screen name="settings" options={{ headerShown: false }} />;`), []);
+});
+
 test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlisted B-class files', () => {
   const bad = scanFileSource(
     'apps/desktop/src/main/someFeature.ts',
@@ -456,4 +471,64 @@ test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destruc
     }`,
   );
   assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
+});
+
+test('noAdHocExecutionPolicyGates blocks permission modes chosen by requester identity outside the controller', () => {
+  const lines = (file, code) => scanFileSource(file, code)
+    .filter((h) => h.rule === 'noAdHocExecutionPolicyGates').map((h) => h.line);
+  const im = 'apps/desktop/src/main/im/custom/runner.ts';
+  for (const source of [
+    `const mode = item.guestCapped ? 'auto' : undefined;`,
+    `const mode = isOwner ? configured : ('ask' as const);`,
+    `const mode = limit ? limit.mode : 'auto';`,
+    `const optional = (mode: string) => mode === 'bypassPermissions' && isCompanion();`,
+    `const denied = !isOwnerLane && mode !== undefined && mode !== 'ask';`,
+  ]) {
+    assert.deepEqual(lines(im, source), [1], source);
+    assert.deepEqual(lines('apps/desktop/src/main/hook-control/custom.ts', source), [1], source);
+  }
+  for (const source of [
+    `const guest = context.requesterAuthority === 'guest';`,
+    `const guest = requesterAuthority !== 'unknown';`,
+  ]) {
+    assert.deepEqual(lines('packages/maker-core/src/agents/custom.ts', source), [1], source);
+    assert.deepEqual(lines('packages/maker-shared/src/executionPolicy.ts', source), [], source);
+  }
+  for (const source of [
+    `const cap = evaluateImBotTurn(input).permissionModeCap;`,
+    `const mode = requested === null ? 'bypassPermissions' : requested;`,
+    `const mode = isSupported(requested) ? requested : 'ask';`,
+    `const configured = mode === 'ask' || mode === 'auto' ? mode : undefined;`,
+    `const owner = context.requesterAuthority === 'owner';`,
+  ]) {
+    assert.deepEqual(lines(im, source), [], source);
+  }
+});
+
+test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package', (t) => {
+  const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length;
+  const forms = [
+    `import matter from 'gray-matter';`,
+    `import type { GrayMatterFile } from 'gray-matter';`,
+    `export { default } from 'gray-matter';`,
+    `import matter = require('gray-matter');`,
+    `const matter = require("gray-matter");`,
+    'const matter = await import(`gray-matter`);',
+    `const engines = requireDesktop('gray-matter/lib/engines');`,
+  ];
+  for (const source of forms) {
+    for (const file of ['apps/host/src/skills/demo.ts', 'packages/maker-core/src/demo.ts', 'apps/desktop/scripts/demo.mjs']) {
+      assert.equal(violations(file, source), 1, source);
+    }
+    assert.equal(violations('packages/frontmatter/src/index.js', source), 0);
+  }
+  assert.equal(violations('packages/maker-core/src/demo.ts', `import { parseFrontmatterDocument } from '@cindy/frontmatter';`), 0);
+
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [index, source] of forms.entries()) {
+    mkdirSync(path.join(root, `packages/demo${index}`), { recursive: true });
+    writeFileSync(path.join(root, `packages/demo${index}/index.ts`), `${source}\n`);
+  }
+  assert.equal(scanRepository(root).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length, forms.length);
 });
