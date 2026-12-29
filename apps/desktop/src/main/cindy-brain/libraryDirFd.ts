@@ -16,6 +16,10 @@ const HELPER_TIMEOUT_MS = 15_000;
 const SYS_OPENAT = 463;
 const SYS_MKDIRAT = 475;
 const SYS_FSYNC = 95;
+const MAX_CUSTOM_LIBRARY_OWNER_LENGTH = 167;
+const CUSTOM_LIBRARY_META_JSON_RE = new RegExp(
+  `^\\{"version":1,"ghostId":"[A-Za-z0-9._-]{1,${MAX_CUSTOM_LIBRARY_OWNER_LENGTH}}","createdAt":[0-9]{1,16}\\}$`,
+);
 
 function validSegment(segment: string): boolean {
   return (
@@ -74,7 +78,7 @@ sub openat_dir {
 my $ghost = $ARGV[0];
 fail_closed() unless valid_segment($ghost);
 my $meta = $ENV{CINDY_LIBRARY_META_JSON} // '';
-fail_closed() unless $meta =~ /^\{"version":1,"ghostId":"[A-Za-z0-9._-]{1,128}","createdAt":[0-9]{1,16}\}$/;
+fail_closed() unless $meta =~ /^\{"version":1,"ghostId":"[A-Za-z0-9._-]{1,${MAX_CUSTOM_LIBRARY_OWNER_LENGTH}}","createdAt":[0-9]{1,16}\}$/;
 
 my $parent = fileno(STDIN);
 fail_closed() unless defined $parent && $parent >= 0;
@@ -209,13 +213,56 @@ export async function initCustomLibraryTree(req: {
   if (!validSegment(req.ghostId) || !Number.isInteger(req.parentFd) || req.parentFd < 0) {
     return { ok: false, code: 'INVALID' };
   }
-  if (!/^\{"version":1,"ghostId":"[A-Za-z0-9._-]{1,128}","createdAt":[0-9]{1,16}\}$/.test(req.metaJson)) {
+  if (!CUSTOM_LIBRARY_META_JSON_RE.test(req.metaJson)) {
     return { ok: false, code: 'INVALID' };
   }
   if (process.platform === 'darwin') return runDarwinInit(req.parentFd, req.ghostId, req.metaJson);
   if (process.platform === 'linux') return linuxInit(req.parentFd, req.ghostId, req.metaJson);
   if (process.platform === 'win32') return runWindowsInit(req.parentFd, req.ghostId, req.metaJson);
   return { ok: false, code: 'UNSUPPORTED' };
+}
+
+export async function initializeMigratedLibraryLayout(
+  parent: string,
+  ghostId: string,
+  now = Date.now(),
+  assertCurrent: () => void = () => {},
+): Promise<void> {
+  assertCurrent();
+  const realParent = await fs.promises.realpath(parent);
+  let openFlags = fs.constants.O_RDONLY;
+  if (fs.constants.O_DIRECTORY) openFlags |= fs.constants.O_DIRECTORY;
+  if (fs.constants.O_NOFOLLOW) openFlags |= fs.constants.O_NOFOLLOW;
+  const parentHandle = await fs.promises.open(realParent, openFlags);
+  try {
+    const held = await parentHandle.stat({ bigint: true });
+    if (!held.isDirectory()) {
+      throw new Error('Migrated library parent is not a directory');
+    }
+    assertCurrent();
+    const metaJson = JSON.stringify({
+      version: 1,
+      ghostId,
+      createdAt: Math.trunc(now),
+    });
+    const tree = await initCustomLibraryTree({
+      parentFd: parentHandle.fd,
+      ghostId,
+      metaJson,
+    });
+    if (!tree.ok) {
+      throw new Error(`Failed to initialize migrated library layout: ${tree.code}`);
+    }
+    if (!tree.createdMeta) {
+      throw new Error('Unexpected migration metadata');
+    }
+    assertCurrent();
+  } finally {
+    try {
+      await parentHandle.close();
+    } catch {
+    }
+  }
 }
 
 const DARWIN_OPEN_EXISTING_SCRIPT = String.raw`
@@ -940,7 +987,7 @@ ${invoke}
 const WINDOWS_INIT_SCRIPT = windowsRelativeFileScript(String.raw`
   public static int Run(string ghostId, string metaJson) {
     if (!ValidSegment(ghostId)) return 2;
-    if (metaJson == null || !Regex.IsMatch(metaJson, "^\\{\"version\":1,\"ghostId\":\"[A-Za-z0-9._-]{1,128}\",\"createdAt\":[0-9]{1,16}\\}$")) return 2;
+    if (metaJson == null || !Regex.IsMatch(metaJson, "^\\{\"version\":1,\"ghostId\":\"[A-Za-z0-9._-]{1,${MAX_CUSTOM_LIBRARY_OWNER_LENGTH}}\",\"createdAt\":[0-9]{1,16}\\}$")) return 2;
     IntPtr parent = GetStdHandle(-10);
     if (parent == IntPtr.Zero || parent == new IntPtr(-1)) return 2;
     BY_HANDLE_FILE_INFORMATION parentInfo;

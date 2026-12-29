@@ -48,6 +48,23 @@ it('uses the host-selected native binding in a real worker and preserves the def
         ok: true,
         rows: [{ value: 'saved' }],
       });
+      expect(await service.exec(db, 'SELECT value FROM example', undefined, { readonlyOnly: true })).toMatchObject({
+        ok: true,
+        rows: [{ value: 'saved' }],
+      });
+      expect(await service.exec(
+        db,
+        "WITH t AS (SELECT 'saved' AS value) DELETE FROM example WHERE value IN (SELECT value FROM t)",
+        undefined,
+        { readonlyOnly: true },
+      )).toMatchObject({
+        ok: false,
+        code: 'DB_WRITE_BLOCKED',
+      });
+      expect(await service.exec(db, 'SELECT value FROM example')).toMatchObject({
+        ok: true,
+        rows: [{ value: 'saved' }],
+      });
     } finally {
       await service.dispose();
     }
