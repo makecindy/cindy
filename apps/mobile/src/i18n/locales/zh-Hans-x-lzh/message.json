@@ -431,6 +431,7 @@
     "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
     "targetModelWindowUnverified": "所易型号之窗口未能验。请复择原型号，或择窗口已验之型号，再试遣之。",
     "remoteModelCatalogStale": "远端模型目录已旧。请复择原型号，或俟目录更新，再试遣之。",
+    "remoteModelVersions": "Cindy 版本有异。任事之机 {{host}}，供模型之机 {{supplier}}。",
     "remoteModelCatalogUnchecked": "远端模型目录未能查验。请复择原型号，或择窗口已验之型号，再试遣之。",
     "acpModelNotOffered": "法器引擎未备所选型号。差事拥有者可试于输入框旁改择他型号，而后再试。若无可用之型号，请察引擎连接。",
     "workdirMissing": "此差事之工作目录已亡，此信未发。复原目录后再试，或另开新差事以续之。",
