@@ -1642,7 +1642,47 @@ fn deferred_mtu_shrink_does_not_let_unencodable_parity_block_legacy_retransmissi
         }
         if pair.initiator.is_dead() { break; }
     }
-    assert!(retransmit_size.is_some(), "legacy segment must remain recoverable despite pending unencodable parity");
+    assert!(retransmit_size.is_some(), "legacy segment must remain recoverable despite pending unencodable parity: stats={:?} dead={}", pair.initiator.stats(), pair.initiator.is_dead());
+}
+
+#[test]
+fn fast_recovery_recomputes_parity_readiness_during_packet_assembly() {
+    let mut pair = Pair::new(907, Config { recovery_policy: agent_net_core::RecoveryPolicy::Fast, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let streams = (0..16)
+        .map(|index| {
+            let stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("stream");
+            let byte = index as u8;
+            assert_eq!(pair.initiator.send_stream(pair.now, stream, &[byte]), 1);
+            (stream, byte)
+        })
+        .collect::<Vec<_>>();
+    let mut dropped_first_data_packet = false;
+    let _ = pair.run_until(
+        pair.now + 100_000,
+        &mut |to_responder, packet| {
+            if to_responder && !dropped_first_data_packet {
+                dropped_first_data_packet = true;
+                None
+            } else {
+                Some(packet.to_vec())
+            }
+        },
+        &|_| false,
+    );
+    assert!(dropped_first_data_packet);
+    let responder = pair.responder.as_mut().expect("responder");
+    let mut byte = [0u8; 1];
+    for (stream, expected) in streams {
+        assert_eq!(responder.recv_stream(pair.now, stream, &mut byte), 1);
+        assert_eq!(byte[0], expected);
+    }
+    assert!(pair.initiator.stats().parity_packets > 0);
+    assert_eq!(pair.initiator.stats().retransmitted_segments, 0);
 }
 
 #[test]

@@ -2217,6 +2217,10 @@ impl Connection {
             }
             segments[count] = sn;
             count += 1;
+            if self.parity_due(now_us) && used + self.parity_frame_len() <= out.len() {
+                used = self.write_parity(out, used, now_us);
+                parity_sent = true;
+            }
         }
         let warmup_packets = if self.config.recovery_policy == RecoveryPolicy::Fast { BUNDLE_WARMUP_PACKETS } else { AUTO_BUNDLE_WARMUP_PACKETS };
         let warmup = self.loss_samples < warmup_packets;
