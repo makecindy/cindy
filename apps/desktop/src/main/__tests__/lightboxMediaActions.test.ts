@@ -445,6 +445,19 @@ describe('saveAs', () => {
       } else {
         expect(await fs.readFile(`${freshDst}:Zone.Identifier`, 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\n');
         expect(await fs.readFile(`${existingDst}:Zone.Identifier`, 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\n');
+
+        const hugeZoneSrc = path.join(dir, 'huge-zone.html');
+        const hugeZoneDst = path.join(dir, 'huge-zone-copy.html');
+        await fs.writeFile(hugeZoneSrc, 'body');
+        await fs.writeFile(`${hugeZoneSrc}:Zone.Identifier`, Buffer.alloc(70 * 1024, 0x41));
+        const hugeOpened = await openNoFollowLocalSaveSource(hugeZoneSrc);
+        try {
+          await hugeOpened.copyTo(hugeZoneDst);
+        } finally {
+          await hugeOpened.close();
+        }
+        expect(await fs.readFile(hugeZoneDst, 'utf8')).toBe('body');
+        await expect(fs.readFile(`${hugeZoneDst}:Zone.Identifier`)).rejects.toThrow();
       }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

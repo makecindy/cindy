@@ -16,23 +16,40 @@ async function readWindowsZoneIdentifier(
   absPath: string,
   expectedStat: { dev: bigint; ino: bigint },
 ): Promise<Buffer | null> {
-  if (process.platform !== 'win32') return null;
-  const currentStat = await fs.promises.stat(absPath, { bigint: true }).catch(() => null);
-  if (
-    !currentStat ||
-    expectedStat.ino === 0n ||
-    currentStat.dev !== expectedStat.dev ||
-    currentStat.ino !== expectedStat.ino
-  ) {
-    return null;
-  }
-  const zoneBytes = await fs.promises
-    .readFile(`${absPath}${WINDOWS_ZONE_IDENTIFIER_SUFFIX}`)
+  if (process.platform !== 'win32' || expectedStat.ino === 0n) return null;
+  const matchesSource = async () => {
+    const currentStat = await fs.promises.stat(absPath, { bigint: true }).catch(() => null);
+    return (
+      currentStat !== null &&
+      currentStat.dev === expectedStat.dev &&
+      currentStat.ino === expectedStat.ino
+    );
+  };
+  if (!(await matchesSource())) return null;
+  const zoneHandle = await fs.promises
+    .open(`${absPath}${WINDOWS_ZONE_IDENTIFIER_SUFFIX}`, fs.constants.O_RDONLY)
     .catch(() => null);
-  if (!zoneBytes || zoneBytes.byteLength === 0 || zoneBytes.byteLength > MAX_ZONE_IDENTIFIER_BYTES) {
+  if (!zoneHandle) return null;
+  try {
+    if (!(await matchesSource())) return null;
+    const zoneStat = await zoneHandle.stat({ bigint: true });
+    if (zoneStat.size <= 0n || zoneStat.size > BigInt(MAX_ZONE_IDENTIFIER_BYTES)) {
+      return null;
+    }
+    const buf = Buffer.allocUnsafe(MAX_ZONE_IDENTIFIER_BYTES + 1);
+    let total = 0;
+    while (total < buf.length) {
+      const { bytesRead } = await zoneHandle.read(buf, total, buf.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+    if (total === 0 || total > MAX_ZONE_IDENTIFIER_BYTES) return null;
+    return buf.subarray(0, total);
+  } catch {
     return null;
+  } finally {
+    await zoneHandle.close().catch(() => undefined);
   }
-  return zoneBytes;
 }
 
 export async function openNoFollowLocalSaveSource(absPath: string): Promise<LightboxOpenedLocalSource> {
