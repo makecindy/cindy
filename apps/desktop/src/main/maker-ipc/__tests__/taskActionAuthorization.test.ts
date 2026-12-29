@@ -1,3 +1,5 @@
+import { issueAttachmentRef } from '../teammateAttachmentRefs.js';
+import { createTaskActionConfirmation } from '../taskActionConfirmation.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -2125,6 +2127,87 @@ describe('restorable local task action delivery authorization', () => {
           message: expect.stringContaining(`External surface "${testCase.deniedSurface}"`),
         });
       }
+    }
+  });
+});
+
+describe('group attachment confirmation', () => {
+  async function prepare(tool: string, groupId: string, isExternal: boolean | undefined) {
+    const thread = tool === 'reply_group_thread';
+    const target = { sessionId: 'companion', teammateId: 'partner', groupId, threadRootId: thread ? 'root' : undefined };
+    const receipt = await issueAttachmentRef({
+      ...target, source: { kind: 'private', name: 'report.pdf', read: async () => Buffer.from('%PDF-1.4') },
+      lookup: async (sessionId, group, message) => ({
+        ...target, sessionId, groupId: group, groupName: group, isExternal, threadTitle: message ? 'Report' : undefined,
+      }),
+    });
+    if (!receipt.ok) throw new Error(receipt.errorCode);
+    return { ...call(tool), args: { group_id: groupId, ...(thread ? { target_message_id: 'root' } : {}),
+      attachment_refs: [receipt.ref], isExternal: false } };
+  }
+
+  it.each(['send_group_message', 'reply_group_thread'])('confirms %s in a private desktop turn and rechecks the input after consent', async tool => {
+    const h = desktopFixture('private');
+    const request = await prepare(tool, 'internal', false);
+    const send = vi.fn(async () => {
+      await assertTaskActionCurrent();
+      return hasTaskActionAuthorization(request.sessionId);
+    });
+    h.confirm.mockResolvedValueOnce(false);
+    expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toBe(true);
+    h.confirm.mockImplementationOnce(async () => {
+      h.activeInput.key = 'changed';
+      return true;
+    });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toMatchObject({ isError: true });
+    expect(h.confirm).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['send_group_message', 'reply_group_thread'])('requires consent for delegated %s only with files', async tool => {
+    const h = fixture(false, true);
+    const send = vi.fn(async () => 'sent');
+    const request = await prepare(tool, 'internal', false);
+    h.confirm.mockResolvedValue(false);
+    expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toMatchObject({ isError: true });
+    expect(send).not.toHaveBeenCalled();
+    expect(h.confirm).toHaveBeenCalledTimes(2);
+    h.confirm.mockResolvedValue(true);
+    expect(await withToolCallAuthority(h.authorize, request, send)).toBe('sent');
+    expect(await withToolCallAuthority(h.authorize, call(tool), send)).toBe('sent');
+    expect(await withToolCallAuthority(h.authorize, { ...request, args: { attachment_refs: [] } }, send)).toBe('sent');
+    expect(h.confirm).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([true, undefined])('refuses external or unknown group status %s before prompting', async external => {
+    const h = fixture(false, true);
+    for (const tool of ['send_group_message', 'reply_group_thread']) {
+      expect(await h.authorize(await prepare(tool, 'unsafe', external))).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+    }
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps trusted summaries separate from raw arguments across concurrent confirmations', async () => {
+    const runHostInteraction = vi.fn(async (_request: unknown) => ({ kind: 'permission', behavior: 'allow' }));
+    const confirm = createTaskActionConfirmation({
+      getSession: () => ({ onStatusChange: () => () => {}, runHostInteraction }) as unknown as import('@cindy/maker-core').Session,
+      t: key => key,
+    });
+    const authorize = createTaskActionAuthorizer({
+      capture: async () => ({ key: 'task', delegated: false, ownerInput: true, assertCurrent: async () => {} }),
+      confirm: (id, tool, input) => confirm(id, tool, input, { server: 'cindy_helper' }),
+    });
+    const requests = await Promise.all([prepare('send_group_message', 'A', false), prepare('reply_group_thread', 'B', false)]);
+    for (const result of await Promise.all(requests.map(request => authorize(request)))) expect(result.ok).toBe(true);
+    for (const { args } of requests) {
+      expect(runHostInteraction).toHaveBeenCalledWith(expect.objectContaining({
+        input: args, metadata: { hostOwnedConfirmation: 'task_action', attachmentSummary: {
+          groupName: args.group_id, isExternal: false, threadTitle: args.target_message_id ? 'Report' : undefined,
+          files: [{ name: 'report.pdf', size: 8 }], totalBytes: 8,
+        } },
+      }), expect.any(Function));
     }
   });
 });

@@ -1,3 +1,4 @@
+import { attachmentSummary, type AttachmentSummary } from './teammateAttachmentRefs.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
@@ -481,6 +482,12 @@ export function taskActionFingerprint(call: Pick<Call, 'tool' | 'args'>): string
     .digest('hex');
 }
 
+const confirmationAttachments = new WeakMap<object, AttachmentSummary>();
+
+export function getConfirmationAttachments(input: unknown) {
+  return input && typeof input === 'object' ? confirmationAttachments.get(input) : undefined;
+}
+
 export function createTaskActionAuthorizer(deps: {
   capture(call: Call): Promise<TaskActionScope | null>;
   confirm(sessionId: string, tool: string, args: unknown): Promise<boolean>;
@@ -514,15 +521,26 @@ export function createTaskActionAuthorizer(deps: {
     )
       return { ok: true };
     const scope = await deps.capture(call);
-    if (!scope) return { ok: true };
+    const groupSend = call.tool === 'send_group_message' || call.tool === 'reply_group_thread';
+    const refs = groupSend ? (call.args as Record<string, unknown>)?.attachment_refs : undefined;
+    const attached = refs !== undefined && (!Array.isArray(refs) || refs.length > 0);
+    if (!scope && !attached) return { ok: true };
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
-    if (!scope.delegated) {
+    if (attached) {
+      if (scope && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+      const input = structuredClone(call.args) as Record<string, unknown>;
+      const result = await attachmentSummary(call.sessionId, call.tool === 'reply_group_thread', input);
+      if (!result.ok) return denied(result.errorCode);
+      confirmationAttachments.set(input, result.summary);
+      if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
+      if (taskActionFingerprint(call) !== fingerprint) return denied();
+    } else if (scope && !scope.delegated) {
       if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
       if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
-    return admitTaskAction(call, scope, fingerprint);
+    return scope ? admitTaskAction(call, scope, fingerprint) : { ok: true };
   };
 }
 

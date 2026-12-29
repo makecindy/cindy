@@ -1,0 +1,86 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { issueAttachmentRef, resolveAttachmentRefs } from '../teammateAttachmentRefs.js';
+
+const target = { sessionId: 'task', teammateId: 'bot', groupId: 'group', threadRootId: 'thread' };
+const pdf = Buffer.from('%PDF-1.4');
+const limit = 25 * 1024 * 1024;
+
+describe('teammate PDF attachments', () => {
+  let root: string;
+  let workingDir: string;
+  beforeAll(async () => {
+    await fs.mkdir('_tmp', { recursive: true });
+    root = await fs.realpath(await fs.mkdtemp('_tmp/attachment-'));
+    workingDir = path.join(root, 'work');
+    await fs.mkdir(workingDir);
+  });
+  afterAll(async () => { await fs.rm(root, { recursive: true, force: true }); });
+
+  const issue = (file: string) => issueAttachmentRef({ ...target, source: { kind: 'workspace', workingDir, path: file } });
+
+  it('pins a workspace PDF to the original bytes for ten minutes', async () => {
+    const file = path.join(workingDir, 'report.pdf');
+    await fs.writeFile(file, pdf);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const result = await issue('report.pdf');
+      expect(result).toMatchObject({ ok: true, name: 'report.pdf', size: pdf.length,
+        sha256: createHash('sha256').update(pdf).digest('hex'), expiresAt: Date.now() + 600_000 });
+      if (!result.ok) throw new Error(result.errorCode);
+      const resolve = () => resolveAttachmentRefs({ ...target, refs: [result.ref] });
+      const original = await resolve();
+      await fs.writeFile(file, '%PDF-1.5');
+      expect(original).toMatchObject({ ok: true, files: [{ bytes: pdf }] });
+      expect(await resolve()).toEqual({ ok: false, errorCode: 'FILE_CHANGED' });
+      await fs.writeFile(file, 'falsepdf');
+      expect(await resolve()).toEqual({ ok: false, errorCode: 'INVALID_PDF' });
+      vi.setSystemTime(result.expiresAt + 1000);
+      expect(await resolve()).toEqual({ ok: false, errorCode: 'ATTACHMENT_EXPIRED' });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('distinguishes invalid headers, path traversal and symbolic link escapes', async () => {
+    await fs.writeFile(path.join(workingDir, 'fake.pdf'), 'not pdf');
+    await fs.writeFile(path.join(root, 'outside.pdf'), pdf);
+    await fs.symlink(path.join(root, 'outside.pdf'), path.join(workingDir, 'link.pdf'));
+    expect(await issue('fake.pdf')).toEqual({ ok: false, errorCode: 'INVALID_PDF' });
+    expect(await issue('../outside.pdf')).toEqual({ ok: false, errorCode: 'OUTSIDE_WORKSPACE' });
+    expect(await issue('link.pdf')).toEqual({ ok: false, errorCode: 'SYMLINK_OUTSIDE_WORKSPACE' });
+  });
+
+  it('checks every binding before reading private deliveries and refuses changed bytes', async () => {
+    const read = vi.fn(async () => pdf);
+    const result = await issueAttachmentRef({ ...target, source: { kind: 'private', name: 'private.pdf', read } });
+    if (!result.ok) throw new Error(result.errorCode);
+    for (const key of Object.keys(target)) {
+      expect(await resolveAttachmentRefs({ ...target, [key]: 'other', refs: [result.ref] }))
+        .toEqual({ ok: false, errorCode: 'TARGET_MISMATCH' });
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce(Buffer.from('%PDF-1.3'));
+    expect(await resolveAttachmentRefs({ ...target, refs: [result.ref] })).toEqual({ ok: false, errorCode: 'FILE_CHANGED' });
+  });
+
+  it('accepts exact count, file and batch limits and rejects one extra byte or file', async () => {
+    const sized = async (name: string, size: number) => {
+      const file = path.join(workingDir, name);
+      await fs.writeFile(file, pdf);
+      await fs.truncate(file, size);
+      return issue(name);
+    };
+    const large = await sized('large.pdf', limit);
+    const small = await sized('small.pdf', 9);
+    const rest = await sized('rest.pdf', limit - 8);
+    if (!large.ok || !small.ok || !rest.ok) throw new Error('boundary file refused');
+    const resolve = (refs: string[]) => resolveAttachmentRefs({ ...target, refs });
+    expect((await resolve(Array(10).fill(small.ref))).ok).toBe(true);
+    expect(await resolve(Array(11).fill(small.ref))).toEqual({ ok: false, errorCode: 'INVALID_ATTACHMENT_COUNT' });
+    expect(await sized('over.pdf', limit + 1)).toEqual({ ok: false, errorCode: 'FILE_TOO_LARGE' });
+    expect((await resolve(Array(4).fill(large.ref))).ok).toBe(true);
+    expect(await resolve([large.ref, large.ref, large.ref, rest.ref, small.ref]))
+      .toEqual({ ok: false, errorCode: 'ATTACHMENTS_TOO_LARGE' });
+  });
+});
