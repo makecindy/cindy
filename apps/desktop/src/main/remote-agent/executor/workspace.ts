@@ -168,7 +168,7 @@ function aliasRemainder(input: string, alias: ExecutorPathAlias): string | null 
   const rest = stripAliasPrefix(input, alias.from);
   const normalizedInput = input.replace(/\\/g, '/');
   const normalizedFrom = alias.from.replace(/\\/g, '/');
-  const exactMatch = process.platform === 'win32'
+  const exactMatch = WINDOWS_PATH.test(alias.from)
     ? normalizedInput.toLowerCase() === normalizedFrom.toLowerCase()
     : normalizedInput === normalizedFrom;
   if (rest === null || (alias.exact && !exactMatch)) return null;
@@ -1172,7 +1172,9 @@ export class ExecutorWorkspace {
       }
       const canonical = new Map(resolvedEntries);
       const projectedAliases = this.agentAliases(aliases, canonical);
-      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ ...alias, to }))]);
+      const pathAliases = aliases.flatMap((alias) => alias.exact
+        ? [alias]
+        : [alias, ...canonical.get(alias.to)!.map((to) => ({ ...alias, to }))]);
       const project = (text: string, context: PathTextContext = 'text') =>
         projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
           { continuesName: this.continuesName });

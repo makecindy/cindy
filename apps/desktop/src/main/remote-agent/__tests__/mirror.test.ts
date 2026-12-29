@@ -22,7 +22,7 @@ import {
 import { managedAliasSources, shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
 import { mapExecServerParams } from '../controller/execServerRelay';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient';
-import { EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
+import { createExecServerShortcut, EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
 import { createProviderShareMemberPurger, hostedStartOptions } from '../host/service';
 import { createWorkspaceLayoutStore } from '../host/workspaceLayout';
@@ -449,7 +449,7 @@ describe('shadowAliases', () => {
     }
   });
 
-  it('round-trips a final home symlink entry separately from its target through outbound projection', () => {
+  it('round-trips a final home symlink entry separately from its target through outbound projection', async () => {
     const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
     const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
     const home = path.join(root, 'real-home');
@@ -472,9 +472,31 @@ describe('shadowAliases', () => {
       expect(workspace.resolve(homeEntry)).toBe(homeLink);
       expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(homeLink).href });
+      const projection = await workspace.prepareAgentProjection();
+      expect(projection.toAgentPath(homeLink)).toBe(homeEntry);
+      expect(projection.toAgentPath(home)).toBe(shortHome);
+      expect(projection.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
+      expect(mapExecServerParams({ path: pathToFileURL(projection.toAgentPath(home)).href }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(home).href });
       expect(fs.lstatSync(homeLink).isSymbolicLink()).toBe(true);
     } finally {
       homedir.mockRestore();
+    }
+  });
+
+  it('forwards native lookup shortcuts for the exact home and tmp entry roots', () => {
+    const mirrorRoot = path.join(root, 'mirror');
+    const mappedRoot = path.join(mirrorRoot, 'workspace', 'p', 'mapped');
+    const shortcut = createExecServerShortcut({ mirrorRoot, mappedRoot });
+    for (const name of ['home-entry', 'tmp-entry']) {
+      for (const method of ['fs/getMetadata', 'fs/canonicalize', 'fs/readDirectory']) {
+        const request = JSON.stringify({
+          id: 10,
+          method,
+          params: { path: pathToFileURL(path.join(mirrorRoot, name)).href },
+        });
+        expect(shortcut(request)).toBeNull();
+      }
     }
   });
 

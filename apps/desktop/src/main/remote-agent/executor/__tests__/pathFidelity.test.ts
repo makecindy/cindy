@@ -152,6 +152,25 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('matches exact Windows virtual entry aliases without controller case sensitivity', () => {
+    const home = path.join(root, 'windows-home-target');
+    const homeLink = path.join(root, 'windows-home-link');
+    fs.mkdirSync(home, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const mirrorRoot = 'C:\\Agent\\mirror\\fs';
+    const entryRoot = `${mirrorRoot}\\home-entry`;
+    const workspace = new ExecutorWorkspace({
+      workingDir: home,
+      aliases: [{ from: entryRoot, to: homeLink, exact: true }],
+    });
+    workspace.setVirtualRoot(mirrorRoot);
+
+    const differentlyCased = 'c:/agent/MIRROR/fs/home-entry';
+    expect(workspace.resolve(differentlyCased)).toBe(homeLink);
+    expect(mapExecServerParams({ path: 'file:///c:/agent/MIRROR/fs/home-entry' }, workspace, 'fs/remove'))
+      .toEqual({ path: pathToFileURL(homeLink).href });
+  });
+
   it('does not retarget project paths through personal skill overlays', async () => {
     const home = path.join(root, 'home');
     const workingDir = path.join(home, 'project');
