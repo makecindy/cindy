@@ -282,6 +282,86 @@ describe('ChatThreadPanel', () => {
     vi.unstubAllGlobals();
   });
 
+  const copyFailure = { ok: false, errorCode: 'SERVICE_ERROR' };
+  const copySuccess = { ok: true, messageId: 'receipt', alreadyShared: false };
+  const retryCopy = () => screen.getByRole<HTMLButtonElement>('button', { name: 'bots.groupChat.server.thread.retryPost' });
+  function deferCopy() {
+    let resolve!: (result: unknown) => void;
+    mocks.shareToMain.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    return (result: unknown) => act(async () => resolve(result));
+  }
+  function openCopies(id: string, replies: BotGroupMessageView[] = []) {
+    const root = makeMessage({ id });
+    mocks.thread.mockResolvedValue({ ok: true, root, replies, hasMore: false, following: true });
+    const panel = (overrides: Partial<BotGroupDetail> = {}) => (
+      <Tooltip.Provider>
+        <ChatThreadPanel group={makeGroup({ messages: [root], ...overrides })} rootId={id} onClose={vi.fn()} />
+      </Tooltip.Provider>
+    );
+    return { panel, ...render(panel()) };
+  }
+  async function submitCopy(id: string) {
+    mocks.reply.mockResolvedValueOnce({ ok: true, messageId: id });
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value: 'copy ' + id } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledWith({ groupId: 'g1', messageId: id }));
+  }
+
+  it.each(['B', null])('retries reversed failures in submission order after reopening with %s visible', async visible => {
+    const id = 'ordered-' + String(visible);
+    const first = openCopies(id);
+    const finishA = deferCopy();
+    const finishB = deferCopy();
+    await submitCopy('A');
+    await submitCopy('B');
+    await finishB(copyFailure);
+    await finishA(copyFailure);
+    first.unmount();
+    openCopies(id, visible ? [makeMessage({ id: visible, sequence: 11, threadRootId: id })] : []);
+    await screen.findByRole('textbox');
+    mocks.shareToMain.mockClear();
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(2));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B']);
+  });
+
+  it('keeps original positions across retries during a pending share and partial success', async () => {
+    openCopies('retry-original-positions');
+    const finishA = deferCopy();
+    mocks.shareToMain.mockResolvedValue(copyFailure);
+    await submitCopy('A');
+    await submitCopy('B');
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(3));
+    await submitCopy('C');
+    await finishA(copyFailure);
+    mocks.shareToMain.mockClear().mockImplementation(async ({ messageId }) => messageId === 'B' ? copySuccess : copyFailure);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(3));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B', 'C']);
+    mocks.shareToMain.mockClear().mockResolvedValue(copySuccess);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(2));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'C']);
+  });
+
+  it('uses authoritative thread sequence when the loaded timeline differs from submission order', async () => {
+    const id = 'order-from-thread';
+    const first = openCopies(id);
+    mocks.shareToMain.mockResolvedValue(copyFailure);
+    await submitCopy('B');
+    await submitCopy('A');
+    first.unmount();
+    openCopies(id, ['A', 'B'].map((name, i) => makeMessage({ id: name, content: name, sequence: 10 + i, threadRootId: id })));
+    await screen.findByText('A');
+    mocks.shareToMain.mockClear().mockResolvedValue(copySuccess);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(2));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B']);
+  });
+
   async function editFirstReply(groupId: string) {
     const group = makeGroup({ id: groupId });
     const sessionId = botGroupSidebarSessionId(group.id);
