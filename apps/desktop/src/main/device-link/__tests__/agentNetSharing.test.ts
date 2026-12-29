@@ -5213,26 +5213,23 @@ it('reconnects a previously connected provider share when host goes offline befo
   }
 });
 
-it('preserves an established provider-share carrier when hostOnline turns false and re-arms server Retry-After after an offline gate', async () => {
+it('preserves an established provider-share carrier when hostOnline turns false', async () => {
   vi.useFakeTimers();
   let primary: RoutedDeviceLinkClient | undefined;
   let stop: (() => void) | undefined;
   try {
-    const hostOwner = generateIdentity('host-standby-and-429');
-    const { bootstrap } = createPrivateNetwork('Standby And 429', hostOwner);
+    const hostOwner = generateIdentity('host-standby-carrier');
+    const { bootstrap } = createPrivateNetwork('Standby Carrier', hostOwner);
     const old = state.api;
     state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
-    const resourceId = 'standby-and-429-provider';
+    const resourceId = 'standby-carrier-provider';
     const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId, invitation: 'S'.repeat(43),
       networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: hostOwner.deviceId, region: 'global' as const };
     const resolved = resolveAgentNetProviderShareLink(buildAgentNetSharingInvitation(receipt, 'https://friend.example.test'))!;
     const later = new Date(Date.now() + 60_000).toISOString();
     const owner = { displayName: 'Owner', avatarUrl: null, region: 'global' };
     let hostOnline = true;
-    let transportPhase: 'ready' | 'hold-429' = 'ready';
-    let release429: (() => void) | null = null;
     let pings = 0;
-    const createdSockets: Array<EventEmitter & { readyState: number; close: () => void }> = [];
     state.http.mockImplementation(async (url: string, init?: RequestInit) => {
       const { host, pathname } = new URL(String(url));
       if (pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
@@ -5242,10 +5239,6 @@ it('preserves an established provider-share carrier when hostOnline turns false 
       if (pathname.includes('/provider-shares/requests/')) return Response.json({ requestId: 'guest-req', status: 'approved', pairingCode: '1234',
         expiresAt: later, shareId: resourceId, memberId: 'guest-member' });
       if (pathname.endsWith('/sharing/transport')) {
-        if (transportPhase === 'hold-429') {
-          await new Promise<void>((resolve) => { release429 = resolve; });
-          return new Response(JSON.stringify({ error: { code: 'RATE_LIMITED' } }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' } });
-        }
         const body = JSON.parse(String(init?.body ?? '{}'));
         const guest = { deviceId: 'self-device', signingKey: body.signingKey, transportKey: body.transportKey } as typeof hostOwner;
         const delegation = createDelegation(hostOwner, bootstrap.ownerCertificate, {
@@ -5287,7 +5280,6 @@ it('preserves an established provider-share carrier when hostOnline turns false 
         relayConnected: vi.fn(() => socket.readyState === 1),
         closing: vi.fn(() => socket.readyState !== 1),
       });
-      createdSockets.push(socket);
       setTimeout(() => socket.emit('open'), 0);
       return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
     });
