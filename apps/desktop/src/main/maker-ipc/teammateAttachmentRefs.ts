@@ -76,7 +76,8 @@ async function workspaceReader(source: Extract<Source, { kind: 'workspace' }>) {
   return async () => {
     const real = await fs.realpath(file);
     if (!insideCanonicalRoot(canonical, real)) reject('SYMLINK_OUTSIDE_WORKSPACE');
-    const parent = pinDirectory(canonical, path.dirname(real));
+    const logicalParent = path.join(root, path.relative(canonical, path.dirname(real)));
+    const parent = pinDirectory(root, logicalParent);
     try {
       const pinnedFile = path.join(parent.path, path.basename(real));
       const expected = await fs.lstat(pinnedFile, { bigint: true });
