@@ -111,6 +111,25 @@ describe('markdownGuard', () => {
     expect(view.getAllByRole('button')).toHaveLength(1);
   });
 
+  it('recognizes standalone carriage returns before an example or a real action', () => {
+    const example = [deepQuote + '\r~~~~markdown', button, '~~~~'].join('\n');
+    const view = render(<MarkdownRenderer workingDir="" content={example} renderRichAnswers />);
+    expect(view.queryByRole('button')).toBeNull();
+    expect(view.container.textContent).toContain(button);
+    view.rerender(<MarkdownRenderer workingDir="" content={deepQuote + '\r' + button} renderRichAnswers />);
+    expect(view.getAllByRole('button')).toHaveLength(1);
+    expect(view.container.textContent).not.toContain('cindy-ui');
+  });
+
+  it('keeps real actions after list-contained code and single-line rich blocks', () => {
+    const example = ['- ~~~~markdown', '  example', '  ~~~~'].join('\n');
+    const content = [deepQuote, example, '', '```cindy-ui ' + operation + '```', button].join('\n');
+    const view = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+    expect(view.container.textContent).toContain(example);
+    expect(view.container.textContent).not.toContain('cindy-ui');
+    expect(view.getAllByRole('button')).toHaveLength(2);
+  });
+
   it('bounds active blocks and protocol size while preserving surrounding text', () => {
     const large = button.replace('Continue', 'x'.repeat(33_000));
     const content = [deepQuote, large, 'middle', (button + '\n').repeat(100), 'tail'].join('\n');

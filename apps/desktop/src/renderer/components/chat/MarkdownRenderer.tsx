@@ -2324,9 +2324,8 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => {
-    const answer = props.renderRichAnswers ? splitRichAnswer(source) : [];
-    if (!degradedPlainText) return answer;
-    return degradedAnswerParts(source, answer, props.emitSourceLines);
+    if (degradedPlainText) return degradedAnswerParts(source, props.renderRichAnswers, props.emitSourceLines);
+    return props.renderRichAnswers ? splitRichAnswer(source) : [];
   }, [source, props.renderRichAnswers, props.emitSourceLines, degradedPlainText]);
   if (!degradedPlainText && parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
     messagePart={props.renderRichAnswers ? 0 : undefined} gallerySection={section(0)} />;
