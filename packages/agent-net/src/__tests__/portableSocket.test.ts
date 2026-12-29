@@ -6,7 +6,9 @@ import type { Delegation, DeviceView } from '@cindy/agent-net-protocol';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import { DeviceLinkClient, LINK_OPEN_LOST, providerShareGuestPeer, SERVER_CAPABILITY_NOTIFY } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
+import { delegatedPeerKey } from '../scopedRoutes.js';
 import { SessionLanes } from '../session/lanes.js';
+import type { PeerDialReport } from '../socketPorts.js';
 import { AGENT_NET_SESSION_V2, ChannelEvents, type PeerChannel, type RosterEntry, type TransportOptions } from '../types.js';
 
 it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'closed-dial', 'remote-disabled', 'remote-disabled-inbound', 'revoked', 'rotated', 'stale-presence', 'replacement-closed', 'guest-restart', 'preferred-inbound-restart'] as const)(
@@ -2906,4 +2908,874 @@ it('rejects replaceClient with AGENT_NET_SOCKET_CLOSED when the socket closes co
   resolveNext(secondUplink);
   await expect(replacing).rejects.toThrow('AGENT_NET_SOCKET_CLOSED');
   expect(secondUplink.close).toHaveBeenCalled();
+});
+
+it('settles delegated and rotated-key sessions immediately on directory updates even when channel.close delays onClose', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const host = generateIdentity('deleg-host-863');
+  const guest = generateIdentity('deleg-guest-863');
+  const { root, bootstrap } = createPrivateNetwork('Revoke and rotate sessions', host);
+  const delegation = createDelegation(host, bootstrap.ownerCertificate, {
+    kind: 'shared-task',
+    resourceId: 'task-863',
+    guest,
+    scope: { memberId: 'member-863', guestSubject: 'guest-sub-863', memberVersion: 1 },
+    lifetimeMs: 600_000,
+  });
+  const delegatedKey = delegatedPeerKey(delegation, 'host', host.deviceId)!;
+  expect(delegatedKey).not.toBe(host.deviceId);
+  const hostKeyHex = Buffer.from(host.transportKey, 'base64url').toString('hex');
+
+  const makeDelayedChannel = (remoteId: string) => {
+    const events = new ChannelEvents();
+    const close = vi.fn();
+    const channel: PeerChannel = {
+      remoteId,
+      send() {},
+      onData(handler) { events.onData(handler); },
+      onClose(handler) { events.onClose(handler); },
+      close,
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+    };
+    return { channel, close, triggerClose: () => events.close() };
+  };
+
+  const hostView: DeviceView = {
+    certificate: bootstrap.ownerCertificate,
+    name: 'Host',
+    online: false,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  const delegatedChannel = makeDelayedChannel(hostKeyHex);
+  const guestUplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [hostView],
+    delegations: [delegation] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let guestOnIncoming!: (ch: PeerChannel) => void;
+  const guestSocket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: guest,
+      delegation,
+      connect: async () => guestUplink,
+    },
+    userId: 'guest-sub-863',
+    bindings: {
+      verifyCertificate,
+      verifyDelegation,
+      createTransport: async (opts) => {
+        guestOnIncoming = opts.onIncoming;
+        return { id: 'guest-local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined };
+      },
+    },
+  });
+  const guestBroken: string[] = [];
+  guestSocket.useSessions({
+    laneFor: () => 'normal',
+    handlers: () => ({ onBroken: (code) => { guestBroken.push(code); } }),
+  });
+
+  const remoteOld = generateIdentity('remote-rotate-863');
+  const remoteNew = generateIdentity('remote-rotate-863');
+  const memberView = (identity: typeof remoteOld): DeviceView => ({
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity,
+      role: 'member',
+    }),
+    name: 'Remote',
+    online: false,
+    remoteControlEnabled: true,
+    capabilities: [],
+  });
+  const oldChannel = makeDelayedChannel(Buffer.from(remoteOld.transportKey, 'base64url').toString('hex'));
+  const newChannel = makeDelayedChannel(Buffer.from(remoteNew.transportKey, 'base64url').toString('hex'));
+  const hostDelegChannel = makeDelayedChannel(Buffer.from(guest.transportKey, 'base64url').toString('hex'));
+  const hostDelegKey = delegatedPeerKey(delegation, 'guest', guest.deviceId)!;
+  expect(hostDelegKey).not.toBe('guest:' + delegation.id);
+  const hostUplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [memberView(remoteOld)],
+    delegations: [delegation] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let hostOnIncoming!: (ch: PeerChannel) => void;
+  const hostSocket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: host,
+      connect: async () => hostUplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    scoped: true,
+    bindings: {
+      verifyCertificate,
+      verifyDelegation,
+      createTransport: async (opts) => {
+        hostOnIncoming = opts.onIncoming;
+        return { id: 'host-local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined };
+      },
+    },
+  });
+  const hostBroken = new Map<string, string[]>();
+  hostSocket.useSessions({
+    laneFor: () => 'normal',
+    handlers: (key) => ({
+      onBroken: (code) => {
+        hostBroken.set(key, [...(hostBroken.get(key) ?? []), code]);
+      },
+    }),
+  });
+
+  try {
+    guestOnIncoming(delegatedChannel.channel);
+    const delegatedSession = guestSocket.session(delegatedKey);
+    expect(delegatedSession).not.toBeNull();
+    expect(guestSocket.session(host.deviceId)).toBeNull();
+    const delegatedReq = delegatedSession!.request('test:delegated', [], { timeoutMs: 60_000 });
+
+    hostOnIncoming(oldChannel.channel);
+    hostOnIncoming(hostDelegChannel.channel);
+    const normalSession = hostSocket.session(remoteOld.deviceId);
+    const hostDelegSession = hostSocket.session(hostDelegKey);
+    expect(normalSession).not.toBeNull();
+    expect(hostDelegSession).not.toBeNull();
+    const normalReq = normalSession!.request('test:normal', [], { timeoutMs: 60_000 });
+
+    guestUplink.delegations = [];
+    guestUplink.emit('directory');
+    expect(guestSocket.session(delegatedKey)).toBeNull();
+    expect(delegatedSession!.closedReason).toBe('UNAUTHORIZED');
+    expect(delegatedChannel.close).toHaveBeenCalledTimes(1);
+    expect(delegatedChannel.close).toHaveBeenCalledWith({ drain: false });
+    await expect(delegatedReq).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+
+    hostUplink.devices = [memberView(remoteNew)];
+    hostUplink.delegations = [];
+    hostUplink.emit('directory');
+    expect(hostSocket.session(remoteOld.deviceId)).toBeNull();
+    expect(hostSocket.session(hostDelegKey)).toBeNull();
+    expect(normalSession!.closedReason).toBe('DEVICE_OFFLINE');
+    expect(hostDelegSession!.closedReason).toBe('UNAUTHORIZED');
+    expect(oldChannel.close).toHaveBeenCalledTimes(1);
+    expect(oldChannel.close).toHaveBeenCalledWith({ drain: false });
+    expect(hostDelegChannel.close).toHaveBeenCalledTimes(1);
+    expect(hostDelegChannel.close).toHaveBeenCalledWith({ drain: false });
+    await expect(normalReq).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+
+    hostOnIncoming(newChannel.channel);
+    const reconnectedSession = hostSocket.session(remoteNew.deviceId);
+    expect(reconnectedSession).not.toBeNull();
+    expect(reconnectedSession).not.toBe(normalSession);
+    expect(reconnectedSession!.closedReason).toBeNull();
+
+    delegatedChannel.triggerClose();
+    oldChannel.triggerClose();
+    hostDelegChannel.triggerClose();
+    expect(guestBroken).toHaveLength(1);
+    expect(hostBroken.get(remoteOld.deviceId)).toHaveLength(1);
+    expect(hostBroken.get(hostDelegKey)).toHaveLength(1);
+    expect(hostSocket.session(remoteNew.deviceId)).toBe(reconnectedSession);
+    expect(reconnectedSession!.closedReason).toBeNull();
+  } finally {
+    guestSocket.close();
+    hostSocket.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['throw', 'reenter'] as const)(
+  'removes both revoked peers and closes channels with drain:false once even when the first onBroken %s',
+  async (mode) => {
+    const local = generateIdentity('local-revoke-863');
+    const peerA = generateIdentity('peer-a-863');
+    const peerB = generateIdentity('peer-b-863');
+    const { root, bootstrap } = createPrivateNetwork('Dual revoke isolation', local);
+    const memberView = (identity: typeof peerA): DeviceView => ({
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity,
+        role: 'member',
+      }),
+      name: identity.deviceId,
+      online: false,
+      remoteControlEnabled: true,
+      capabilities: [],
+    });
+    const makeDelayedChannel = (identity: typeof peerA) => {
+      const events = new ChannelEvents();
+      const closeArgs: unknown[] = [];
+      const close = vi.fn((options?: { drain?: boolean }) => {
+        closeArgs.push(options);
+      });
+      const channel: PeerChannel = {
+        remoteId: Buffer.from(identity.transportKey, 'base64url').toString('hex'),
+        send() {},
+        onData(handler) { events.onData(handler); },
+        onClose(handler) { events.onClose(handler); },
+        close,
+        path: () => 'relay',
+        declareSessions() {},
+        onSessionCapable(handler) { handler(); },
+        sessionFeatures: () => ['presence-v1'],
+        sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+      };
+      return { channel, close, closeArgs, triggerClose: () => events.close() };
+    };
+    const channelA = makeDelayedChannel(peerA);
+    const channelB = makeDelayedChannel(peerB);
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [memberView(peerA), memberView(peerB)],
+      delegations: [] as Delegation[],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+    let onIncoming!: (ch: PeerChannel) => void;
+    const socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: local,
+        connect: async () => uplink,
+      },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: {
+        verifyCertificate,
+        createTransport: async (opts) => {
+          onIncoming = opts.onIncoming;
+          return { id: 'local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined };
+        },
+      },
+    });
+    const brokenCalls: Array<[string, string]> = [];
+    let observedInFirstBroken: {
+      pathA: 'direct' | 'relay' | null;
+      pathB: 'direct' | 'relay' | null;
+      closesA: unknown[];
+      closesB: unknown[];
+    } | null = null;
+    socket.useSessions({
+      laneFor: () => 'normal',
+      handlers: (key) => ({
+        onBroken: (code) => {
+          brokenCalls.push([key, code]);
+          if (key === peerA.deviceId) {
+            observedInFirstBroken = {
+              pathA: socket.pathTo(peerA.deviceId),
+              pathB: socket.pathTo(peerB.deviceId),
+              closesA: [...channelA.closeArgs],
+              closesB: [...channelB.closeArgs],
+            };
+            if (mode === 'throw') throw new Error('onBroken-failure');
+            socket.restrictPeers({ allowed: null, refused: [peerA.deviceId, peerB.deviceId] });
+            uplink.emit('directory');
+          }
+        },
+      }),
+    });
+
+    try {
+      onIncoming(channelA.channel);
+      onIncoming(channelB.channel);
+      const sessionA = socket.session(peerA.deviceId)!;
+      const sessionB = socket.session(peerB.deviceId)!;
+      const reqA = sessionA.request('test:a', [], { timeoutMs: 60_000 });
+      const reqB = sessionB.request('test:b', [], { timeoutMs: 60_000 });
+
+      uplink.devices = [];
+      uplink.emit('directory');
+
+      expect(observedInFirstBroken).toEqual({
+        pathA: null,
+        pathB: null,
+        closesA: [{ drain: false }],
+        closesB: [{ drain: false }],
+      });
+      expect(channelA.closeArgs).toEqual([{ drain: false }]);
+      expect(channelB.closeArgs).toEqual([{ drain: false }]);
+      expect(socket.session(peerA.deviceId)).toBeNull();
+      expect(socket.session(peerB.deviceId)).toBeNull();
+      expect(sessionA.closedReason).toBe('UNAUTHORIZED');
+      expect(sessionB.closedReason).toBe('UNAUTHORIZED');
+      await expect(reqA).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+      await expect(reqB).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+      expect(brokenCalls).toEqual([
+        [peerA.deviceId, 'UNAUTHORIZED'],
+        [peerB.deviceId, 'UNAUTHORIZED'],
+      ]);
+
+      channelA.triggerClose();
+      channelB.triggerClose();
+      expect(brokenCalls).toHaveLength(2);
+      expect(channelA.closeArgs).toEqual([{ drain: false }]);
+      expect(channelB.closeArgs).toEqual([{ drain: false }]);
+    } finally {
+      socket.close();
+    }
+  },
+);
+
+it('marks closed before abandoning long dials and settles both delayed and sync-close sessions on socket.close', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('z-local-close-863');
+  const peerLong = generateIdentity('a-long-863');
+  const peerDelayed = generateIdentity('b-delayed-863');
+  const peerSync = generateIdentity('c-sync-863');
+  const { root, bootstrap } = createPrivateNetwork('Close settles sessions and dials', local);
+  const memberView = (identity: typeof peerLong, online: boolean): DeviceView => ({
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity,
+      role: 'member',
+    }),
+    name: identity.deviceId,
+    online,
+    remoteControlEnabled: true,
+    capabilities: [],
+  });
+  const longKeyHex = Buffer.from(peerLong.transportKey, 'base64url').toString('hex');
+  const makeChannel = (identity: typeof peerLong, syncClose: boolean) => {
+    const events = new ChannelEvents();
+    const close = vi.fn(() => {
+      if (syncClose) events.close();
+    });
+    const channel: PeerChannel = {
+      remoteId: Buffer.from(identity.transportKey, 'base64url').toString('hex'),
+      send() {},
+      onData(handler) { events.onData(handler); },
+      onClose(handler) { events.onClose(handler); },
+      close,
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+    };
+    return { channel, close, triggerClose: () => events.close() };
+  };
+  const delayedCh = makeChannel(peerDelayed, false);
+  const syncCh = makeChannel(peerSync, true);
+  const lateCh = makeChannel(peerLong, false);
+
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [memberView(peerLong, true), memberView(peerDelayed, true), memberView(peerSync, true)],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let onIncoming!: (ch: PeerChannel) => void;
+  let resolveLongConnect!: (ch: PeerChannel) => void;
+  const connectCalls: string[] = [];
+  const dialReports: Array<[string, PeerDialReport]> = [];
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    onPeerDial: (deviceId, report) => { dialReports.push([deviceId, report]); },
+    bindings: {
+      verifyCertificate,
+      createTransport: async (opts) => {
+        onIncoming = opts.onIncoming;
+        return {
+          id: 'local',
+          dial: {},
+          relayRoute: () => ({ via: 'websocket', rttMs: 4_000 }),
+          connect: (entry: RosterEntry) => {
+            connectCalls.push(entry.id);
+            if (entry.id === longKeyHex) {
+              return new Promise<PeerChannel>((resolve) => {
+                resolveLongConnect = resolve;
+              });
+            }
+            return Promise.reject(new Error('unexpected dial'));
+          },
+          close: async () => undefined,
+        };
+      },
+    },
+  });
+  const brokenCounts = new Map<string, number>();
+  socket.useSessions({
+    laneFor: () => 'normal',
+    handlers: (key) => ({
+      onBroken: () => {
+        brokenCounts.set(key, (brokenCounts.get(key) ?? 0) + 1);
+      },
+    }),
+  });
+  const closeCodes: number[] = [];
+  socket.on('close', (code: number) => closeCodes.push(code));
+
+  try {
+    onIncoming(delayedCh.channel);
+    onIncoming(syncCh.channel);
+    const sessionDelayed = socket.session(peerDelayed.deviceId)!;
+    const sessionSync = socket.session(peerSync.deviceId)!;
+    const reqDelayed = sessionDelayed.request('test:delayed', [], { timeoutMs: 60_000 });
+    const reqSync = sessionSync.request('test:sync', [], { timeoutMs: 60_000 });
+
+    let longDialOutcome: string | null = null;
+    const longDial = socket.dial(peerLong.deviceId).then(
+      () => { longDialOutcome = 'resolved'; },
+      (error: unknown) => { longDialOutcome = error instanceof Error ? error.message : String(error); },
+    );
+    expect(connectCalls).toEqual([longKeyHex]);
+
+    socket.close(1000);
+    expect(socket.session(peerDelayed.deviceId)).toBeNull();
+    expect(socket.session(peerSync.deviceId)).toBeNull();
+    expect(sessionDelayed.closedReason).toBe('DEVICE_OFFLINE');
+    expect(sessionSync.closedReason).toBe('DEVICE_OFFLINE');
+    await expect(reqDelayed).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+    await expect(reqSync).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+
+    await longDial;
+    expect(longDialOutcome).toBe('RELAY_REPLACED');
+    expect(dialReports).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connectCalls).toEqual([longKeyHex]);
+    expect(closeCodes).toEqual([1000]);
+
+    resolveLongConnect(lateCh.channel);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lateCh.close).toHaveBeenCalledTimes(1);
+
+    delayedCh.triggerClose();
+    expect(brokenCounts.get(peerDelayed.deviceId)).toBe(1);
+    expect(brokenCounts.get(peerSync.deviceId)).toBe(1);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});
+
+it('attaches fresh sessions for both peers and suppresses stale offline presence when A.onBroken restores authorization and reconnects A and B', async () => {
+  const local = generateIdentity('local-reconn-863');
+  const peerA = generateIdentity('peer-a-reconn-863');
+  const peerB = generateIdentity('peer-b-reconn-863');
+  const { root, bootstrap } = createPrivateNetwork('Dual revoke reconnect', local);
+  const memberView = (identity: typeof peerA): DeviceView => ({
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity,
+      role: 'member',
+    }),
+    name: identity.deviceId,
+    online: false,
+    remoteControlEnabled: true,
+    capabilities: [],
+  });
+  const makeDelayedChannel = (identity: typeof peerA) => {
+    const events = new ChannelEvents();
+    const closeArgs: unknown[] = [];
+    const close = vi.fn((options?: { drain?: boolean }) => {
+      closeArgs.push(options);
+    });
+    const channel: PeerChannel = {
+      remoteId: Buffer.from(identity.transportKey, 'base64url').toString('hex'),
+      send() {},
+      onData(handler) { events.onData(handler); },
+      onClose(handler) { events.onClose(handler); },
+      close,
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+    };
+    return { channel, close, closeArgs, triggerClose: () => events.close() };
+  };
+  const oldA = makeDelayedChannel(peerA);
+  const oldB = makeDelayedChannel(peerB);
+  const newA = makeDelayedChannel(peerA);
+  const newB = makeDelayedChannel(peerB);
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [memberView(peerA), memberView(peerB)],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let onIncoming!: (ch: PeerChannel) => void;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async (opts) => {
+        onIncoming = opts.onIncoming;
+        return { id: 'local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined };
+      },
+    },
+  });
+  const offlinePresence: string[] = [];
+  socket.on('message', (raw: { toString(): string }) => {
+    const frame = JSON.parse(raw.toString()) as { kind?: string; payload?: { deviceId?: string; online?: boolean } };
+    if (frame.kind === 'presence-changed' && frame.payload?.online === false && frame.payload.deviceId) {
+      offlinePresence.push(frame.payload.deviceId);
+    }
+  });
+  const brokenCalls: Array<[string, string]> = [];
+  let reconnected = false;
+  socket.useSessions({
+    laneFor: () => 'normal',
+    handlers: (key) => ({
+      onBroken: (code) => {
+        brokenCalls.push([key, code]);
+        if (key === peerA.deviceId && !reconnected) {
+          reconnected = true;
+          uplink.devices = [memberView(peerA), memberView(peerB)];
+          uplink.emit('directory');
+          onIncoming(newA.channel);
+          onIncoming(newB.channel);
+          offlinePresence.length = 0;
+        }
+      },
+    }),
+  });
+
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+    }));
+    onIncoming(oldA.channel);
+    onIncoming(oldB.channel);
+    const oldSessionA = socket.session(peerA.deviceId)!;
+    const oldSessionB = socket.session(peerB.deviceId)!;
+    const reqA = oldSessionA.request('test:old-a', [], { timeoutMs: 60_000 });
+    const reqB = oldSessionB.request('test:old-b', [], { timeoutMs: 60_000 });
+    offlinePresence.length = 0;
+
+    uplink.devices = [];
+    uplink.emit('directory');
+
+    await expect(reqA).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+    await expect(reqB).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+    expect(oldSessionA.closedReason).toBe('UNAUTHORIZED');
+    expect(oldSessionB.closedReason).toBe('UNAUTHORIZED');
+    expect(oldA.closeArgs).toEqual([{ drain: false }]);
+    expect(oldB.closeArgs).toEqual([{ drain: false }]);
+    expect(brokenCalls).toEqual([
+      [peerA.deviceId, 'UNAUTHORIZED'],
+      [peerB.deviceId, 'UNAUTHORIZED'],
+    ]);
+    expect(socket.pathTo(peerA.deviceId)).toBe('relay');
+    expect(socket.pathTo(peerB.deviceId)).toBe('relay');
+    const freshA = socket.session(peerA.deviceId);
+    const freshB = socket.session(peerB.deviceId);
+    expect(freshA).not.toBeNull();
+    expect(freshB).not.toBeNull();
+    expect(freshA).not.toBe(oldSessionA);
+    expect(freshB).not.toBe(oldSessionB);
+    expect(freshA!.closedReason).toBeNull();
+    expect(freshB!.closedReason).toBeNull();
+    expect(offlinePresence).toEqual([]);
+
+    oldA.triggerClose();
+    oldA.triggerClose();
+    oldB.triggerClose();
+    oldB.triggerClose();
+    expect(socket.session(peerA.deviceId)).toBe(freshA);
+    expect(socket.session(peerB.deviceId)).toBe(freshB);
+    expect(freshA!.closedReason).toBeNull();
+    expect(freshB!.closedReason).toBeNull();
+    expect(brokenCalls).toHaveLength(2);
+    expect(offlinePresence).toEqual([]);
+  } finally {
+    socket.close();
+  }
+});
+
+it('attaches the replacement session immediately and settles the old session with SESSION_REPLACED when old channel.close delays onClose', async () => {
+  const local = generateIdentity('b-local-replace-863');
+  const remote = generateIdentity('a-remote-replace-863');
+  const { root, bootstrap } = createPrivateNetwork('Delayed replacement close', local);
+  const remoteKey = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const device: DeviceView = {
+    name: 'Remote',
+    online: true,
+    remoteControlEnabled: true,
+    capabilities: [],
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [device],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  const makeDelayedChannel = () => {
+    const events = new ChannelEvents();
+    const close = vi.fn();
+    const channel: PeerChannel = {
+      remoteId: remoteKey,
+      send() {},
+      onData(handler) { events.onData(handler); },
+      onClose(handler) { events.onClose(handler); },
+      close,
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+    };
+    return { channel, close, triggerClose: () => events.close() };
+  };
+  const first = makeDelayedChannel();
+  const second = makeDelayedChannel();
+  let onIncoming!: (ch: PeerChannel) => void;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async (opts) => {
+        onIncoming = opts.onIncoming;
+        return { id: 'local', dial: {}, connect: async () => first.channel, close: async () => undefined };
+      },
+    },
+  });
+  const brokenCodes: string[] = [];
+  socket.useSessions({
+    laneFor: () => 'normal',
+    handlers: () => ({
+      onBroken: (code) => { brokenCodes.push(code); },
+    }),
+  });
+
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+    }));
+    await vi.waitFor(() => expect(socket.session(remote.deviceId)).toBeTruthy());
+    const sessionA = socket.session(remote.deviceId)!;
+    const reqA = sessionA.request('test:replace-delayed', [], { timeoutMs: 5_000 });
+
+    onIncoming(second.channel);
+    await expect(reqA).resolves.toMatchObject({ ok: false, error: { code: 'SESSION_REPLACED' } });
+    expect(sessionA.closedReason).toBe('SESSION_REPLACED');
+    expect(first.close).toHaveBeenCalledTimes(1);
+    const sessionB = socket.session(remote.deviceId);
+    expect(sessionB).not.toBeNull();
+    expect(sessionB).not.toBe(sessionA);
+    expect(sessionB!.closedReason).toBeNull();
+    expect(brokenCodes).toEqual(['SESSION_REPLACED']);
+
+    first.triggerClose();
+    first.triggerClose();
+    expect(socket.session(remote.deviceId)).toBe(sessionB);
+    expect(sessionB!.closedReason).toBeNull();
+    expect(brokenCodes).toEqual(['SESSION_REPLACED']);
+  } finally {
+    socket.close();
+  }
+});
+
+it('unbinds and settles the old session on onStreamReset so a redialed channel attaches immediately and survives delayed old onClose while preserving frame recovery', async () => {
+  const local = generateIdentity('z-local-reset-863');
+  const remote = generateIdentity('a-remote-reset-863');
+  const { root, bootstrap } = createPrivateNetwork('Stream reset session handoff', local);
+  const remoteKey = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const device: DeviceView = {
+    name: 'Remote',
+    online: true,
+    remoteControlEnabled: true,
+    capabilities: [],
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [device],
+    delegations: [] as Delegation[],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  const makeChannel = () => {
+    const events = new ChannelEvents();
+    let streamResetCb: ((surviving: SendStreamResetItem[]) => void) | undefined;
+    const sent: Array<{ kind: string; id?: string }> = [];
+    const close = vi.fn();
+    const channel: PeerChannel = {
+      remoteId: remoteKey,
+      send(bytes) {
+        sent.push(JSON.parse(Buffer.from(bytes).subarray(4).toString('utf8')));
+      },
+      onData(handler) { events.onData(handler); },
+      onClose(handler) { events.onClose(handler); },
+      onStreamReset(handler) { streamResetCb = handler; },
+      close,
+      path: () => 'relay',
+      declareSessions() {},
+      onSessionCapable(handler) { handler(); },
+      sessionFeatures: () => ['presence-v1'],
+      sessionWire: () => ({ bufferedAmount: 0, write() {}, onData() {} }),
+    };
+    return {
+      channel,
+      sent,
+      close,
+      triggerClose: () => events.close(),
+      triggerStreamReset: (items: SendStreamResetItem[]) => streamResetCb?.(items),
+    };
+  };
+  const oldCh = makeChannel();
+  const newCh = makeChannel();
+  let onIncoming!: (ch: PeerChannel) => void;
+  let connectCount = 0;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async (opts) => {
+        onIncoming = opts.onIncoming;
+        return {
+          id: 'local',
+          dial: {},
+          connect: async () => {
+            connectCount += 1;
+            return newCh.channel;
+          },
+          close: async () => undefined,
+        };
+      },
+    },
+  });
+  const offlinePresence: string[] = [];
+  socket.on('message', (raw: { toString(): string }) => {
+    const frame = JSON.parse(raw.toString()) as { kind?: string; payload?: { deviceId?: string; online?: boolean } };
+    if (frame.kind === 'presence-changed' && frame.payload?.online === false && frame.payload.deviceId) {
+      offlinePresence.push(frame.payload.deviceId);
+    }
+  });
+  const brokenCodes: string[] = [];
+  socket.useSessions({
+    laneFor: () => 'normal',
+    handlers: () => ({
+      onBroken: (code) => { brokenCodes.push(code); },
+    }),
+  });
+
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+    }));
+    onIncoming(oldCh.channel);
+    const oldSession = socket.session(remote.deviceId)!;
+    const reqOld = oldSession.request('test:stream-reset', [], { timeoutMs: 5_000 });
+    offlinePresence.length = 0;
+
+    const recoveredBody = Buffer.from(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'recovered-invoke-863',
+      dst: remote.deviceId,
+      payload: { channel: 'test:recovered', args: [] },
+    }), 'utf8');
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(recoveredBody.length);
+    const framed = Buffer.concat([header, recoveredBody]);
+
+    oldCh.triggerStreamReset([{ bytes: framed, resend: false, handoffOnClose: false }]);
+    await expect(reqOld).resolves.toMatchObject({ ok: false, error: { code: 'DEVICE_OFFLINE' } });
+    expect(oldSession.closedReason).toBe('DEVICE_OFFLINE');
+    expect(brokenCodes).toEqual(['DEVICE_OFFLINE']);
+
+    await vi.waitFor(() => {
+      const fresh = socket.session(remote.deviceId);
+      expect(fresh).not.toBeNull();
+      expect(fresh).not.toBe(oldSession);
+    });
+    const newSession = socket.session(remote.deviceId)!;
+    expect(newSession.closedReason).toBeNull();
+    expect(newCh.sent.some((frame) => frame.kind === 'invoke' && frame.id === 'recovered-invoke-863')).toBe(true);
+    expect(connectCount).toBe(1);
+    const offlineAfterReset = offlinePresence.length;
+
+    oldCh.triggerClose();
+    oldCh.triggerClose();
+    expect(socket.session(remote.deviceId)).toBe(newSession);
+    expect(newSession.closedReason).toBeNull();
+    expect(brokenCodes).toEqual(['DEVICE_OFFLINE']);
+    expect(offlinePresence).toHaveLength(offlineAfterReset);
+    expect(connectCount).toBe(1);
+  } finally {
+    socket.close();
+  }
 });
