@@ -497,6 +497,7 @@ var cindyMail = (function () {
           if (pendingAttachments.length) {
             let restoredHtml = typeof merged.fields.bodyHtml === 'string' ? merged.fields.bodyHtml : '';
             for (const attachment of pendingAttachments) {
+              if (attachment?.inlineInserted !== true) continue;
               const contentId = attachment?.contentId;
               if (typeof contentId !== 'string' || !contentId) continue;
               const escapedCid = contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -506,9 +507,14 @@ var cindyMail = (function () {
             }
             if (restoredHtml !== merged.fields.bodyHtml) merged.fields.bodyHtml = restoredHtml;
           }
+          const restoredAdditions = pendingAttachments.map(attachment => {
+            if (!attachment || typeof attachment !== 'object' || !('inlineInserted' in attachment)) return attachment;
+            const { inlineInserted, ...rest } = attachment;
+            return rest;
+          });
           mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) && !pendingAttachments.length ? 0 : 1,
             savedRevision: 0, savedAttachments: new Set(), callId, readBack, error: await conflictError(merged.conflicts),
-            ...(pendingAttachments.length ? { additions: [...pendingAttachments] } : {}),
+            ...(pendingAttachments.length ? { additions: restoredAdditions } : {}),
             inputFields: local, conflictBase: merged.conflicts.length ? base : undefined,
             ...(restoreSend?.published && !restoreSend.cancelled ? { restoredPreparing: true } : {}) });
           return restoreSend?.cancelled ? 'cancelled' : true;
@@ -1432,6 +1438,29 @@ var cindyMail = (function () {
         return;
       }
       if (
+        formChanged &&
+        adapter.richText &&
+        typeof edit.fields.bodyHtml === 'string' &&
+        Array.isArray(record.pendingAttachments)
+      ) {
+        const stripped = record.pendingAttachments.map(attachment => {
+          if (!attachment || typeof attachment !== 'object' || attachment.inlineInserted !== true ||
+              typeof attachment.contentId !== 'string') return attachment;
+          const escapedCid = attachment.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          if (new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(edit.fields.bodyHtml)) return attachment;
+          const { inlineInserted, ...rest } = attachment;
+          return rest;
+        });
+        if (stripped.some((attachment, index) => attachment !== record.pendingAttachments[index])) {
+          record.pendingAttachments = stripped;
+          await mailRecords(records => {
+            const current = records[key];
+            if (!current || current.callId !== record.callId) return;
+            current.pendingAttachments = stripped;
+          }, key);
+        }
+      }
+      if (
         match[1] === "change" &&
         (record.state === "sent" || edit.sent || edit.sending)
       )
@@ -1632,12 +1661,12 @@ var cindyMail = (function () {
         }
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (edit.savedAttachments?.has(message.mailAttachment))
+          return { ok: true, accepted: true };
         if (currentRecord && currentRecord.state !== 'draft') {
           edit.error = recordFailure(currentRecord.state);
           return edit.error;
         }
-        if (edit.savedAttachments?.has(message.mailAttachment))
-          return { ok: true, accepted: true };
         if (edit.error) {
           if (edit.revision === attachmentRevision)
             edit.revision = Math.max(previousRevision, edit.savedRevision);
@@ -1662,8 +1691,12 @@ var cindyMail = (function () {
               const current = records[key];
               if (!current || current.callId !== record.callId || current.state !== 'draft') { handoff = 'unavailable'; return; }
               const pending = Array.isArray(current.pendingAttachments) ? current.pendingAttachments : [];
-              if (!pending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment)))
-                current.pendingAttachments = [...pending, message.mailAttachment];
+              if (!pending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment))) {
+                const pendingAttachment = message.mailAttachment.contentId
+                  ? { ...message.mailAttachment, inlineInserted: true }
+                  : message.mailAttachment;
+                current.pendingAttachments = [...pending, pendingAttachment];
+              }
             });
           });
         } catch (error) {

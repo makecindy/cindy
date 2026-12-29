@@ -83,12 +83,7 @@ function fixture({
     cards: new GhostCardService({
       hasCardSlot: () => false,
       sanitize: sanitizeGhostCardHtml,
-      persist: async () => {
-        if (failNextCardPersist) {
-          failNextCardPersist = false;
-          throw new Error('card persist failed');
-        }
-      },
+      persist: async () => {},
       broadcast: () => {},
     }),
     read: async callId => readRenderedCard(callId),
@@ -209,6 +204,10 @@ function fixture({
             if (update.callId === card.callId && update.statusOnly) Object.assign(draft, copy(update.statusOnly));
           }
           return { ok: true, draft };
+        }
+        if (failNextCardPersist && card.type === 'mail-draft-update') {
+          failNextCardPersist = false;
+          return { ok: true };
         }
         cards.push(copy(card));
         return { ok: acceptCard || !(card.statusOnly?.pendingSend || card.draft?.pendingSend) };
@@ -4119,4 +4118,25 @@ test('a lost waiting-card write still restores pending inline image markup after
   await f.advance(2000);
   assert.equal(f.current().editor.bodyHtml.includes('cid-lost-card'), true);
   assert.equal(f.current().attachments.some((file) => file.filename === 'pic.png'), true);
+});
+
+test('a restored pending inline image stays removed after the user deletes its markup', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-image-remove',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'pic.png', bytes: 7, contentId: 'cid-removed' },
+  });
+  await f.card('change', { ...f.cardValues(), bodyHtml: '<p>Original</p>' });
+  f.restart();
+  const read = await f.tool('get');
+  assert.equal(read?.ok, true);
+  await f.advance(2000);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-removed'), false);
 });

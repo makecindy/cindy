@@ -51,7 +51,7 @@ async function removeStagedAttachment(file: string): Promise<void> {
   const parts = stagedAttachmentParts(file);
   if (!parts) return;
   const bucketIndex = parts.findIndex(part => /^cindy-card-mail-attachments(?:-\d+)?$/.test(part));
-  const root = path.join(path.parse(file).root, ...parts.slice(0, bucketIndex + 1));
+  const root = path.dirname(path.dirname(path.dirname(file)));
   const expectedRelative = path.join(parts[bucketIndex + 1]!, parts[bucketIndex + 2]!, parts[bucketIndex + 3]!);
   const originalStat = await fs.lstat(file).catch(() => null);
   if (!originalStat?.isFile()) return;
