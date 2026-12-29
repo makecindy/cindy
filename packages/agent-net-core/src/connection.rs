@@ -2176,7 +2176,7 @@ impl Connection {
         let mut count = 0usize;
         let mut small_copied = false;
         let mut protected_by = 0;
-        while !oversized_duplicate && !parity_sent && !(parity_due && parity_fits) && count < segment_limit && self.may_send(now_us) {
+        while !oversized_duplicate && !parity_sent && !self.parity_due(now_us) && count < segment_limit && self.may_send(now_us) {
             let Some(sn) = self.next_segment_to_send(now_us, (out.len() - used).saturating_sub(wire::DATA_HEADER_LEN)) else { break };
             let Some(segment) = self.segment_mut(sn) else { break };
             used = wire::write_data(out, used, sn, &segment.data, segment.headed);
@@ -2222,10 +2222,6 @@ impl Connection {
             }
             segments[count] = sn;
             count += 1;
-            if self.parity_due(now_us) && used + self.parity_frame_len() <= out.len() {
-                used = self.write_parity(out, used, now_us);
-                parity_sent = true;
-            }
         }
         let warmup_packets = if self.config.recovery_policy == RecoveryPolicy::Fast { BUNDLE_WARMUP_PACKETS } else { AUTO_BUNDLE_WARMUP_PACKETS };
         let warmup = self.loss_samples < warmup_packets;
@@ -2236,6 +2232,7 @@ impl Connection {
             && self.config.recovery_policy != RecoveryPolicy::Lean
             && count > 0
             && !parity_sent
+            && !self.parity_due(now_us)
             && bundling
             && (!small_copied || burst_losses)
         {
@@ -2373,6 +2370,8 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
 
     #[test]
@@ -2433,5 +2432,72 @@ mod tests {
         assert!(stalled.finish_stream(fin));
         assert!(stalled.cut_segment(NOW, fin, usize::MAX).is_some());
         assert_eq!(stalled.send_progress(NOW).stalled_us, NOW);
+    }
+
+    #[test]
+    fn fast_parity_repairs_tail_data_from_an_independent_packet() {
+        let config = Config::for_policy(RecoveryPolicy::Fast);
+        let mut sender = Connection::new(config, 0);
+        sender.jitter_parity_ppm = 200_000;
+
+        let mut packets: Vec<Vec<u8>> = Vec::new();
+        let mut out = vec![0; sender.config.max_packet_size];
+        let mut streams = Vec::new();
+        let mut now_us = 0;
+        for index in 0..4 {
+            let stream = sender.open_stream(Priority::Normal).expect("stream");
+            assert_eq!(sender.send_stream(now_us, stream, &[index]), 1);
+            streams.push((stream, index));
+            let packet_start = packets.len();
+            while !packets[packet_start..].iter().any(|packet| {
+                let mut pos = wire::PACKET_HEADER_LEN;
+                let mut has_data = false;
+                while pos < packet.len() {
+                    if matches!(wire::parse_frame(packet, &mut pos), Some(Frame::Data { .. })) {
+                        has_data = true;
+                    }
+                }
+                has_data
+            }) {
+                if let Some(size) = sender.poll_transmit(now_us, &mut out) {
+                    packets.push(out[..size].to_vec());
+                    break;
+                }
+                now_us += 1_000;
+            }
+            now_us += 1_000;
+        }
+        for _ in 0..100 {
+            if let Some(size) = sender.poll_transmit(now_us, &mut out) {
+                packets.push(out[..size].to_vec());
+            } else if sender.parity_pending == 0 {
+                break;
+            }
+            now_us += 1_000;
+        }
+        let packet_frames = packets
+            .iter()
+            .map(|packet| {
+                let mut pos = wire::PACKET_HEADER_LEN;
+                let mut data = Vec::new();
+                let mut parity = Vec::new();
+                while pos < packet.len() {
+                    match wire::parse_frame(packet, &mut pos).expect("valid frame") {
+                        Frame::Data { sn, .. } => data.push(sn),
+                        Frame::Parity { first, count, .. } => parity.push((first, count)),
+                        _ => {}
+                    }
+                }
+                (data, parity)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(streams.len(), 4);
+        let tail_packet = packet_frames.iter().rposition(|(data, _)| !data.is_empty()).expect("tail data packet");
+        let tail_sn = *packet_frames[tail_packet].0.last().expect("tail segment number");
+        assert!(packet_frames.iter().any(|(_, parity)| !parity.is_empty()), "parity must be emitted");
+        assert!(packet_frames.iter().all(|(data, parity)| data.is_empty() || parity.is_empty()), "parity must not share a datagram with data");
+        assert!(packet_frames[tail_packet + 1..].iter().any(|(_, parity)| {
+            parity.iter().any(|&(first, count)| (first..first + count as u32).contains(&tail_sn))
+        }), "tail data must have a later independent repair packet");
     }
 }
