@@ -6552,6 +6552,70 @@ describe("remote desktop controls", () => {
     expect(enabled()).toEqual(recovery === "dismissed" || recovery === "fullKeys"
       ? ["control"] : ["control", "keyboard"]);
   });
+  it.each(["streaming", "fallback", "dismissed", "fullKeys"])("preserves an already-visible phone keyboard across recovery blur via %s", async (recovery) => {
+    await connect();
+    const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
+    const panel = () => host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]');
+    await media("iceConfig");
+    await media("offer");
+    await media("streaming");
+    act(() => button("keyboard").click());
+    act(() => fixture.keyboardListeners.keyboardDidShow({ endCoordinates: { screenY: 510, height: 334 } }));
+    expect(panel()).not.toBeNull();
+    if (recovery === "fallback") await media("fallback");
+    else await media("reconnecting");
+    const start = sent().length;
+    act(() => fixture.keyboardListeners.keyboardDidHide({}));
+    expect(panel()).not.toBeNull();
+    if (recovery === "dismissed") act(() => button("close").click());
+    if (recovery === "fullKeys") act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    await media("streaming", "stale");
+    const enabled = () => sent().slice(start).filter((message) =>
+      message.enabled && (message.type === "control" || message.type === "keyboard"),
+    ).map((message) => message.type);
+    expect(enabled()).toEqual([]);
+    if (recovery === "fallback") await viewerMessage({ type: "framePresented" });
+    else await media("streaming");
+    expect(enabled()).toEqual(recovery === "dismissed" || recovery === "fullKeys"
+      ? ["control"] : ["control", "keyboard"]);
+    if (recovery === "streaming" || recovery === "fallback") {
+      expect(panel()).not.toBeNull();
+      act(() => fixture.keyboardListeners.keyboardDidShow({ endCoordinates: { screenY: 510, height: 334 } }));
+      act(() => fixture.keyboardListeners.keyboardDidHide({}));
+      expect(panel()).toBeNull();
+    }
+  });
+  it("preserves an already-visible phone keyboard across deferred fallback recovery during a sound change", async () => {
+    fixture.systemAudio = true;
+    await connect();
+    const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
+    const panel = () => host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]');
+    await media("iceConfig");
+    await media("offer");
+    await media("streaming");
+    const playback = Promise.withResolvers<void>();
+    fixture.playback.mockImplementationOnce(() => playback.promise);
+    act(() => button("operations").click());
+    await act(async () => button("sound").click());
+    act(() => button("keyboard").click());
+    act(() => fixture.keyboardListeners.keyboardDidShow({ endCoordinates: { screenY: 510, height: 334 } }));
+    expect(panel()).not.toBeNull();
+    const start = sent().length;
+    await media("fallback");
+    await viewerMessage({ type: "framePresented" });
+    act(() => fixture.keyboardListeners.keyboardDidHide({}));
+    expect(panel()).not.toBeNull();
+    const enabled = () => sent().slice(start).filter((message) =>
+      message.enabled && (message.type === "control" || message.type === "keyboard"),
+    ).map((message) => message.type);
+    expect(enabled()).toEqual([]);
+    await act(async () => playback.resolve());
+    expect(enabled()).toEqual(["control", "keyboard"]);
+    expect(panel()).not.toBeNull();
+    act(() => fixture.keyboardListeners.keyboardDidShow({ endCoordinates: { screenY: 510, height: 334 } }));
+    act(() => fixture.keyboardListeners.keyboardDidHide({}));
+    expect(panel()).toBeNull();
+  });
   it.each(["streaming", "fallback"])("ignores late editable clicks until fresh media via %s", async (recovery) => {
     let finish!: (result: { editable: boolean }) => void;
     const delayed = new Promise<{ editable: boolean }>((resolve) => { finish = resolve; });

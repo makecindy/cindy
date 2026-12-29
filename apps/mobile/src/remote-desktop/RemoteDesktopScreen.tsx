@@ -636,6 +636,8 @@ export function RemoteDesktopSession({
   const [compositionText, setCompositionText] = useState("");
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
   const [fieldTap, setFieldTap] = useState<{ lease: string; sequence: number } | null>(null);
+  const keyboardRef = useRef(keyboard);
+  keyboardRef.current = keyboard;
   const fullKeysRef = useRef(fullKeys);
   fullKeysRef.current = fullKeys;
   const [nativeKeyboard, setNativeKeyboard] = useState(false);
@@ -1216,7 +1218,13 @@ export function RemoteDesktopSession({
     const hide = Keyboard.addListener("keyboardDidHide", () => {
       setNativeKeyboard(false);
       setNativeKeyboardHeight(0);
-      if (wasVisible && !fullKeysRef.current) setKeyboard(false);
+      if (
+        wasVisible &&
+        !fullKeysRef.current &&
+        !waitingForRecoveryFrame.current &&
+        !inlineInputPaused.current
+      )
+        setKeyboard(false);
       wasVisible = false;
     });
     return () => {
@@ -1517,8 +1525,11 @@ export function RemoteDesktopSession({
     if (inlineInputPaused.current) {
       inlineInputPaused.current = false;
       setLease({ ...current });
-      if (!restoreHost && inputAllowed(current.controlling))
+      if (!restoreHost && inputAllowed(current.controlling)) {
         send({ type: "control", enabled: true });
+        if (keyboardRef.current && !fullKeysRef.current)
+          setKeyboardFocusRequest((value) => value + 1);
+      }
     }
     if (!restoreHost) return;
     send({
