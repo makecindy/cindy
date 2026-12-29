@@ -311,14 +311,9 @@ export function createImRegionalWechat(ports: Ports) {
     while (pending.size) await Promise.allSettled([...pending]);
     const failure = stopped.find(r => r.status === 'rejected');
     if (failure) throw failure.reason;
-    if (running.size) {
-      const stopSignal = ports.connectionSignal
-        ? AbortSignal.any([grant.signal, ports.connectionSignal])
-        : grant.signal;
-      for (const transport of running) {
-        if (stopSignal.aborted && !unconfirmed.has(transport)) continue;
-        await transport.notifyStop(stopSignal);
-      }
+    for (const transport of running) {
+      if ((grant.signal.aborted || ports.connectionSignal?.aborted) && !unconfirmed.has(transport)) continue;
+      await transport.notifyStop(grant.signal);
     }
     if (unconfirmed.size) throw Error('WeChat stop unconfirmed');
     await turns?.disposeAllSessions();

@@ -41,7 +41,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
   fs.mkdirSync(profile, { recursive: true });
   fs.mkdirSync(source);
   const state = { held: false, hold: 0, starts: 0, stops: 0, sends: 0, polls: 0, changes: 0,
-    failStop: false, waitPoll: false, disabled: false, ownerPending: false, partitionBlocked: false,
+    failStop: false, waitPoll: false, waitStop: false, disabled: false, ownerPending: false, partitionBlocked: false,
     connectionBlocked: false, dispatches: [] as string[], after() {}, before() {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource: source, assertCurrent() {},
@@ -66,6 +66,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
   const codec = { encrypt: (s: string) => encryptOsCryptPayload(s, key), decrypt: (s: string) => decryptOsCryptPayload(s, key) };
   const credentials = await createCredentialStore({ userDataDir: profile, codec });
   const poll = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
+  const stopStarted = Promise.withResolvers<void>(), stopRelease = Promise.withResolvers<void>();
   const connectionAbort = new AbortController();
   const runtime = createImRegionalWechat({
     partition: { credentials, owner, realm: 'global', profile,
@@ -96,6 +97,21 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
         state.starts++;
       } else if (target.pathname.endsWith('/notifystop')) {
         state.stops++;
+        if (state.waitStop) {
+          stopStarted.resolve();
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(init.signal!.reason);
+            if (init.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            init.signal?.addEventListener('abort', onAbort, { once: true });
+            void stopRelease.promise.then(() => {
+              init.signal?.removeEventListener('abort', onAbort);
+              resolve();
+            });
+          });
+        }
         if (state.failStop) throw Error('stop rejected');
       } else unused();
       return Response.json({ ret: 0 });
@@ -112,6 +128,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
   t.after(async () => {
     state.failStop = false;
     poll.resolve();
+    stopRelease.resolve();
     try {
       await runtime.retire();
       await pair?.dispose();
@@ -213,6 +230,7 @@ async function setup(t: TestContext, mode: 'cold' | 'idle' | 'bound' = 'idle', t
   }
   return {
     telegram, pair, valid, lease, ctx, runtime, invoke, hold, state, retireDoc, ownerRoot, dbPath, poll, aborted,
+    stopStarted, stopRelease,
     abortConnection: () => connectionAbort.abort(),
     retireHost: () => retireHost?.() ?? null,
   };
@@ -394,6 +412,21 @@ test('regional retire skips remote stop and releases credentials when the lease 
   await f.runtime.retire();
   f.runtime.assertDrained();
   assert.deepEqual([f.state.starts, f.state.stops], [1, 0]);
+  assert.ok(!getImOrchestrator('wechat'));
+  assert.equal(f.retireHost()?.phase, 'abort');
+});
+
+test('regional retire finishes an already dispatched stop request even if the lease connection ends mid-flight', async t => {
+  deactivateImAccountBoundary();
+  const f = await setup(t, 'bound');
+  f.state.waitStop = true;
+  const retiring = f.runtime.retire();
+  await f.stopStarted.promise;
+  f.abortConnection();
+  f.stopRelease.resolve();
+  await retiring;
+  f.runtime.assertDrained();
+  assert.deepEqual([f.state.starts, f.state.stops], [1, 1]);
   assert.ok(!getImOrchestrator('wechat'));
   assert.equal(f.retireHost()?.phase, 'abort');
 });
