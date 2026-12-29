@@ -98,7 +98,7 @@ sources:
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
 verified: 2026-12-29
-verifiedRevision: bf69b0165aef262412d90312e9f9e2e1cf1e3adf
+verifiedRevision: 3c00f23f2f7a0074a3ebab57811b4de095615bda
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
