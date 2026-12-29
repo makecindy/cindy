@@ -2707,7 +2707,6 @@ export async function removeWorktreeForSession(
   sessionId: string,
   options: RemoveWorktreeOptions = {},
 ): Promise<void> {
-  await awaitBackgroundCheckout(sessionId);
   if (!options.preserveDirty && !options.canRemove) {
     options = { ...options, preserveDirty: true, canRemove: async () => {
       try {
@@ -2717,8 +2716,19 @@ export async function removeWorktreeForSession(
       } catch { return false; }
     } };
   }
-  const prepared = store.get(sessionId);
-  if (prepared && (!options.canRemove || await options.canRemove())) await removeWorktreeDependencyPrep(prepared.path);
+  const cancelDependencyPrep = async () => {
+    const prepared = store.get(sessionId);
+    if (prepared && (!options.canRemove || await options.canRemove())) {
+      await removeWorktreeDependencyPrep(prepared.path);
+    }
+  };
+  await cancelDependencyPrep();
+  const activeCheckout = activeBackgroundCheckouts.get(sessionId);
+  if (activeCheckout) {
+    await activeCheckout.done;
+    await cancelDependencyPrep();
+  }
+  await awaitBackgroundCheckout(sessionId);
   if (!options.preserveDirty && !store.get(sessionId)?.pendingCommit) {
     const meta = store.get(sessionId);
     if (!meta) return;

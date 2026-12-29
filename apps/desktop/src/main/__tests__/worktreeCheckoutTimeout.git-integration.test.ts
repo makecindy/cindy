@@ -6,9 +6,28 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorktreeMeta } from '../worktree/types';
 
-const state = vi.hoisted(() => ({ root: '', registry: new Map<string, WorktreeMeta>() }));
+const state = vi.hoisted(() => ({
+  root: '',
+  registry: new Map<string, WorktreeMeta>(),
+  sessionStatus: undefined as string | undefined,
+}));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.root, getAppDataDir: () => state.root }));
-vi.mock('../localDb/client/current', () => ({ getDbClient: () => ({ readLocalWorktreeReferences: async () => [] }) }));
+vi.mock('../localDb/client/current', () => ({
+  getDbClient: () => ({ readLocalWorktreeReferences: async () => [] }),
+  getCurrentDbClientSnapshot: () => ({
+    client: {
+      drizzle: {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => (state.sessionStatus ? [{ status: state.sessionStatus }] : []),
+            }),
+          }),
+        }),
+      },
+    },
+  }),
+}));
 vi.mock('../worktree/worktreeStore', () => ({
   get: (id: string) => state.registry.get(id) ?? null,
   getForRead: (id: string) => state.registry.get(id) ?? null,
@@ -18,12 +37,17 @@ vi.mock('../worktree/worktreeStore', () => ({
   set: async (id: string, meta: WorktreeMeta, guard?: () => void) => { guard?.(); state.registry.set(id, meta); },
 }));
 
+import * as appSessionState from '../appSessionState';
 import { configureWorktreeManagerPorts } from '../worktree/WorktreeManagerPorts';
 import {
   _resetInMemoryBackgroundCheckoutStateForTests, awaitBackgroundCheckout, createWorktree,
-  ensureBackgroundCheckoutReady, ensureLocalTurnCheckoutReady,
+  ensureBackgroundCheckoutReady, ensureLocalTurnCheckoutReady, hasActiveBackgroundCheckout,
+  removeWorktreeForSession,
 } from '../worktree/WorktreeManager';
 import { getBackgroundCheckoutFailure, recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
+import {
+  _resetWorktreeDependencyPrepForTests, scheduleWorktreeDependencyPrep,
+} from '../worktree/dependencyPrepCore';
 import * as commands from '../worktree/gitExec';
 import * as store from '../worktree/worktreeStore';
 import * as leases from '../worktree/runtimeLeases';
@@ -57,9 +81,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await _resetWorktreeDependencyPrepForTests();
   await awaitBackgroundCheckout(sessionId);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  state.sessionStatus = undefined;
   state.registry.clear();
   _resetInMemoryBackgroundCheckoutStateForTests();
   await fs.rm(state.root, { recursive: true, force: true });
@@ -595,4 +621,54 @@ it('propagates a failing post-checkout hook error to waiting concurrent callers 
   expect(hookCalls).toBe(2);
   expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
   expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('cancels dependency-prep owned checkout retry before awaiting it during worktree removal', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  const meta = {
+    ...state.registry.get(sessionId)!,
+    checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' as const },
+  };
+  state.registry.set(sessionId, meta);
+  state.sessionStatus = 'active';
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  vi.spyOn(appSessionState, 'getActiveDataOwnerPushStamp').mockReturnValue({ dataOwnerId: 'fixture-owner', ownerGeneration: 1 });
+  const recycled = vi.fn(async () => {});
+  configureWorktreeManagerPorts({
+    withPrecreatedSessionOperationLock: async (_id, run) => run(),
+    assertPrecreatedSessionNotCancelled: () => {}, sealPrecreatedSessionCancellation: () => {},
+    recycleManagedWorktree: recycled,
+  });
+
+  const run = commands.gitExec;
+  let retryEntered!: () => void;
+  const entered = new Promise<void>(resolve => { retryEntered = resolve; });
+  let retryAborted = false;
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      retryEntered();
+      await new Promise<never>((_, reject) => {
+        const onAbort = () => {
+          retryAborted = true;
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        if (options?.signal?.aborted) onAbort();
+        else options?.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    return run(args, cwd, options);
+  });
+
+  scheduleWorktreeDependencyPrep(meta, (signal) => ensureBackgroundCheckoutReady(sessionId, signal));
+  await entered;
+  expect(hasActiveBackgroundCheckout(sessionId)).toBe(true);
+
+  await removeWorktreeForSession(sessionId, { canRemove: async () => true });
+
+  expect(retryAborted).toBe(true);
+  expect(hasActiveBackgroundCheckout(sessionId)).toBe(false);
+  expect(recycled).toHaveBeenCalledTimes(1);
 });
