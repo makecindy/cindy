@@ -51,6 +51,7 @@ export function createRolloutPlanPoller(
   let stopped = false;
   let inFlight = false;
   let rolloutPath = '';
+  let pathGeneration = 0;
   let offset = 0;
   let remainder = '';
   let discardingOversizedLine = false;
@@ -64,11 +65,11 @@ export function createRolloutPlanPoller(
     decoder = new StringDecoder('utf8');
   };
 
-  const processText = (text: string, allowFallbackTurnId: boolean): void => {
+  const processText = (text: string, allowFallbackTurnId: boolean, isCurrent: () => boolean): void => {
     if (!text) return;
     let start = 0;
     while (start < text.length) {
-      if (stopped) return;
+      if (!isCurrent()) return;
       const newlineIndex = text.indexOf('\n', start);
       if (newlineIndex === -1) {
         const tail = text.slice(start);
@@ -109,16 +110,19 @@ export function createRolloutPlanPoller(
 
   const poll = async (allowFallbackTurnId: boolean): Promise<void> => {
     if (stopped || inFlight || !rolloutPath) return;
+    const filePath = rolloutPath;
+    const generation = pathGeneration;
+    const isCurrent = () => !stopped && generation === pathGeneration;
     inFlight = true;
     let handle: RolloutPlanPollerFileHandle | null = null;
     try {
       let stat: { size: number };
       try {
-        stat = await fsOps.stat(rolloutPath);
+        stat = await fsOps.stat(filePath);
       } catch {
         return;
       }
-      if (stopped) return;
+      if (!isCurrent()) return;
       if (stat.size < offset) {
         resetParserState();
       }
@@ -127,17 +131,16 @@ export function createRolloutPlanPoller(
       if (!readBuffer) {
         readBuffer = allocateBuffer(chunkBytes);
       }
-      handle = await fsOps.open(rolloutPath, 'r');
-      while (!stopped && offset < stat.size) {
+      handle = await fsOps.open(filePath, 'r');
+      while (isCurrent() && offset < stat.size) {
         const toRead = Math.min(chunkBytes, stat.size - offset);
         const { bytesRead } = await handle.read(readBuffer, 0, toRead, offset);
-        if (bytesRead <= 0) break;
+        if (!isCurrent() || bytesRead <= 0) break;
         offset += bytesRead;
-        if (stopped) break;
-        processText(decoder.write(readBuffer.subarray(0, bytesRead)), allowFallbackTurnId);
+        processText(decoder.write(readBuffer.subarray(0, bytesRead)), allowFallbackTurnId, isCurrent);
       }
     } catch (error) {
-      options.onError?.(error);
+      if (isCurrent()) options.onError?.(error);
     } finally {
       if (handle) {
         await handle.close().catch(() => undefined);
@@ -155,6 +158,7 @@ export function createRolloutPlanPoller(
     setPath: (filePath: string) => {
       if (filePath !== rolloutPath) {
         rolloutPath = filePath;
+        pathGeneration += 1;
         resetParserState();
       }
     },

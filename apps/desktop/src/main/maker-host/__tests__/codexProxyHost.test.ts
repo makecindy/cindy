@@ -469,6 +469,12 @@ describe('codex gateway config', () => {
     }
   });
 
+  it.each(['oauth-bearer', 'env-key', 'provider-oauth'] as const)('%s 保留 Codex 技能描述', async (mode) => {
+    const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
+    const args = buildCodexProxySpawnArgs('http://127.0.0.1:12345', mode);
+    expect(args).toContain('features.omit_skill_descriptions=false');
+  });
+
   it('所有认证模式都开启 update_plan', async () => {
     const { buildCodexProxySpawnArgs } = await import('../codex-gateway-config.desktop.js');
 
