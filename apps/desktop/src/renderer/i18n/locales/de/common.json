@@ -19850,7 +19850,17 @@
       "ruleSeparator": ", ",
       "submitting": "Deine Entscheidung wird übermittelt…",
       "submissionFailed": "Es wurde keine Bestätigung empfangen. Prüfe deine Verbindung und versuche es erneut, falls die Abfrage noch offen ist.",
-      "requestEnded": "Diese Berechtigungsanfrage ist beendet oder wurde bereits bearbeitet. Prüfe den aktuellen Status."
+      "requestEnded": "Diese Berechtigungsanfrage ist beendet oder wurde bereits bearbeitet. Prüfe den aktuellen Status.",
+      "attachmentTargetLabel": "Senden an",
+      "attachmentExternalBadge": "Externe Gruppe",
+      "attachmentExternalHint": "Externer Gruppenchat. Gesendete Dateien lassen sich nicht zurückrufen – Ziel und Dateien prüfen.",
+      "attachmentTopicLabel": "Thema:",
+      "attachmentFilesHeaderOne": "Anhänge · 1 Datei",
+      "attachmentFilesHeader": "Anhänge · {{count}} Dateien",
+      "attachmentTotalSize": "Gesamt {{size}}",
+      "attachmentMoreFilesOne": "1 weitere Datei",
+      "attachmentMoreFiles": "{{count}} weitere Dateien",
+      "attachmentMessageNote": "Nachricht: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Gerät",

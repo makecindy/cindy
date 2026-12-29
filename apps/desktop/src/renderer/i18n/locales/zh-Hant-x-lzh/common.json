@@ -19725,7 +19725,17 @@
       "ruleSeparator": "、",
       "submitting": "方呈確認…",
       "submissionFailed": "未收確認之果。請查連線，若確認框仍在，可再點之。",
-      "requestEnded": "此權柄請求已終或已處理，請以最新之狀為準。"
+      "requestEnded": "此權柄請求已終或已處理，請以最新之狀為準。",
+      "attachmentTargetLabel": "致",
+      "attachmentExternalBadge": "外群",
+      "attachmentExternalHint": "此乃外邦群議，發則不可追，審核所往與附件。",
+      "attachmentTopicLabel": "話題：",
+      "attachmentFilesHeaderOne": "附件 · 凡 1 冊",
+      "attachmentFilesHeader": "附件 · 凡 {{count}} 冊",
+      "attachmentTotalSize": "共計 {{size}}",
+      "attachmentMoreFilesOne": "餘 1 冊",
+      "attachmentMoreFiles": "餘 {{count}} 冊",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "機",

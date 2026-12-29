@@ -19795,7 +19795,17 @@
       "ruleSeparator": ", ",
       "submitting": "Mengirim keputusanmu…",
       "submissionFailed": "Hasil konfirmasi tidak diterima. Periksa koneksi; jika dialog konfirmasi masih terbuka, klik lagi.",
-      "requestEnded": "Permintaan izin ini sudah berakhir atau sudah ditangani. Ikuti status terbaru."
+      "requestEnded": "Permintaan izin ini sudah berakhir atau sudah ditangani. Ikuti status terbaru.",
+      "attachmentTargetLabel": "Kirim ke",
+      "attachmentExternalBadge": "Grup eksternal",
+      "attachmentExternalHint": "Grup eksternal. File yang dikirim tidak dapat ditarik kembali — periksa tujuan dan lampiran.",
+      "attachmentTopicLabel": "Topik:",
+      "attachmentFilesHeaderOne": "Lampiran · 1 file",
+      "attachmentFilesHeader": "Lampiran · {{count}} file",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 file lainnya",
+      "attachmentMoreFiles": "{{count}} file lainnya",
+      "attachmentMessageNote": "Pesan: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Perangkat",

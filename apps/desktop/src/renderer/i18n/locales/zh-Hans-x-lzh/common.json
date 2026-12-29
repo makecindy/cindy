@@ -19725,7 +19725,17 @@
       "ruleSeparator": "、",
       "submitting": "方呈确认…",
       "submissionFailed": "未收确认之果。请查连接，若确认框仍在，可再点之。",
-      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。"
+      "requestEnded": "此权柄请求已终或已处理，请以最新之状为准。",
+      "attachmentTargetLabel": "致",
+      "attachmentExternalBadge": "外群",
+      "attachmentExternalHint": "此乃外邦群议，发则不可追，审核所往与附件。",
+      "attachmentTopicLabel": "话题：",
+      "attachmentFilesHeaderOne": "附件 · 凡 1 册",
+      "attachmentFilesHeader": "附件 · 凡 {{count}} 册",
+      "attachmentTotalSize": "共计 {{size}}",
+      "attachmentMoreFilesOne": "余 1 册",
+      "attachmentMoreFiles": "余 {{count}} 册",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "机",

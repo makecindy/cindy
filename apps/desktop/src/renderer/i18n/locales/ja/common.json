@@ -19725,7 +19725,17 @@
       "ruleSeparator": "、",
       "submitting": "確認を送信中…",
       "submissionFailed": "確認結果を受信できませんでした。接続を確認し、確認画面がまだ表示されている場合はもう一度クリックしてください。",
-      "requestEnded": "この権限リクエストは終了したか、すでに処理されています。最新の状態をご確認ください。"
+      "requestEnded": "この権限リクエストは終了したか、すでに処理されています。最新の状態をご確認ください。",
+      "attachmentTargetLabel": "送信先",
+      "attachmentExternalBadge": "外部グループ",
+      "attachmentExternalHint": "外部グループチャットです。送信後のファイルは取り消せないため、送信先と添付ファイルを確認してください。",
+      "attachmentTopicLabel": "スレッド：",
+      "attachmentFilesHeaderOne": "添付ファイル · 計 1 件",
+      "attachmentFilesHeader": "添付ファイル · 計 {{count}} 件",
+      "attachmentTotalSize": "合計 {{size}}",
+      "attachmentMoreFilesOne": "他 1 件",
+      "attachmentMoreFiles": "他 {{count}} 件",
+      "attachmentMessageNote": "本文：{{text}}"
     },
     "deviceSwitcher": {
       "label": "デバイス",

@@ -20059,7 +20059,17 @@
       "ruleSeparator": ", ",
       "submitting": "Enviando tu decisión…",
       "submissionFailed": "No se recibió ninguna confirmación. Revisa tu conexión y vuelve a intentarlo si la solicitud sigue abierta.",
-      "requestEnded": "Esta solicitud de permiso ha finalizado o ya se atendió. Revisa el estado más reciente."
+      "requestEnded": "Esta solicitud de permiso ha finalizado o ya se atendió. Revisa el estado más reciente.",
+      "attachmentTargetLabel": "Enviar a",
+      "attachmentExternalBadge": "Grupo externo",
+      "attachmentExternalHint": "Grupo externo. Los archivos enviados no se pueden retirar: comprueba el destino y los archivos.",
+      "attachmentTopicLabel": "Tema:",
+      "attachmentFilesHeaderOne": "Adjuntos · 1 archivo",
+      "attachmentFilesHeader": "Adjuntos · {{count}} archivos",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "1 archivo más",
+      "attachmentMoreFiles": "{{count}} archivos más",
+      "attachmentMessageNote": "Mensaje: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Dispositivo",

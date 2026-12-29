@@ -19725,7 +19725,17 @@
       "ruleSeparator": ", ",
       "submitting": "확인을 제출하는 중…",
       "submissionFailed": "확인 결과를 받지 못했습니다. 연결을 확인하고 확인 창이 남아 있으면 다시 클릭하세요.",
-      "requestEnded": "이 권한 요청은 종료되었거나 이미 처리되었습니다. 최신 상태를 확인하세요."
+      "requestEnded": "이 권한 요청은 종료되었거나 이미 처리되었습니다. 최신 상태를 확인하세요.",
+      "attachmentTargetLabel": "보낼 곳",
+      "attachmentExternalBadge": "외부 그룹",
+      "attachmentExternalHint": "외부 그룹 채팅입니다. 보낸 파일은 취소할 수 없으니 대상과 첨부 파일을 확인하세요.",
+      "attachmentTopicLabel": "스레드:",
+      "attachmentFilesHeaderOne": "첨부 파일 · 총 1개",
+      "attachmentFilesHeader": "첨부 파일 · 총 {{count}}개",
+      "attachmentTotalSize": "합계 {{size}}",
+      "attachmentMoreFilesOne": "1개 더 보기",
+      "attachmentMoreFiles": "{{count}}개 더 보기",
+      "attachmentMessageNote": "메시지: {{text}}"
     },
     "deviceSwitcher": {
       "label": "기기",

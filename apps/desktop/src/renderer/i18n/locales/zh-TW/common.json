@@ -19725,7 +19725,17 @@
       "ruleSeparator": "、",
       "submitting": "正在送出確認…",
       "submissionFailed": "未收到確認結果。請檢查連線，若確認框仍在，可重新點擊。",
-      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。"
+      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。",
+      "attachmentTargetLabel": "發往",
+      "attachmentExternalBadge": "外部群",
+      "attachmentExternalHint": "跨組織群組，送出後無法撤回，請核對目標與附件。",
+      "attachmentTopicLabel": "話題：",
+      "attachmentFilesHeaderOne": "附件 · 共 1 份",
+      "attachmentFilesHeader": "附件 · 共 {{count}} 份",
+      "attachmentTotalSize": "合計 {{size}}",
+      "attachmentMoreFilesOne": "還有 1 份",
+      "attachmentMoreFiles": "還有 {{count}} 份",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "裝置",
