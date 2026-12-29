@@ -212,8 +212,7 @@ it('preserves and renders every handoff for a turn with multiple handoffs in the
         id: 'turn-0',
         role: 'user',
         text: '查一下明天的天气，再给小王发消息说会议改到三点',
-        createdAt: 1_100,
-        complete: true,
+        at: 1_100,
       },
     ],
     handoffs: [
