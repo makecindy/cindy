@@ -1859,6 +1859,7 @@ export function LayoutRoot({
       <PaneWidthProvider value={rootWidths.panelWidths}>
         <div
           ref={layoutRootRef}
+          data-layout-root=""
           data-testid="layout-root-content"
           className={
             isColumnRoot
