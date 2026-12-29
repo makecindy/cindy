@@ -1039,6 +1039,7 @@ export function createTurnExecutor(deps) {
       if (status === 'closed' && bindings.get(sessionId)?.session === session) {
         releaseBinding(sessionId);
         confirmLearnDrain(turns.get(sessionId), session, history, 'closed');
+        deps.onSessionClosed?.(sessionId);
       }
     });
     const unsubscribeRecovery = session.onRuntimeRecovery?.(event => {

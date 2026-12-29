@@ -30,7 +30,8 @@ import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
 import { readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
 import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
-import { mapServerMessages } from '../../renderer/lib/makerChatStore';
+import { EMPTY_SESSION_STATE, handleStreamEvent, mapServerMessages } from '../../renderer/lib/makerChatStore';
+import { isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -3941,6 +3942,100 @@ describe('assistant isFinal burst DUP-SKIP(P1:main 对称去重,防重复 isFina
     const assistantCreates = (createMessage as unknown as { mock: { calls: unknown[][] } }).mock.calls
       .filter((c) => (c[1] as { role?: string }).role === 'assistant');
     expect(assistantCreates).toHaveLength(2);
+  });
+});
+
+describe('interleaved assistant streams', () => {
+  it.each(['main', 'child', 'completed-main'])('keeps each parent independent from ingress through reload, first=%s', async first => {
+    const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+    const persistence = await import('../messagePersistBroadcaster.desktop.js');
+    const deps = { persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn() };
+    const session = { id: SESSION, agentKind: 'claude-code' } as Parameters<typeof persistSessionStreamEventCore>[1];
+    let state = EMPTY_SESSION_STATE;
+    const visible = () => state.messages.filter(row => !isSubagentInternalMessage(row)).map(row => row.content);
+    const emit = (text: string, parentUuid?: string, isFinal = false) => {
+      const agentMeta = parentUuid ? { parentUuid } : null;
+      if (agentMeta) noteAgentMeta(SESSION, agentMeta);
+      const event = { type: 'text', source: 'claude-code', data: { text, isFinal }, agentMeta: agentMeta ?? undefined } as const;
+      const { persistId } = persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: agentMeta });
+      state = handleStreamEvent(state, { ...event, sessionId: SESSION, persistId });
+      return persistId;
+    };
+    const child = 'toolu_child';
+    const other = 'Task_2';
+    const early = first === 'child' ? emit('B', child) : undefined;
+    expect(visible()).toEqual([]);
+    const main = emit('A');
+    if (first === 'completed-main') expect(emit('A', undefined, true)).toBe(main);
+    const b = early ?? emit('B', child);
+    expect(visible()).toEqual(['A']);
+    const c = emit('C', other);
+    expect(new Set([main, b, c]).size).toBe(3);
+    expect(emit('2', child)).toBe(b);
+    expect(emit('C', other, true)).toBe(c);
+    expect(visible()).toEqual(['A']);
+    const answer = first === 'completed-main' ? 'A' : 'A1';
+    if (first !== 'completed-main') expect(emit('1')).toBe(main);
+    expect(visible()).toEqual([answer]);
+    expect(emit('B2', child, true)).toBe(b);
+    expect(visible()).toEqual([answer]);
+    if (first !== 'completed-main') expect(emit(answer, undefined, true)).toBe(main);
+    expect(getSessionTextSnapshot(SESSION)?.event.data.text).toBe(answer);
+    flushAssistantBlock(SESSION);
+    expect(consumeLastAssistantPersistId(SESSION)).toBe(main);
+    expect(consumeLastTopLevelAssistantPersistId(SESSION)).toBe(main);
+    await drainPersistQueue();
+    const rows = vi.mocked(createMessage).mock.calls.map(([, body]) => ({
+      ...body, sessionId: SESSION, id: body.clientId, createdAt: new Date(body.createdAt!).toISOString(),
+    } as Message));
+    const reloaded = mapServerMessages(rows);
+    for (const messages of [state.messages, reloaded]) {
+      expect(messages).toHaveLength(3);
+      expect(messages.filter(row => !isSubagentInternalMessage(row)).map(row => row.content)).toEqual([answer]);
+      expect(messages.find(row => row.clientId === b)).toMatchObject({ content: 'B2', parentToolUseId: child });
+      expect(messages.find(row => row.clientId === c)).toMatchObject({ content: 'C', parentToolUseId: other });
+    }
+  });
+
+  it('isolates identical finals, native corrections and sealed late finals by parent', async () => {
+    const child = { parentUuid: 'toolu_child', requestId: 'same' };
+    const main = { requestId: 'same' };
+    const final = { text: 'same', isFinal: true };
+    const a = onAssistantTextEvent(SESSION, final, main);
+    const b = onAssistantTextEvent(SESSION, final, child);
+    expect(b).not.toBe(a);
+    expect(onAssistantTextEvent(SESSION, final, child)).toBe(b);
+    const item = { text: 'draft', agentMessageId: 'item' };
+    const mainItem = onAssistantTextEvent(SESSION, item, main);
+    const childItem = onAssistantTextEvent(SESSION, item, child);
+    expect(childItem).not.toBe(mainItem);
+    sealAssistantBlockForLateFinal(SESSION);
+    expect(consumeLastAssistantPersistId(SESSION)).toBe(mainItem);
+    const correction = { ...item, text: 'corrected', isFullText: true, isFinal: true };
+    expect(onAssistantTextEvent(SESSION, correction, main)).toBe(mainItem);
+    resetTurnPersistState(SESSION);
+    expect(onAssistantTextEvent(SESSION, { ...correction, text: 'child' }, child)).toBe(childItem);
+    await drainPersistQueue();
+    expect(vi.mocked(updateMessageContent).mock.calls.map(([, id, text]) => [id, text]))
+      .toEqual([[mainItem, 'corrected'], [childItem, 'child']]);
+  });
+
+  it('keeps the interaction correction on the main row across child output and legacy transcript metadata', async () => {
+    const main = onAssistantTextEvent(SESSION, { text: 'draft' }, null);
+    expect(onAssistantTextEvent(SESSION, { text: 'draft', isFinal: true }, { parentUuid: 'preceding-user-uuid' })).toBe(main);
+    flushAssistantBlock(SESSION);
+    onInteractionMessage(SESSION, {
+      kind: 'ask_user_question', requestId: 'question', questions: [{ question: 'Continue?' }],
+    });
+    const final = { text: 'answer', isFinal: true, isFullText: true };
+    const child = onAssistantTextEvent(SESSION, final, { parentUuid: 'call_child' });
+    expect(child).not.toBe(main);
+    expect(onAssistantTextEvent(SESSION, final, null)).toBe(main);
+    await drainPersistQueue();
+    expect(vi.mocked(updateMessageContent).mock.calls.map(([, id, text]) => [id, text])).toEqual([[main, 'answer']]);
+    clearSessionPersistState(SESSION);
+    expect(onAssistantTextEvent(SESSION, final, { parentUuid: 'call_child' })).not.toBe(child);
+    await drainPersistQueue();
   });
 });
 

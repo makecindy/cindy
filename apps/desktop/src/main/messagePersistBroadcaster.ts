@@ -34,7 +34,7 @@ import type {
   PendingSamplingSettlement,
 } from './assistantSamplingSettlement.js';
 
-import { readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
+import { isSubagentParentToolUseId, readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
 import { resolveHistoryToolName } from '@cindy/maker-shared/message-window';
 import { desc, eq } from 'drizzle-orm';
 
@@ -187,7 +187,47 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     persisted: boolean;
   }
 
-  const assistantBlocks = new Map<string, AssistantBlock>();
+  interface AssistantStream {
+    block?: AssistantBlock;
+    itemPersistIds?: Map<string, string>;
+    sealed?: SealedAssistantLateFinalCandidate;
+    boundary?: { persistId: string; text: string; agentMessageId?: string };
+    last?: { role: string; text: string; persistId: string; agentMessageId?: string };
+  }
+
+  const MAIN_ASSISTANT = '';
+  const assistantStreams = new Map<string, Map<string, AssistantStream>>();
+
+  function mainAssistantStream(sessionId: string): AssistantStream | undefined {
+    return assistantStreams.get(sessionId)?.get(MAIN_ASSISTANT);
+  }
+
+  function assistantParent(meta: AgentMeta | null): string {
+    const parent = meta?.parentUuid;
+    return typeof parent === 'string' && isSubagentParentToolUseId(parent) ? parent : MAIN_ASSISTANT;
+  }
+
+  function assistantStream(sessionId: string, meta: AgentMeta | null = null): AssistantStream {
+    const streams = getOrCreateSessionMap(assistantStreams, sessionId);
+    const parent = assistantParent(meta);
+    let stream = streams.get(parent);
+    if (!stream) {
+      stream = {};
+      streams.set(parent, stream);
+    }
+    return stream;
+  }
+
+  function resetAssistantStreams(sessionId: string, keepSealed: boolean): void {
+    const streams = assistantStreams.get(sessionId);
+    if (!streams) return;
+    for (const [parent, { block, sealed }] of streams) {
+      if (block || (keepSealed && sealed)) streams.set(parent, { block, sealed: keepSealed ? sealed : undefined });
+      else streams.delete(parent);
+    }
+    if (!streams.size) assistantStreams.delete(sessionId);
+  }
+
   const pendingPluginProgressBySession = new Map<string, PendingPluginProgressCandidate>();
 
   function clearPluginProgressState(sessionId: string): void {
@@ -201,7 +241,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     persisted: boolean,
     text: string,
   ): void {
-    const block = assistantBlocks.get(sessionId);
+    const block = mainAssistantStream(sessionId)?.block;
     if (!inputId) {
       if (block?.persistId === persistId) block.pluginProgressInputId = undefined;
       if (pendingPluginProgressBySession.get(sessionId)?.persistId === persistId) {
@@ -221,7 +261,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const candidate = pendingPluginProgressBySession.get(sessionId);
     if (!candidate || candidate.inputId !== inputId) return;
     pendingPluginProgressBySession.delete(sessionId);
-    const block = assistantBlocks.get(sessionId);
+    const block = mainAssistantStream(sessionId)?.block;
     if (block?.persistId === candidate.persistId) {
       if (
         block.agentMeta?.parentUuid ||
@@ -250,7 +290,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
     });
   }
-  const assistantItemPersistIds = new Map<string, Map<string, string>>();
   const pendingSamplingItems = new Map<string, Set<string>>();
   const samplingRuntimeIds = new Map<string, string>();
   function getAssistantSamplingRuntimeId(sessionId: string): string | null {
@@ -300,15 +339,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function onAssistantSamplingAccepted(sessionId: string, itemIds?: readonly string[]): void {
     const pending = pendingSamplingItems.get(sessionId);
     if (!pending) return;
-    const links = assistantItemPersistIds.get(sessionId);
+    const links = mainAssistantStream(sessionId)?.itemPersistIds;
     for (const itemId of itemIds ?? [...pending]) {
       if (!pending.delete(itemId)) continue;
       const persistId = links?.get(itemId);
       if (!persistId) continue;
-      const block = assistantBlocks.get(sessionId);
+      const block = mainAssistantStream(sessionId)?.block;
       if (block?.persistId === persistId) {
         block.agentMeta = {
-          ...(block.agentMeta ?? lastAgentMetaBySession.get(sessionId)),
+          ...(block.agentMeta ?? mainAssistantFallback(sessionId)),
           samplingAttemptPending: false,
         };
       } else {
@@ -332,7 +371,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       !Array.isArray(agentMessageIds)
     )
       return;
-    const links = assistantItemPersistIds.get(sessionId);
+    const links = mainAssistantStream(sessionId)?.itemPersistIds;
     if (!links) return;
     for (const itemId of agentMessageIds) {
       if (typeof itemId !== 'string') continue;
@@ -348,15 +387,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       };
       links.delete(itemId);
       pendingSamplingItems.get(sessionId)?.delete(itemId);
-      const block = assistantBlocks.get(sessionId);
+      const block = mainAssistantStream(sessionId)?.block;
       if (block?.persistId === persistId) {
         block.agentMeta = {
-          ...(block.agentMeta ?? lastAgentMetaBySession.get(sessionId)),
+          ...(block.agentMeta ?? mainAssistantFallback(sessionId)),
           failedSamplingAttempt: marker,
           samplingAttemptPending: false,
           turnCompleted: false,
         };
-        flushAssistantBlock(sessionId);
+        flushAssistantBlock(sessionId, null, 'stream');
       } else {
         queueSamplingMetaPatch(sessionId, persistId, {
           failedSamplingAttempt: marker,
@@ -398,8 +437,18 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return [...(historyThinkingBlocks.get(sessionId)?.values() ?? [])];
   }
 
-  function getSessionTextSnapshot(sessionId: string) {
-    const block = assistantBlocks.get(sessionId);
+  function getSessionTextSnapshot(sessionId: string, agentMeta?: AgentMeta | null) {
+    const streams = assistantStreams.get(sessionId);
+    if (!streams) return null;
+    let block = streams.get(assistantParent(agentMeta ?? null))?.block;
+    if (!block && agentMeta === undefined) {
+      for (const stream of streams.values()) {
+        if (stream.block) {
+          block = stream.block;
+          break;
+        }
+      }
+    }
     if (!block?.text) return null;
     return {
       sessionId,
@@ -423,13 +472,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     requestId?: string;
     uuid?: string;
   }
-
-  const sealedAssistantLateFinalBySession = new Map<string, SealedAssistantLateFinalCandidate>();
-
-  const lastBoundaryFlushedAssistantBySession = new Map<
-    string,
-    { persistId: string; text: string; agentMessageId?: string }
-  >();
 
   function matchesSealedAssistantIdentity(
     candidate: SealedAssistantLateFinalCandidate,
@@ -469,7 +511,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!Number.isFinite(parsed)) return false;
     const current = clearBoundaryBySession.get(sessionId);
     if (current !== undefined && parsed <= current) return false;
-    assistantItemPersistIds.delete(sessionId);
+    resetAssistantStreams(sessionId, false);
     pendingSamplingItems.delete(sessionId);
     clearSessionThinkingSnapshots(sessionId);
     clearBoundaryBySession.delete(sessionId);
@@ -479,8 +521,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (oldest === undefined) break;
       clearBoundaryBySession.delete(oldest);
     }
-    sealedAssistantLateFinalBySession.delete(sessionId);
-    lastBoundaryFlushedAssistantBySession.delete(sessionId);
     clearPluginProgressState(sessionId);
     clearAgentTaskPersistState(sessionId);
     return true;
@@ -504,11 +544,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function noteSessionAgentKind(sessionId: string, dbAgentKind: 'cc' | 'codex' | 'pi' | 'acp'): void {
     if (dbAgentKindBySession.get(sessionId) === 'codex' || dbAgentKind === 'codex') {
       flushAssistantBlock(sessionId);
-      assistantItemPersistIds.delete(sessionId);
+      assistantStreams.delete(sessionId);
       pendingSamplingItems.delete(sessionId);
-      lastBoundaryFlushedAssistantBySession.delete(sessionId);
-      sealedAssistantLateFinalBySession.delete(sessionId);
-      lastPersistedMsgBySession.delete(sessionId);
       lastAssistantPersistIdBySession.delete(sessionId);
       lastTopLevelAssistantPersistIdBySession.delete(sessionId);
     }
@@ -580,6 +617,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (dedupId !== undefined) _savedTurnDedupIdForDeferred.set(sessionId, dedupId);
   }
 
+  function mainAssistantFallback(sessionId: string): AgentMeta | null {
+    const meta = lastAgentMetaBySession.get(sessionId) ?? null;
+    return assistantParent(meta) ? null : meta;
+  }
+
   function noteAgentMeta(sessionId: string, meta: AgentMeta): void {
     lastAgentMetaBySession.set(sessionId, meta);
   }
@@ -605,22 +647,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
   }
 
-  const lastPersistedMsgBySession = new Map<
-    string,
-    { role: string; text: string; persistId: string; agentMessageId?: string }
-  >();
-
   function notePersistedMessage(
     sessionId: string,
     role: string,
     persistId: string,
+    agentMeta: AgentMeta | null = null,
     text = '',
     agentMessageId?: string,
   ): void {
-    if (role !== 'ask_user' && role !== 'plan_review') {
-      lastBoundaryFlushedAssistantBySession.delete(sessionId);
-    }
-    lastPersistedMsgBySession.set(sessionId, { role, text, persistId, agentMessageId });
+    const stream = assistantStream(sessionId, agentMeta);
+    if (role !== 'ask_user' && role !== 'plan_review') stream.boundary = undefined;
+    stream.last = { role, text, persistId, agentMessageId };
   }
 
   const lastAssistantPersistIdBySession = new Map<string, string>();
@@ -969,7 +1006,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     createdAt: number,
     agentMessageId?: string,
   ): void {
-    lastBoundaryFlushedAssistantBySession.delete(sessionId);
     noteAssistantTranscriptUuid(sessionId, agentMeta);
     enqueueVisibleDbMessage(`assistant:${sessionId}:${clientId}`, sessionId, {
       clientId,
@@ -979,14 +1015,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         ? {
             ...agentMeta,
             agentMessageId,
-            ...(pendingSamplingItems.get(sessionId)?.has(agentMessageId)
+            ...(!assistantParent(agentMeta) && pendingSamplingItems.get(sessionId)?.has(agentMessageId)
               ? { samplingAttemptPending: { runtimeId: samplingRuntimeIds.get(sessionId)! } }
               : {}),
           }
         : (agentMeta ?? null),
       createdAt,
     });
-    notePersistedMessage(sessionId, 'assistant', clientId, content, agentMessageId);
+    notePersistedMessage(sessionId, 'assistant', clientId, agentMeta, content, agentMessageId);
     lastAssistantPersistIdBySession.set(sessionId, clientId);
     if (
       isTopLevelTitleAssistant(
@@ -1660,7 +1696,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         updateDbMessageContent(sessionId, existingPersistId, content),
       );
       rememberCodexPlanRow(sessionId, toolName, toolUseId, existingPersistId, persistedInput);
-      notePersistedMessage(sessionId, 'tool_use', existingPersistId);
+      notePersistedMessage(sessionId, 'tool_use', existingPersistId, agentMeta);
       return existingPersistId;
     }
     if (toolUseId && !isSnapshot) {
@@ -1686,7 +1722,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       rememberUpdatableToolUsePersistId(sessionId, toolUseId, persistId);
     }
     if (!acpTool || acpPlan) rememberCodexPlanRow(sessionId, toolName, toolUseId, persistId, persistedInput);
-    notePersistedMessage(sessionId, 'tool_use', persistId);
+    notePersistedMessage(sessionId, 'tool_use', persistId, agentMeta);
     return persistId;
   }
 
@@ -1825,7 +1861,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (agentMeta) noteAgentMeta(sessionId, agentMeta);
 
     if (event.type === 'tool_use') {
-      flushAssistantBlock(sessionId, agentMeta);
+      flushAssistantBlock(sessionId, agentMeta, 'stream');
       return {
         persistId: onToolUseEvent(
           sessionId,
@@ -1943,7 +1979,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         },
         releaseSnapshot,
       );
-      notePersistedMessage(sessionId, 'thinking', blockId);
+      notePersistedMessage(sessionId, 'thinking', blockId, agentMeta);
     } else if (data.stage === 'redacted') {
       releaseSnapshot();
       const finishedAt = receivedAt;
@@ -1954,7 +1990,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         agentMeta: meta,
         createdAt: finishedAt,
       });
-      notePersistedMessage(sessionId, 'thinking', blockId);
+      notePersistedMessage(sessionId, 'thinking', blockId, agentMeta);
     }
   }
 
@@ -2204,7 +2240,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           ),
         );
       }
-      if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', existing);
+      if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', existing, agentMeta);
       if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
       return {
         persistId: existing,
@@ -2229,7 +2265,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       ),
       createdAt,
     });
-    if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId);
+    if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId, agentMeta);
     if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
     return {
       persistId,
@@ -2379,7 +2415,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             backgroundState?.toolUseCreatedAt ?? toolUseCreatedAtBySession.get(sessionId),
           ),
         });
-        if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId);
+        if (scope !== 'background') notePersistedMessage(sessionId, 'tool_result', persistId, agentMeta);
         return {
           persistId,
           content: fullText,
@@ -2432,7 +2468,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         patchMessageAgentMetaWithResult(sessionId, target, { toolResultIsError: explicitIsError }),
       );
     }
-    if (!isSameContent && scope !== 'background') notePersistedMessage(sessionId, 'tool_result', target);
+    if (!isSameContent && scope !== 'background') notePersistedMessage(sessionId, 'tool_result', target, agentMeta);
     return {
       persistId: target,
       content: contentWithProcessMedia(contentMap, target, fullText),
@@ -2702,7 +2738,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         agentMeta: toolResultAgentMeta(meta, explicitIsError),
         createdAt: clampAfterToolUse(sessionId, toolUseId, createdAt),
       });
-      notePersistedMessage(sessionId, 'tool_result', persistId);
+      notePersistedMessage(sessionId, 'tool_result', persistId, agentMeta);
     };
 
     const pending = pendingFullTextByToolUseId.get(sessionId);
@@ -2755,7 +2791,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function resetTurnPersistState(sessionId: string): void {
-    assistantItemPersistIds.delete(sessionId);
+    resetAssistantStreams(sessionId, true);
     pendingSamplingItems.delete(sessionId);
     releaseUnfinalizedThinkingSnapshots(sessionId);
     toolResultIdByToolUseId.delete(sessionId);
@@ -2770,8 +2806,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     _turnStartedAtBySession.delete(sessionId);
     _turnAttemptTokenBySession.delete(sessionId);
     _turnDedupIdBySession.delete(sessionId);
-    lastPersistedMsgBySession.delete(sessionId);
-    lastBoundaryFlushedAssistantBySession.delete(sessionId);
     lastTopLevelAssistantPersistIdBySession.delete(sessionId);
     clearPluginProgressState(sessionId);
   }
@@ -2818,14 +2852,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     turnScope?: 'turn' | 'background',
     pluginProgressInputId?: string,
   ): string | undefined {
+    const stream = assistantStream(sessionId, agentMeta);
     if (
       getSessionDbAgentKind(sessionId) === 'codex' &&
+      !assistantParent(agentMeta) &&
       turnScope !== 'background' &&
       typeof data.agentMessageId === 'string'
     ) {
       const itemId = data.agentMessageId;
       let pending = pendingSamplingItems.get(sessionId);
-      const accepted = assistantItemPersistIds.get(sessionId)?.has(itemId) && !pending?.has(itemId);
+      const accepted = stream.itemPersistIds?.has(itemId) && !pending?.has(itemId);
       if (!accepted) {
         if (!pending) {
           pending = new Set();
@@ -2834,20 +2870,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         pending.add(itemId);
       }
     }
-    const persistId = assembleAssistantTextEvent(sessionId, data, agentMeta, turnScope, pluginProgressInputId);
+    const persistId = assembleAssistantTextEvent(sessionId, stream, data, agentMeta, turnScope, pluginProgressInputId);
     if (persistId && typeof data.agentMessageId === 'string' && turnScope !== 'background') {
-      let links = assistantItemPersistIds.get(sessionId);
-      if (!links) {
-        links = new Map();
-        assistantItemPersistIds.set(sessionId, links);
-      }
-      links.set(data.agentMessageId, persistId);
+      stream.itemPersistIds ??= new Map();
+      stream.itemPersistIds.set(data.agentMessageId, persistId);
     }
     return persistId;
   }
 
   function assembleAssistantTextEvent(
     sessionId: string,
+    stream: AssistantStream,
     data: {
       text?: unknown;
       isFinal?: unknown;
@@ -2874,16 +2907,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         ? data.agentMessageId
         : undefined;
 
-    const activeBlock = assistantBlocks.get(sessionId);
+    const activeBlock = stream.block;
     const linkedPersistId =
       agentMessageId && turnScope !== 'background'
-        ? assistantItemPersistIds.get(sessionId)?.get(agentMessageId)
+        ? stream.itemPersistIds?.get(agentMessageId)
         : undefined;
     const visible = isFinal ? stripInternalWebCitations(rawText) : '';
     if (isFinal && isFullText && linkedPersistId && activeBlock?.persistId === linkedPersistId && !visible) {
       const ownerScope = captureOwnerScope();
       activeBlock.text = '';
-      flushAssistantBlock(sessionId);
+      flushAssistantBlockInternal(sessionId, stream, null);
       broadcastMessageDeleted({ sessionId, clientId: linkedPersistId, clientIds: [linkedPersistId] }, ownerScope);
       return linkedPersistId;
     }
@@ -2940,7 +2973,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return linkedPersistId;
     }
     if (isFinal) {
-      const lateFinalCandidate = sealedAssistantLateFinalBySession.get(sessionId);
+      const lateFinalCandidate = stream.sealed;
       if (
         lateFinalCandidate &&
         visible.length > 0 &&
@@ -2981,11 +3014,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMessageId &&
       activeBlock.agentMessageId !== agentMessageId
     ) {
-      flushAssistantBlock(sessionId);
+      flushAssistantBlockInternal(sessionId, stream, null);
     }
 
     if (isFinal) {
-      const block = assistantBlocks.get(sessionId);
+      const block = stream.block;
       if (block) {
         const acceptedLongerPrefix =
           rawText.length > block.text.length && rawText.startsWith(block.text);
@@ -3003,8 +3036,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         }
         return block.persistId;
       }
-      const boundaryFlushed = lastBoundaryFlushedAssistantBySession.get(sessionId);
-      const lastPersisted = lastPersistedMsgBySession.get(sessionId);
+      const boundaryFlushed = stream.boundary;
+      const lastPersisted = stream.last;
       const atInteractionBoundary =
         lastPersisted?.role === 'ask_user' || lastPersisted?.role === 'plan_review';
       if (
@@ -3058,7 +3091,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         return boundaryFlushed.persistId;
       }
       if (visible) {
-        const last = lastPersistedMsgBySession.get(sessionId);
+        const last = stream.last;
         if (
           last &&
           last.role === 'assistant' &&
@@ -3082,9 +3115,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return undefined;
     }
 
-    let block = assistantBlocks.get(sessionId);
+    let block = stream.block;
     if (!block) {
-      lastBoundaryFlushedAssistantBySession.delete(sessionId);
+      stream.boundary = undefined;
       block = {
         persistId: createId(),
         text: rawText,
@@ -3092,7 +3125,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         agentMeta,
         createdAt: Date.now(),
       };
-      assistantBlocks.set(sessionId, block);
+      stream.block = block;
     } else {
       block.text += rawText;
       stampBlockAfterTurnStart(sessionId, block, turnScope);
@@ -3102,15 +3135,34 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return block.persistId;
   }
 
+  function* assistantStreamsWithMainLast(streams: Map<string, AssistantStream>) {
+    const main = streams.get(MAIN_ASSISTANT);
+    for (const stream of streams.values()) {
+      if (stream !== main) yield stream;
+    }
+    if (main) yield main;
+  }
+
   function flushAssistantBlock(
     sessionId: string,
     agentMetaFallback: AgentMeta | null = null,
+    scope: 'session' | 'stream' = 'session',
   ): void {
-    flushAssistantBlockInternal(sessionId, agentMetaFallback);
+    const streams = assistantStreams.get(sessionId);
+    if (!streams) return;
+    if (scope === 'stream') {
+      const stream = streams.get(assistantParent(agentMetaFallback));
+      if (stream) flushAssistantBlockInternal(sessionId, stream, agentMetaFallback);
+      return;
+    }
+    for (const stream of assistantStreamsWithMainLast(streams)) {
+      flushAssistantBlockInternal(sessionId, stream, agentMetaFallback);
+    }
   }
 
   function flushAssistantBlockInternal(
     sessionId: string,
+    stream: AssistantStream,
     agentMetaFallback: AgentMeta | null,
   ):
     | {
@@ -3120,16 +3172,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         agentMeta: AgentMeta | null;
       }
     | undefined {
-    const block = assistantBlocks.get(sessionId);
+    const block = stream.block;
     if (!block) return undefined;
-    assistantBlocks.delete(sessionId);
+    stream.block = undefined;
     const visible = stripInternalWebCitations(block.text);
     if (!visible) {
       if (pendingPluginProgressBySession.get(sessionId)?.persistId === block.persistId) {
         pendingPluginProgressBySession.delete(sessionId);
       }
       if (block.agentMessageId) {
-        const links = assistantItemPersistIds.get(sessionId);
+        const links = stream.itemPersistIds;
         if (links?.get(block.agentMessageId) === block.persistId)
           links.delete(block.agentMessageId);
       }
@@ -3139,7 +3191,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const candidateInputId = block.pluginProgressInputId ??
       (pendingCandidate?.persistId === block.persistId ? pendingCandidate.inputId : undefined);
     const fallback = agentMetaFallback ?? lastAgentMetaBySession.get(sessionId) ?? null;
-    const incompatibleFallback = candidateInputId && (fallback?.parentUuid || fallback?.botPrivateReply ||
+    const incompatibleFallback = assistantParent(fallback) !== assistantParent(block.agentMeta) ||
+      candidateInputId && (fallback?.parentUuid || fallback?.botPrivateReply ||
       fallback?.botTaskCoordination || fallback?.pluginProgressInputId ||
       (fallback?.replyToClientId && fallback.replyToClientId !== candidateInputId));
     const baseMeta = block.agentMeta ?? (incompatibleFallback ? null : fallback);
@@ -3166,11 +3219,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         pendingCandidate.persisted = true;
       }
     }
-    lastBoundaryFlushedAssistantBySession.set(sessionId, {
+    stream.boundary = {
       persistId: block.persistId,
       text: visible,
       ...(block.agentMessageId ? { agentMessageId: block.agentMessageId } : {}),
-    });
+    };
     return {
       persistId: block.persistId,
       text: visible,
@@ -3183,19 +3236,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     agentMetaFallback: AgentMeta | null = null,
   ): void {
-    const flushed = flushAssistantBlockInternal(sessionId, agentMetaFallback);
-    if (!flushed) return;
-    sealedAssistantLateFinalBySession.delete(sessionId);
-    const requestId = flushed.agentMeta?.requestId;
-    const uuid = flushed.agentMeta?.uuid;
-    if (!requestId && !uuid) return;
-    sealedAssistantLateFinalBySession.set(sessionId, {
-      persistId: flushed.persistId,
-      text: flushed.text,
-      ...(flushed.agentMessageId ? { agentMessageId: flushed.agentMessageId } : {}),
-      ...(requestId ? { requestId } : {}),
-      ...(uuid ? { uuid } : {}),
-    });
+    const streams = assistantStreams.get(sessionId);
+    if (!streams) return;
+    for (const stream of assistantStreamsWithMainLast(streams)) {
+      const flushed = flushAssistantBlockInternal(sessionId, stream, agentMetaFallback);
+      if (!flushed) continue;
+      const requestId = flushed.agentMeta?.requestId;
+      const uuid = flushed.agentMeta?.uuid;
+      stream.sealed = requestId || uuid ? {
+        persistId: flushed.persistId,
+        text: flushed.text,
+        agentMessageId: flushed.agentMessageId,
+        requestId,
+        uuid,
+      } : undefined;
+    }
   }
 
   async function latestMessageCreatedAt(sessionId: string): Promise<number | undefined> {
@@ -3422,7 +3477,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       createTurnErrorWaiter(sessionId, persistId);
     }
 
-    const blockCreatedAt = standalone ? undefined : assistantBlocks.get(sessionId)?.createdAt;
+    const blockCreatedAt = standalone ? undefined : mainAssistantStream(sessionId)?.block?.createdAt;
     if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
       content: { ...buildTurnErrorContent(sessionId, data, message), ...category },
@@ -3563,12 +3618,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function clearSessionPersistState(sessionId: string): void {
     lastStreamRowAtBySession.delete(sessionId);
     samplingRuntimeIds.delete(sessionId);
-    assistantItemPersistIds.delete(sessionId);
+    assistantStreams.delete(sessionId);
     pendingSamplingItems.delete(sessionId);
     clearSessionThinkingSnapshots(sessionId);
     clearCodexPlanRowsForSession(sessionId);
-    assistantBlocks.delete(sessionId);
-    sealedAssistantLateFinalBySession.delete(sessionId);
     backgroundTurnPersistStatesBySession.delete(sessionId);
     lastAgentMetaBySession.delete(sessionId);
     knownToolUseIdsBySession.delete(sessionId);
@@ -3581,8 +3634,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolResultIdByToolUseId.delete(sessionId);
     pendingFullTextByToolUseId.delete(sessionId);
     toolResultContentByClientId.delete(sessionId);
-    lastPersistedMsgBySession.delete(sessionId);
-    lastBoundaryFlushedAssistantBySession.delete(sessionId);
     lastAssistantPersistIdBySession.delete(sessionId);
     lastTopLevelAssistantPersistIdBySession.delete(sessionId);
     clearPluginProgressState(sessionId);

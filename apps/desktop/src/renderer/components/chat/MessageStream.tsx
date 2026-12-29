@@ -17,6 +17,7 @@ import { animateFocusScroll } from './animateFocusScroll';
 import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
+import type { MessageViewportEntry } from './useMessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
@@ -342,7 +343,7 @@ import { AgentTaskCard } from './AgentTaskCard';
 import { TurnChangesCard } from './TurnChangesCard';
 import { useBotGeneratedFileDeliveries } from '@/features/bots/useBotGeneratedFileDeliveries';
 import { GeneratedFilesCard, generatedFilesCheckKey } from './GeneratedFilesCard';
-import { WorkGroupBlock, type WorkGroupChild } from './WorkGroupBlock';
+import { WorkFoldImagesMounted, WorkGroupBlock, type WorkGroupChild } from './WorkGroupBlock';
 import {
   extractAnchorCardId,
   extractGhostCardId,
@@ -503,6 +504,7 @@ type MessageStreamProps = {
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
   onRetryError?: () => Promise<void>;
+  onViewBalance?: () => void;
   onReselectFailedModel?: () => void;
   showSavedPiInterruptedReplies?: boolean;
   activeVoiceCallId?: string | null;
@@ -3333,6 +3335,7 @@ export function MessageStream({
   activeErrorClientId = null,
   retryErrorClientId = null,
   onRetryError,
+  onViewBalance,
   onReselectFailedModel,
   showSavedPiInterruptedReplies = false,
   activeVoiceCallId = null,
@@ -3989,12 +3992,14 @@ export function MessageStream({
     : focusedRenderItemKey, [allRenderItems, focusAnchorClientId, silentTurnsFold, focusedRenderItemKey]);
   const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRowKey &&
     !visibleRenderItems.some((item) => item.key === focusedRowKey));
-  const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
+  const prevViewportEntriesRef = useRef<MessageViewportEntry[]>([]);
   const viewportEntries = useMemo(() => {
-    const next = visibleMetadataItems.map((item, index) => ({
+    const next = visibleMetadataItems.map((item, index): MessageViewportEntry => ({
       key: item.key,
-      retain:
-        item.type !== 'message' ||
+      retain: item.type === 'work_group' ||
+        (item.type === 'tool_media' && item.items.every(media => media.kind === 'image' && !media.modelFile))
+        ? 'nearby'
+        : item.type !== 'message' ||
         item.message.isStreaming === true ||
         Boolean(item.message.systemCardType) ||
         (item.message.role === 'user' && visibleMetadataItems[index + 1]?.type === 'work_group'
@@ -7732,10 +7737,10 @@ export function MessageStream({
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
+          {sessionId ? (
+            <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
+          ) : null}
           <div className="relative h-full w-full">
-            {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
-            ) : null}
             <div
               ref={scrollRef}
               data-scroll-container=""
@@ -7793,7 +7798,8 @@ export function MessageStream({
                           <ImageGalleryContext.Provider value={sessionImageGallery}>
                           <ImageGalleryScopeContext.Provider value={item.key}>
                             {(() => {
-                    if (itemIndex >= 0 && !messageViewport.shouldMount(viewportEntries[itemIndex])) {
+                    const shouldMount = itemIndex < 0 || messageViewport.shouldMount(viewportEntries[itemIndex]);
+                    if (!shouldMount && item.type !== 'work_group') {
                       return (
                                   <div key={item.key} data-render-item-key={item.key}
                         data-message-client-id={item.type === 'message' ? item.message.clientId : undefined}
@@ -7934,20 +7940,21 @@ export function MessageStream({
 
                     if (item.type === 'work_group') {
                       return (
-                        <WorkGroupRenderItemView
-                          key={item.key}
-                          item={item}
-                          context={workGroupRenderContext}
-                          focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
-                          focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
-                          highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
-                          onJumpToMessage={onJumpToMessage}
-                          startsUnread={botUnreadBoundaryKey === item.key}
-                          groupTimestamp={botTimeGroupsByRow.get(item.key)}
-                          compact={false}
-                          companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
-                          companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
-                        />
+                        <WorkFoldImagesMounted.Provider key={item.key} value={shouldMount}>
+                          <WorkGroupRenderItemView
+                            item={item}
+                            context={workGroupRenderContext}
+                            focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
+                            focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
+                            highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
+                            onJumpToMessage={onJumpToMessage}
+                            startsUnread={botUnreadBoundaryKey === item.key}
+                            groupTimestamp={botTimeGroupsByRow.get(item.key)}
+                            compact={false}
+                            companionAvatar={simplifiedBotConversation ? botAvatarFor(item.key) : undefined}
+                            companionContinuation={simplifiedBotConversation && botContinuationKeys.has(item.key)}
+                          />
+                        </WorkFoldImagesMounted.Provider>
                       );
                     }
 
@@ -8052,6 +8059,7 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onViewBalance={msg.role === 'error' ? onViewBalance : undefined}
                         onReselectFailedModel={msg.role === 'error' && msg.clientId === messages.at(-1)?.clientId
                           ? onReselectFailedModel : undefined}
                         onRetryError={
@@ -8267,6 +8275,7 @@ export const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability,
   isActiveError,
   onRetryError,
+  onViewBalance,
   onReselectFailedModel,
   savedInterruptedReply,
   localFileRefs,
@@ -8307,6 +8316,7 @@ export const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   isActiveError?: boolean;
   onRetryError?: () => Promise<void>;
+  onViewBalance?: () => void;
   onReselectFailedModel?: () => void;
   savedInterruptedReply?: boolean;
   localFileRefs: readonly KnownLocalFileRef[];
@@ -8540,6 +8550,7 @@ export const MessageItem = memo(function MessageItem({
           canOpenPluginSettings={canOpenPluginSettings}
           onDiagnose={onDiagnoseError}
           onRetry={onRetryError}
+          onViewBalance={onViewBalance}
           onReselectFailedModel={onReselectFailedModel}
         />
       );

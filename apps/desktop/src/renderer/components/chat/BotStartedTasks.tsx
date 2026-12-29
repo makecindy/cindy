@@ -208,7 +208,7 @@ export function useOpenLinkedTask(
         : buildSessionDeepLink(target.sessionId, { deviceId })
       : '',
   );
-  if (!target || navigationMode === 'sidebar-embedded') return null;
+  if (!target) return null;
 
   return () => {
     const canPeekInAttachedPanel =
@@ -261,7 +261,7 @@ export function useOpenLinkedTask(
       }));
       return;
     }
-    void openTarget(false).catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
+    void openTarget(navigationMode === 'sidebar-embedded').catch(() => toast.error(t('chat.markdownRenderer.openLinkFailed')));
   };
 }
 

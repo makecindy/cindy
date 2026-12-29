@@ -773,6 +773,9 @@ export function createInputQueue(deps) {
       staleTerminals: { isFencedStaleTerminal: (id, meta) => coordinator.isFencedStaleTerminal(id, meta) },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       onContinuationBoundary: id => coordinator.wakeSession(id, 'turn-continuation-boundary'),
+      onSessionClosed: id => {
+        if (!closing && !profileHold && isCurrent()) coordinator.onExternalTurnSettled(id);
+      },
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       onPluginTerminal: (id, execution, event, error, outputId) =>
         pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId),
@@ -1446,6 +1449,7 @@ export function createInputQueue(deps) {
         cancelAutoResume: autoResume.cancelSchedulerAutoResume,
       }),
       isTurnRunning: executor.isRunning,
+      isExecutionPaused: id => coordinator.isExecutionPaused(id),
       isTurnSettling: executor.isSettling,
       isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
       drainHistory: id => executor.drainHistory(id),

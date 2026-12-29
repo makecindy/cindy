@@ -3152,6 +3152,11 @@ export function ChatInput({
       ),
     [handleVoiceInputStop],
   );
+  const voiceCancelCountRef = useRef(0);
+  const handleVoiceInputCancel = useCallback(() => {
+    voiceCancelCountRef.current += 1;
+    return voiceInput.cancel();
+  }, [voiceInput.cancel]);
 
   const voiceShortcutRef = useRef(voiceInputSettings.shortcut);
   const voiceInputSettingsRef = useRef(voiceInputSettings);
@@ -3163,7 +3168,7 @@ export function ChatInput({
   const voiceInputStopRef = useRef(handleVoiceInputStopWithRefinement);
   voiceInputBusyRef.current = voiceInput.isBusy;
   voiceDraftTextRef.current = voiceInput.draftText;
-  const voiceInputCancelRef = useRef(voiceInput.cancel);
+  const voiceInputCancelRef = useRef(handleVoiceInputCancel);
   const voiceInputStopAndSendRef = useRef<
     (deliveryMode?: MessageDeliveryMode) => void | Promise<void>
   >(() => {});
@@ -3209,7 +3214,7 @@ export function ChatInput({
     voiceInputPrepareRef.current = voiceInput.prepare;
     voiceInputHandleUndoKeyDownRef.current = voiceInput.handleUndoKeyDown;
     voiceInputStopRef.current = handleVoiceInputStopWithRefinement;
-    voiceInputCancelRef.current = voiceInput.cancel;
+    voiceInputCancelRef.current = handleVoiceInputCancel;
     handleVoiceInputStartRef.current = handleVoiceInputStart;
     disabledRef.current = composerEditorLocked;
     disableAutofocusRef.current = disableAutofocus;
@@ -3218,9 +3223,9 @@ export function ChatInput({
     composerEditorLocked,
     disableAutofocus,
     focusOnStorageKeyChange,
+    handleVoiceInputCancel,
     handleVoiceInputStart,
     handleVoiceInputStopWithRefinement,
-    voiceInput.cancel,
     voiceInput.getState,
     voiceInput.handleUndoKeyDown,
     voiceInput.prepare,
@@ -6378,10 +6383,17 @@ export function ChatInput({
             return;
           }
           const captureReviewAction = bindReviewAction();
+          const cancelCount = voiceCancelCountRef.current;
           const stopAndSend = (async () => {
             try {
               await handleVoiceInputStop({ waitForRefinement: true });
             } catch {
+              return;
+            }
+            if (voiceCancelCountRef.current !== cancelCount) {
+              if (frozenVoiceSendRef.current?.kind === 'send') {
+                frozenVoiceSendRef.current = null;
+              }
               return;
             }
             await dispatchSend(deliveryMode, captureReviewAction);
