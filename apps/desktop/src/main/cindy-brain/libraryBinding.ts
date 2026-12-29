@@ -615,7 +615,7 @@ export class LibraryBindingStore {
           message: `无法确认目录身份(${err instanceof Error ? err.message : String(err)})`,
         };
       }
-      const data = await this.readData(access);
+      const data = await this.readData(access, true);
       const prev = data.bindings[ghostId];
       opts?.assertRecord?.(prev ?? null);
       const record: LibraryBindingRecord = {
@@ -635,7 +635,7 @@ export class LibraryBindingStore {
 
   async removeBinding(ghostId: string, assertRecord?: (record: LibraryBindingRecord | null) => void): Promise<void> {
     await this.runSerialized(async (access) => {
-      const data = await this.readData(access);
+      const data = await this.readData(access, true);
       assertRecord?.(data.bindings[ghostId] ?? null);
       if (!(ghostId in data.bindings)) return;
       delete data.bindings[ghostId];
@@ -705,7 +705,7 @@ export class LibraryBindingStore {
 
   async markLibraryReady(ghostId: string): Promise<void> {
     await this.runSerialized(async (access) => {
-      const data = await this.readData(access);
+      const data = await this.readData(access, true);
       const rec = data.bindings[ghostId];
       if (!rec || rec.libraryReady === true) return;
       data.bindings[ghostId] = { ...rec, libraryReady: true };
