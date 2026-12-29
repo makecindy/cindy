@@ -256,6 +256,69 @@ async function main() {
     'PASS: directory access, locked/read-only files, cancellation, child exit and identity/scope preservation',
   );
 
+  const normRoot = path.join(root, 'normalize-cases');
+  const normFresh = path.join(normRoot, 'fresh', 'CindyInstallerProbe');
+  const normEmpty = path.join(normRoot, 'empty', 'CindyInstallerProbe');
+  const normExistingExe = path.join(normRoot, 'existing-exe', 'CindyInstallerProbe');
+  const normExistingUninst = path.join(normRoot, 'existing-uninst', 'CindyInstallerProbe');
+  const normUserOwned = path.join(normRoot, 'user-owned', 'cindyinstallerprobe');
+  const normParentContains = path.join(normRoot, 'Users', 'cindyinstallerprobe', 'Documents');
+  const normSubstring = path.join(normRoot, 'MyCindyInstallerProbe');
+  const normAppsDir = path.join(normRoot, 'Apps');
+  const normNestedParent = path.join(normRoot, 'nested-collision');
+  const normNestedChild = path.join(normNestedParent, 'CindyInstallerProbe');
+  const normUpdatedCustom = path.join(normRoot, 'custom-upgrade-dir');
+
+  await fs.mkdir(normEmpty, { recursive: true });
+  await fs.mkdir(normExistingExe, { recursive: true });
+  await fs.writeFile(path.join(normExistingExe, 'CindyInstallerProbe.exe'), 'exe fixture');
+  await fs.writeFile(path.join(normExistingExe, 'extra.txt'), 'extra');
+  await fs.mkdir(normExistingUninst, { recursive: true });
+  await fs.writeFile(
+    path.join(normExistingUninst, 'Uninstall CindyInstallerProbe.exe'),
+    'uninstaller fixture',
+  );
+  await fs.mkdir(normUserOwned, { recursive: true });
+  await fs.writeFile(path.join(normUserOwned, 'photo.jpg'), 'user file');
+  await fs.mkdir(normParentContains, { recursive: true });
+  await fs.mkdir(normSubstring, { recursive: true });
+  await fs.mkdir(normAppsDir, { recursive: true });
+  await fs.mkdir(normNestedChild, { recursive: true });
+  await fs.writeFile(path.join(normNestedChild, 'notes.txt'), 'user notes');
+  await fs.mkdir(normUpdatedCustom, { recursive: true });
+  await fs.writeFile(path.join(normUpdatedCustom, 'existing.txt'), 'existing');
+
+  const normalizeAssertions = [
+    [normFresh, normFresh],
+    [normEmpty, normEmpty],
+    [`${normEmpty}\\`, normEmpty],
+    [`${normEmpty}/`, normEmpty],
+    [normExistingExe, normExistingExe],
+    [normExistingUninst, normExistingUninst],
+    [normUserOwned, path.join(normUserOwned, 'CindyInstallerProbe')],
+    [`${normUserOwned}\\`, path.join(normUserOwned, 'CindyInstallerProbe')],
+    [normParentContains, path.join(normParentContains, 'CindyInstallerProbe')],
+    [normSubstring, path.join(normSubstring, 'CindyInstallerProbe')],
+    [`${normAppsDir}\\`, path.join(normAppsDir, 'CindyInstallerProbe')],
+    [`${normAppsDir}/`, path.join(normAppsDir, 'CindyInstallerProbe')],
+    [normNestedParent, path.join(normNestedChild, 'CindyInstallerProbe')],
+    ['C:\\', 'C:\\CindyInstallerProbe'],
+  ];
+  for (const [inputDir, expectedDir] of normalizeAssertions) {
+    const normalized = await runCase('normalize', { directory: inputDir });
+    assert.equal(normalized.failed, '0', `normalize failed for ${inputDir}`);
+    assert.equal(normalized.directory, expectedDir, `normalize mismatch for ${inputDir}`);
+  }
+
+  const updatedCustomResult = await runCase('before-install-updated', {
+    directory: normUpdatedCustom,
+  });
+  assert.equal(updatedCustomResult.failed, '0');
+  assert.equal(updatedCustomResult.directory, normUpdatedCustom);
+  console.log(
+    'PASS: directory normalization protects user folders while preserving default, empty, existing, and --updated paths',
+  );
+
   const { getBinFromUrl } = require('app-builder-lib/out/binDownload');
   const nsisResources = await getBinFromUrl(
     'nsis-resources',

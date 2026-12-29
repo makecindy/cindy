@@ -4,7 +4,6 @@
 !include LogicLib.nsh
 !include FileFunc.nsh
 !include UAC.nsh
-!include StrContains.nsh
 
 Var cindyDirectoryElevation
 Var cindyRequestedDirectory
@@ -112,11 +111,60 @@ Var cindyDirectoryMessage
     FunctionEnd
 
     Function CindyNormalizeDirectory
-      ; Match the stock assisted installer's application subdirectory behavior.
-      ${StrContains} $0 "${APP_FILENAME}" $INSTDIR
-      ${If} $0 == ""
-        StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
+      Push $0
+      Push $1
+      Push $2
+      Push $3
+
+      StrCpy $0 $INSTDIR
+      ${Do}
+        StrCpy $1 $0 1 -1
+        ${If} $1 == "\"
+        ${OrIf} $1 == "/"
+          StrCpy $0 $0 -1
+        ${Else}
+          ${ExitDo}
+        ${EndIf}
+      ${Loop}
+
+      ${If} $0 != ""
+        ${For} $3 0 3
+          ${GetRoot} "$0" $1
+          ${If} $0 != $1
+            ${GetFileName} "$0" $1
+            ${If} $1 == "${APP_FILENAME}"
+              System::Call 'kernel32::GetFileAttributesW(w r0) i.r1 ?e'
+              Pop $2
+              ${If} $1 == -1
+                ${If} $2 == 2
+                ${OrIf} $2 == 3
+                  ${ExitFor}
+                ${EndIf}
+              ${Else}
+                IntOp $1 $1 & 0x10
+                ${If} $1 != 0
+                  ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+                  ${OrIf} ${FileExists} "$0\${UNINSTALL_FILENAME}"
+                    ${ExitFor}
+                  ${EndIf}
+                  ${DirState} "$0" $2
+                  ${If} $2 == 0
+                    ${ExitFor}
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+          StrCpy $0 "$0\${APP_FILENAME}"
+        ${Next}
+        StrCpy $INSTDIR $0
       ${EndIf}
+
+      ClearErrors
+      Pop $3
+      Pop $2
+      Pop $1
+      Pop $0
     FunctionEnd
 
     Function CindyDirectoryPre
@@ -144,7 +192,9 @@ Var cindyDirectoryMessage
     FunctionEnd
 
     Function CindyDirectoryBeforeInstall
-      Call CindyNormalizeDirectory
+      ${IfNot} ${isUpdated}
+        Call CindyNormalizeDirectory
+      ${EndIf}
       Call CindyEnsureDirectoryWritable
       ${If} ${Errors}
         ; Abort in an instfiles PRE would skip to the finish page. Quit instead.
