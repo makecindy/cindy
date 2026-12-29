@@ -16,7 +16,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { withProjectCheckout } from '../../../../../../packages/maker-core/src/agents/shared/project-checkout';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSessionState';
-import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
+import { markSharedGuestSteer, withSharedGuestInput } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { isPersistedOrcaWorkerSessionSync, notePersistedOrcaWorkerSession, resetSessionFlagRegistryForTesting } from '../../localDb/sessionFlagRegistry';
@@ -147,6 +147,29 @@ async function reserve(onCheckout?: (sessionId: string) => void) {
   return { id, repo, meta, head, snapshot, request, options };
 }
 
+it('accepts case-only Windows differences across recovery bindings without accepting another checkout', async () => {
+  const { id, repo, meta } = await reserve();
+  const otherCase = repo.toUpperCase();
+  const dir = path.join(otherCase, '.cindy-worktrees', meta.name);
+  const row = { status: 'active', workingDir: meta.path, worktreePath: meta.path, projectDir: repo };
+  const recover = (patch = {}) => reserveRecoveredProject(id, dir, 'pi', async () => ({ ...row, ...patch }), guard);
+  const platform = vi.spyOn(process, 'platform', 'get');
+  try {
+    platform.mockReturnValue('linux');
+    expect(await recover()).toBe(false);
+    platform.mockReturnValue('win32');
+    expect(await recover({ workingDir: meta.path + '-other' })).toBe(false);
+    expect(await recover({ worktreePath: meta.path + '-other' })).toBe(false);
+    expect(await recover({ projectDir: repo + '-other' })).toBe(false);
+    expect(await recover()).toBe(true);
+    const opts = { workingDir: dir, agentKind: 'pi' } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    expect(opts.imProjectQuery?.snapshot?.commit).toBe(meta.pendingCommit);
+  } finally {
+    platform.mockRestore();
+  }
+}, 30_000);
+
 it('withdraws access to the owner permission mode during a guest turn', async () => {
   const { id, snapshot } = await reserve();
   expect(snapshot.isOwnerTurn?.()).toBe(true);
@@ -263,8 +286,22 @@ it.each(['manual', 'automatic'] as const)('recovers a removed task in read-only 
     await prepareProjectCheckout(id, opts, guard);
     return opts;
   };
-  for (const opts of [await open(), await open()]) {
+  const owner = await open();
+  await withSharedGuestInput(id, async () => {
+    const guest = await open();
+    const snapshot = guest.imProjectQuery!.snapshot!;
+    expect(guest.readOnlyTools).toBe(true);
+    expect(snapshot.recoveredProject).toEqual({ generation });
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow('requires the task owner');
+    expect(snapshot.isOwnerTurn?.()).toBe(false);
+    expect(owner.imProjectQuery?.snapshot?.isOwnerTurn?.()).toBe(false);
+    const result = JSON.parse(await snapshot.read('snapshot_read', { path: 'project.txt' }));
+    expect(result.items[0].text).toBe('original');
+    expect(await checkoutRecoveredProject(id, generation, async () => row, guard)).toEqual({ ok: false });
+  });
+  for (const opts of [owner, await open()]) {
     expect(opts.readOnlyTools).toBe(true);
+    expect(opts.imProjectQuery?.snapshot?.isOwnerTurn?.()).toBe(true);
     expect(opts.imProjectQuery?.snapshot?.recoveredProject).toEqual({ root: repo, generation });
   }
   expect(await checkoutRecoveredProject(id, created.meta.generation, async () => row, guard)).toEqual({ ok: false });

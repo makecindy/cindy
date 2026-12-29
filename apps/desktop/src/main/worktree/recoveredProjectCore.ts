@@ -4,9 +4,10 @@ import { eq } from 'drizzle-orm';
 import { sessions } from '../localDb/schema.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { isRecoveredProjectReservation } from '../../shared/managedWorktreePaths.js';
 import { parseManagedWorktreePath } from './restorePlanCore.js';
+import { pathKey } from './liveSessionRefs.js';
 import { captureOwnerStamp, getForRead } from './worktreeStore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
 
@@ -38,28 +39,30 @@ export async function reserveRecoveredProject(
   assertWritable: () => void,
 ): Promise<boolean> {
   const target = path.resolve(dir);
+  const targetKey = pathKey(target);
   const parsed = parseManagedWorktreePath(target);
-  if (!parsed || !agentKind || !['claude-code', 'codex', 'pi'].includes(agentKind)) return false;
+  if (!targetKey || !parsed || !agentKind || !['claude-code', 'codex', 'pi'].includes(agentKind)) return false;
+  const baseKey = pathKey(parsed.baseRepo);
   const scope = activeOwnerScopeKey();
   const owner = captureOwnerStamp().dataOwnerId;
   const guard = () => {
     assertWritable();
     if (!owner || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
-        captureOwnerStamp().dataOwnerId !== owner || isSharedGuestTurnActive(id)) {
+        captureOwnerStamp().dataOwnerId !== owner || isSharedGuestInput(id)) {
       throw new Error('Project recovery ownership changed');
     }
   };
   guard();
   const row = await readBinding();
   if (!row?.workingDir || row.status !== 'active' || row.remoteHostId || row.agentDeviceId ||
-      path.resolve(row.workingDir) !== target ||
-      (row.worktreePath && path.resolve(row.worktreePath) !== target) ||
-      (row.projectDir && path.resolve(row.projectDir) !== parsed.baseRepo) ||
+      pathKey(row.workingDir) !== targetKey ||
+      (row.worktreePath && pathKey(row.worktreePath) !== targetKey) ||
+      (row.projectDir && pathKey(row.projectDir) !== baseKey) ||
       (!row.worktreePath && !row.projectDir)) return false;
   guard();
   const previous = getForRead(id);
   if (previous && (previous.ownerStamp?.dataOwnerId !== owner || previous.sessionId !== id ||
-      previous.path !== target || previous.baseRepo !== parsed.baseRepo || !previous.generation ||
+      pathKey(previous.path) !== targetKey || pathKey(previous.baseRepo) !== baseKey || !previous.generation ||
       previous.quarantinePath || previous.ephemeral || previous.backgroundCheckoutPending ||
       previous.pendingSessionTransfer || previous.activatingBranch)) return false;
   if (previous?.pendingCommit) {
@@ -76,5 +79,5 @@ export async function reserveRecoveredProject(
     recoverMissing: { path: target, generation: previous?.generation ?? null },
   });
   guard();
-  return result.ok && result.meta.path === target && isRecoveredProjectReservation(result.meta);
+  return result.ok && pathKey(result.meta.path) === targetKey && isRecoveredProjectReservation(result.meta);
 }

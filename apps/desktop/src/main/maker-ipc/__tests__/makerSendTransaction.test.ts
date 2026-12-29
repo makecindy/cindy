@@ -130,7 +130,8 @@ import {
   isSharedGuestMemoryBlocked,
   isSharedGuestMemoryConfirmedForTurn,
 } from '../../maker-host/sharedGuestMemoryGuard.js';
-import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestInput, isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
+import { SHARED_TASK_REPLAY_AUTHOR } from '../sharedTaskReplay.js';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -8052,6 +8053,64 @@ describe('message source notes', () => {
     );
     expect(persistedMeta(deps).sourcePlugin).toEqual({ pluginId: 'gh-1', name: 'Reviewer' });
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
+  });
+
+  it.each(['pi', 'claude-code', 'codex'] as const)('refreshes recovered %s access for guest input, replay and the returning owner', async agentKind => {
+    const { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } = await import('../../im/shared/channelSessionLanes.js');
+    const id = 'shared-recovery-' + agentKind;
+    await noteSessionStartAccountIndex(id, false, { shared: true });
+    const root = path.resolve('/repo');
+    const workDir = path.join(root, '.cindy-worktrees', 'removed');
+    const author = { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id };
+    const opts = { id, agentKind, workingDir: workDir, model: 'test-model', resumeSessionId: 'native' };
+    let generation: string | undefined = 'reserved';
+    const launch = () => createSession({
+      id, agentKind, workDir,
+      imProjectQuery: generation ? {
+        requested: false, invoke: vi.fn(),
+        snapshot: {
+          commit: 'a'.repeat(40), read: vi.fn(), activate: vi.fn(),
+          recoveredProject: { generation, ...(!isSharedGuestInput(id) ? { root } : {}) },
+        },
+      } : undefined,
+    });
+    const owner = launch();
+    let current = owner;
+    const { deps } = createDeps({
+      getSession: () => current,
+      readSessionWorkingDirFromDb: async () => workDir,
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ ...opts }),
+      recoveredProjectGeneration: () => generation,
+      bootstrapSession: vi.fn(async () => {
+        current = launch();
+        return { session: current, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+    });
+    const tx = createMakerSendTransaction(deps);
+    try {
+      await expect(tx.sendToAgentAccepted(id, 'Guest', undefined, {
+        persistUserMessage: { clientId: 'guest-1', content: 'Guest', sharedTaskAuthor: author },
+      })).resolves.toMatchObject({ accepted: true });
+      const guest = current;
+      expect(owner.send).not.toHaveBeenCalled();
+      expect(guest.imProjectQuery?.snapshot?.recoveredProject).toEqual({ generation });
+      expect(isSharedGuestInput(id)).toBe(false);
+      await expect(tx.sendToAgentAccepted(id, 'Replay', undefined, { [SHARED_TASK_REPLAY_AUTHOR]: author }))
+        .resolves.toMatchObject({ accepted: true });
+      expect(guest.send).toHaveBeenCalledTimes(2);
+      await expect(tx.sendToAgentAccepted(id, 'Owner')).resolves.toMatchObject({ accepted: true });
+      expect(current.imProjectQuery?.snapshot?.recoveredProject).toEqual({ root, generation });
+      expect(current.send).toHaveBeenCalledOnce();
+      await expect(tx.sendToAgentAccepted(id, 'Replay again', undefined, { [SHARED_TASK_REPLAY_AUTHOR]: author }))
+        .resolves.toMatchObject({ accepted: true });
+      expect(current.imProjectQuery?.snapshot?.recoveredProject).toEqual({ generation });
+      generation = undefined;
+      await expect(tx.sendToAgentAccepted(id, 'Checked out')).resolves.toMatchObject({ accepted: true });
+      expect(current.imProjectQuery).toBeUndefined();
+      expect(deps.bootstrapSession).toHaveBeenCalledTimes(4);
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
   });
 
   it.each(['bypassPermissions', 'auto', 'ask'] as const)('keeps the host mode %s throughout a shared member turn', async mode => {

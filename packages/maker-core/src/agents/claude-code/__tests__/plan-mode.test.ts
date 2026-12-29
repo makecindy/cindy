@@ -663,7 +663,7 @@ describe('ClaudeCodeAgent plan mode', () => {
     } finally { await handle.close(); }
   });
 
-  it('allows scoped reads of the recovered main project and denies edits even in full access mode', async () => {
+  it.each(['owner', 'guest'])('limits recovered project reads to the owner even in full access mode: %s', async actor => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const root = await makeTempDir();
     const workingDir = path.join(root, '.cindy-worktrees', 'removed');
@@ -673,16 +673,17 @@ describe('ClaudeCodeAgent plan mode', () => {
     sdkMock.query.mockReturnValue(createFakeQuery());
     const handle = await new ClaudeCodeAgent(createDeps()).startSession({
       sessionId: 'recovered-project', workingDir, model: 'claude-opus-4-6', readOnlyTools: true,
-      permissionMode: 'bypassPermissions', extraDirs: [root], writableDirs: [],
+      permissionMode: 'bypassPermissions', extraDirs: actor === 'owner' ? [root] : [], writableDirs: [],
       imProjectQuery: { requested: false, invoke: vi.fn(), snapshot: {
-        commit: 'b'.repeat(40), recoveredProject: { root, generation: 'recovered' }, read: vi.fn(), activate: vi.fn(),
+        commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => actor === 'owner',
+        recoveredProject: { generation: 'recovered', ...(actor === 'owner' ? { root } : {}) },
       } },
     });
     try {
       const check = sdkMock.query.mock.calls.at(-1)?.[0]?.options.hooks.PreToolUse[0].hooks[0];
       for (const name of ['Read', 'Edit', 'Write', 'Bash']) {
         await expect(check({ hook_event_name: 'PreToolUse', tool_name: name, tool_input: { file_path: file } }))
-          .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: name === 'Read' ? 'allow' : 'deny' } });
+          .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: name === 'Read' && actor === 'owner' ? 'allow' : 'deny' } });
       }
       expect(await fs.readFile(file, 'utf8')).toBe('uncommitted');
     } finally { await handle.close(); }

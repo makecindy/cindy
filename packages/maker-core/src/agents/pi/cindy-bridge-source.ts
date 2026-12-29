@@ -5432,7 +5432,8 @@ export default async function cindyBridge(piApi: any) {
   });
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
-  const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
+  const guestSnapshot = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot-guest';
+  const snapshotQuery = guestSnapshot || process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
   const snapshotCheckoutHint = 'The read-only snapshot limits plugin calls and web access and cannot control desktop apps. '
     + 'Try approved project queries first for external reads. Call cindy_request_worktree with {} for ${SNAPSHOT_TASK_ACTIONS}, '
     + 'or when the request requires local commands/scripts, local plugins or local MCP servers. No edit or Git commit is required. '
@@ -5440,6 +5441,10 @@ export default async function cindyBridge(piApi: any) {
   const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
   if (imWorktreeToken) {
     pi.on('session_start', () => {
+      if (guestSnapshot) {
+        pi.setActiveTools(['cindy_project_query']);
+        return;
+      }
       const active = pi.getActiveTools();
       const allowed = ['cindy_request_worktree', ...(imQueryEnabled ? ['cindy_project_query'] : [])];
       const missing = allowed.filter(name => !active.includes(name));
@@ -5459,7 +5464,7 @@ export default async function cindyBridge(piApi: any) {
         },
       });
     }
-    pi.registerTool({
+    if (!guestSnapshot) pi.registerTool({
       name: 'cindy_request_worktree',
       label: 'Request worktree',
       description: snapshotQuery
@@ -6538,8 +6543,9 @@ export default async function cindyBridge(piApi: any) {
     }
     const permission = currentPermissionState();
     if (permission.reviewOnly) {
-      if (event.toolName === 'cindy_request_worktree' && imWorktreeToken) return;
       if (event.toolName === 'cindy_project_query' && imQueryEnabled) return;
+      if (guestSnapshot && imWorktreeToken) return { block: true, reason: 'Only pinned project queries are available on this guest turn.' };
+      if (event.toolName === 'cindy_request_worktree' && imWorktreeToken) return;
       if (
         READONLY_BUILTINS.has(event.toolName)
         && normalizeReviewReadInput(

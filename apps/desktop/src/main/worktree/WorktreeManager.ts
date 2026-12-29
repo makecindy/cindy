@@ -530,18 +530,19 @@ async function getTakenNames(
     taken.add(meta.name);
     if (meta.path) taken.add(path.basename(meta.path));
   };
+  const missingKey = pathKey(missing?.path);
+  const baseKey = pathKey(baseRepo);
   for (const meta of sources?.entries ?? store.getAll()) {
-    if (missing && meta.sessionId === missing.sessionId && meta.path === missing.path) continue;
-    if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
+    if (missing && missingKey && meta.sessionId === missing.sessionId && pathKey(meta.path) === missingKey) continue;
+    if (pathKey(meta.baseRepo) === baseKey) {
       reserveNames(meta);
     }
   }
   try {
-    const resolvedBaseRepo = path.resolve(baseRepo);
     for (const record of await (sources?.recycleRecords ?? listRecycleRecords)()) {
       if (record.phase === 'restored' || record.meta.ephemeral) continue;
-      if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
-      const sameMissingWorktree = missing && record.meta.sessionId === missing.sessionId && record.meta.path === missing.path
+      if (pathKey(record.meta.baseRepo) !== baseKey) continue;
+      const sameMissingWorktree = missing && missingKey && record.meta.sessionId === missing.sessionId && pathKey(record.meta.path) === missingKey
         && (!record.meta.ownerStamp || record.meta.ownerStamp.dataOwnerId === missing.dataOwnerId)
         && (record.phase === 'pending' || record.phase === 'removing');
       if ((record.phase === 'removed' || sameMissingWorktree) && !hasRecordedRecovery(record)) continue;
@@ -1930,7 +1931,7 @@ async function createWorktreeInner(
       worktreePath = path.join(baseRepo, container, name);
       attempts += 1;
     }
-    if ((reservedPath && reservedPath !== worktreePath) ||
+    if ((reservedPath && pathKey(reservedPath) !== pathKey(worktreePath)) ||
         (options?.recoverMissing && (!deferCheckout || await pathExists(worktreePath)))) {
       throw new Error('The missing worktree location is no longer available');
     }
@@ -2021,7 +2022,7 @@ async function createWorktreeInner(
       if (reservation) {
         const current = store.getForRead(req.sessionId);
         if (!reservation.generation || current?.generation !== reservation.generation ||
-            !current.pendingCommit || current.pendingCommit !== sourceBranch || current.path !== worktreePath ||
+            !current.pendingCommit || current.pendingCommit !== sourceBranch || pathKey(current.path) !== pathKey(worktreePath) ||
             current.branch !== branch || current.ownerStamp?.dataOwnerId !== owner.dataOwnerId) {
           throw new Error('Worktree reservation changed');
         }

@@ -3050,9 +3050,10 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   });
 
-  it.each(['im', 'ordinary', 'recovered'])('requests an isolated worktree only from an active %s project query in this Pi process', async mode => {
+  it.each(['im', 'ordinary', 'recovered', 'guest'])('requests an isolated worktree only from an active %s project query in this Pi process', async mode => {
     const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
     if (mode === 'recovered') Object.assign(snapshot, { recoveredProject: { root: opts().workingDir, generation: 'recovered' } });
+    if (mode === 'guest') Object.assign(snapshot, { recoveredProject: { generation: 'recovered' } });
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
       ...(mode !== 'im' ? { snapshot } : {}) };
     const handle = await new PiAgent(buildDeps({
@@ -3064,7 +3065,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       const env = knobs.spawnedEnvs.at(-1)!;
       expect(env.CINDY_PI_IM_PROJECT_QUERY).toBe('1');
       expect(repeatedArgValues(knobs.spawnedArgs.at(-1)!, '--tools')).toEqual([
-        mode === 'ordinary'
+        mode === 'guest' ? 'cindy_project_query' : mode === 'ordinary'
           ? 'cindy_request_worktree,cindy_project_query'
           : 'read,grep,find,ls,cindy_request_worktree,cindy_project_query',
       ]);
@@ -3086,7 +3087,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
         type: 'extension_ui_response', value: JSON.stringify({ text: 'scoped history' }),
       })));
-      expect(env.CINDY_PI_IM_QUERY_TOOLS).toBe(mode !== 'im' ? 'snapshot' : '1');
+      expect(env.CINDY_PI_IM_QUERY_TOOLS).toBe(mode === 'guest' ? 'snapshot-guest' : mode !== 'im' ? 'snapshot' : '1');
       if (mode !== 'im') {
         knobs.onEvent?.({ type: 'extension_ui_request', method: 'input', id: 'snapshot-query',
           title: 'cindy:project-query:' + env.CINDY_PI_TURN_TOOL_POLICY,
@@ -3104,7 +3105,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       request('another-process');
       expect(imProjectQuery.requested).toBe(false);
       request(env.CINDY_PI_TURN_TOOL_POLICY);
-      expect(imProjectQuery.requested).toBe(true);
+      expect(imProjectQuery.requested).toBe(mode !== 'guest');
     } finally {
       await handle.close();
     }

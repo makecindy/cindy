@@ -2501,12 +2501,15 @@ export class PiAgent extends BaseAgent {
     const logicalWorkingDir = hosted?.workingDir ?? opts.workingDir;
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
       ? opts.imProjectQuery : undefined;
-    const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
+    const recoveredProject = imQuery?.snapshot?.recoveredProject;
+    const guestSnapshot = !!recoveredProject && !recoveredProject.root;
+    const imQueryTools = guestSnapshot ? 'snapshot-guest' : imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
     const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
-    const snapshotHiddenTools = imQuery?.snapshot && !imQuery.snapshot.recoveredProject ? new Set(filesystemReadTools) : undefined;
+    const snapshotHiddenTools = imQuery?.snapshot && !recoveredProject?.root ? new Set(filesystemReadTools) : undefined;
+    if (guestSnapshot) snapshotHiddenTools?.add('cindy_request_worktree');
     const readOnlyToolNames = [
       ...(snapshotHiddenTools ? [] : filesystemReadTools),
-      ...(imQuery ? ['cindy_request_worktree'] : []),
+      ...(imQuery && !guestSnapshot ? ['cindy_request_worktree'] : []),
       ...(imQueryTools ? [PROJECT_QUERY_TOOL.name] : []),
     ];
     const hostedGuest = hosted?.guest === true;
@@ -5582,7 +5585,7 @@ export class PiAgent extends BaseAgent {
           }
           if (event.type === 'extension_ui_request' && event.method === 'notify'
             && event.message === 'cindy:request-worktree:' + runtimeInstanceId) {
-            if (imQuery && !imQuery.snapshot?.activated && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) {
+            if (imQuery && !guestSnapshot && !imQuery.snapshot?.activated && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) {
               imQuery.requested = true;
               if (imQuery.snapshot) ctx.worktreeRequest = imQuery;
             }

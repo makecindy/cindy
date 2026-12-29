@@ -84,6 +84,14 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
   }, undefined, undefined, { ui: { input } })).rejects.toThrow(blockedUrl);
   expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
   expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
+  env.CINDY_PI_IM_QUERY_TOOLS = 'snapshot-guest';
+  registerTool.mockClear();
+  on.mockClear();
+  setActiveTools.mockClear();
+  runInNewContext(compiled, { ...context });
+  expect(registerTool.mock.calls.map(([registered]) => registered.name)).toEqual(['cindy_project_query']);
+  on.mock.calls[0]![1]();
+  expect(setActiveTools).toHaveBeenCalledWith(['cindy_project_query']);
   registerTool.mockClear();
   runInNewContext(compiled, { ...context, currentPermissionState: () => ({ reviewOnly: false }) });
   expect(registerTool).not.toHaveBeenCalled();
@@ -763,6 +771,18 @@ async function loadRejectedRequestHooks(env: Record<string, string> = {}): Promi
   };
   return { hooks, fire, commands, tools };
 }
+
+it('keeps recovered guest sessions on the pinned project query even with previously active tools', async () => {
+  const { fire, tools } = await loadRejectedRequestHooks({
+    CINDY_PI_REVIEW_ONLY: '1', CINDY_PI_IM_PROJECT_QUERY: '1',
+    CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_QUERY_TOOLS: 'snapshot-guest',
+  });
+  expect(tools.has('cindy_project_query')).toBe(true);
+  expect(tools.has('cindy_request_worktree')).toBe(false);
+  for (const toolName of ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'cindy_request_worktree']) {
+    expect(await fire('tool_call', { toolName, input: { path: 'project.txt' } }, {})).toMatchObject({ block: true });
+  }
+});
 
 it('explains desktop actions in the snapshot worktree tool and blocked calls without adding a purpose', async () => {
   const { fire, tools } = await loadRejectedRequestHooks({

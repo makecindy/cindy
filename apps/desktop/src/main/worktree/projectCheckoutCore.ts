@@ -7,10 +7,11 @@ import { workingDirEquals } from '../../shared/workingDir.js';
 import type { ProjectBinding } from './recoveredProjectCore.js';
 import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
-import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
+import { isSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getManagedWorktreeBasePath, isRecoveredProjectReservation, recoveredProjectKey } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
+import { pathKey } from './liveSessionRefs.js';
 import { checkReservation, reservationDirectoryName } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
 import { formatWorktreeError } from './errorClassifier.js';
@@ -29,11 +30,12 @@ async function prepareReservation(
   const commit = meta.pendingCommit;
   if (!commit) throw new Error('The project is no longer reserved');
   const scope = activeOwnerScopeKey();
+  const reservedPath = pathKey(meta.path);
   const guard = () => {
     assertWritable();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
         captureOwnerStamp().dataOwnerId !== meta.ownerStamp?.dataOwnerId ||
-        meta.sessionId !== id || path.resolve(workingDir()) !== path.resolve(meta.path)) {
+        meta.sessionId !== id || !reservedPath || pathKey(workingDir()) !== reservedPath) {
       throw new Error('Project snapshot ownership changed');
     }
   };
@@ -53,7 +55,7 @@ async function prepareReservation(
       if (!result.ok && result.error.message === WORKTREE_RESERVATION_CONFLICT_MESSAGE) {
         throw new ReservationConflictError();
       }
-      if (!result.ok || result.meta.path !== meta.path || result.meta.pendingCommit) {
+      if (!result.ok || pathKey(result.meta.path) !== reservedPath || result.meta.pendingCommit) {
         throw new Error(result.ok ? 'Unexpected checkout location' : formatIncompleteCheckoutError(result.error));
       }
     } catch (error) {
@@ -79,7 +81,7 @@ export async function checkoutRecoveredProject(
     assertWritable();
     const meta = getForRead(id);
     if (!isRecoveredProjectReservation(meta) || meta.generation !== generation ||
-        !meta.ownerStamp?.dataOwnerId || isSharedGuestTurnActive(id) || row?.status !== 'active' ||
+        !meta.ownerStamp?.dataOwnerId || isSharedGuestInput(id) || row?.status !== 'active' ||
         row.remoteHostId || row.agentDeviceId || (row.projectDir && !workingDirEquals(row.projectDir, meta.baseRepo)) ||
         !workingDirEquals(row.workingDir, meta.path) || !workingDirEquals(row.worktreePath, meta.path)) return { ok: false };
     const { activate } = await prepareReservation(id, meta, () => meta.path, assertWritable);
@@ -103,7 +105,7 @@ export async function prepareProjectCheckout(
         !meta.quarantinePath && !meta.backgroundCheckoutPending && !meta.pendingSessionTransfer &&
         meta.sessionId === id && workingDirEquals(meta.path, opts.workingDir) &&
         meta.ownerStamp?.dataOwnerId && meta.ownerStamp.dataOwnerId === captureOwnerStamp().dataOwnerId &&
-        !isAppSessionBoundaryPending() && !isSharedGuestTurnActive(id)) {
+        !isAppSessionBoundaryPending() && !isSharedGuestInput(id)) {
       opts.restoreWorktreeTools = true;
     }
     return;
@@ -114,18 +116,23 @@ export async function prepareProjectCheckout(
     await activate(new AbortController().signal);
     return;
   }
-  if (isRecoveredProjectReservation(meta)) onCheckout?.(id);
+  const recoveredProject = isRecoveredProjectReservation(meta)
+    ? { generation: meta.generation, ...(!isSharedGuestInput(id) ? { root: meta.baseRepo } : {}) }
+    : undefined;
+  if (recoveredProject) onCheckout?.(id);
+  const isOwnerTurn = () => {
+    guard();
+    return (!recoveredProject || !!recoveredProject.root) && !isSharedGuestInput(id);
+  };
   opts.readOnlyTools = true;
   opts.imProjectQuery = {
     requested: false, invoke: invokeProjectQuery,
     snapshot: {
-      commit, activate,
-      ...(isRecoveredProjectReservation(meta) ? {
-        recoveredProject: { root: meta.baseRepo, generation: meta.generation },
-      } : {}),
-      isOwnerTurn() {
-        guard();
-        return !isSharedGuestTurnActive(id);
+      commit, isOwnerTurn,
+      ...(recoveredProject ? { recoveredProject } : {}),
+      async activate(signal) {
+        if (recoveredProject && !isOwnerTurn()) throw new Error('Project checkout requires the task owner');
+        await activate(signal);
       },
       async document(args, current) {
         guard();

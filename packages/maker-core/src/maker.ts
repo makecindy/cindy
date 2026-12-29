@@ -1,4 +1,4 @@
-import { withProjectCheckout } from './agents/shared/project-checkout.js';
+import { assertRecoveredProjectOwner, withProjectCheckout } from './agents/shared/project-checkout.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -844,17 +844,20 @@ export class Maker {
               && !query.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true);
           };
           registerSessionForCheckout = (session) => { sessionForCheckout = session; };
-          const startReadOnly = (previous?: AgentSessionHandle, changes?: Partial<StartSessionOptions>) => engine.startSession({
-            ...launch,
-            ...(previous?.model ? { model: previous.model } : {}),
-            ...changes,
-            extraDirs: snapshot.recoveredProject ? [snapshot.recoveredProject.root] : [],
-            writableDirs: [],
-            ...(previous ? {
-              resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : launch.resumeSessionId,
-              isNewMakerTask: previous.id && !previous.id.startsWith('<') ? undefined : launch.isNewMakerTask,
-            } : {}),
-          });
+          const startReadOnly = (previous?: AgentSessionHandle, changes?: Partial<StartSessionOptions>) => {
+            assertRecoveredProjectOwner(snapshot);
+            return engine.startSession({
+              ...launch,
+              ...(previous?.model ? { model: previous.model } : {}),
+              ...changes,
+              extraDirs: snapshot.recoveredProject?.root ? [snapshot.recoveredProject.root] : [],
+              writableDirs: [],
+              ...(previous ? {
+                resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : launch.resumeSessionId,
+                isNewMakerTask: previous.id && !previous.id.startsWith('<') ? undefined : launch.isNewMakerTask,
+              } : {}),
+            });
+          };
           const initial = await startReadOnly();
           handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
             await runBeforeStartHook(launch.workingDir, launch.remoteHostId, activationSignal);
