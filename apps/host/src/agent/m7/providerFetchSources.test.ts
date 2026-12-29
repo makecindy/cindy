@@ -30,6 +30,7 @@ import type { HostAssemblyContext } from '../../assembly/context.js';
 
 const PROBE_LOG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'provider-fetch-logs-')));
 initLogger({ logDir: PROBE_LOG_DIR, level: 'warn', isPackaged: true, version: 'provider-fetch-fixture' });
+flushMainLogSync({ enterSyncMode: true });
 after(() => rmSync(PROBE_LOG_DIR, { recursive: true, force: true }));
 
 function readProbeLogs(): string {
