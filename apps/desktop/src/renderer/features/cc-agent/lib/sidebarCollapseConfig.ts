@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react';
+import { createLogger } from '@/lib/logger';
 import { SESSION_LIST_COLLAPSE_MIN_VISIBLE_COUNT } from './sessionListCollapse';
 
+const log = createLogger('SidebarCollapseConfig');
+const PROJECT_LIMIT_WARN_INTERVAL_MS = 60_000;
 const PROJECT_SESSION_LIMIT_KEY = 'sidebar.collapse.projectSessionLimit';
 const DIALOGUE_LIMIT_KEY = 'sidebar.collapse.dialogueLimit';
 const PROJECT_LIMIT_KEY = 'sidebar.collapse.projectLimit';
@@ -22,6 +25,15 @@ function readLimit(key: string, fallback: number): number {
 
 const projectLimitListeners = new Set<() => void>();
 let projectLimitSnapshot: number | undefined;
+let nextProjectLimitWarningAt = 0;
+
+function storageFailureReason(error: unknown): string {
+  if (error instanceof DOMException) {
+    if (error.name === 'QuotaExceededError') return 'storage-quota';
+    if (error.name === 'SecurityError') return 'storage-denied';
+  }
+  return 'storage-unavailable';
+}
 
 function readProjectLimit(): number {
   return readLimit(PROJECT_SESSION_LIMIT_KEY, DEFAULT_PROJECT_SESSION_COLLAPSE_LIMIT);
@@ -34,13 +46,23 @@ function getProjectLimitSnapshot(): number {
 export function setProjectSessionCollapseLimit(limit: number): void {
   if (limit === getProjectLimitSnapshot()) return;
   projectLimitSnapshot = limit;
+  const reset = limit === DEFAULT_PROJECT_SESSION_COLLAPSE_LIMIT;
   try {
-    if (limit === DEFAULT_PROJECT_SESSION_COLLAPSE_LIMIT) {
+    if (reset) {
       localStorage.removeItem(PROJECT_SESSION_LIMIT_KEY);
     } else {
       localStorage.setItem(PROJECT_SESSION_LIMIT_KEY, String(limit));
     }
-  } catch {}
+  } catch (error) {
+    const now = performance.now();
+    if (now >= nextProjectLimitWarningAt) {
+      nextProjectLimitWarningAt = now + PROJECT_LIMIT_WARN_INTERVAL_MS;
+      log.warn('Failed to persist sidebar project session limit', {
+        operation: reset ? 'remove' : 'set',
+        reason: storageFailureReason(error),
+      });
+    }
+  }
   projectLimitListeners.forEach((notify) => notify());
 }
 
