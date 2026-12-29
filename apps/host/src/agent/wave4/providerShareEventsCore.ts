@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type {
-  ProviderShareLinkPreview, ProviderShareOwned, ProviderShareReceived, ProviderShareRequestState,
+  ProviderShareInvitation, ProviderShareLinkPreview, ProviderShareOwned, ProviderShareReceived, ProviderShareRequestState,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from '../../../../desktop/src/shared/dataOwnerPush.js';
 import { PROVIDER_SHARE_IPC } from '../../../../desktop/src/shared/providerShare.js';
 import type { ProviderShareApprovalWindows } from '../../../../desktop/src/main/device-link/providerShareApprovalWindows.js';
 import type { ProviderShareWatchedRequest, ProviderShareWatchedSnapshot } from '../../../../desktop/src/main/device-link/providerShareHost.js';
+import { providerShareInvitationNotifyKey } from '../../../../desktop/src/main/device-link/providerShareInvitationNotifyCore.js';
 import type { ProviderShareReshareRecord } from '../../../../desktop/src/main/device-link/providerShareReshareStore.js';
 import type { ProviderShareHostPush, ProviderShareNotice }
   from '../../../../desktop/src/main/host-window-adapters/providerShareWindowPushCore.js';
@@ -14,6 +15,7 @@ type Unsubscribe = () => void;
 
 export interface ShareEventsReceived {
   list: readonly ProviderShareReceived[];
+  invitations?: readonly ProviderShareInvitation[];
   confirmed: boolean;
   sequence: number;
 }
@@ -40,6 +42,7 @@ interface OwnerState {
   watched: Map<string, ProviderShareWatchedRequest>;
   settled: Set<string>;
   reshares: Set<string>;
+  invitations: Set<string>;
   owned?: string;
   received?: string;
 }
@@ -99,7 +102,16 @@ export function createShareEvents(sources: ShareEventsSources) {
     const generation = sources.generation(), stamp = sources.ownerStamp(), key = ownerKey(stamp);
     if (!generation || !stamp || !key) return null;
     if (state?.key !== key) {
-      state = { key, requests: new Set(), quiet: new Set(), watchedSeen: new Set(), watched: new Map(), settled: new Set(), reshares: new Set() };
+      state = {
+        key,
+        requests: new Set(),
+        quiet: new Set(),
+        watchedSeen: new Set(),
+        watched: new Map(),
+        settled: new Set(),
+        reshares: new Set(),
+        invitations: new Set(),
+      };
     }
     const owner = { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
     if (shown?.generation !== generation || shown.key !== key) shown = { key, generation, owner };
@@ -142,10 +154,21 @@ export function createShareEvents(sources: ShareEventsSources) {
     const ctx = context();
     const received = ctx && sources.received();
     if (!ctx || !received || received.sequence < 1) return;
-    if (!received.confirmed && !received.list.length) return;
-    const fingerprint = JSON.stringify([ctx.generation, received.list, received.confirmed]);
-    if (ctx.state.received === fingerprint) return;
-    if (send(ctx, PROVIDER_SHARE_IPC.RECEIVED_CHANGED, structuredClone(received.list))) ctx.state.received = fingerprint;
+    const invitations = received.invitations ?? [];
+    if (!received.confirmed && !received.list.length && !invitations.length) return;
+    const unseenInvitations = invitations.filter(invitation => !ctx.state.invitations.has(providerShareInvitationNotifyKey(invitation)));
+    const notice: ProviderShareNotice | undefined = unseenInvitations.length === 1
+      ? { kind: 'invitation', name: unseenInvitations[0]!.owner.displayName, provider: unseenInvitations[0]!.providerLabel }
+      : unseenInvitations.length > 1
+        ? { kind: 'invitation-multiple', name: '', provider: '', count: Math.min(unseenInvitations.length, 10_000) }
+        : undefined;
+    const fingerprint = JSON.stringify([ctx.generation, received.list, invitations, received.confirmed]);
+    if (ctx.state.received === fingerprint && !notice) return;
+    if (!send(ctx, PROVIDER_SHARE_IPC.RECEIVED_CHANGED, structuredClone(received.list), notice)) return;
+    ctx.state.received = fingerprint;
+    for (const invitation of unseenInvitations) {
+      remember(ctx.state.invitations, providerShareInvitationNotifyKey(invitation));
+    }
   }
 
   function bound(): (() => Context | null) {

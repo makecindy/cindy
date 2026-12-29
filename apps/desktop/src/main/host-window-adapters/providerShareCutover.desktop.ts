@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron';
 import { HOST_IPC_ENTRIES, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import { focusMainWindow, getDeepLinkMainWindow } from '../deepLink.js';
+import { focusMainWindow, getDeepLinkMainWindow, openMainWindowVoiceSettings } from '../deepLink.js';
 import { isLegacyProviderShareActive, retireLegacyProviderShareRuntime } from '../device-link/providerShareRuntime.js';
 import { t } from '../i18n.desktop.js';
 import { isRsbWindowWebContentsId } from '../right-sidebar-window/registry.js';
@@ -29,6 +29,7 @@ export function createProviderShareDesktopCutover(input: { hostClientMode: boole
         prewarmed: isPrewarmedSecondaryWindow(win),
       }),
       focusMain: () => { focusMainWindow(); return getDeepLinkMainWindow(); },
+      openProviders: () => openMainWindowVoiceSettings('providers'),
       notify: (title, body, onClick) => { void providerShareDesktopNotify(title, body, onClick); },
       translate: (key, params) => Object.entries(params).reduce((text, [name, value]) => text.replaceAll(`{{${name}}}`, value), t(key)),
       notesChanged: owner => notes.receivedNotesChanged(owner),

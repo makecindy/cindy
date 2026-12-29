@@ -81,7 +81,7 @@ export interface HostShareLocalPortsSources {
   serverApi: ReturnType<typeof createHostServerApi>;
   accountFacts: ShareQuotaLoginSources['facts'];
   providerConfig(): ProviderConfig | null;
-  readProviderGroup?(providerId: string): ProviderGroupConfig | null;
+  readProviderGroup(providerId: string): ProviderGroupConfig | null;
   owner(): string;
   held(): boolean;
   holdGeneration(): number;
@@ -203,7 +203,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
         deviceId: link.deviceId,
       },
       deviceName: () => deviceName(),
-      ...(sources.readProviderGroup ? { readProviderGroup: sources.readProviderGroup } : {}),
+      readProviderGroup: sources.readProviderGroup,
       resolveConsoleUrl: async consoleUrlPath => resolveHostConsoleUrl(sources.endpoints().authApiBaseUrl, consoleUrlPath),
       ownedChanged,
       warn: (message, detail) => { log.warn(message, detail); },

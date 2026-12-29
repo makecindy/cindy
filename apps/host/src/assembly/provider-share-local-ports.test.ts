@@ -397,6 +397,7 @@ async function fixture(t: TestContext, crossRegion = false) {
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => usageService,
     enterpriseQuota: { readSnapshot: () => null, readQuotaClear: () => null, async triggerRefresh() {} },
     accountKind: () => state.accountKind, serverApi, accountFacts: facts, providerConfig: () => state.configured ? configs.at(-1)! : null,
+    readProviderGroup: () => null,
     owner: () => owner,
     pushes: { providerChanged() { seen.pushes.push('provider'); }, catalogChanged(id) { seen.pushes.push('catalog:' + id); } },
   };

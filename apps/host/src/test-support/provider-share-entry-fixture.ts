@@ -222,7 +222,7 @@ export async function shareEntryFixture(context: TestContext) {
         withMutation: async (_id, work) => work() }) },
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => null,
     enterpriseQuota: { readSnapshot: () => null, readQuotaClear: () => null, async triggerRefresh() {} },
-    accountKind: () => state.accountKind, serverApi, accountFacts, providerConfig: () => null, owner: () => owner,
+    accountKind: () => state.accountKind, serverApi, accountFacts, providerConfig: () => null, readProviderGroup: () => null, owner: () => owner,
     pushes: { providerChanged() {}, catalogChanged() {} },
   });
   t.after(() => domain.close());

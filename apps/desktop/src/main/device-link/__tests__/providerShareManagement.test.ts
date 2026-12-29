@@ -84,6 +84,7 @@ vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (file: string) => path.join(state.noteRoot, state.owner, file),
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.owner, ownerGeneration: 1 }),
+  getDataOwnerLifetime: () => 1,
 }));
 vi.mock('../../authManager.js', () => ({
   getDeviceId: () => 'host-device',

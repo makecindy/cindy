@@ -4,8 +4,6 @@ import { createHostProviderShareOwnerWriteApi, hostProviderShareOwnerRuntime } f
 import type { HostShareUsageLedger } from './provider-share-usage.js';
 import { assembleShareService, type ShareAssemblyInputs, type ServiceWriter, type AccountGrant, type BoundGuests, type ConnectedGuests } from './provider-share-wiring.js';
 import { captureProviderManagementScope } from '../../../desktop/src/main/provider-group/managementScope.js';
-import { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
-import { createProviderGroupStoreView } from '../../../desktop/src/main/provider-group/storeViewCore.js';
 import { onPluginHarnessActivity } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import {
   createProviderShareCustodyService,
@@ -135,9 +133,6 @@ export interface HostProviderShareCommandDeps {
 }
 
 const boundLedgers = new WeakMap<SharedAuthority, HostShareUsageLedger>();
-const hostProviderGroupView = createProviderGroupStoreView(createProviderGroupStore({
-  withAvailabilityPolicyMutation: async (_providerId, work) => work(),
-}));
 
 export function createHostProviderShareCommand(deps: HostProviderShareCommandDeps) {
   let stopped = false;
@@ -283,12 +278,14 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     readLocalQuotaAccounts: (providerId, options) => (
       deps.quota?.quota ? deps.quota.quota.accounts(providerId, options) : Promise.resolve([])
     ),
-    readLocalGroupMemberProviderIds: custodyDeps.readLocalGroupMemberProviderIds ?? (providerId => (
-      resolveLocalCustodyGroupMemberProviderIds(
-        providerId,
-        custodyDeps.readProviderGroup ?? (id => hostProviderGroupView.readProviderGroup(id)),
-      )
-    )),
+    ...(custodyDeps.readLocalGroupMemberProviderIds
+      ? { readLocalGroupMemberProviderIds: custodyDeps.readLocalGroupMemberProviderIds }
+      : custodyDeps.readProviderGroup
+        ? {
+            readLocalGroupMemberProviderIds: (providerId: string) =>
+              resolveLocalCustodyGroupMemberProviderIds(providerId, custodyDeps.readProviderGroup!),
+          }
+        : {}),
     resolveConsoleUrl: custodyDeps.resolveConsoleUrl,
     markShareHostActive: () => { lifecycle.owner()?.markActive(); },
     refreshShareHost: reason => lifecycle.refresh(reason).catch(() => undefined),

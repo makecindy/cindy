@@ -175,6 +175,7 @@ async function setupTwoPortFixture(context: TestContext) {
       },
       receivedShares: {
         list: () => [],
+        snapshot: () => ({ invitations: [] }),
         state: () => 'confirmed',
         reads: { changeSequence: () => 0 },
         onChanged: () => () => {},

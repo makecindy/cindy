@@ -21,6 +21,7 @@ import { createShareQuotaInputs } from '../agent/wave4/providerShareQuotaInputsC
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import type { DocumentRegistration, RequestDocumentScope } from './request-document.ts';
+import { createHostGroupStorage } from './provider-group-storage.ts';
 import { createHostProviderShareCommand, type HostProviderShareCommandDeps } from './provider-share-command.ts';
 
 const deviceId = 'host-command-device';
@@ -781,6 +782,7 @@ test('Host custody resolves local provider group members from provider-groups.js
   let nextTimerId = 1;
   const quotaReadIds: string[] = [];
   let uploadedBody: unknown = null;
+  const groupStorage = createHostGroupStorage(() => null);
   const f = setup(t, {
     quota: {
       quota: {
@@ -799,6 +801,7 @@ test('Host custody resolves local provider group members from provider-groups.js
     custody: {
       isOrgMember: () => true,
       authEndpoint: () => PARITY_ENDPOINT,
+      readProviderGroup: providerId => groupStorage.groups.readProviderGroup(providerId),
       serverApi: (async (reqPath: string, init: { method?: string; body?: unknown; beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
         init.beforeHop?.(PARITY_ENDPOINT);
         init.beforeDispatch?.();
