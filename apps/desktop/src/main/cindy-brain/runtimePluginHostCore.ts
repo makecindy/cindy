@@ -15,7 +15,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
-import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
+import { createRuntimePluginControl, markRuntimePluginResultLogged, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
   isPrPublishFallbackEligibleRow,
@@ -38,6 +38,7 @@ type DeliveryPorts = {
   sendToGhostLogic(id: string, event: Parameters<GhostSubscriptionGatewayDeps['sendToGhost']>[1]): boolean;
   broadcastGhostWindowPush(channel: string, payload: unknown, owner?: DataOwnerPushStamp): void;
   ghostOwnerScope?: GhostOwnerScope;
+  onHookDelivered?(pluginId: string, source: 'user' | 'automatic'): void;
   hookDeliveryPauseSignal?: GhostSubscriptionGatewayDeps['hookDeliveryPauseSignal'];
   log: Pick<Logger, 'warn' | 'info'>;
 };
@@ -63,6 +64,9 @@ export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
           if (!ghost?.enabled || ('topic' in payload && !ghost.manifest.subscribe?.topics?.includes(payload.topic))
             || !sendToGhostLogic(installedGhostStoragePart(ghost), payload)) {
             throw new Error('ghost pipe send failed');
+          }
+          if ('hookId' in payload && payload.hookId) {
+            try { ports.onHookDelivered?.(installedGhostStoragePart(ghost), payload.name === 'will-start-task' ? 'user' : 'automatic'); } catch { }
           }
         },
         now: () => Date.now(),
@@ -307,7 +311,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
         point,
         error: err instanceof Error ? err.message : String(err),
       });
-      if (target.onFailure === 'allow') return { action: 'allow' };
+      if (target.onFailure === 'allow') return markRuntimePluginResultLogged({ action: 'allow' });
       return { action: target.onFailure, ghostId: target.pluginId, ghostName: target.pluginId, reason: '', failure: true };
     }
   }

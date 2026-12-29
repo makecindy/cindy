@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Keyboard } from 'react-native';
+import { AppState, Keyboard } from 'react-native';
 import { GHOST_CARD_PENDING_UNCONFIRMED_MS } from '@cindy/maker-shared/ghost-card-action';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetTaskPluginShortcutsForTest, useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
+import { OpenTaskPluginShortcut } from "../plugins/openTaskPluginShortcut";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -906,6 +907,34 @@ describe("native plugin card deliberate actions", () => {
     expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
   });
 
+  it('recovers a read-only mail preview after iOS content process termination and retries manually after the second loss', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Read this</p>', deviceId: 'device' })));
+    const first = h.web;
+    expect(typeof first.onContentProcessDidTerminate).toBe('function');
+    act(() => first.onLoadEnd());
+    expect(first.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(false);
+    act(() => first.onContentProcessDidTerminate({ nativeEvent: {} }));
+    const second = h.web;
+    expect(second).not.toBe(first);
+    expect(second.source.html).toContain('Read this');
+    expect(second.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(true);
+    act(() => { first.onContentProcessDidTerminate(); first.onRenderProcessGone(); first.onLoadEnd(); });
+    expect(h.web).toBe(second);
+    expect(second.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(true);
+    act(() => second.onLoadEnd());
+    expect(second.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(false);
+    act(() => second.onContentProcessDidTerminate({ nativeEvent: {} }));
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+    act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'message.attachmentPreview.retry')!.click());
+    expect(h.web).not.toBe(second);
+    expect(h.web.source.html).toContain('Read this');
+    expect(h.web.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(true);
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
+  });
+
   it('autosaves direct HTML typing through the shared card without reloading the editing document', async () => {
     const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
     h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {
@@ -1174,7 +1203,7 @@ describe("native plugin card deliberate actions", () => {
         }),
       );
     await act(async () => renderCard("one", "Initial"));
-    expect(container.textContent).not.toContain("Bcc");
+    expect(container.querySelector('button[aria-label="Bcc: plugins.expandFields (1)"]')?.textContent).toBe("+1");
     await act(async () =>
       [...container.querySelectorAll("button")]
         .find((b) => b.textContent === "plugins.expandFields")!
@@ -1537,7 +1566,7 @@ it('hides empty recipient add controls in sent mail but keeps existing addresses
       state: 'sent', status: 'Sent', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
   } })));
   expect(container.textContent).not.toContain('Cc');
-  await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'plugins.expandFields')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Bcc: plugins.expandFields (1)"]')!.click());
   expect(container.querySelector('textarea[aria-label="Cc"]')).toBeNull();
   const bcc = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Bcc"]')!;
   expect(bcc.value).toBe('hidden@example.test');
@@ -1677,6 +1706,54 @@ it('keeps a card preview when an in-flight poll fails as the app goes to the bac
   });
   await act(async () => vi.advanceTimersByTimeAsync(0));
   expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+});
+
+it('waits silently for active before fetching a card preview resource requested during inactive', async () => {
+  vi.useFakeTimers();
+  const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
+    request.actionId === 'open-interaction' ? { pageId: 'card-page' } :
+    request.actionId === 'poll' ? { confirms: [], intents: [intent] } :
+    request.actionId === 'preview:fetch' ? { status: 200, mime: 'text/plain', base64: '', revision: 'rev-1' } : {} }));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const previousState = AppState.currentState;
+  const setAppState = (state: 'active' | 'inactive') => act(async () => {
+    AppState.currentState = state;
+    h.appStateChange(state);
+  });
+  try {
+    await openCardPreview(root, container);
+    previewModule.retainsPreviewOnBackground = true;
+    await setAppState('inactive');
+    expect(h.preview.reconnecting).toBe(false);
+    const controller = new AbortController();
+    const pending = h.preview.readPreview(intent.url, 0, undefined, undefined, controller.signal);
+    const settled = vi.fn();
+    void pending.then(settled, settled);
+    await act(async () => { await Promise.resolve(); });
+    expect(settled).not.toHaveBeenCalled();
+    expect(h.invoke).not.toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'preview:fetch' })]);
+    await setAppState('active');
+    await pending;
+    expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({
+      actionId: 'preview:fetch',
+      input: { pageId: 'card-page', intentId: 'preview-1', url: intent.url, offset: 0 },
+    })]);
+    await setAppState('inactive');
+    const cancelledController = new AbortController();
+    const cancelled = h.preview.readPreview(intent.url, 49152, 'rev-1', undefined, cancelledController.signal);
+    const cancelledOutcome = vi.fn();
+    void cancelled.then(cancelledOutcome, cancelledOutcome);
+    cancelledController.abort();
+    await act(async () => { await Promise.resolve(); });
+    expect(cancelledOutcome).toHaveBeenCalledWith(expect.objectContaining({ message: 'PLUGIN_PAGE_CLOSED' }));
+    const fetchCount = h.invoke.mock.calls.filter(([, , [request]]) => request.actionId === 'preview:fetch').length;
+    await setAppState('active');
+    expect(h.invoke.mock.calls.filter(([, , [request]]) => request.actionId === 'preview:fetch')).toHaveLength(fetchCount);
+  } finally {
+    AppState.currentState = previousState;
+  }
 });
 
 it('does not fetch a preview resource that was cancelled while waiting for the resume receipt', async () => {
@@ -2202,4 +2279,320 @@ it('parses an unchanged card payload once across re-renders', async () => {
   await render();
   await render();
   expect(parseFormSpy.calls.filter(([form]) => form === data.form)).toHaveLength(1);
+});
+
+function MinimizableTask({ id = 'task', keep = true, card }: { id?: string; keep?: boolean; card?: unknown }) {
+  const { shortcuts, overlay, open, minimized } = useTaskPluginShortcuts({
+    deviceId: 'device', sessionId: id, enabled: true, keepMinimized: keep });
+  return <>
+    {shortcuts.map(s => <button key={s.id} data-shortcut={s.label} onClick={s.onPress}>{s.label}</button>)}
+    {card ? <OpenTaskPluginShortcut.Provider value={open}>
+      <div data-inline=""><PluginCardActions data={card} deviceId="device" sessionId={id} callId="call" /></div>
+    </OpenTaskPluginShortcut.Provider> : null}
+    {minimized ? <div data-bar={minimized.title}>
+      <button data-resume="" disabled={minimized.disabled} onClick={minimized.onResume}>resume</button>
+      <button data-end="" onClick={minimized.onClose}>end</button>
+    </div> : null}
+    {overlay}
+  </>;
+}
+
+function minimizeFixture() {
+  vi.useFakeTimers();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const item = (id: string, title: string) => ({ id, label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title } });
+  const card = (id: string, title: string) => ({ pluginId: 'studio', revision: 'rev', items: [item(id, title)] });
+  const block = (callId: string, id: string, title: string) => ({ id: callId, primitive: 'plugin-card-actions',
+    fallbackMarkdown: '', data: card(id, title) });
+  const state = { polls: 0, opened: [] as string[], closed: 0, missing: false };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.query === 'task-shortcuts') return { ref: request.ref, display: { title: 'Games' }, revision: '1',
+      blocks: [block('call', 'moon', 'Moon'), block('other', 'sun', 'Sun')] };
+    if (request.actionId === 'open-interaction') return { result: { pageId: 'page-' + state.opened.length } };
+    if (request.actionId === 'close-interaction') state.closed++;
+    if (request.actionId === 'poll') {
+      state.polls++;
+      if (state.missing) throw new Error('[NOT_FOUND] Page closed');
+      const id = state.opened.at(-1);
+      return { result: { confirms: [], intents: id ? [{ id: 'game-' + id, kind: 'preview', pluginId: 'studio',
+        ghostName: 'Studio', url: 'http://localhost:1234/' + id }] : [] } };
+    }
+    if (['moon', 'sun'].includes(request.actionId)) state.opened.push(request.actionId);
+    return { result: {} };
+  });
+  const show = (props: Parameters<typeof MinimizableTask>[0] = {}) =>
+    act(async () => root.render(<MinimizableTask {...props} />));
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+  const preview = () => container.querySelector('[data-testid="plugin-preview"]')?.textContent;
+  const bar = () => container.querySelector('[data-bar]')?.getAttribute('data-bar');
+  return { container, state, card, show, tick, click, preview, bar };
+}
+
+it('keeps a minimized game open while chatting and returns to the same game', async () => {
+  const { state, show, tick, click, preview, bar } = minimizeFixture();
+  await show();
+  await click('[data-shortcut="Play · Moon"]');
+  await tick(1100);
+  expect(preview()).toContain('/moon');
+  expect(bar()).toBeUndefined();
+  await act(async () => h.preview.onMinimize());
+  expect(bar()).toBe('Moon');
+  expect(h.preview.minimized).toBe(true);
+  await tick(100);
+  const polls = state.polls;
+  await tick(29_000);
+  expect(state.polls).toBe(polls);
+  await tick(62_000);
+  expect(state.polls).toBeGreaterThanOrEqual(polls + 2);
+  expect(state.polls).toBeLessThanOrEqual(polls + 4);
+  h.focused = false;
+  await show();
+  expect(preview()).toContain('/moon');
+  h.focused = true;
+  await show();
+  await click('[data-resume]');
+  expect(bar()).toBeUndefined();
+  expect(h.preview.minimized).toBe(false);
+  expect(state.opened).toEqual(['moon']);
+});
+
+it('returns to the minimized game from its shortcut and replaces it with another one', async () => {
+  const { state, show, tick, click, preview, bar } = minimizeFixture();
+  await show();
+  await click('[data-shortcut="Play · Moon"]');
+  await tick(1100);
+  await act(async () => h.preview.onMinimize());
+  await click('[data-shortcut="Play · Moon"]');
+  expect(bar()).toBeUndefined();
+  expect(state.opened).toEqual(['moon']);
+  await act(async () => h.preview.onMinimize());
+  await click('[data-shortcut="Play · Sun"]');
+  await tick(1100);
+  expect(state.opened).toEqual(['moon', 'sun']);
+  expect(preview()).toContain('/sun');
+  expect(bar()).toBeUndefined();
+});
+
+it.each(['end', 'page closed', 'task switch', 'unmounted overlay'])('ends a minimized game on %s', async reason => {
+  const { container, state, show, tick, click, preview, bar } = minimizeFixture();
+  const keep = reason !== 'unmounted overlay';
+  await show({ keep });
+  await click('[data-shortcut="Play · Moon"]');
+  await tick(1100);
+  await act(async () => h.preview.onMinimize());
+  expect(bar()).toBe('Moon');
+  if (reason === 'end') await click('[data-end]');
+  if (reason === 'page closed') {
+    state.missing = true;
+    await tick(31_000);
+  }
+  if (reason === 'task switch') await show({ id: 'another', keep });
+  if (reason === 'unmounted overlay') {
+    h.focused = false;
+    await show({ keep });
+  }
+  expect(preview()).toBeUndefined();
+  expect(bar()).toBeUndefined();
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('opens a card game above the message list so the list can recycle its card', async () => {
+  const { container, state, card, show, tick, preview, bar } = minimizeFixture();
+  const data = card('moon', 'Moon');
+  await show({ card: data });
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-inline] button')!.click());
+  await tick(1100);
+  expect(state.opened).toEqual(['moon']);
+  expect(container.querySelector('[data-inline] [data-testid="plugin-preview"]')).toBeNull();
+  await act(async () => h.preview.onMinimize());
+  await show();
+  expect(preview()).toContain('/moon');
+  expect(bar()).toBe('Moon');
+});
+
+it('shows an error, disables sending stale body on oversized or NUL HTML edits, and recovers when shortened', async () => {
+  const dispatch = vi.fn(async (_input: { actionId: string; input: { formValues: Record<string, string> } }) => ({ effects: [] }));
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+    if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-limit-page' } };
+    return { result: { confirms: [] } };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const key = '12345678-1234-1234-1234-123456789138';
+  const html = '<p>First</p><p>Second</p>';
+  const fields = [
+    ...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: '', kind: 'hidden' as const })),
+    { name: 'body', label: 'body', value: 'First\n\nSecond', kind: 'hidden' as const },
+    { name: 'bodyHtml', label: 'HTML', kind: 'mail-html' as const, value: html },
+  ];
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's-limit', callId: 'mail-limit',
+    data: {
+      pluginId: 'mail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+      items: [
+        { id: `mail:delete:${key}`, label: 'Delete draft', disabled: false },
+        { id: `mail:send:${key}`, label: 'Send', disabled: false, submit: true, primary: true },
+      ],
+      mail: { key, accountId: 'a', draftId: 'd', from: 'sender@example.test', fields, state: 'draft', status: 'Draft', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+    },
+  })));
+  const button = (label: string) => [...container.querySelectorAll('button')].find(b => b.textContent === label)!;
+  const message = (data: unknown) => h.web.onMessage({ nativeEvent: { data: JSON.stringify(data) } });
+
+  await act(async () => {
+    message({ type: 'mail-text-error', documentId: 0, id: '0', error: 'tooLong' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(button('Send').disabled).toBe(true);
+  expect(button('Delete draft').disabled).toBe(false);
+  await act(async () => { button('Send').click(); });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: 'bad\0char' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyInvalidCharacter');
+  expect(button('Send').disabled).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+
+  const halfA = 'a'.repeat(10000);
+  const halfB = 'b'.repeat(7000);
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: halfA });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(container.textContent).not.toContain('plugins.mailBodyInvalidCharacter');
+  expect(button('Send').disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+
+  dispatch.mockClear();
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '1', text: halfB });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(button('Send').disabled).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: 'Short first' });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(button('Send').disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].input.formValues.body).toBe(`Short first\n\n${halfB}`);
+
+  dispatch.mockClear();
+  await act(async () => { button('Send').click(); });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].actionId).toBe(`mail:send:${key}`);
+  expect(dispatch.mock.calls[0][0].input.formValues.body).toBe(`Short first\n\n${halfB}`);
+});
+
+it('blocks mobile send when serialized HTML exceeds 64,000 characters and allows exact boundary', async () => {
+  const dispatch = vi.fn(async (_input: { actionId: string; input: { formValues: Record<string, string> } }) => ({ effects: [] }));
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+    if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-html-page' } };
+    return { result: { confirms: [] } };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const key = '12345678-1234-1234-1234-123456789139';
+  const styleText = 'p{color:#111}'.repeat(4800);
+  const initialHtml = `<style>${styleText}</style><p>Hi</p>`;
+  const fields = [
+    ...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: '', kind: 'hidden' as const })),
+    { name: 'body', label: 'body', value: 'Hi', kind: 'hidden' as const },
+    { name: 'bodyHtml', label: 'HTML', kind: 'mail-html' as const, value: initialHtml },
+  ];
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's-html-limit', callId: 'mail-html-limit',
+    data: {
+      pluginId: 'mail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+      items: [{ id: `mail:send:${key}`, label: 'Send', disabled: false, submit: true, primary: true }],
+      mail: { key, accountId: 'a', draftId: 'd', from: 'sender@example.test', fields, state: 'draft', status: 'Draft', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+    },
+  })));
+  const sendButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!;
+  const message = (data: unknown) => h.web.onMessage({ nativeEvent: { data: JSON.stringify(data) } });
+  const overhead = initialHtml.length - 'Hi'.length;
+  const exactHtmlLimitText = 'b'.repeat(64000 - overhead);
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: exactHtmlLimitText });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(false);
+  expect(dispatch.mock.calls.at(-1)![0].input.formValues.bodyHtml.length).toBe(64000);
+
+  dispatch.mockClear();
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: exactHtmlLimitText + 'x' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+  await act(async () => { sendButton().click(); });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  await act(async () => {
+    message({ type: 'mail-text', documentId: 0, id: '0', text: exactHtmlLimitText });
+  });
+  expect(container.textContent).not.toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it('allows passive subject autosave without blocking chat delivery while HTML body is invalid, yet still blocks Send', async () => {
+  const dispatch = vi.fn(async (_input: { actionId: string; input: { formChange?: boolean; formValues: Record<string, string> } }) => ({ effects: [] }));
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+    if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-passive-page' } };
+    return { result: { confirms: [] } };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const key = '12345678-1234-1234-1234-123456789140';
+  const fields = [
+    ...['to', 'cc', 'bcc'].map(name => ({ name, label: name, value: '', kind: 'hidden' as const })),
+    { name: 'subject', label: 'Subject', value: 'Old subject' },
+    { name: 'body', label: 'body', value: 'Original', kind: 'hidden' as const },
+    { name: 'bodyHtml', label: 'HTML', kind: 'mail-html' as const, value: '<p>Original</p>' },
+  ];
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's-passive-guard', callId: 'mail-passive-guard',
+    data: {
+      pluginId: 'mail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+      items: [{ id: `mail:send:${key}`, label: 'Send', disabled: false, submit: true, primary: true }],
+      mail: { key, accountId: 'a', draftId: 'd', from: 'sender@example.test', fields, state: 'draft', status: 'Draft', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+    },
+  })));
+  const sendButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!;
+  const subjectInput = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Subject"]')!;
+  const message = (data: unknown) => h.web.onMessage({ nativeEvent: { data: JSON.stringify(data) } });
+
+  await act(async () => {
+    message({ type: 'mail-text-error', documentId: 0, id: '0', error: 'tooLong' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(subjectInput, 'Updated subject');
+    subjectInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const barrier = pendingGhostCardFormDelivery(JSON.stringify(['device', 's-passive-guard']));
+  expect(barrier === undefined ? true : await barrier).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].actionId).toBe(`mail:change:${key}`);
+  expect(dispatch.mock.calls[0][0].input.formChange).toBe(true);
+  expect(dispatch.mock.calls[0][0].input.formValues.subject).toBe('Updated subject');
+
+  dispatch.mockClear();
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+  await act(async () => { sendButton().click(); });
+  expect(dispatch).not.toHaveBeenCalled();
 });

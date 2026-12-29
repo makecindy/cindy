@@ -9,6 +9,12 @@ import { hasOneshotProviderCredential } from '../../utility-model/oneshotProvide
 import { MAKER_INVOKE } from '../channels.js';
 
 vi.mock('../../app-settings/changes.js', () => ({ notifyAppSettingsChanged: vi.fn() }));
+const remote = vi.hoisted(() => ({
+  options: vi.fn<() => import('../../../shared/auxiliaryModelSettings.js').AuxiliaryModelOption[]>(() => []),
+  describe: vi.fn<import('../../utility-model/remoteUtilityText.js').RemoteUtilityText['describe']>(),
+  refresh: vi.fn(async () => false),
+}));
+vi.mock('../../utility-model/remoteUtilityText.js', () => ({ remoteUtilityText: remote }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopSelectableCatalog: vi.fn(() => ({ providers: [] })),
@@ -130,6 +136,9 @@ describe('auxiliary model settings IPC helpers', () => {
   beforeEach(() => {
     requestText.mockReset();
     writeSettings.mockReset();
+    remote.options.mockReset().mockReturnValue([]);
+    remote.describe.mockReset().mockReturnValue({ status: 'offline', modelName: 'GPT 5 mini', sourceName: 'Team AI · Alice' });
+    remote.refresh.mockReset().mockResolvedValue(false);
   });
   it('announces recovery when saving a usable replacement for a missing model', async () => {
     const missing = 'cat:missing:codex:old-model';
@@ -188,13 +197,90 @@ describe('auxiliary model settings IPC helpers', () => {
     }
   });
 
-  it('keeps a remote selection unavailable even when the local route is usable', () => {
+  describe('models on another computer', () => {
     const pin = 'remote-cat:other:' + PIN;
-    const choices = buildAuxiliaryModelOptions({ settings: { models: [pin] }, catalog: catalog(),
+    const option = {
+      id: pin, label: 'Codex · GPT 5 mini · Team AI · Alice', group: 'Team AI · Alice', providerId: 'openrouter',
+      agentKind: 'codex' as const, modelId: 'openai/gpt-5-mini', modelName: 'GPT 5 mini', budget: false, subscription: false,
+      agentSuffix: 'Codex', available: true,
+    };
+    const build = () => buildAuxiliaryModelOptions({ settings: { models: [pin] }, catalog: catalog(),
       overrides: undefined, hasCredential: () => true });
-    expect(choices.find(option => option.id === pin)?.available).toBe(false);
-    expect(() => parseAuxiliaryModelSettingsPatch({ models: [pin] }, new Set([PIN]))).toThrow();
-    expect(parseAuxiliaryModelSettingsPatch({ models: [] }, new Set([PIN]), new Set([pin]))).toEqual({ models: [] });
+    const invoke = (channel: string, ...args: unknown[]) => {
+      vi.mocked(ipcMain.handle).mockClear();
+      registerAuxiliaryModelSettingsIpc();
+      const handler = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === channel)![1];
+      return handler({} as Electron.IpcMainInvokeEvent, ...args);
+    };
+
+    beforeEach(() => {
+      vi.mocked(readAuxiliaryModelSettings).mockReset().mockReturnValue({ models: [] });
+      vi.mocked(readAuxiliaryModelSettingsState).mockReset().mockReturnValue({
+        value: { models: [pin] }, isCustomized: true, customizedKeys: ['models'], defaults: { models: [] },
+      });
+      vi.mocked(getDesktopSelectableCatalog).mockReset().mockReturnValue(catalog());
+    });
+
+    it('offers them next to the same local model and names an unavailable saved one', () => {
+      remote.options.mockReturnValue([option]);
+      expect(build().map(({ id, available }) => [id, available])).toEqual([[PIN, true], [pin, true]]);
+      remote.options.mockReturnValue([]);
+      expect(build().find(item => item.id === pin)).toMatchObject({ available: false, group: 'Team AI · Alice', modelName: 'GPT 5 mini' });
+      remote.describe.mockReturnValue({ status: 'unknown', modelName: 'openai/gpt-5-mini', sourceName: 'Team AI · Alice' });
+      expect(build().find(item => item.id === pin)?.available).toBe(true);
+    });
+
+    it('only accepts a new remote pin that a connected computer offers', () => {
+      expect(() => parseAuxiliaryModelSettingsPatch({ models: [pin] }, new Set([PIN]))).toThrow();
+      expect(parseAuxiliaryModelSettingsPatch({ models: [] }, new Set([PIN]), new Set([pin]))).toEqual({ models: [] });
+    });
+
+    it('returns the page immediately and announces models found afterwards', async () => {
+      const notify = vi.mocked(notifyAppSettingsChanged);
+      notify.mockClear();
+      let found!: (changed: boolean) => void;
+      remote.refresh.mockReturnValue(new Promise(resolve => { found = resolve; }));
+      await expect(invoke(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_GET)).resolves.toMatchObject({ models: [pin] });
+      expect(notify).not.toHaveBeenCalled();
+      found(true);
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('auxiliary-models'));
+    });
+
+    it('loads an unseen remote model, tests it on its own computer, then saves it', async () => {
+      requestText.mockResolvedValue({ ok: true, text: 'New title', providerId: 'openrouter', model: 'openai/gpt-5-mini', transport: 'codex-responses' });
+      remote.refresh.mockImplementation(async () => { remote.options.mockReturnValue([option]); return true; });
+      await expect(invoke(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET, { models: [pin] })).resolves.toMatchObject({ models: [pin] });
+      expect(requestText).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.any(String), expect.objectContaining({
+        agentDeviceId: 'other', providerId: 'openrouter', agentKind: 'codex', model: 'openai/gpt-5-mini',
+      }));
+      expect(writeSettings).toHaveBeenCalledWith({ models: [pin] }, expect.any(Function));
+    });
+
+    it('keeps a later reset when an earlier save was still looking up its remote model', async () => {
+      requestText.mockResolvedValue({ ok: true, text: 'New title', providerId: 'openrouter', model: 'openai/gpt-5-mini', transport: 'codex-responses' });
+      let found!: () => void;
+      remote.refresh.mockReturnValueOnce(new Promise(resolve => {
+        found = () => { remote.options.mockReturnValue([option]); resolve(true); };
+      }));
+      const older = invoke(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET, { models: [pin] });
+      const rejected = expect(older).rejects.toThrow('A newer auxiliary model configuration was requested');
+      await expect(invoke(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET, { models: [] })).resolves.toBeDefined();
+      found();
+      await rejected;
+      expect(requestText).not.toHaveBeenCalled();
+      expect(writeSettings.mock.calls.map(([patch]) => patch)).toEqual([{ models: [] }]);
+    });
+
+    it('does not save when the other computer cannot answer', async () => {
+      remote.options.mockReturnValue([option]);
+      requestText.mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [{
+        providerId: 'openrouter', model: 'openai/gpt-5-mini', transport: 'codex-responses', status: 'skipped', reason: 'agent_unavailable',
+      }] });
+      await expect(invoke(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET, { models: [pin] })).resolves.toMatchObject({
+        ok: false, model: pin, reason: 'agent_unavailable',
+      });
+      expect(writeSettings).not.toHaveBeenCalled();
+    });
   });
 
   it('round-trips a Pi-only HTTP choice while retaining old catalog pins', () => {

@@ -19,6 +19,7 @@ import {
   readBotGroupRuntimeFailureReason,
   readBotGroupThreadShareCard,
   readImportedBotGroupRuntimeFailureCode,
+  stripBotGroupAttachmentLinks,
   type BotGroupAuthorKind,
   type BotGroupDetail,
   type BotGroupErrorCode,
@@ -164,6 +165,7 @@ export function canMentionBotGroupMember(
 
 export function botGroupRichAnswerMentions(input: {
   direct?: boolean;
+  assistantEnabled?: boolean;
   authorKind?: BotGroupAuthorKind;
   authorBotId?: string | null;
   members: readonly BotGroupMemberView[];
@@ -171,7 +173,8 @@ export function botGroupRichAnswerMentions(input: {
   const empty: BotGroupMention = { all: false, botIds: [] };
   if (input.direct || input.authorKind !== 'bot' || !input.authorBotId) return empty;
   const member = input.members.find(candidate => candidate.botId === input.authorBotId);
-  return member && isActiveBotGroupMember(member) ? { all: false, botIds: [input.authorBotId] } : empty;
+  return canMentionBotGroupMember(member, { direct: input.direct, assistantEnabled: input.assistantEnabled })
+    ? { all: false, botIds: [input.authorBotId] } : empty;
 }
 
 export function botGroupMentionMemberRoleBadge(
@@ -1428,7 +1431,7 @@ export function includeRunningThreadRoots(
   for (const root of messages) {
     if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
       || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
-    const title = botGroupOwnWords(botGroupMessageHeadline(root)).trim();
+    const title = stripBotGroupAttachmentLinks(botGroupOwnWords(botGroupMessageHeadline(root)).trim());
     const file = root.attachments?.[0];
     pending.push({
       rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,

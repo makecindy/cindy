@@ -34,6 +34,7 @@ import { stopWheelPropagation } from '@/lib/stopWheelPropagation';
 import { Tip } from '@/components/ui/tooltip';
 
 import {
+  providerGroupUsageNote,
   useProviderWeeklyQuota,
   useProviderUsageSnapshots,
   useWeeklyQuotaFromSnapshots,
@@ -160,15 +161,7 @@ export function UnifiedModelRail({
         const accountIdentity =
           usageProvider?.openAiAccount?.identity?.trim() ||
           usageProvider?.subscriptionAccount?.identity?.trim();
-        const groupNote = groupUsage
-          ? groupUsage.kind !== 'running'
-            ? t('newChat.modelSelector.unified.providerGroupUnassigned')
-            : groupUsage.deviceName === null
-              ? t('newChat.modelSelector.unified.providerGroupRunningHere')
-              : t('newChat.modelSelector.unified.providerGroupRunningOn', {
-                  device: groupUsage.deviceName,
-                })
-          : undefined;
+        const groupNote = groupUsage ? providerGroupUsageNote(groupUsage, t) : undefined;
         const isSourceRoute = item.kind === 'provider' && isSourceRouteProviderId(item.providerId);
         const routeMember = isSourceRoute
           ? routeUsageMember?.(item.providerId) ?? null : null;

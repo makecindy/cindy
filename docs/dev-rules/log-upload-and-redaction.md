@@ -11,7 +11,7 @@
 ## 结构化诊断事件
 
 - **通道分离**：自动结构化事件走 `@cindy/maker-shared/diagnostic-events` 共享核心，经 `encodeDiagnosticBatchForSls` 以 `__topic__: 'cindy-diag-event'` 写入同一单区日志目标；崩溃补传与手动日志仍走 `cindy-client-log`，两者不得混用 topic。编码前必须满足 `target.region === region` 且上传编号前缀与 region 一致。
-- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文；媒体只记错误码与体积分档，不记文件名；桌面端附件上传失败另记固定清单内的 `reason`（清单外记 `OTHER`），能证明是发送方取消或同批首个失败连带取消的，分别记 `CANCELLED_BY_SENDER`、`CANCELLED_BY_SIBLING_FAILURE`；对端不可用（`UPLOAD_PEER_UNAVAILABLE`）按 `agentNetMediaFailure.ts` 的清单区分，`PEER_*` 是自己的设备，`SHARE_*` 是共享任务或供应商分享的对端；同步与 TURN 只记分类码。不得在客户端另开放行口子。
+- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文，其中 `attachment_transfer` 指应用自己的附件中转地址；媒体只记错误码与体积分档，不记文件名；桌面端附件上传失败另记固定清单内的 `reason`（清单外记 `OTHER`），能证明是发送方取消或同批首个失败连带取消的，分别记 `CANCELLED_BY_SENDER`、`CANCELLED_BY_SIBLING_FAILURE`；对端不可用（`UPLOAD_PEER_UNAVAILABLE`）按 `agentNetMediaFailure.ts` 的清单区分，`PEER_*` 是自己的设备，`SHARE_*` 是共享任务或供应商分享的对端；同步与 TURN 只记分类码。不得在客户端另开放行口子。
 - **开关与默认值**：正式版默认关闭，Beta、Canary 与预发布版本默认开启；用户显式设置永远优先，且始终以隐私同意为前提。手动日志上传与一次性「发送错误摘要」不读自动开关。
 - **清空与保留**：关闭开关、隐私同意明确为否、退出登录或切换账号时立即清空队列与落盘文件；隐私同意、设置文件或更新渠道与 Canary 标记不可读按 `unknown` 处理，保留队列与待补传标记，不新增记录也不上传。登录态未就绪时账号范围按 `auth-pending` 处理，不得删除上一轮事件；账号范围只用不可逆摘要，禁止直传原始账号 ID。
 - **重试**：崩溃补传断网时按 15s/60s/300s 退避，联网或唤醒立即重试，防重入并在退出时清理计时器；断网与上传限流只等待、不消耗重试次数，退出后不再排新重试。结构化事件尊重 413 与 `Retry-After`，失败不丢队列。
@@ -36,11 +36,27 @@
 | `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
 | `MOBILE_VIDEO_START_SLOW` | 可见的本地转发视频请求自动播放、累计前台时长达到 10 秒时仍在起点加载就记一次（也可能恰在切到后台的那一刻记录），首帧和开始播放分开计量。`durationMs` 是达到 10 秒时累计的前台时长，可超过门限，不是实际起播耗时。`action` 只记上报那一刻能直接读到的事实，不推断是否调用过播放：`frame`/`no_frame` 表示当前播放器在可见期间是否收到过首帧回调。隐藏期间到达的回调不计，所以 `no_frame` 不能证明原生层从未出帧；重新显示或重播不清零，所以 `frame` 不能证明本轮已出帧。`phase` 只描述本次观察期间看到的、已交给手机本地播放地址的连续数据范围。「交出」指原生层已接受这段数据的回包，不保证已写入连接，也不保证播放器已读到；不区分数据来自电脑还是手机缓存，也不据此判断慢在链路还是播放器。取值：`none` 还没交出任何数据、`opening` 只交出了开头预取的那一段、`beyond` 交出的连续范围已超过开头、`complete` 已交出全部数据、`gap` 观察到不连续的范围后停止观察、`ended` 起播判断已满足并停止观察（后两种在停止之后的交出情况不再观察）；`unknown` 本次观察之前这条流已有数据交出、同一条流先后或同时有多个观察（例如隐藏再显示、播放器重建、两个播放器共用一条流），无法确定本次观察完整；`unwatched` 这条流不上报交出进度（安卓或未走分段快读的流），或这条流已关闭。`phase` 为 `unknown` 或 `unwatched` 时，不单凭 `action` 下结论 |
 
-卡顿和内存事件附带记录当时的运行状态，用来区分是谁占着内存：
+卡顿事件的 `durationMs` 是心跳超期时长。`JS_STALL_SEVERE` 取当次，`JS_STALL_BURST` 的所有耗时都取三次中超期最久的那次。前台时长和资源快照取上报时刻，连续卡顿时可能晚于最慢区间。
 
-- 卡顿和内存事件都带：`heapSizeMiBTotal` 是 JS 堆已向系统申请的容量，`externalMiBTotal` 是堆外由 JS 对象持有的内存，`historyConsumerCount` 是正在使用历史窗口的任务页数，`storeSubscriberCount` 是任务数据的订阅数。
-- 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
-- 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
+- 两类卡顿都保留 `heapMiBTotal`（JS 已分配量）。严重卡顿另带 `storeSubscriberCount`（任务数据的订阅数）。字段预算有限，带阶段计时的事件省略堆容量、堆外内存、回收次数、历史窗口使用页数和网页视图数。旧事件的 `gcCount` 是 Hermes 启动以来的累计值。
+- `longTaskMs` 是心跳超期那段时间里，被 React Native 长任务覆盖的时长，不会超过 `durationMs`。长任务指连续至少 50 毫秒没有检查是否该让出线程的任务。
+    - 接近 `durationMs`：这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。
+    - 接近 0：已结束并记录下来的长任务只覆盖了很少的超期时间。优先查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起或短任务连续占用，但不能排除频繁检查让出的长渲染：只要每次检查的间隔都短于 50 毫秒，它就不会被记为长任务。
+    - 没有这个字段：未知，不等于 0。系统不支持、读取失败或缓冲记录可能不完整时都不带。
+- `frameHandleMs` 是分发设备连接消息的用时，不含传输帧解码和请求结果返回后的后续处理。`messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时。`cryptoMs` 是设备连接签名和验签的用时。
+- `phase` 和 `phaseMs` 给出下表各阶段中累计耗时最大的一项及其毫秒数。并列取表中靠前的一项。全部为零报 `none`，未采到完整计时则两项都省略。各阶段和上述三项同步计时互斥，嵌套工作只计入最内层，范围是两次心跳之间的整段时间（含正常的首秒和短任务）。不能从 `longTaskMs` 直接扣减。长任务覆盖多而这些计时都低时，继续查 React 渲染、原生布局和其他未覆盖的同步调用。
+
+| 阶段 | 计时范围 |
+| --- | --- |
+| `home_restore` | 首页列表缓存解析和规整 |
+| `home_build` | 首页分组、排序、展示数据和筛选索引构建 |
+| `store_notify` | 任务数据和首页列表的同步更新通知，不含之后调度的渲染 |
+| `code_lex` | 代码块分词，不含着色文本的排版 |
+| `history_fit` | 历史快照写盘前的裁剪、消息整理，含读取待写快照时的整理 |
+| `history_json` | 历史视图与会话磁盘缓存主体的 JSON 解析和序列化 |
+| `history_fs` | 历史和消息缓存同步检查文件、列目录、建目录、移动和删除，含等待同步原生调用的时间，不含异步读写等待 |
+
+内存事件另带 `heapSizeMiBTotal`（JS 堆已向系统申请的容量）、`externalMiBTotal`（JS 对象持有的堆外内存）、`historyConsumerCount`（使用历史窗口的任务页数）、`storeSubscriberCount`、`historyMessageCount`（所有历史窗口和展开详情里保留的消息条数）和 `detachedCount`（没有页面在用的历史窗口数）。
 
 `JS_RENDER_ERROR` 与 `JS_UNCAUGHT_ERROR` 的 `stack` 只含打包后的行列号，不含函数名、文件名和报错原文。默认保留 3 帧；`meta.reason` 为 `react_error_185`（更新层数超限）时保留 16 帧，因为前几帧通常是 React 和列表库内部，发起更新的调用方在更后面。`meta.component` 是错误冒出处最内层的页面边界，不等于循环起点；群聊页的 `group-latest` 是最新消息列表，`group-reading` 是从未读处开始的列表。布局回调、定时器里抛出的错误不经过页面边界，所以缺少这个字段不能排除列表。
 
@@ -98,6 +114,15 @@
 - `SYNC_TRANSPORT_DISABLED`：手机当前的连接设置不允许使用这条连接，或发送时账号、线路已切换。
 - `SYNC_CHANNEL_NOT_ALLOWED`：没有细分的拒绝，包括电脑不支持该操作，以及文案对不上的情况。
 
+电脑的后台服务在线，但转发请求或等 Cindy 主程序回复时出了问题，外层仍是 `SYNC_FAILED`，`reason` 按后台服务的固定错误值区分：
+
+- `SYNC_PEER_APP_DISCONNECTED`：主程序没有连上后台服务。可能是没开、已退出或两者断开，单凭这个值分不出是哪一种。
+- `SYNC_PEER_APP_UPGRADING`：主程序或后台服务正在升级。
+- `SYNC_PEER_APP_SWITCHING`：主程序被新的连接接替、后台服务正在停止，或刚接上还不能处理请求。
+- `SYNC_PEER_APP_TIMEOUT`：后台服务没有按时等到主程序的回复，不能确认主程序是否收到或执行过请求。手机收到它时不会像 `SYNC_INVOKE_TIMEOUT` 那样立即重发订阅。
+
+`SYNC_BAD_REQUEST` 表示中转服务或连接层认为请求格式不对。
+
 ### 排查 Android 进程退出
 
 在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。
@@ -109,10 +134,15 @@
 - 只有 JS 能保留的帧或白名单 token 才提前结束补读。只有失败标记时，本地保留最近一次具体原因，后续空流不会清掉它。原生返回的时间没有推进时，避免重复扫描，改在窗口结束后同步一次。前台定时器晚到或后台跨过截止时间后回前台，也能拿到保留的原因。已自动上报为 missing 的退出用同一 `meta.code` 补报一次 `level=info`、`code=NATIVE_EXIT_TRACE`，不增加自动上报的崩溃计数。手动上传仍可包含已报退出。
 - GZIP 压缩输入和解压输出各限 4 MiB，校验到流末尾后才使用结果。SIGSEGV 仅在同一 protobuf 记录里确认 PID 与退出进程匹配、信号为 11，且原始前缀没有 ANR 头、冲突 PID 或其他致命信号时允许 token 回退。纯文本、无 PID、无信号等未确认归属的情况只报固定失败标记。两种原生退出在提取 token 前都按完整可打印串检查凭证和边界，含凭证特征、超过 512 字符或被 8 KiB 前缀截断的串整段丢弃。库名和符号只能作排查线索。
 - `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
-- 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
+- 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止 JS 周期采样，由原生每 60 秒补采、最长 30 分钟，实际工作触发的刷新至少间隔 10 秒；后台期间连接变为已停止时立即采样，因为后台定时器可能不再触发。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
 
 - `meta.component` 是退出进程的版本、build、OTA UUID（去掉短横线）或 embedded，附带进程启动估算时间 start、现场采样时间 sample、首份摘要生成时间 summary。事件 ts 是退出时间，reportMs 是本轮编码尝试时间，均为 Unix 毫秒。unknown、u 或字段缺失表示不可用。批次版本是补报上下文，不能回填退出版本。自动结构化事件沿用入队 11 项、发送 12 项的元数据预算。优先保留退出标识、版本、异常类、原因、状态、现场及证据分类。发送时保留本次 reportMs 和已有 repeatCount，满额时先省略 source，再省略 sizeBucket，手动诊断日志仍可查看这两项。
 - `meta.phase` 为资源线索。cpu 的两项是同进程 CPU 时间增量和对应的单调观测时长，bg 是采样时已连续观察到的后台时长。svc 是本进程聊天、后台工作、上传服务的观察结果，link 是设备连接状态。win 是 JS 工作窗口时长。q 给出采样开启后观察到的 HistoryDiskStore 未完成写请求数和窗口峰值，rc 是中继重连成功数，retry 是连接失败并返回正重试间隔的次数。io 是已完成的缓存文件写入和替换的最大观测耗时，to 仅计明确的超时错误，没有完成写入时两者都未知。不能依据资源超限原因或 PSS 推算 CPU。
+- 后台样本另带 `thr`、`js`、`by`、`top`，只取固定值，不记线程名原文。
+  - `thr` 是采样窗口内占 CPU 最多的线程类别，按线程名前缀归类。漏读或已退出的线程用掉的 CPU 如果落在取整容差内，`thr` 仍会给出类别，占用很低的窗口里可能不准。`inherit` 是与主线程同名，或与 Expo 队列线程同名、但不是 Expo 自己创建的队列的线程，疑似没有自己命名而沿用了创建者的名字，不能单凭它认定来源；读不到 Expo 队列的线程号时，同名线程都记在 `expo`；由其他线程创建的未命名线程会记在创建者那一类。`net` 含 OkHttp（包括 TapSDK 自带的一份）与 Agent-Net；系统只保留含点线程名的末 15 个字符，OkHttp 请求与 WebSocket 线程靠末尾的 `/...` 识别，HTTP/2 连接线程只剩域名，仍记在 `other`。`tap` 是 TapSDK 的 Java 网络线程，`pool` 是未命名的 Java 线程池，`cindy` 是本仓其他原生模块，`other` 是清单外。旧原生包没有 `inherit` 至 `cindy` 这几类，这些线程和名字含网址的 OkHttp 线程都记在 `other`；0.1.90 之前的包也把 Agent-Net 记在 `other`。
+  - `js` 是 JS 线程的 CPU 毫秒数，取分桶下界，不是百分比。`by=native` 表示原生定时补采，此时 `link` 沿用最近一次 JS 采样，不是实时状态。连接停止时立即采到的 CPU 可能都是停止之前的，要看停止后的下一个样本，并确认期间没有重连：重连后 JS 没有成功刷新时，原生补采仍会沿用 `link=stopped`。
+  - `top` 的两项是进程内最忙的单个线程占进程 CPU 的比例，以及它自身 CPU 中内核态的比例，取 0、25、50、75 的下界。以下情况记 `u/u`：进程 CPU 没有增加，本次有线程没读到，漏掉的 CPU（含取整容差）可能超过最忙线程，最忙线程不属于 `thr` 那一类，或并列最忙的线程读数不同。分母是这个窗口的进程 CPU，不是时长，要先看 `cpu` 两项确认占用确实高；内核态比例只提示方向，不能单独证明线程在反复进入系统调用或在自身代码里循环。
+  - 线程统计出错时只丢这一次的四项，其余现场照常记录，本机系统日志记 `stage=thread-sample` 与异常类名。因此写 c4 的包里，后台样本缺这四项就表示统计出错。
 - 上述资源数值取分桶下界。时长桶（毫秒）为 0、1、10、100、1000、5000、15000、60000、300000、1800000，计数桶为 0、1、2、4、8、16、32、64、128、256。窗口不等长，不用两个下界计算精确占用率。
 - `meta.stage` 在系统 ANR 时记录 `trace`、`timeout`、`wait`、`owner` 与可选 `state`（旧包记录不含 `state`）。`trace` 区分 `available`、`missing`、`failed`、`truncated`（流式扫描上限 1 MiB，命中目标进程结束标记即停；截断时丢弃未换行尾行）。`timeout` 从系统描述前缀（含 `bg anr:`/`anr:`/`user requested after error:` 包装）或已核对进程归属的 trace `Subject:`/`Reason:` 头提取固定枚举（`input`/`service`/`broadcast`/`provider`/`job`/`unknown`，裸 `anr`/`bg anr` 仍记 `unknown`）。`wait` 来自主线程明确等待线索或顶帧（`monitor`/`object`/`park`/`binder`/`idle`/`sleep`/`unknown`），只有同一进程段明确指向的持锁线程才标 `owner=matched` 并以 `owner: at` 区分其栈帧。`state` 记录主线程 ART 状态或解析结果（`runnable`/`blocked`/`waiting`/`native`/`sleeping`/`suspended`/`gc`/`native_dump`/`pid_mismatch`/`no_main`/`unknown`）。主线程缺少 Java 帧时仅保留受白名单约束的原生相对帧（`kind=anr_native_frames`，不传路径与符号）。旧记录缺少可信标志、或 `state` 为 `pid_mismatch`/`no_main` 时不解析原文，JS 卡顿不作为 ANR。
 - 手动诊断日志对应字段为 origin、summaryMs、work、anr、scene 和 trace。原始系统描述和 trace 不上传。自动上传还会过滤线程名和源文件名，读取旧记录和跨账号切换时重新检查授权与记录归属。
@@ -129,5 +159,7 @@
 
 - `source` 区分触摸被取消（`touchCancelled`）、手势取消或失败（`gestureCancelled`、`gestureFailed`）、视图离窗或换窗（`windowDetached`、`windowChanged`）、离窗时抬手（`releaseWhileDetached`）、应用进入后台（`appBackground`）和系统音频中断（`audioInterruption`，有时带 `audioReason`）。
 - `touchElapsedMs` 从触摸开始算，`nativeElapsedMs` 从原生浮层启动算。浮层动作的 `elapsedMs` 从 JS 处理开始事件算。原生中断时的 `targetInWindow` 与 JS 观察到的 `targetDetached` 可能不同。
+- `touchCancelled` 带 `resumed: true` 表示录音没有结束，浮层已改为点按操作，之后的 `overlay action` 是用户的选择。没有 `resumed` 时仍按中断收尾，旧原生包全部如此。
+- `hold-to-talk started` 和触摸中断都带触摸信息，供正常与被取消的长按对照：`touchX`、`touchY` 是窗口坐标，`touchTravel` 是离起点的最大位移，`touchRadius` 是最大接触半径，`touchCount` 是同时触摸的最大数量，`windowWidth`、`windowHeight` 是窗口尺寸。不记录触摸轨迹。
 - `overlay action` 中的 `interrupted` 最后可能得到 `cancelled`，与主动选择 `cancel` 分开统计。只有旧记录时无法反推原生中断来源。
 - 长按控件被移除后，模块仍按完整会话编号传递收尾动作，日志只保留短编号。若看到 `windowDetached` 和 `targetDetached=true`，检查已启动的采集是否有 `stop requested` 和最终结果。若只有 `start failed` 且阶段为 `microphone`，另查前一次结束提示音和本次音频会话激活，避免混作手势中断。

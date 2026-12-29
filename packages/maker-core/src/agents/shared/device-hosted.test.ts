@@ -19,7 +19,6 @@ import {
   deviceHostedPiEnvValue,
   isInsideDeviceHostedRoot,
   deviceHostedSubagentAllows,
-  parseClaudeAgentToolRule,
   type DeviceHostedAgentToolRule,
 } from './device-hosted.js';
 
@@ -180,37 +179,6 @@ describe('deviceHostedClaudeNote', () => {
   });
 });
 
-describe('parseClaudeAgentToolRule', () => {
-  it('reads name, tools and disallowedTools from frontmatter', () => {
-    expect(parseClaudeAgentToolRule([
-      '---',
-      'name: reviewer',
-      'description: Reviews code',
-      'tools: Read, Grep, Bash(git diff:*)',
-      'disallowedTools: ["Write", \'Edit\']',
-      '---',
-      'Body',
-    ].join('\n'))).toEqual({
-      name: 'reviewer',
-      rule: { tools: ['Read', 'Grep', 'Bash(git diff:*)'], disallowedTools: ['Write', 'Edit'] },
-    });
-  });
-
-  it('accepts the kebab-case key and CRLF line endings', () => {
-    expect(parseClaudeAgentToolRule('---\r\nname: "docs"\r\ndisallowed-tools: Bash\r\n---\r\n'))
-      .toEqual({ name: 'docs', rule: { disallowedTools: ['Bash'] } });
-  });
-
-  it('returns no rule when the agent inherits every tool', () => {
-    expect(parseClaudeAgentToolRule('---\nname: helper\n---\n')).toEqual({ name: 'helper', rule: {} });
-  });
-
-  it('ignores files without frontmatter or a name', () => {
-    expect(parseClaudeAgentToolRule('# Just markdown')).toBeNull();
-    expect(parseClaudeAgentToolRule('---\ntools: Read\n---\n')).toBeNull();
-  });
-});
-
 describe('deviceHostedSubagentAllows', () => {
   const none = new Map<string, DeviceHostedAgentToolRule>();
 
@@ -263,6 +231,18 @@ describe('deviceHostedSubagentAllows', () => {
     expect(deviceHostedSubagentAllows('no-push', 'Bash', rules, { command: 'git diff' })).toBe(true);
     expect(deviceHostedSubagentAllows('no-push', 'BashOutput', rules)).toBe(true);
     expect(deviceHostedSubagentAllows('no-push', 'Bash', rules)).toBe(false);
+  });
+
+  it('offers no tools for an empty allow list or a deny list that could not be read', () => {
+    const rules = new Map<string, DeviceHostedAgentToolRule>([
+      ['empty', { tools: [] }],
+      ['unread-deny', { disallowedTools: ['Write'], unreadable: ['disallowedTools'] }],
+      ['unread-allow', { tools: ['Read'], unreadable: ['tools'] }],
+    ]);
+    expect(deviceHostedSubagentAllows('empty', 'Read', rules)).toBe(false);
+    expect(deviceHostedSubagentAllows('unread-deny', 'Read', rules)).toBe(false);
+    expect(deviceHostedSubagentAllows('unread-allow', 'Read', rules)).toBe(true);
+    expect(deviceHostedSubagentAllows('unread-allow', 'Write', rules)).toBe(false);
   });
 
   it('lets background shell helpers follow Bash', () => {

@@ -20,6 +20,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { subscriptionProviderAccountKeys, hasConnectedSubscriptionPool, hasUnavailableSubscriptionPoolAccount, isSubscriptionPoolReadUnreachable, lastConfirmedSubscriptionModelsAt, refreshSubscriptionPool,
+  readSubscriptionPoolInBackground,
   refreshSubscriptionPoolCodexModels,
   readSubscriptionPoolCodexModels,
   readSubscriptionPoolClaudeModels,
@@ -34,6 +35,7 @@ import {
   readCreatedSubscriptionProviders,
   readCreatedSubscriptionProvidersIfReadable,
   readMergedProviderAccount,
+  detachMissingProviders,
   restoreAutoMergedLegacyCodexAccounts,
   resolveSubscriptionPoolProvider,
 } from '../subscription-accounts/placement.js';
@@ -48,6 +50,7 @@ import {
   parseCatalog,
   isModelDisabled,
   isProviderDisabled,
+  runtimeCustomProviderId,
   storedCustomProviderId,
   xaiAccountKey,
   type Catalog,
@@ -426,6 +429,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
         await loadXaiModelsFromDiskCache();
         void refreshXaiModelsFromHttp();
         void refreshOpenAiMediaModels();
+        warmPiGoogleAiUltraCatalog();
         activeLoaded = true;
         return catalog;
       })
@@ -721,6 +725,9 @@ export async function refreshCustomProvidersIntoCatalog(
           isCurrent,
         },
       );
+      await detachMissingProviders(new Set(next.map(config => runtimeCustomProviderId(config.id))), () => {
+        if (!isCurrent()) throw new Error('Provider list changed');
+      });
     } catch {
       log.warn('restoring pooled subscription accounts did not complete');
     }
@@ -928,7 +935,7 @@ function subscriptionProvidersOfKind(kind: 'openai' | 'anthropic'): string[] {
 
 let poolRefreshOwner = '';
 const poolRefreshes = new Map<string, { flight?: Promise<void>; retryAt: number; failures: number }>();
-function refreshProviderPool(providerId: string, wait: boolean): Promise<void> {
+function refreshProviderPool(providerId: string, wait: boolean, backgroundQuota = false): Promise<void> {
   const owner = activeOwnerScopeKey();
   if (poolRefreshOwner !== owner) {
     poolRefreshOwner = owner;
@@ -947,7 +954,8 @@ function refreshProviderPool(providerId: string, wait: boolean): Promise<void> {
     && poolRefreshes.get(providerId) === slot;
   const flight = Promise.resolve().then(async () => {
     if (!current()) return;
-    await refreshSubscriptionPool(providerId);
+    if (backgroundQuota && ref.kind === 'anthropic') await readSubscriptionPoolInBackground(providerId);
+    else await refreshSubscriptionPool(providerId);
     if (!current()) return;
     if (ref.kind === 'openai') await refreshSubscriptionPoolCodexModels(false, providerId);
     else await refreshSubscriptionPoolClaudeModels(false, providerId);
@@ -975,9 +983,12 @@ function refreshProviderPools(providerIds: readonly string[], options: Connectio
   return Promise.all(providerIds.map(id => {
     const kind = resolveSubscriptionPoolProvider(id)?.kind;
     const models = kind === 'openai' ? readSubscriptionPoolCodexModels(id) : readSubscriptionPoolClaudeModels(id);
-    const hasSnapshot = (hasConnectedSubscriptionPool(id) && !!models?.length)
-      || lastConfirmedSubscriptionModelsAt(id) !== undefined;
-    return refreshProviderPool(id, options.waitForDiscovery === true || (options.allowSideEffects && !hasSnapshot));
+    const connected = hasConnectedSubscriptionPool(id);
+    const backgroundQuota = kind === 'anthropic' ? options.backgroundQuota : undefined;
+    if (backgroundQuota && connected && (models?.length || backgroundQuota.resetProviders?.has(id))) return Promise.resolve();
+    const hasSnapshot = (connected && !!models?.length) || lastConfirmedSubscriptionModelsAt(id) !== undefined;
+    const wait = options.waitForDiscovery === true || (options.allowSideEffects && !hasSnapshot);
+    return refreshProviderPool(id, wait, !!backgroundQuota);
   })).then(() => undefined);
 }
 
@@ -1069,10 +1080,11 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
     },
     connection: {
       xd: () => getAppCapabilities().canUseCindyGateway && readClaudeApiKey() != null,
-      anthropic: async ({ allowSideEffects, waitForDiscovery, snapshotOnly, includeBoundAccounts, pickerPoolsReady }) => {
+      anthropic: async (options) => {
+        const { allowSideEffects, waitForDiscovery, snapshotOnly, includeBoundAccounts, pickerPoolsReady } = options;
         if (readPool('anthropic')) {
           if (!snapshotOnly && !pickerPoolsReady) {
-            await refreshProviderPools(subscriptionProvidersOfKind('anthropic'), { allowSideEffects, waitForDiscovery });
+            await refreshProviderPools(subscriptionProvidersOfKind('anthropic'), options);
           }
           return hasConnectedSubscriptionPool('anthropic', { includeBoundAccounts });
         }
@@ -1105,8 +1117,16 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       },
       xai: () => hasGrokOAuthLogin(),
     },
-    genericOAuthConnected: (providerId) => providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
-      ? !!piGoogleAiUltraAuthFile() : hasGenericOAuthLogin(storedCustomProviderId(providerId)),
+    genericOAuthConnected: (providerId, options) => {
+      if (providerId !== PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        return hasGenericOAuthLogin(storedCustomProviderId(providerId));
+      }
+      const connected = !!piGoogleAiUltraAuthFile();
+      if (connected && options?.allowSideEffects && !options.snapshotOnly) {
+        warmPiGoogleAiUltraCatalog();
+      }
+      return connected;
+    },
     codexAccountConnected: (providerId, options) => resolveSubscriptionPoolProvider(providerId)
       ? hasConnectedSubscriptionPool(providerId, options) : codexAccountState(providerId).authenticated,
     subscriptionPoolConnected: hasConnectedSubscriptionPool,
@@ -1178,7 +1198,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
             readModelDisableOverrides(),
           )
             .filter((model) =>
-              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video'] as const).some(
+              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video', 'video.draft_to_video'] as const).some(
                 (capability) =>
                   isMediaModelExecutable(
                     model.id,

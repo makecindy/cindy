@@ -182,6 +182,26 @@ describe('interaction shared model', () => {
       { text: '。' },
     ]);
   });
+
+  it('keeps spaced UNC and file URL paths whole and recognizes UNC absolute references', () => {
+    const spacedUnc = String.raw`\\nas\team\My Folder\report.pdf`;
+    const chineseUnc = String.raw`\\nas\team\共享 文档\报告.pdf`;
+    expect(splitQuestionReferences(`请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确` },
+    ]);
+    const spacedFileUrl = 'file:///Users/alice/My Folder/report.pdf';
+    expect(splitQuestionReferences(`请确认 ${spacedFileUrl} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedFileUrl} 是否正确` },
+    ]);
+    const uncDirectory = String.raw`\\nas\team\共享目录`;
+    expect(splitQuestionReferences(uncDirectory)).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    expect(splitQuestionReferences('`' + uncDirectory + '`')).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    const uncFile = String.raw`\\nas\share\a.txt`;
+    expect(splitQuestionReferences(`/tmp/foo ${uncFile}`)).toEqual([
+      { text: '/tmp/foo', href: '/tmp/foo' }, { text: ' ' },
+      { text: uncFile, href: uncFile },
+    ]);
+  });
   it('keeps original questions attached to late answers without including skipped questions', () => {
     expect(formatAsyncQuestionSupplement([{ question: 'Scope?\nDetails?', header: 'Scope' }, { question: 'Skipped?' }],
       { Scope: 'Mobile too', 'Skipped?': '' })).toBe('> Scope?\n> Details?\n\nMobile too');
@@ -1577,5 +1597,80 @@ describe('interaction shared model', () => {
         preview: `call_tool ${JSON.stringify(input)}`,
       });
     }
+  });
+
+  it.each([
+    ['Bash', { command: 'npm test' }, 'command', 'npm test'],
+    ['bash', { command: 'npm test', cwd: '/repo' }, 'command', 'npm test\n# cwd: /repo'],
+    ['Read', { file_path: '/repo/a.ts' }, 'file-read', '/repo/a.ts'],
+    ['grep', { pattern: 'TODO', path: '/repo' }, 'file-read', 'TODO \u2192 /repo'],
+    ['write', { path: '/repo/a.ts', content: 'x' }, 'file-write', '/repo/a.ts'],
+    ['file_change', { changes: [{ path: '/repo/a.ts', kind: { type: 'delete' } }] }, 'file-write', 'delete /repo/a.ts'],
+  ])('keeps the %s permission summary tied to the tool itself', (toolName, input, kind, preview) => {
+    expect(describePermissionAction(toolName, input)).toMatchObject({ kind, preview });
+    for (const extra of [{ name: 'browser' }, { name: 'browser', args: { action: 'status' } }, { name: 'other', args: '{}' }]) {
+      expect(describePermissionAction(toolName, { ...input, ...extra })).toEqual(describePermissionAction(toolName, input));
+    }
+  });
+
+  it.each([
+    ['mcp__db__run', { sql: 'select 1', name: 'browser' }, { kind: 'mcp', subject: 'db', preview: 'run {"sql":"select 1","name":"browser"}' }],
+    ['mcp__db__call_tool', { name: 'query', args: {}, sql: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'call_tool {"name":"query","args":{},"sql":"select 1"}' }],
+    ['mcp__db__call_tool', { name: 'query', args: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'call_tool {"name":"query","args":"select 1"}' }],
+    ['mcp__db__ghost_call', { ghost_id: 'notes', sql: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'ghost_call {"ghost_id":"notes","sql":"select 1"}' }],
+    ['mcp__cindy_browser__call_tool', { name: 'browser', args: { action: 'status' }, extra: 1 }, { kind: 'browser', preview: JSON.stringify({ name: 'browser', args: { action: 'status' }, extra: 1 }, null, 2) }],
+    ['mcp__browser_kit__run', { name: 'browser', script: 'step' }, { kind: 'browser', preview: JSON.stringify({ name: 'browser', script: 'step' }, null, 2) }],
+    ['mcp__cindy__ghost_call', { ghost_id: 'notes', tool: 'call_tool', args: { name: 'add', args: {}, body: 'text' } },
+      { kind: 'plugin', subject: 'notes', preview: 'call_tool {"name":"add","args":{},"body":"text"}' }],
+    ['Run browser tests', { command: 'npm test' }, { kind: 'tool', preview: '{\n  "command": "npm test"\n}' }],
+  ])('shows every argument of %s that is not part of a plain forwarded call', (toolName, input, expected) => {
+    expect(describePermissionAction(toolName, input)).toEqual(expected);
+  });
+
+  it.each(['ghost_call', 'mcp__cindy__ghost_call', 'mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'mcp:cindy_ghosts:ghost_call', 'mcp_cindy_ghost_call', 'cindy___ghost_call'])(
+    'recognizes %s as a Cindy plugin call', (toolName) => {
+      expect(describePermissionAction(toolName, { ghost_id: 'notes', device: 'dev-work', tool: 'add', args: { body: 'text' } }))
+        .toEqual({ kind: 'plugin', subject: 'notes', device: 'dev-work', preview: 'add {"body":"text"}' });
+    },
+  );
+
+  it('keeps forwarded browser calls as browser steps', () => {
+    for (const toolName of ['mcp:cindy_browser:call_tool', 'mcp__cindy_browser__call_tool']) {
+      expect(describePermissionAction(toolName, { name: 'browser', args: { action: 'open', url: 'https://example.com' } }))
+        .toEqual({ kind: 'browser', preview: 'open {"url":"https://example.com"}' });
+    }
+    expect(describePermissionAction('mcp__playwright__browser_click', { ref: 'e1' })).toEqual({ kind: 'browser', preview: JSON.stringify({ ref: 'e1' }, null, 2) });
+  });
+
+  it('lists every target when a command or file request names more than one', () => {
+    expect(describePermissionAction('exec', { command: 'npm test', cmd: 'npm run build' }).preview).toBe('npm test\nnpm run build');
+    expect(describePermissionAction('exec', { command: 'npm test', cwd: '/a', workdir: '/b' }).preview).toBe('npm test\n# cwd: /a\n# cwd: /b');
+    expect(describePermissionAction('write', { file_path: '/a.ts', path: '/b.ts' })).toEqual({ kind: 'file-write', preview: '/a.ts\n/b.ts' });
+    expect(describePermissionAction('write', { file_path: '/a.ts', path: '/a.ts' }).preview).toBe('/a.ts');
+    expect(describePermissionAction('file_change', { path: '/a.ts', changes: [{ path: '/b.ts', kind: 'delete' }] })).toEqual({
+      kind: 'file-write', preview: '/a.ts\ndelete /b.ts', files: [{ path: '/a.ts' }, { path: '/b.ts', change: 'delete' }],
+    });
+    expect(describePermissionAction('write', { path: '/a.ts', content: 'x', changes: [{ path: '/b.ts' }] })).toEqual({ kind: 'file-write', preview: '/a.ts' });
+  });
+
+  it.each([
+    ['apply_patch', { path: '/a.ts', patch: '*** Delete File: /b.ts' }, '/a.ts\n*** Delete File: /b.ts'],
+    ['apply_patch', { file_path: '/a.ts', input: '*** Delete File: /b.ts' }, '/a.ts\n*** Delete File: /b.ts'],
+    ['patch', { path: '/a.ts', patch: '+one', input: '+two' }, '/a.ts\n+one\n+two'],
+    ['apply_patch', { path: '/a.ts', patch: ['+one'] }, '/a.ts\n[\n  "+one"\n]'],
+    ['apply_patch', { path: '/a.ts', patch: '+one', cwd: '/repo' }, '/a.ts\n{"cwd":"/repo"}\n+one'],
+  ])('shows the whole patch of %s %j as a file change', (toolName, input, preview) => {
+    expect(describePermissionAction(toolName, input)).toEqual({ kind: 'file-write', preview });
+    const request = { kind: 'permission', requestId: 'req-1', toolName, input };
+    expect(buildPermissionReviewPresentation(request)).toMatchObject({ title: '允许修改文件？', code: preview });
+  });
+});
+
+describe('会话授权范围', () => {
+  it('附加文件夹写明修改仍按当前权限', () => {
+    expect(buildPermissionReviewPresentation({
+      kind: 'permission', requestId: 'req-1', toolName: 'Bash', input: { command: 'ls /shared' },
+      suggestions: [{ type: 'addDirectories', directories: ['/shared'], destination: 'session' }],
+    }).sessionAllowScope).toEqual(['访问「/shared」中的文件（修改按当前权限）']);
   });
 });

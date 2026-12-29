@@ -74,6 +74,7 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/native/menubar/**",
 	"apps/desktop/native/agent-island/**",
 	"apps/desktop/src/renderer/vendor/drawio/**",
+	"apps/desktop/src/main/remote-desktop/__tests__/windowsViewerHost.ts",
 ]);
 
 export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
@@ -87,6 +88,7 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/lateVoiceRefinement.ts",
 	"apps/mobile/src/session/outboxHistoryConfirmation.ts",
 	"apps/mobile/src/session/newSessionWorktree.ts",
+	"apps/mobile/src/session/sessionStarting.ts",
 	"apps/mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts",
 	"apps/mobile/src/session/sessionLinks.ts",
 	"apps/mobile/src/session/botGroupMentions.ts",
@@ -189,9 +191,11 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
 	"apps/host/scripts/host-shard-plan.ts",
+	"apps/host/scripts/host-shard-steps.ts",
 	"apps/host/scripts/host-windows-startup-mutex-tests.txt",
 	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
+	"apps/host/src/loaders/test-file-timing.mjs",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",
@@ -211,7 +215,7 @@ const FULL_CI_ROOT_FILES = new Set([
 
 export const HOST_SHARD_COUNTS = Object.freeze({
 	"ubuntu-latest": 8,
-	"windows-latest": 14,
+	"windows-latest": 16,
 	"macos-latest": 12,
 });
 

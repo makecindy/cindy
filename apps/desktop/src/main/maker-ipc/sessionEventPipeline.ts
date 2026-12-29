@@ -1,5 +1,5 @@
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
-import { beginLocalCapacityBooking } from '../usage/subscriptionCapacityQuota.js';
+import { beginLocalCapacityBooking, capacityBookingSpan } from '../usage/subscriptionCapacityQuota.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import { observePluginEngineEvent } from '../maker-host/claude-session-background-activity.js';
 import { observeBotLearningEvent } from './botLearningFeedback.js';
@@ -104,8 +104,9 @@ function handleProjectedEvent(
     }
     deps.recordProviderPartyUsage?.(session, event);
   };
-  if (admitUsage === undefined) record();
-  else if (admitUsage()) turnUsageAdmission.run(admitUsage, record);
+  const book = finishBooking ? () => capacityBookingSpan.run(finishBooking.span, record) : record;
+  if (admitUsage === undefined) book();
+  else if (admitUsage()) turnUsageAdmission.run(admitUsage, book);
   else {
     finishBooking?.();
     observeUnbilledUsage?.();

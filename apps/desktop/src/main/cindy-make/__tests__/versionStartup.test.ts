@@ -58,7 +58,7 @@ vi.mock('node:child_process', async (load) => ({
   ...(await load<typeof import('node:child_process')>()),
   spawn: h.spawn,
 }));
-vi.mock('../../terminal/ptyFactory.js', () => ({ defaultPtySpawn: h.pty }));
+vi.mock('../../terminal/ptyFactory.js', () => ({ spawnCommandPty: h.pty }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));

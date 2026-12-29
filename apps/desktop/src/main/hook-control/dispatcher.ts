@@ -83,7 +83,7 @@ import { imText, imTextIn } from '../im/shared/imText.js';
 import { matchSystemLocaleTag } from '../../shared/locale.js';
 import { CompanionDispatchFailure, companionUnavailableSessionId } from './companionDispatchFailure.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
-import { isPathWithin } from './paths.js';
+import { availableProjectRoots, isPathWithin } from './paths.js';
 import { registerImActivityProbe } from '../worktree/imActivity.js';
 import { isHookGitProject, type HookProjectAccess } from './projectAccess.js';
 import { createAckReactions, type AckReactionTask } from './ackReactions.js';
@@ -158,6 +158,7 @@ export interface HookRunRequest {
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
   directWorkspace?: boolean;
+  busyRetryInputId?: string;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
@@ -208,6 +209,7 @@ export interface HookRunOutcome {
   attachments?: TaskAttachment[];
   xMediaIds?: string[];
   process?: StreamingProcessRecord;
+  busyRetryInputId?: string;
   requestWorktree?: { inputId: string; handoff: string };
 }
 
@@ -222,6 +224,10 @@ const COMPANION_FAILURE_TEXT_KEYS = {
   'no-model': 'imBot.text.hook.dispatch.companionNoModel',
   'companion-unavailable': 'imBot.text.hook.dispatch.companionUnavailable',
 } as const;
+function companionFailureNoticeText(failure: CompanionDispatchFailure, ownerLocale: unknown): string {
+  const locale = typeof ownerLocale === 'string' ? matchSystemLocaleTag(ownerLocale) ?? undefined : undefined;
+  return imTextIn(locale, COMPANION_FAILURE_TEXT_KEYS[failure.reason], { name: failure.companionName });
+}
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
   x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉',
 };
@@ -308,7 +314,7 @@ export interface HookDispatcher {
     features?: readonly string[],
     upload?: AttachmentUpload,
   ): void;
-  onDisconnected(connectionId: string): void;
+  onDisconnected(connectionId: string, retired?: boolean): void;
   onMessageOpResult(payload: MessageOpResultPayload): void;
   setEmojiReactionsMode(mode: TelegramEmojiReactions | null): void;
   settleAckReactions(): void;
@@ -920,6 +926,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   const queues = new Map<string, PendingTask[]>();
   const runningByRequest = new Map<string, {
     sessionId: string; connectionId: string; observing?: boolean; relayAbort?: AbortController; cancelAbort?: AbortController; relayInFlight?: boolean;
+    unsentCards?: Map<string, () => boolean>;
   }>();
   const pendingGroupAdmissions = new Map<
     string,
@@ -1450,8 +1457,6 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     source: TaskSource | undefined,
     failure: CompanionDispatchFailure,
   ): void {
-    const ownerLocale = payload.source?.ownerLocale;
-    const locale = typeof ownerLocale === 'string' ? matchSystemLocaleTag(ownerLocale) ?? undefined : undefined;
     const ack: TaskAckPayload = {
       requestId: payload.requestId,
       result: 'accepted',
@@ -1465,7 +1470,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       sessionId: null,
       status: 'error',
       finalText: '',
-      errorMessage: imTextIn(locale, COMPANION_FAILURE_TEXT_KEYS[failure.reason], { name: failure.companionName }),
+      errorMessage: companionFailureNoticeText(failure, payload.source?.ownerLocale),
       usage: { durationMs: null },
     };
     const reactionTask = ackTaskOf({ connectionId, requestId: payload.requestId, externalKey: payload.externalKey, run: { source } });
@@ -1765,6 +1770,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     dropContinuation(sessionId, { silent: false, remember: false });
     const runningEntry = {
       sessionId, connectionId: task.connectionId, observing: true, relayAbort: new AbortController(), cancelAbort: new AbortController(), relayInFlight: false,
+      unsentCards: new Map<string, () => boolean>() as Map<string, () => boolean> | undefined,
     };
     runningByRequest.set(requestKey, runningEntry);
     const messageLifecycle = telegramLegacyLifecycle(
@@ -1789,10 +1795,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     };
     const legacyCards: OfficialTelegramCardPublisherDeps['legacy'] = {
       open(card) {
-        const send = sendForGeneration(task.connectionId, task.accountGeneration);
-        if (send) send(makeInteractionRequest({ requestId: task.requestId, ...card }));
+        const sendCard = (): boolean =>
+          sendForGeneration(task.connectionId, task.accountGeneration)?.(
+            makeInteractionRequest({ requestId: task.requestId, ...card }),
+          ) ?? false;
+        if (!sendCard()) runningEntry.unsentCards?.set(card.interactionId, sendCard);
       },
       close(interactionId, reason) {
+        if (runningEntry.unsentCards?.delete(interactionId)) return;
         const send = sendForGeneration(task.connectionId, task.accountGeneration);
         if (send) {
           send(makeInteractionCancel({ requestId: task.requestId, interactionId, reason }));
@@ -1864,6 +1874,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               return sendForGeneration(task.connectionId, task.accountGeneration)?.(frame) ?? false;
             },
           }) : null;
+    const openQuestion: NonNullable<HookRunRequest['onQuestion']> = async (request, controls) => {
+      const held = sendFns.has(task.connectionId) ? undefined : runningEntry.unsentCards;
+      if (!held) return notices?.open(request, controls);
+      held.set(request.requestId, () => { void openQuestion(request, controls).catch(() => undefined); return true; });
+      const drop = (): void => { held.delete(request.requestId); };
+      void controls.settled.then(drop, drop);
+    };
 
     let outcome: HookRunOutcome;
     let runnerThrew = false;
@@ -1992,7 +2009,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               });
             },
           } : {}),
-          ...(notices ? { onQuestion: notices.open } : {}),
+          ...(notices ? { onQuestion: openQuestion } : {}),
           onInteraction,
           onInteractionCancel,
           onProviderAccepted: async () => {
@@ -2031,6 +2048,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       (task.sessionBusyDeferrals ?? 0) < MAX_SESSION_BUSY_DEFERRALS
     ) {
       turnCarrier?.close();
+      if (outcome.busyRetryInputId) task.run.busyRetryInputId = outcome.busyRetryInputId;
       waitForIdleSession(task);
       return;
     }
@@ -2288,6 +2306,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     };
   }
 
+  function projectRootsFor(connection: HookConnectionConfig, dir: string): string[] {
+    return availableProjectRoots(Object.values(connection.workspaces), connection.removedProjectRoots ?? [], dir);
+  }
+
   function dirStillAllowed(connectionId: string, dir: string, sessionId?: string): boolean {
     const config = getConnection(connectionId);
     if (!config || !config.enabled) return false;
@@ -2296,7 +2318,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return !!companion && companion.connectionId === connectionId
         && companion.botId === config.companionBotId && path.resolve(companion.workingDir) === path.resolve(dir);
     }
-    if (Object.values(config.workspaces).some((root) => isPathWithin(root, dir))) return true;
+    if (projectRootsFor(config, dir).length > 0) return true;
     return dialogue !== undefined && (dialogue.rootDirs?.() ?? [dialogue.rootDir()])
       .some((root) => isPathWithin(root, dir));
   }
@@ -2412,10 +2434,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       } };
     }
     const inWhitelistNow = (dir: string | null): boolean =>
-      dir !== null &&
-      Object.values(getConnection(connectionId)?.workspaces ?? config.workspaces).some((base) =>
-        isPathWithin(base, dir),
-      );
+      dir !== null && projectRootsFor(getConnection(connectionId) ?? config, dir).length > 0;
     const inDialogueRoot = (dir: string | null): boolean =>
       dir !== null && dialogue !== undefined && (dialogue.rootDirs?.() ?? [dialogue.rootDir()])
         .some((root) => isPathWithin(root, dir));
@@ -2423,8 +2442,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (inDialogueRoot(dir)) return { workspaceAlias: HOOK_CHAT_WORKSPACE_ALIAS };
       const connection = getConnection(connectionId) ?? config;
       const retiredNames = new Set(connection.retiredWorkspaceNames ?? []);
+      const roots = projectRootsFor(connection, dir);
       const alias = Object.entries(connection.workspaces)
-        .filter(([, root]) => isPathWithin(root, dir))
+        .filter(([, root]) => roots.includes(root))
         .sort(
           ([leftName, left], [rightName, right]) =>
             path.resolve(right).length - path.resolve(left).length ||
@@ -2511,7 +2531,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         oldWorkingDir === null
           ? null
           : (Object.entries(effectiveWorkspaces)
-              .filter(([, root]) => isPathWithin(root, oldWorkingDir))
+              .filter(([, root]) => projectRootsFor(getConnection(connectionId) ?? config, oldWorkingDir).includes(root))
               .sort(
                 ([, left], [, right]) => path.resolve(right).length - path.resolve(left).length,
               )[0]?.[0] ?? null);
@@ -2570,8 +2590,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (target === null) return false;
       if (isChat) return inDialogueRoot(target);
       if (dir === undefined) return false;
-      const root = Object.values(getConnection(connectionId)?.workspaces ?? config.workspaces)
-        .filter((candidate) => isPathWithin(candidate, target))
+      const root = projectRootsFor(getConnection(connectionId) ?? config, target)
         .sort((left, right) => path.resolve(right).length - path.resolve(left).length)[0];
       return root !== undefined && sameDirectory(root, dir);
     };
@@ -3168,7 +3187,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const roots = Object.entries(config.workspaces)
         .filter(([name]) => !config.retiredWorkspaceNames?.includes(name)).map(([, root]) => root);
       return inboxLocationAllowed(location, roots,
-        dialogue ? (dialogue.rootDirs?.() ?? [dialogue.rootDir()]) : []);
+        dialogue ? (dialogue.rootDirs?.() ?? [dialogue.rootDir()]) : [], config.removedProjectRoots);
     },
     boundFeishuConversation(connectionId, sessionId, dir, link) {
       if (!accountActive) return;
@@ -3361,20 +3380,29 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             if (!isCurrentGeneration(admittedGeneration)) {
               throw new Error('hook account changed while creating the task');
             }
-            const resolved = await resolveTarget(
-              connectionId,
-              config,
-              {
-                requestId: randomUUID(),
-                externalKey: request.externalKey,
-                workspace: request.workspace,
-                sessionId: null,
-                prompt: '',
-                ...(request.options ? { options: request.options } : {}),
-                ...(source ? { source } : {}),
-              },
-              admittedGeneration,
-            );
+            let resolved: Awaited<ReturnType<typeof resolveTarget>>;
+            try {
+              resolved = await resolveTarget(
+                connectionId,
+                config,
+                {
+                  requestId: randomUUID(),
+                  externalKey: request.externalKey,
+                  workspace: request.workspace,
+                  sessionId: null,
+                  prompt: '',
+                  ...(request.options ? { options: request.options } : {}),
+                  ...(source ? { source } : {}),
+                },
+                admittedGeneration,
+              );
+            } catch (error) {
+              if (error instanceof CompanionDispatchFailure
+                && COMPANION_FAILURE_NOTICE_PROVIDERS.has(connectionId.split(':').at(-1) ?? '')) {
+                throw new Error(companionFailureNoticeText(error, request.source?.ownerLocale), { cause: error });
+              }
+              throw error;
+            }
             if ('cancelled' in resolved) {
               throw new Error('session creation cancelled');
             }
@@ -3524,12 +3552,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       log.info(`hook cancel for unknown/finished requestId ${requestId}, ignored`);
     },
-    onDisconnected(connectionId) {
+    onDisconnected(connectionId, retired = false) {
       uploads.delete(connectionId);
       sendFns.delete(connectionId);
       xMediaRelay.failConnection(connectionId);
       for (const entry of runningByRequest.values()) {
         if (entry.connectionId === connectionId && entry.relayInFlight) entry.relayAbort?.abort();
+        if (entry.connectionId === connectionId && retired) entry.unsentCards = undefined;
       }
       telegramOpRouter.failConnection(connectionId);
       for (const pending of pendingDeliveryTurnEnds.values()) {
@@ -3605,6 +3634,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
       }
       ackReactions.onReconnected(connectionId, send);
+      for (const [requestKey, entry] of runningByRequest) {
+        if (entry.connectionId !== connectionId || cancelRequested.has(requestKey)) continue;
+        for (const [interactionId, sendCard] of entry.unsentCards ?? []) {
+          if (sendCard()) entry.unsentCards?.delete(interactionId);
+        }
+      }
       const deliveryAck = supportsDeliveryAck(connectionId);
       const flushedRequestIds = new Set<string>();
       for (const [key, pending] of [...pendingDeliveryTurnEnds]) {

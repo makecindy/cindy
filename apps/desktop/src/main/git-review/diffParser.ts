@@ -2,7 +2,7 @@ import type { DiffChangeKind, DiffLine, FileDiff, Hunk } from './types.js';
 
 export const IGNORE_WHITESPACE_PATCH_ARGS = ['-w', '--src-prefix=a/', '--dst-prefix=b/'] as const;
 
-const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/s;
 
 interface RawMeta {
   oldMode: string | null;
@@ -79,7 +79,7 @@ function stripGitPathPrefix(p: string): string {
   return p.replace(/^[ab]\//, '').replace(/\t$/, '');
 }
 
-function unquoteGitPathToken(token: string): string {
+export function unquoteGitPathToken(token: string): string {
   if (!token.startsWith('"')) return token;
   const end = token.endsWith('"') ? token.length - 1 : token.length;
   let out = '';
@@ -152,7 +152,7 @@ function unquoteGitPathToken(token: string): string {
   return out;
 }
 
-function readQuotedGitPathToken(body: string, start: number): { token: string; end: number } | null {
+export function readQuotedGitPathToken(body: string, start: number): { token: string; end: number } | null {
   if (body[start] !== '"') return null;
   for (let i = start + 1; i < body.length; i += 1) {
     if (body[i] === '\\') {
@@ -166,7 +166,7 @@ function readQuotedGitPathToken(body: string, start: number): { token: string; e
   return null;
 }
 
-function parseDiffGit(line: string): { oldPath: string | null; path: string | null } {
+export function parseDiffGit(line: string): { oldPath: string | null; path: string | null } {
   const body = line.slice('diff --git '.length);
   if (body.startsWith('"')) {
     const oldToken = readQuotedGitPathToken(body, 0);
@@ -180,6 +180,14 @@ function parseDiffGit(line: string): { oldPath: string | null; path: string | nu
       oldPath: stripGitPathPrefix(unquoteGitPathToken(oldToken.token)),
       path: stripGitPathPrefix(unquoteGitPathToken(newToken)),
     };
+  }
+  const middle = (body.length - 1) / 2;
+  if (
+    body[middle] === ' ' && body.startsWith('a/') && body.startsWith('b/', middle + 1)
+    && body.slice(2, middle) === body.slice(middle + 3)
+  ) {
+    const path = stripGitPathPrefix(body.slice(0, middle));
+    return { oldPath: path, path };
   }
   const quotedMarker = ' "b/';
   const quotedIdx = body.indexOf(quotedMarker);
@@ -430,6 +438,7 @@ function matchPatchMeta(patch: string, byPath: ReadonlyMap<string, RawMeta>): Ra
 }
 
 export function parseGitDiffs(raw: string, opts: {
+  storedTurnFiles?: readonly Pick<FileDiff, 'id' | 'path' | 'oldPath' | 'status' | 'additions' | 'deletions'>[];
   source: FileDiff['source'];
   idPrefix?: string;
   kind?: FileDiff['kind'];
@@ -459,6 +468,19 @@ export function parseGitDiffs(raw: string, opts: {
   const matchByOrder = patchMetas.length === patches.length;
   return patches.map((patch, index) => {
     const rawMeta = matchByOrder ? patchMetas[index] : matchPatchMeta(patch, rawMetaByPath);
-    return parseGitDiff(`${rawMeta?.rawHeader ?? ''}${patch}`, opts);
+    const diff = parseGitDiff(`${rawMeta?.rawHeader ?? ''}${patch}`, opts);
+    const stored = opts.storedTurnFiles?.[index];
+    if (
+      !stored || opts.source !== 'turn' || !opts.idPrefix || rawMeta
+      || opts.storedTurnFiles?.length !== patches.length || stored.path === diff.path
+      || stored.oldPath !== diff.oldPath || stored.additions !== diff.additions || stored.deletions !== diff.deletions
+      || (diff.status !== 'unknown' && stored.status !== diff.status)
+    ) return diff;
+    const marker = diff.path.indexOf(' b/');
+    if (marker < 0 || !patch.startsWith(`diff --git a/${diff.path} b/${diff.path}\n`)) return diff;
+    const previousPath = `${diff.path.slice(marker + 3)} b/${diff.path}`;
+    return stored.path === previousPath && stored.id === makeFileId('turn', previousPath, opts.idPrefix)
+      ? { ...diff, id: stored.id }
+      : diff;
   });
 }
