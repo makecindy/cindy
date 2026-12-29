@@ -153,6 +153,7 @@ function routeForProvider(provider: Provider): CodexCustomProviderRoute | null {
           model.id,
           {
             ...inherited,
+            ...(model.selectedInterface ? { modelInterface: model.selectedInterface } : {}),
             upstream: model.route.baseUrl,
             wireProtocol: model.route.wireProtocol,
             ...(model.route.requestPath ? { requestPath: model.route.requestPath } : {}),

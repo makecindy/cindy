@@ -4360,6 +4360,7 @@ function createTransformRequestChain(
   execFunctionAdapterTransform.onRequestSettled = (requestId) => {
     execAdapter.releaseResponse(requestId);
   };
+  namespacedResponsesTransforms.add(providerRequestTransform);
   namespacedResponsesTransforms.add(execFunctionAdapterTransform);
   const byteDanceSeedResponsesCompatTransform = createByteDanceSeedResponsesCompatTransform();
   namespacedResponsesTransforms.add(byteDanceSeedResponsesCompatTransform);
