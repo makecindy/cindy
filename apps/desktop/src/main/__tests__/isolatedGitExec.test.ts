@@ -35,6 +35,7 @@ describe('isolatedGitExec', () => {
     expect(cwd).toBe('/repo');
     expect(args).toContain('core.fsmonitor=');
     expect(args).toContain('core.useBuiltinFSMonitor=false');
+    expect(args).toContain('submodule.recurse=false');
     expect(args).toContain('filter.lfs.clean=');
     expect(args).toContain('filter.lfs.smudge=');
     expect(args).toContain('filter.lfs.process=');
@@ -122,6 +123,7 @@ describe('isolatedGitExec', () => {
     const args = snapshotGitIsolationArgs('/tmp/empty-hooks');
     expect(args.indexOf('core.fsmonitor=')).toBeLessThan(args.length);
     expect(args[1]).toBe('core.hooksPath=/tmp/empty-hooks');
+    expect(args).toContain('submodule.recurse=false');
     expect(args).toContain('filter.lfs.required=false');
   });
 

@@ -224,6 +224,24 @@ async function assertStableConfigIncludes(
   }
 }
 
+async function assertStableSparseCheckout(
+  repoRoot: string,
+  paths: readonly string[],
+  gitExec: SnapshotCheckoutGitExec,
+  mayRelocatePaths: boolean,
+): Promise<void> {
+  const { stdout } = await gitExec(['rev-parse', '--git-path', 'info/sparse-checkout'], repoRoot);
+  const sparseCheckoutPath = stdout.endsWith('\n')
+    ? stdout.slice(0, -1).replace(/\r$/, '')
+    : stdout;
+  if (!sparseCheckoutPath || /[\0\uFFFD]/.test(sparseCheckoutPath)) {
+    throw new Error('无法确认 Git sparse-checkout 规则文件路径');
+  }
+  const realRoot = await fs.realpath(repoRoot);
+  const changed = await findAffectedGitInputPath(sparseCheckoutPath, realRoot, paths, mayRelocatePaths);
+  if (changed) throw checkoutFenceError(changed, '本次操作会改变 Git sparse-checkout 规则文件');
+}
+
 async function assertStableFilterAttributes(
   repoRoot: string,
   paths: readonly string[],
@@ -373,6 +391,7 @@ export async function assertSafeMaterializedCheckout(
 
   await assertStablePrimaryGitConfig(repoRoot, [...allPaths], gitExec, mayRelocatePaths);
   await assertStableConfigIncludes(repoRoot, [...allPaths], gitExec, mayRelocatePaths);
+  await assertStableSparseCheckout(repoRoot, [...allPaths], gitExec, mayRelocatePaths);
   const activeFilters = configuredFilters ?? await readConfiguredFilterDrivers(repoRoot);
   if (activeFilters.size > 0) {
     const filterPaths = [...allPaths];

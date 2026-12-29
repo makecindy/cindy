@@ -124,6 +124,8 @@ export function snapshotGitIsolationArgs(hooksPath: string): string[] {
     'core.fsmonitor=',
     '-c',
     'core.useBuiltinFSMonitor=false',
+    '-c',
+    'submodule.recurse=false',
     ...STATIC_ISOLATION_DRIVER_OVERRIDES.flatMap(([key, value]) => ['-c', `${key}=${value}`]),
   ];
 }

@@ -895,6 +895,10 @@ describe('executeCodexFileRewindPlan', () => {
       await writeFile('.gitattributes', '*.dat filter=enc\n');
       await writeFile('secret.dat', 'original payload\n');
       await writeFile('skip.dat', 'skip payload\n');
+      const stableFileTime = new Date('2020-01-01T00:00:00Z');
+      for (const fileName of ['secret.dat', 'skip.dat']) {
+        await fs.utimes(path.join(repoPath, fileName), stableFileTime, stableFileTime);
+      }
       await writeFile('app.txt', 'v1\n');
       await writeFile('other.txt', 'base\n');
       await gitExec(['add', '-A'], repoPath);
@@ -904,11 +908,13 @@ describe('executeCodexFileRewindPlan', () => {
 
       await writeFile('app.txt', 'v2\n');
       const conflictingSavepoint = await snapshot();
+      expect((await gitStdout(['diff-tree', '--no-commit-id', '--name-only', '-r', conflictingSavepoint])).trim().split('\n')).toEqual(['app.txt']);
       await writeFile('app.txt', 'v3\n');
       await gitExec(['add', 'app.txt'], repoPath);
       await gitExec(['commit', '--no-gpg-sign', '-m', 'diverge app'], repoPath);
       await writeFile('other.txt', 'changed\n');
       const stagedBeforeConflict = await snapshot();
+      expect((await gitStdout(['diff-tree', '--no-commit-id', '--name-only', '-r', stagedBeforeConflict])).trim().split('\n')).toEqual(['other.txt']);
 
       await gitExec(['update-index', '--assume-unchanged', 'secret.dat'], repoPath);
       await gitExec(['update-index', '--skip-worktree', 'skip.dat'], repoPath);
@@ -959,6 +965,105 @@ describe('executeCodexFileRewindPlan', () => {
       expect(await readFile('skip.dat')).toBe('skip payload\n');
     } finally {
       await fs.rm(probeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('rejects legacy rewind before mutation when info/sparse-checkout links to a tracked rules file', async () => {
+    const lfsPointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 12\n`;
+    await writeFile('sparse.rules', '/*\n');
+    await writeFile('app.txt', 'v1\n');
+    await writeFile('assets/logo.bin', lfsPointer);
+    await gitExec(['add', '-A'], repoPath);
+    await gitExec(['commit', '--no-gpg-sign', '-m', 'seed sparse checkout repo'], repoPath);
+
+    await writeFile('sparse.rules', '/*\n!/assets/\n');
+    const narrowRulesSavepoint = await snapshot();
+
+    await gitExec(['config', 'core.sparseCheckout', 'true'], repoPath);
+    const sparsePath = await gitInternalPath('info/sparse-checkout');
+    await fs.mkdir(path.dirname(sparsePath), { recursive: true });
+    await fs.rm(sparsePath, { force: true });
+    await fs.symlink(
+      path.relative(path.dirname(sparsePath), path.join(repoPath, 'sparse.rules')),
+      sparsePath,
+      process.platform === 'win32' ? 'file' : undefined,
+    );
+    await gitExec(['read-tree', '-mu', 'HEAD'], repoPath);
+    await expect(fs.access(path.join(repoPath, 'assets/logo.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await writeFile('app.txt', 'v2\n');
+    const editSavepoint = await snapshot();
+
+    const currentHead = await head();
+    const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+    const observeGit = vi.fn(isolatedGitExec);
+    const commitThreadRollback = vi.fn();
+
+    await expect(executeCodexFileRewindPlanWithThreadRollback(
+      await planFor([narrowRulesSavepoint, editSavepoint]),
+      'sess-1',
+      { commitThreadRollback },
+      { createRollbackId: () => 'rb-sparse-link', gitExec: observeGit },
+    )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('sparse-checkout') });
+
+    expect(observeGit.mock.calls.some(([args]) => ['revert', 'update-ref'].includes(args[0]))).toBe(false);
+    expect(commitThreadRollback).not.toHaveBeenCalled();
+    expect(await head()).toBe(currentHead);
+    expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+    expect(await readFile('app.txt')).toBe('v2\n');
+    await expect(fs.access(path.join(repoPath, 'assets/logo.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('preserves untouched submodule LFS assets when submodule.recurse is enabled and legacy rewind aborts', async () => {
+    const subSource = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-submodule-src-'));
+    try {
+      const lfsPointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'b'.repeat(64)}\nsize 13\n`;
+      await gitExec(['init'], subSource);
+      await gitExec(['config', 'user.email', 'test@xdt.local'], subSource);
+      await gitExec(['config', 'user.name', 'XDT Test'], subSource);
+      await gitExec(['config', 'commit.gpgsign', 'false'], subSource);
+      await gitExec(['config', 'core.autocrlf', 'false'], subSource);
+      await fs.writeFile(path.join(subSource, 'asset.bin'), lfsPointer, 'utf8');
+      await gitExec(['add', '-A'], subSource);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'seed submodule pointer'], subSource);
+
+      await gitExec(['-c', 'protocol.file.allow=always', 'submodule', 'add', subSource.replace(/\\/g, '/'), 'sub'], repoPath);
+      await writeFile('app.txt', 'v1\n');
+      await gitExec(['add', '-A'], repoPath);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'add submodule'], repoPath);
+
+      const subAssetPath = path.join(repoPath, 'sub', 'asset.bin');
+      await fs.writeFile(subAssetPath, 'real payload\n', 'utf8');
+      const bumpedTime = new Date(Date.now() + 10_000);
+      await fs.utimes(subAssetPath, bumpedTime, bumpedTime);
+      await gitExec(['config', 'submodule.recurse', 'true'], repoPath);
+      await gitExec(['config', 'submodule.sub.ignore', 'all'], repoPath);
+
+      await writeFile('app.txt', 'v2\n');
+      const conflictingSavepoint = await snapshot();
+      await writeFile('app.txt', 'v3\n');
+      await gitExec(['add', 'app.txt'], repoPath);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'diverge app'], repoPath);
+
+      const currentHead = await head();
+      const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+      const commitThreadRollback = vi.fn();
+
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        await plan(conflictingSavepoint),
+        'sess-1',
+        { commitThreadRollback },
+        { createRollbackId: () => 'rb-submodule-recurse-abort' },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await refExists('refs/xdt/pre-rollback/rb-submodule-recurse-abort')).toBe(false);
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await readFile('app.txt')).toBe('v3\n');
+      expect(await fs.readFile(subAssetPath, 'utf8')).toBe('real payload\n');
+    } finally {
+      await fs.rm(subSource, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
