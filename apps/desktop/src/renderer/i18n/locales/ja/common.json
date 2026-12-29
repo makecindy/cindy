@@ -14248,6 +14248,7 @@
     "browser": {
       "newTab": "新しいタブ",
       "audible": "音声を再生中",
+      "agentControlling": "エージェントがこのタブを操作中",
       "urlPlaceholder": "URL を入力または検索",
       "goBack": "戻る",
       "goForward": "進む",

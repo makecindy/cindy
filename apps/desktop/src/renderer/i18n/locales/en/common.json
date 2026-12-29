@@ -14343,6 +14343,7 @@
     "browser": {
       "newTab": "New tab",
       "audible": "Playing audio",
+      "agentControlling": "Agent is controlling this tab",
       "urlPlaceholder": "Enter URL or search",
       "goBack": "Back",
       "goForward": "Forward",

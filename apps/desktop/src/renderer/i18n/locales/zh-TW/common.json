@@ -14248,6 +14248,7 @@
     "browser": {
       "newTab": "新標籤",
       "audible": "正在播放音訊",
+      "agentControlling": "Agent 正在操控此分頁",
       "urlPlaceholder": "輸入網址或搜尋關鍵詞",
       "goBack": "後退",
       "goForward": "前進",

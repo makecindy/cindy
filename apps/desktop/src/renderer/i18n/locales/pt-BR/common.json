@@ -14486,6 +14486,7 @@
     "browser": {
       "newTab": "Nova aba",
       "audible": "Reproduzindo áudio",
+      "agentControlling": "O agente está controlando esta aba",
       "urlPlaceholder": "Digite uma URL ou pesquise",
       "goBack": "Voltar",
       "goForward": "Avançar",

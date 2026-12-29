@@ -14486,6 +14486,7 @@
     "browser": {
       "newTab": "Nouvel onglet",
       "audible": "Lecture audio en cours",
+      "agentControlling": "L’Agent contrôle cet onglet",
       "urlPlaceholder": "URL ou recherche",
       "goBack": "Précédent",
       "goForward": "Suivant",
