@@ -21190,6 +21190,10 @@
       "dismissTitle": "Cerrar aviso de error anterior"
     },
     "worktreeCheckoutPending": "El espacio {{workspace}} está pendiente de extracción. La rama {{branch}} se creará al extraerlo. La instantánea de solo lectura limita las llamadas a complementos y el acceso externo e impide controlar el escritorio. Pide a Cindy que extraiga el espacio y continúe aquí. La ausencia de herramientas no indica si el complemento está instalado o autorizado ni si la puerta de enlace funciona.",
+    "worktreeCheckoutRecovery": "Para consultas externas con SSH u otras herramientas, solicita una copia aislada en esta tarea y confirma la extracción. Se mantienen los permisos de la tarea.",
+    "worktreeCheckoutInsert": "Insertar solicitud de extracción",
+    "worktreeCheckoutRequest": "Solicita una copia aislada y continúa mi consulta externa con las herramientas indicadas.",
+    "worktreeCheckoutInsertFailed": "No se pudo insertar la solicitud. Vuelve a intentarlo cuando el campo de texto esté disponible.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
