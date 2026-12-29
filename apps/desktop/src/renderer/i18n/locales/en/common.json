@@ -29855,6 +29855,7 @@
   "crashDiagnosis": {
     "title": "Cindy exited unexpectedly",
     "description": "Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending. An unexpected exit can also result from a forced quit or power loss.",
+    "windowsHangHint": "If Windows Event Viewer shows an AppHang event for Cindy at the time of this exit, the app had stopped responding.",
     "windowProcessKilled": {
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
