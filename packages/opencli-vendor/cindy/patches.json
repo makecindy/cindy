@@ -4418,6 +4418,21 @@
     "after": "    sandbox.data = /\\bdata\\b/.test(expr) ? sanitizeContext(ctx.data) : undefined;\n    sandbox.root = /\\broot\\b/.test(expr) ? sanitizeContext(ctx.root) : undefined;"
   },
   {
+    "file": "clis/jimeng/generate.js",
+    "before": "import { cli, Strategy } from '@jackwener/opencli/registry';\n",
+    "after": "import { cli, Strategy } from '@jackwener/opencli/registry';\nimport { ArgumentError } from '@jackwener/opencli/errors';\n"
+  },
+  {
+    "file": "clis/jimeng/generate.js",
+    "before": "        {\n            name: 'model',\n            type: 'string',\n            default: 'high_aes_general_v50',\n            help: '模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    pipeline: [",
+    "after": "        {\n            name: 'model',\n            type: 'string',\n            help: '暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数',\n        },\n        { name: 'wait', type: 'int', default: 40, help: '等待生成完成的秒数' },\n    ],\n    columns: ['status', 'prompt', 'image_count', 'image_urls'],\n    validateArgs: (kwargs) => {\n        if (kwargs.model !== undefined && kwargs.model !== null && String(kwargs.model).trim() !== '') {\n            throw new ArgumentError('即梦配方暂不支持指定模型，会使用网页当前选中的模型；请去掉 model 参数');\n        }\n    },\n    pipeline: ["
+  },
+  {
+    "file": "cli-manifest.json",
+    "before": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"default\": \"high_aes_general_v50\",\n        \"required\": false,\n        \"help\": \"模型: high_aes_general_v50 (5.0 Lite), high_aes_general_v42 (4.6), high_aes_general_v40 (4.0)\"\n      },",
+    "after": "      {\n        \"name\": \"model\",\n        \"type\": \"string\",\n        \"required\": false,\n        \"help\": \"暂不支持指定模型（将使用网页当前选中的模型）；传入非空值会报错，请勿传此参数\"\n      },"
+  },
+  {
     "file": "clis/sinafinance/stock.js",
     "before": "        if (best.market === MARKET_HK) {\n            // [2]=price [4]=high [5]=low [6]=open [7]=change [8]=change% [11]=volume\n            return [{ Symbol: best.symbol, Name: f[1], Price: f[2], Change: f[7], ChangePercent: f[8] + '%', Open: f[6], High: f[4], Low: f[5], Volume: f[11], MarketCap: '' }];\n        }\n        // MARKET_US: [1]=price [2]=change% [4]=change [6]=open [7]=today_low [8]=52wH [9]=52wL [10]=volume [12]=mktcap\n        return [{ Symbol: best.symbol.toUpperCase(), Name: f[0], Price: f[1], Change: f[4], ChangePercent: f[2] + '%', Open: f[6], High: f[8], Low: f[9], Volume: f[10], MarketCap: fmtMktCap(f[12]) }];",
     "after": "        if (best.market === MARKET_HK) {\n            // [2]=open [4]=high [5]=low [6]=price [7]=change [8]=change% [11]=turnover [12]=volume\n            return [{ Symbol: best.symbol, Name: f[1], Price: f[6], Change: f[7], ChangePercent: f[8] + '%', Open: f[2], High: f[4], Low: f[5], Volume: f[12], MarketCap: '' }];\n        }\n        // MARKET_US: [1]=price [2]=change% [4]=change [5]=open [6]=high [7]=low [8]=52wH [9]=52wL [10]=volume [12]=mktcap\n        return [{ Symbol: best.symbol.toUpperCase(), Name: f[0], Price: f[1], Change: f[4], ChangePercent: f[2] + '%', Open: f[5], High: f[6], Low: f[7], Volume: f[10], MarketCap: fmtMktCap(f[12]) }];"
