@@ -271,7 +271,7 @@ export function removeGlobalTab(tabId: string): void {
   const dismissed = current.dismissedInstanceIds.includes(instanceId)
     ? current.dismissedInstanceIds
     : [...current.dismissedInstanceIds, instanceId];
-  if (activeGlobalTabId === tabId) activeGlobalTabId = null;
+  if (activeGlobalTabId === tabId) setActiveGlobalTabId(null);
   persist({
     ...current,
     tabs: current.tabs.filter((candidate) => candidate.id !== tabId),
@@ -490,6 +490,14 @@ export function setActiveGlobalTabId(tabId: string | null): void {
   const next = tabId && isGlobalTabId(tabId) ? tabId : null;
   if (next === activeGlobalTabId) return;
   activeGlobalTabId = next;
+  if (activeSidebarSessionId) {
+    try {
+      const key = globalSelectionKey(activeSidebarSessionId);
+      if (next) window.sessionStorage.setItem(key, next);
+      else window.sessionStorage.removeItem(key);
+    } catch {
+    }
+  }
   notify();
 }
 
@@ -497,14 +505,33 @@ export function getActiveSidebarSessionId(): string | null | undefined {
   return activeSidebarSessionId;
 }
 
-export function setActiveSidebarSessionId(sessionId: string | null | undefined): void {
+function globalSelectionKey(sessionId: string): string {
+  return JSON.stringify([ownerKey(), 'sidebar-selection', sessionId]);
+}
+
+export function setActiveSidebarSessionId(
+  sessionId: string | null | undefined,
+  options?: { restoreSelection: boolean },
+): void {
+  if (activeSidebarSessionId === sessionId) return;
   const previous = activeSidebarSessionId;
   activeSidebarSessionId = sessionId;
-  if (!previous || previous === sessionId || sidebarSessionLeaveListeners.size === 0) return;
-  queueMicrotask(() => {
+  if (previous && sidebarSessionLeaveListeners.size > 0) queueMicrotask(() => {
     if (activeSidebarSessionId === previous) return;
     for (const listener of [...sidebarSessionLeaveListeners]) listener(previous);
   });
+  if (!options?.restoreSelection || !sessionId) return;
+  let remembered: string | null = null;
+  try {
+    const key = globalSelectionKey(sessionId);
+    remembered = window.sessionStorage.getItem(key);
+    if (remembered && !isGlobalTabId(remembered)) {
+      window.sessionStorage.removeItem(key);
+      remembered = null;
+    }
+  } catch {
+  }
+  setActiveGlobalTabId(remembered);
 }
 
 type SidebarSessionLeaveListener = (sessionId: string) => void;

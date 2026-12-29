@@ -154,17 +154,21 @@ describe('per-session 作用域(right-tabs → 会话桶)', () => {
     expect(readPanelCollapsed('right-tabs', { sessionId: 'b' }, true)).toBe(true);
   });
 
-  it('partnerScope 共享全局伙伴开合态，默认收起且不串扰普通会话', () => {
+  it('partnerScope 仅在没有会话记录时沿用历史共享偏好', () => {
     expect(readPanelCollapsed('right-tabs', { sessionId: 'partner-a', partnerScope: true }, true)).toBe(true);
     expect(readPanelCollapsedRecord('right-tabs', { sessionId: 'partner-a', partnerScope: true })).toBeNull();
 
     writePanelCollapsed('right-tabs', { sessionId: 'partner-a', partnerScope: true }, false);
-    expect(localStorage.getItem(PARTNER_RSB_COLLAPSED_KEY)).toBe('false');
+    expect(localStorage.getItem(PARTNER_RSB_COLLAPSED_KEY)).toBeNull();
+    expect(readPanelCollapsedRecord('right-tabs', { sessionId: 'partner-b', partnerScope: true })).toBeNull();
+    localStorage.setItem(PARTNER_RSB_COLLAPSED_KEY, 'false');
     expect(readPanelCollapsed('right-tabs', { sessionId: 'partner-b', partnerScope: true }, true)).toBe(false);
     expect(readPanelCollapsed('right-tabs', { sessionId: 'regular-task' }, true)).toBe(true);
 
     writePanelCollapsed('right-tabs', { sessionId: 'partner-b', partnerScope: true }, true);
-    expect(readPanelCollapsed('right-tabs', { sessionId: 'partner-a', partnerScope: true }, true)).toBe(true);
+    expect(readPanelCollapsed('right-tabs', { sessionId: 'partner-a', partnerScope: true }, true)).toBe(false);
+    expect(readPanelCollapsedRecord('right-tabs', { sessionId: 'partner-b', partnerScope: true })).toBe(true);
+    expect(localStorage.getItem(PARTNER_RSB_COLLAPSED_KEY)).toBe('false');
   });
 });
 

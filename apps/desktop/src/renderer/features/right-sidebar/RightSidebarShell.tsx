@@ -374,6 +374,9 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   useEffect(() => {
     if (soloMode || !isPrimaryGroup || !subagentsEligibilityKnown) return;
     if (!bucket.hydrated || !sessionId || bucket.activeTabId === sessionActiveTabId) return;
+    if (getBucket(sessionId) !== bucket) return;
+    const pending = bucket.tabs.find(tab => tab.id === bucket.activeTabId);
+    if (pending && (pending.kind === 'plugin-task' || pending.kind === 'plugin-view')) return;
     void setActiveTab(sessionId, sessionActiveTabId).catch((err) => {
       log.error('unavailable active-tab reconciliation failed', {
         sessionId,
@@ -383,8 +386,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     });
   }, [
     sessionActiveTabId,
-    bucket.activeTabId,
-    bucket.hydrated,
+    bucket,
     isPrimaryGroup,
     sessionId,
     soloMode,

@@ -9,6 +9,7 @@ import {
   defaultGroupForGhost,
   effectivePluginView,
   getActiveGlobalTabId,
+  setActiveSidebarSessionId,
   getGlobalTabs,
   getGlobalTabsSnapshot,
   hasPluginPlacementMemory,
@@ -45,6 +46,7 @@ it('clears omitted input when reopening a named global page', () => {
 });
 
 beforeEach(() => {
+  window.sessionStorage.clear();
   window.localStorage.clear();
   __resetGlobalTabsForTest();
   __resetTabGroupsForTest();
@@ -58,6 +60,35 @@ afterEach(() => {
 });
 
 describe('globalTabs', () => {
+  it('drops a missing global selection without reactivating a later installation', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    setActiveSidebarSessionId('b', { restoreSelection: true });
+    removeGlobalTab(tab.id);
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+    setActiveSidebarSessionId('b', { restoreSelection: true });
+    addGlobalPluginTab('alpha');
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+  });
+
+  it('keeps a pinned page selection local to its conversation across navigation and reload', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    setActiveSidebarSessionId('conversation-a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    setActiveSidebarSessionId('conversation-b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+    __resetGlobalTabsForTest();
+    setActiveSidebarSessionId('conversation-a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+    setActiveGlobalTabId(null);
+    setActiveSidebarSessionId('conversation-b', { restoreSelection: true });
+    setActiveSidebarSessionId('conversation-a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+  });
+
   it('adds one tab per plugin instance, persists per data owner and remembers dismissals', () => {
     const tab = addGlobalPluginTab('alpha')!;
     expect(addGlobalPluginTab('alpha')).toEqual(tab);

@@ -1253,6 +1253,38 @@ describe('RightSidebarShell empty state', () => {
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
   });
 
+  it('restores each conversation after A/B navigation and respects a selection during delayed eligibility', async () => {
+    const displayed = vi.fn();
+    const shell = (sessionId: string, subagentsAvailable?: boolean, shellVisible = true) =>
+      createElement(RightSidebarShell, {
+        sessionId, workdir: 'repo', remoteHostId: null, isMac: true, shellVisible,
+        subagentsAvailable, onActiveTabChange: displayed,
+      });
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'team-a', kind: 'orca-workers', state: {} },
+        { id: 'files-a', kind: 'file-browser', state: null },
+        { id: 'agents-a', kind: 'subagents', state: {} },
+      ],
+      activeTabId: 'agents-a',
+    }).mockResolvedValueOnce({
+      tabs: [{ id: 'team-b', kind: 'orca-workers', state: {} }],
+      activeTabId: 'team-b',
+    });
+    const view = render(shell('a'));
+    fireEvent.click(await screen.findByText('rightSidebar.tabs.kinds.fileBrowser'));
+    await waitFor(() => expect(getBucket('a').activeTabId).toBe('files-a'));
+    view.rerender(shell('a', true));
+    await waitFor(() => expect(displayed).toHaveBeenLastCalledWith('files-a'));
+    view.rerender(shell('b', true));
+    await waitFor(() => expect(displayed).toHaveBeenLastCalledWith('team-b'));
+    view.rerender(shell('a', true, false));
+    expect(getBucket('a').activeTabId).toBe('files-a');
+    view.rerender(shell('a', true));
+    await waitFor(() => expect(displayed).toHaveBeenLastCalledWith('files-a'));
+    expect(tabsIpc.list).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the restored active Subagents tab when eligibility resolves after a mixed-tab cold load', async () => {
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [

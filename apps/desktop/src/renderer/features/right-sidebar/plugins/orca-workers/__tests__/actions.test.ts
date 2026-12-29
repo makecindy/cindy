@@ -61,6 +61,27 @@ function installElectronApi(): void {
 }
 
 describe('orca-workers tab actions', () => {
+  it('registers missing workers in the background and restores different selections across sessions', async () => {
+    const requests: string[] = [];
+    const stop = onRequestRightSidebarVisibility(visibility => { requests.push(visibility); });
+    try {
+      const review = await addTab('a', 'review', {});
+      await ensureOrcaWorkersTab('a');
+      await ensureOrcaWorkersTab('b');
+      const workers = getBucket('b').tabs[0];
+      expect(workers?.kind).toBe('orca-workers');
+      await ensureOrcaWorkersTab('a');
+      expect(getBucket('a').activeTabId).toBe(review.id);
+      expect(getBucket('b').activeTabId).toBe(workers?.id);
+      expect(requests).toEqual([]);
+      await revealOrcaWorkersTab('a');
+      expect(getBucket('a').activeTabId).toBe(getBucket('a').tabs[1]?.id);
+      expect(requests).toEqual(['open']);
+    } finally {
+      stop();
+    }
+  });
+
   beforeEach(() => {
     _resetStore();
     _resetSidebarCommandsForTests();

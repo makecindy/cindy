@@ -48,6 +48,7 @@ import { GhostMediaLightboxHost } from '@/cindy-brain/GhostMediaLightboxHost';
 import {
   migrateLegacySidebarCollapsed,
   readPanelCollapsed,
+  readPanelCollapsedRecord,
   writePanelCollapsed,
 } from '@/layout/collapsePrefs';
 import { resolveRightTabsWidthScope } from '@/layout/rightTabsWidthPrefs';
@@ -571,7 +572,11 @@ function MainLayoutContent() {
   const applyDeclaredRightSidebarState = useStableCallback(
     (sessionId: string, opts: RightSidebarSessionDeclarationOptions) => {
       const pendingReveal = pendingRevealSessionIdsRef.current.delete(sessionId);
-      const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean';
+      const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean' &&
+        (!opts.writeInitialCollapsedRecord || readPanelCollapsedRecord('right-tabs', {
+          sessionId,
+          partnerScope: opts.partnerScope ?? isCanonicalPartnerSession(sessionId),
+        }) === null);
       if (pendingReveal) {
         setIsRightSidebarCollapsed(false);
         writeCollapsedFor(sessionId, false, opts.partnerScope);
@@ -612,7 +617,7 @@ function MainLayoutContent() {
   const declareRightSidebarSessionId = useStableCallback(
     (sessionId: string | null, opts: RightSidebarSessionDeclarationOptions = {}) => {
       rightSidebarSessionIdRef.current = sessionId;
-      setActiveSidebarSessionId(sessionId);
+      setActiveSidebarSessionId(sessionId, { restoreSelection: true });
       detachedHostSessionIdRef.current = nextDetachedHostAfterFocus(
         detachedHostSessionIdRef.current,
         sessionId,

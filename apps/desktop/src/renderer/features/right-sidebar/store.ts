@@ -525,6 +525,8 @@ export async function refreshSessionFromDb(
     result.activeTabId &&
     result.activeTabId !== activeTabId &&
     newlyAdded.has(result.activeTabId) &&
+    current.activeTabId === before.activeTabId &&
+    (!activeTabId || !merged.some(tab => tab.id === result.activeTabId && tab.kind === 'orca-workers')) &&
     isTabHostedHere(result.activeTabId)
   ) {
     activeTabId = result.activeTabId;
@@ -642,7 +644,14 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
         kind: row.kind as TabKindId,
         state: sanitizeHydratedTabState(row.kind, row.state),
       }));
-      setBucket(sessionId, { hydrated: true, tabs, activeTabId: result.activeTabId });
+      const local = cache.get(sessionId);
+      if (local?.hydrated) {
+        const localIds = new Set(local.tabs.map(tab => tab.id));
+        const restored = tabs.filter(tab => !localIds.has(tab.id) && !closingTabIds.has(tab.id));
+        if (restored.length) setBucket(sessionId, { tabs: [...restored, ...local.tabs] });
+        return;
+      }
+      setBucket(sessionId, { hydrated: true, tabs, activeTabId: result.activeTabId ? existingTabId(tabs, result.activeTabId) ?? tabs[0]?.id ?? null : null });
     } finally {
       inflight.delete(sessionId);
     }

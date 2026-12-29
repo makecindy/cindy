@@ -1,3 +1,4 @@
+import { requestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
@@ -3809,8 +3810,9 @@ function CCAgentSessionContent({
   );
   const hasExplicitOrcaWorkersReveal =
     routeWorkerHint.hasWorkerParam || !!orcaWorkersReveal || hasWorkerSearchJump;
+  const isPartnerSidebar = Boolean(botChatIdentity);
   const rightSidebarCollapsedRecord = sessionId
-    ? readPanelCollapsedRecord('right-tabs', { sessionId })
+    ? readPanelCollapsedRecord('right-tabs', { sessionId, partnerScope: isPartnerSidebar })
     : null;
   const shouldFirstFrameRevealOrcaWorkers = shouldRevealOrcaWorkersBeforeFirstPaint({
     collabEnabled,
@@ -3863,13 +3865,18 @@ function CCAgentSessionContent({
       });
     };
     const runAction = async (attempt = 0): Promise<void> => {
-      const routeResult = shouldRevealWorkersTab
-        ? await revealOrcaWorkersTab(sessionId, {
-            focusWorkerSessionId,
-            ...(workerSearchJump ? { searchJump: workerSearchJump } : {}),
-            ...(shouldFirstFrameRevealOrcaWorkers ? { animate: false } : {}),
-          })
-        : await ensureOrcaWorkersTab(sessionId).then(() => 'attached' as const);
+      if (!hasExplicitOrcaWorkersReveal) {
+        if (shouldRevealForMissingCollapsedRecord && !shouldFirstFrameRevealOrcaWorkers &&
+          readPanelCollapsedRecord('right-tabs', { sessionId, partnerScope: isPartnerSidebar }) === null) {
+          requestRightSidebarVisibility('open', { sessionId, partnerScope: isPartnerSidebar });
+        }
+        await ensureOrcaWorkersTab(sessionId);
+        return;
+      }
+      const routeResult = await revealOrcaWorkersTab(sessionId, {
+        focusWorkerSessionId,
+        ...(workerSearchJump ? { searchJump: workerSearchJump } : {}),
+      });
       if (cancelled) return;
       if (routeResult === 'stale-context' && shouldRevealWorkersTab) {
         if (attempt >= 20) {
@@ -3898,6 +3905,7 @@ function CCAgentSessionContent({
     clearRouteIntent,
     collabEnabled,
     hasExplicitOrcaWorkersReveal,
+    isPartnerSidebar,
     hasWorkerSearchJump,
     isCompactRail,
     location.search,

@@ -183,7 +183,7 @@ export function SidebarWindowLayout() {
   const interactiveSessionId = windowVisible ? sessionId : null;
 
   useEffect(() => {
-    setActiveSidebarSessionId(interactiveSessionId);
+    setActiveSidebarSessionId(interactiveSessionId, { restoreSelection: true });
   }, [interactiveSessionId]);
   useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 

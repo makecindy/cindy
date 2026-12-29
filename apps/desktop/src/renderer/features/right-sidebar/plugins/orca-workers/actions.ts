@@ -6,6 +6,7 @@ import {
   patchTabState,
   setActiveTab,
 } from '../../store';
+import { requestRevealSessionTab } from '../../globalTabs';
 import { requestRightSidebarVisibility } from '../../lib/sidebarCommands';
 import { routeSidebarCommand } from '../../lib/detachedSidebarRouting';
 import {
@@ -113,10 +114,14 @@ async function ensureOrcaWorkersTabLocal(
     if (opts.focusTab && bucket.activeTabId !== existing.id) {
       await setActiveTab(leadSessionId, existing.id);
     }
+    if (opts.focusTab && getBucket(leadSessionId).activeTabId === existing.id) requestRevealSessionTab(leadSessionId, existing.id);
     return;
   }
 
-  await addTab(leadSessionId, 'orca-workers', withWorkerOpenIntent({}, opts));
+  const created = await addTab(leadSessionId, 'orca-workers', withWorkerOpenIntent({}, opts), {
+    activate: opts.focusTab === true || bucket.tabs.length === 0,
+  });
+  if (opts.focusTab && getBucket(leadSessionId).activeTabId === created.id) requestRevealSessionTab(leadSessionId, created.id);
 }
 
 export async function ensureOrcaWorkersTab(
