@@ -114,6 +114,26 @@ function firstId<T extends HistoryMessageSource>(item: HistoryViewItem<T>): stri
   return item.type === 'work' ? item.summary.firstMessageId : item.messages[0].id;
 }
 
+function historyParent(row: HistoryMessageSource): string | undefined {
+  const parent = (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid;
+  return typeof parent === 'string' && parent ? parent : undefined;
+}
+
+function historyToolParent(row: HistoryMessageSource, headers?: ReadonlyMap<string, number>): string | undefined {
+  const parent = historyParent(row);
+  return parent && (headers?.has(parent) || isSubagentParentToolUseId(parent)) ? parent : undefined;
+}
+
+function historyToolHeaders(rows: readonly HistoryMessageSource[]): Map<string, number> {
+  const headers = new Map<string, number>();
+  rows.forEach((row, index) => {
+    if (row.role !== 'tool_use') return;
+    const id = parseMessageToolUse(row).toolUseId;
+    if (id) headers.set(id, index);
+  });
+  return headers;
+}
+
 function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
   if (row.role === 'user') return !isSteerUserRow(row);
   if (row.role === 'system') return true;
@@ -135,40 +155,32 @@ function historyToolResultIds(row: HistoryMessageSource): string[] {
   return [...(row.toolUseId ? [row.toolUseId] : []), ...groupedToolUseIds(content), ...groupedToolUseIds(row.agentMeta)];
 }
 
-function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, knownScopes?: ReadonlyMap<string, string>): boolean {
-  const tools = new Set<string>();
-  for (let i = start; i < rows.length; i++) {
-    if (rows[i].role !== 'tool_use') continue;
-    const id = parseMessageToolUse(rows[i]).toolUseId;
-    if (id) tools.add(id);
-  }
+function cutsHistoryToolContext(rows: readonly HistoryMessageSource[], start: number, headers: ReadonlyMap<string, number>): boolean {
+  const outside = (id: string) => (headers.get(id) ?? -1) < start;
   for (let i = start; i < rows.length; i++) {
     const row = rows[i];
-    const parent = knownScopes ? knownScopes.get(row.id)
-      : (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
-    if (typeof parent === 'string' && parent && !tools.has(parent)) return true;
-    if (!knownScopes && row.role === 'tool_result' && historyToolResultIds(row).some((id) => !tools.has(id))) return true;
+    const parent = historyToolParent(row, headers);
+    if (parent && outside(parent)) return true;
+    if (row.role === 'tool_result' && historyToolResultIds(row).some(outside)) return true;
   }
   return false;
 }
 
-function historyPageSafeStarts(rows: readonly HistoryMessageSource[], includeToolResults = false): Set<string> {
+function historyPageSafeStarts(rows: readonly HistoryMessageSource[], forwardHeaders?: ReadonlyMap<string, number>): Set<string> {
   const scopes = historySubagentScopes(rows);
-  const headers = new Map<string, number>();
-  rows.forEach((row, index) => {
-    if (row.role === 'tool_use') {
-      const id = parseMessageToolUse(row).toolUseId;
-      if (id) headers.set(id, index);
-    }
-  });
+  const headers = forwardHeaders ?? historyToolHeaders(rows);
   const safe = new Set<string>();
   let requiredStart = rows.length;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index];
     const parent = scopes.get(row.id);
     if (parent) requiredStart = Math.min(requiredStart, headers.get(parent) ?? index);
-    if (includeToolResults && row.role === 'tool_result') {
-      for (const id of historyToolResultIds(row)) requiredStart = Math.min(requiredStart, headers.get(id) ?? index);
+    if (forwardHeaders) {
+      const toolParent = historyToolParent(row, headers);
+      if (toolParent) requiredStart = Math.min(requiredStart, headers.get(toolParent) ?? -1);
+      if (row.role === 'tool_result') {
+        for (const id of historyToolResultIds(row)) requiredStart = Math.min(requiredStart, headers.get(id) ?? index);
+      }
     }
     if (requiredStart >= index) safe.add(row.id);
   }
@@ -178,17 +190,13 @@ function historyPageSafeStarts(rows: readonly HistoryMessageSource[], includeToo
 interface HistoryCallIndexes { subagent: number; tool: number }
 
 function historyCallIndexes(rows: readonly HistoryMessageSource[]): HistoryCallIndexes[] {
-  const parentOf = (row: HistoryMessageSource) => {
-    const parent = (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid;
-    return typeof parent === 'string' && parent ? parent : undefined;
-  };
   const calls = new Map<string, { index: number; parent?: string }>();
   rows.forEach((row, index) => {
     const id = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : undefined;
-    if (id) calls.set(id, { index, parent: parentOf(row) });
+    if (id) calls.set(id, { index, parent: historyParent(row) });
   });
   return rows.map((row, index) => {
-    const parent = parentOf(row);
+    const parent = historyParent(row);
     const subagent = parent ?? (row.toolUseId ? calls.get(row.toolUseId)?.parent : undefined);
     const related = [parent, row.role === 'tool_result' ? row.toolUseId : undefined];
     return {
@@ -240,14 +248,14 @@ function parseHistoryViewAfterOptions(value: unknown): HistoryViewAfterOptions {
   return { anchorId: requireString(anchorId, 'anchorId'), anchorKind, inclusive, lazyDetails };
 }
 
-function isSafeTurnStartRow(row: HistoryMessageSource): boolean {
-  return row.role === 'user' && !(row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid
+function isSafeTurnStartRow(row: HistoryMessageSource, headers?: ReadonlyMap<string, number>): boolean {
+  return row.role === 'user' && !historyToolParent(row, headers)
     && !isSteerUserRow(row) && !isContinuationMessage(row) && !isSyntheticTriggerContent(row.content);
 }
 
-function isCompletedTopLevelAnswer(row: HistoryMessageSource | undefined): boolean {
-  const meta = row?.agentMeta as { parentUuid?: unknown; assistantPhase?: unknown; failedSamplingAttempt?: unknown } | null;
-  return row?.role === 'assistant' && !meta?.parentUuid && meta?.assistantPhase !== 'commentary'
+function isCompletedTopLevelAnswer(row: HistoryMessageSource | undefined, headers: ReadonlyMap<string, number>): boolean {
+  const meta = row?.agentMeta as { assistantPhase?: unknown; failedSamplingAttempt?: unknown } | null;
+  return row?.role === 'assistant' && !historyToolParent(row, headers) && meta?.assistantPhase !== 'commentary'
     && !meta?.failedSamplingAttempt && typeof row.content === 'string' && isDeliveryProseText(row.content)
     && completesHistoryTurn(row);
 }
@@ -273,13 +281,14 @@ function historyForwardPageBoundaries<T extends HistoryMessageSource>(
 ): HistoryForwardPageBoundary[] {
   const positions = new Map(raw.map((row, index) => [row.id, index]));
   const anchorIndex = anchor ? positions.get(anchor.id)! : 0;
-  const safeStarts = historyPageSafeStarts(raw, true);
+  const headers = historyToolHeaders(raw);
+  const safeStarts = historyPageSafeStarts(raw, headers);
   const pendingTurnTools = new Set<string>();
   const pendingCrossTurnTools = new Set<string>();
   const closedTools = raw.map((row) => {
     if (row.role === 'tool_use') {
       const { toolUseId, toolName } = parseMessageToolUse(row);
-      const parent = (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid;
+      const parent = historyToolParent(row, headers);
       const pending = parent || !toolName || isSubagentSpawnToolName(toolName) ? pendingCrossTurnTools : pendingTurnTools;
       pending.add(toolUseId ?? row.id);
     } else if (row.role === 'tool_result') {
@@ -287,7 +296,7 @@ function historyForwardPageBoundaries<T extends HistoryMessageSource>(
         pendingTurnTools.delete(id);
         pendingCrossTurnTools.delete(id);
       }
-    } else if (isCompletedTopLevelAnswer(row)) {
+    } else if (isCompletedTopLevelAnswer(row, headers)) {
       pendingTurnTools.clear();
     }
     return pendingTurnTools.size === 0 && pendingCrossTurnTools.size === 0;
@@ -304,8 +313,8 @@ function historyForwardPageBoundaries<T extends HistoryMessageSource>(
     if (nextStart === undefined || nextStart <= anchorIndex || !safeStarts.has(nextId)) continue;
     const previous = items[end - 1];
     const last = previous.type === 'messages' ? previous.messages.at(-1) : undefined;
-    const completeTurn = closedTools[nextStart - 1] && (isSafeTurnStartRow(raw[nextStart])
-      || isCompletedTopLevelAnswer(last));
+    const completeTurn = closedTools[nextStart - 1] && (isSafeTurnStartRow(raw[nextStart], headers)
+      || isCompletedTopLevelAnswer(last, headers));
     boundaries.push({ end, consumedEnd: nextStart - 1, completeTurn, closedTools: closedTools[nextStart - 1] && previous.type !== 'work' });
   }
   return boundaries;
@@ -604,7 +613,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       if (inclusive) {
         if (!fits(anchor)) unavailable();
         raw = [anchor];
-        if (isSafeTurnStartRow(anchor)) {
+        if (!historyParent(anchor) && isSafeTurnStartRow(anchor)) {
           hasMoreOlder = (await read(sessionId, { limit: 1, before: anchor.id, storedOnly: true }, true)).length > 0;
         } else {
           let cursor = anchor;
@@ -615,7 +624,8 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             while (start > 0 && fits(batch[start - 1])) start--;
             const exhausted = start === 0 && batch.length < batchSize;
             raw = [...batch.slice(start), ...raw];
-            const boundary = raw.findLastIndex((row, index) => isSafeTurnStartRow(row) && !cutsHistoryToolContext(raw, index));
+            const headers = historyToolHeaders(raw);
+            const boundary = raw.findLastIndex((row, index) => isSafeTurnStartRow(row, headers) && !cutsHistoryToolContext(raw, index, headers));
             if (boundary >= 0 || exhausted) {
               hasMoreOlder = boundary > 0 || (!exhausted && (start > 0
                 || (await read(sessionId, { limit: 1, before: raw[0].id, storedOnly: true }, true)).length > 0));

@@ -279,7 +279,7 @@ export function locateSessionHistoryHit(
   reading: SessionHistoryLocation | null, current: () => boolean,
 ): Promise<{ location: SessionHistoryLocation | null } | null> {
   return locateHistoryTarget(sessionId, clientId, (row) => row.clientId === clientId
-    && (isSessionHistorySearchMessage(row, botConversation) || ['ask_user', 'system'].includes(row.role))
+    && (isSessionHistorySearchMessage(row, botConversation) || ['ask_user', 'plan_review', 'system'].includes(row.role))
     && (fromMsInclusive === undefined || Date.parse(row.createdAt ?? '') >= fromMsInclusive), reading, current, false);
 }
 

@@ -146,6 +146,24 @@ it('focuses a loaded message without reading history', async () => {
   expect(page).toHaveBeenCalledTimes(1);
 });
 
+it.each(['ask_user', 'plan_review'] as const)('opens a cold global search hit for a %s card directly in a reading window', async (role) => {
+  const rows = Array.from({ length: 1200 }, (_, i) => storedMessage(i + 1));
+  const target = storedMessage(34, role);
+  rows[33] = target;
+  const { tail, page, pageAfter, locate } = await fixture(rows);
+  const snapshot = tail.getSnapshot();
+  const tailLocate = vi.spyOn(tail, 'locate');
+  const reading = (await locate(34))?.location;
+  if (!reading) throw new Error('Missing search reading section');
+  expect(historyViewLeaves(reading.section.getSnapshot().items).flatMap(item => item.type === 'messages' ? item.messages : []))
+    .toContainEqual(expect.objectContaining({ id: target.id, clientId: target.clientId, role }));
+  expect(pageAfter).toHaveBeenCalledExactlyOnceWith({ anchorId: target.clientId, anchorKind: 'clientId', inclusive: true, lazyDetails: true });
+  expect(page.mock.calls).toEqual([[undefined]]);
+  expect(tailLocate).not.toHaveBeenCalled();
+  expect(tail.getSnapshot()).toBe(snapshot);
+  expect(makerChatStore.loadAroundMessageClientId).not.toHaveBeenCalled();
+});
+
 it.each(['result', 'session'])('discards an earlier pending projection after a %s switch', async kind => {
   const { locate, pageAfter } = await fixture();
   const read = pageAfter.getMockImplementation()!;

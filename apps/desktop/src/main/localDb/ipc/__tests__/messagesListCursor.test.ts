@@ -5577,3 +5577,37 @@ it('reads a forward SQLite window by client ID and advances tied timestamps in r
     sqlite.close();
   }
 });
+
+it('closes a legacy transcript turn from the SQLite outline before a later answer exceeds the page budget', async () => {
+  const sqlite = createDb();
+  try {
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run('s1');
+    const insert = sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta, tool_use_id)
+      VALUES (?, ?, 's1', ?, ?, ?, ?, ?)`);
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const add = (n: number, role: string, content: unknown, toolUseId: string | null = null) => {
+      const meta = { parentUuid: uuid(n - 1), ...(role === 'assistant' ? { turnCompleted: true } : {}) };
+      insert.run(uuid(n), `c${n}`, role, JSON.stringify(content), n, n > 0 ? JSON.stringify(meta) : null, toolUseId);
+    };
+    add(0, 'user', 'Read two files');
+    add(1, 'tool_use', { toolName: 'Read', toolUseId: 'toolu_first' }, 'toolu_first');
+    add(2, 'tool_use', { toolName: 'Read', toolUseId: 'toolu_second' }, 'toolu_second');
+    add(3, 'tool_result', 'Read both files', 'toolu_first');
+    add(4, 'assistant', 'a'.repeat(530_000));
+    add(5, 'user', 'Next question');
+    add(6, 'assistant', 'b'.repeat(550_000));
+    registerMessageIpc();
+    const channel = 'local-db:messages:view-after';
+    const invoke = (opts: unknown) => runDeviceLinkInvokeContext({ controllerDeviceId: 'fixture', channel },
+      () => h.handlers.get(channel)!({}, 's1', { ...opts as object, lazyDetails: true })) as Promise<HistoryViewForwardPage<HistoryMessageSource>>;
+    const first = await invoke({ anchorId: 'c4', anchorKind: 'clientId', inclusive: true });
+    expect(first).toMatchObject({ hasMoreOlder: false, hasMoreNewer: true, nextNewerCursor: uuid(4), reachedStoredEnd: false });
+    expect(first.items.at(-1)).toMatchObject({ type: 'messages', messages: [{ id: uuid(4), content: 'a'.repeat(530_000) }] });
+    const next = await invoke({ anchorId: first.nextNewerCursor });
+    expect(next).toMatchObject({ prevCursor: uuid(5), nextNewerCursor: null, reachedStoredEnd: true });
+    expect(historyViewLeaves(next.items).flatMap(item => item.type === 'messages' ? item.messages.map(({ clientId }) => clientId) : []))
+      .toEqual(['c5', 'c6']);
+  } finally {
+    sqlite.close();
+  }
+});

@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import type { HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
 import { GHOST_CALL_TOOL_NAMES } from '../../../shared/ghost';
@@ -8,6 +9,7 @@ import { messages } from '../schema';
 
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const parent = sql`lower(trim(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END))`;
   const contains = (marker: string) => sql`instr(CAST(${body} AS BLOB), CAST(${marker} AS BLOB)) > 0`;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
   const groupedResult = sql`CASE WHEN ${contains('toolUseIds')} THEN CASE
@@ -93,7 +95,7 @@ export function historyOutlineContent(): SQL<string> {
         THEN json_object('toolUseIds', json_extract(${groupedResult}, '$.toolUseIds'), 'text', ${compactToolResult})
         ELSE json_quote(${compactToolResult}) END
     WHEN ${messages.role} = 'assistant'
-      AND length(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) > 0 THEN json_quote('')
+      AND (${parent} GLOB 'toolu[_-]*' OR ${parent} GLOB 'call[_-]*' OR ${parent} GLOB 'chatcmpl-tool-*') THEN json_quote('')
     ELSE ${body} END`;
 }
 
@@ -276,6 +278,9 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
       agentMeta.replyToClientId = replyToClientId;
     }
     row = { ...row, agentMeta };
+    if (row.role === 'assistant' && typeof agentMeta.parentUuid === 'string' && isSubagentParentToolUseId(agentMeta.parentUuid)) {
+      return { ...row, content: '' };
+    }
   }
   if (row.role !== 'tool_use') return row;
   const cacheKey = toolUseOutlineCacheKey(row);
