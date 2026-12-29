@@ -63,7 +63,10 @@ vi.mock('node:fs', async original => {
     ...fs,
     default: {
       ...fs,
-      mkdirSync: vi.fn(),
+      mkdirSync: vi.fn((dir: Parameters<typeof fs.mkdirSync>[0], options?: Parameters<typeof fs.mkdirSync>[1]) => {
+        if (String(dir) === 'unused-memory-receipts') return;
+        fs.mkdirSync(dir, options);
+      }),
     },
     promises: {
       ...fs.promises,
