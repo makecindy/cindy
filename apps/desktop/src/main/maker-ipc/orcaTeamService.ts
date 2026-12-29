@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { WorkerLifecycleWriter } from '../localDb/orcaTeamStore.js';
+import type { OrcaLeadAssignmentSettlementState } from '../localDb/orcaPeerCollabStore.js';
 import type { OrcaPeerCollabHub } from './orcaPeerCollabHub.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore.js';
 import { publishMemberChange } from '../device-link/invoke-context.js';
@@ -508,7 +509,10 @@ export interface OrcaTeamServiceDeps {
     sessionId: string,
     opts?: { vendorTurnGeneration?: number; sessionInstanceId?: string },
   ): ActiveTurnDeliveredSnapshot | null;
-  getPeerCollabHub?(): Pick<OrcaPeerCollabHub, 'isEnabled' | 'resolveTurnLeadAssignments' | 'evaluateWorkerTurnPeerState'> | null;
+  getPeerCollabHub?(): Pick<
+    OrcaPeerCollabHub,
+    'isEnabled' | 'resolveTurnLeadAssignments' | 'evaluateWorkerTurnPeerState' | 'recordLeadAssignmentSettlement'
+  > | null;
   holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate, clientId?: string): void | Promise<void>;
   sendAutoBridgeToLead(
@@ -735,6 +739,31 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   function isPeerLeadReportUncertain(sessionId: string, assignmentId: string): boolean {
     return peerLeadReportUncertain.get(sessionId)?.has(assignmentId) === true;
+  }
+
+  async function persistLeadAssignmentSettlement(
+    peerHub: Pick<OrcaPeerCollabHub, 'recordLeadAssignmentSettlement'> | null,
+    sessionId: string,
+    assignmentId: string,
+    settlement: OrcaLeadAssignmentSettlementState | null,
+    onlyIfCurrent?: OrcaLeadAssignmentSettlementState,
+  ): Promise<OrcaLeadAssignmentSettlementState | null | undefined> {
+    if (!peerHub?.recordLeadAssignmentSettlement) return undefined;
+    try {
+      return await peerHub.recordLeadAssignmentSettlement({
+        sessionId,
+        assignmentId,
+        settlement,
+        ...(onlyIfCurrent ? { onlyIfCurrent } : {}),
+      });
+    } catch (err) {
+      deps.log.warn('orca lead assignment settlement persistence failed', {
+        sessionId,
+        assignmentId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
   }
 
   function dropPeerLeadAssignment(sessionId: string, assignmentId: string): string | null {
@@ -2597,7 +2626,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
   }
 
   async function handlePeerCollabWorkerTerminalTurn(input: {
-    peerHub: Pick<OrcaPeerCollabHub, 'isEnabled' | 'resolveTurnLeadAssignments' | 'evaluateWorkerTurnPeerState'>;
+    peerHub: Pick<
+      OrcaPeerCollabHub,
+      'isEnabled' | 'resolveTurnLeadAssignments' | 'evaluateWorkerTurnPeerState' | 'recordLeadAssignmentSettlement'
+    >;
     params: WorkerTerminalTurnParams;
     capture: WorkerTerminalTurnCapture;
     link: OrcaWorkerLinkSnapshot;
@@ -2804,6 +2836,52 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         alreadyBridged = true;
         return;
       }
+      const persistedSettlements = peerEval.persistedAssignmentSettlements;
+      const retryOriginIds = new Set(
+        (snap?.inputs ?? [])
+          .filter((entry) => entry.sourceKind === 'orca-lead' && Boolean(entry.retrySourceClientId))
+          .map((entry) => entry.retrySourceClientId as string),
+      );
+      if (persistedSettlements) {
+        const hydrateIds = new Set([...participatingIds, ...retryOriginIds]);
+        for (const assignmentId of hydrateIds) {
+          const persisted = persistedSettlements[assignmentId];
+          if (!persisted) continue;
+          const rec = ensurePeerLeadAssignment(params.sessionId, {
+            assignmentId,
+            workerId: link.workerId,
+            leadSessionId: link.leadSessionId,
+          });
+          if (persisted === 'settled') {
+            rec.status = 'settled';
+            peerLeadErrorSettled.get(params.sessionId)?.delete(assignmentId);
+          } else if (persisted === 'error_settled') {
+            if (rec.status !== 'settled' && rec.status !== 'delivery_unknown' && rec.status !== 'reminded') {
+              rec.status = 'settled';
+              let errSet = peerLeadErrorSettled.get(params.sessionId);
+              if (!errSet) {
+                errSet = new Set();
+                peerLeadErrorSettled.set(params.sessionId, errSet);
+              }
+              errSet.add(assignmentId);
+            }
+          } else if (persisted === 'delivery_unknown') {
+            if (rec.status !== 'settled') {
+              rec.status = 'delivery_unknown';
+              markPeerLeadReportUncertain(params.sessionId, assignmentId);
+            }
+          } else if (persisted === 'reminded') {
+            if (rec.status !== 'settled' && rec.status !== 'delivery_unknown') {
+              rec.status = 'reminded';
+            }
+          }
+        }
+      }
+      const turnSettlementWrites: Array<{
+        assignmentId: string;
+        settlement: OrcaLeadAssignmentSettlementState | null;
+        onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+      }> = [];
       for (const settlement of recheckSettlements) {
         const rec = ensurePeerLeadAssignment(params.sessionId, {
           assignmentId: settlement.assignmentId,
@@ -2813,16 +2891,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         if (settlement.kind === 'confirmed') {
           rec.status = 'settled';
           peerLeadErrorSettled.get(params.sessionId)?.delete(settlement.assignmentId);
+          turnSettlementWrites.push({ assignmentId: settlement.assignmentId, settlement: 'settled' });
         } else if (rec.status !== 'settled') {
           rec.status = 'delivery_unknown';
           markPeerLeadReportUncertain(params.sessionId, settlement.assignmentId);
+          turnSettlementWrites.push({ assignmentId: settlement.assignmentId, settlement: 'delivery_unknown' });
         }
       }
-      const retryOriginIds = new Set(
-        (snap?.inputs ?? [])
-          .filter((entry) => entry.sourceKind === 'orca-lead' && Boolean(entry.retrySourceClientId))
-          .map((entry) => entry.retrySourceClientId as string),
-      );
       for (const assignmentId of participatingIds) {
         const rec = ensurePeerLeadAssignment(params.sessionId, {
           assignmentId,
@@ -2837,6 +2912,11 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         ) {
           rec.status = 'active';
           peerLeadErrorSettled.get(params.sessionId)?.delete(assignmentId);
+          turnSettlementWrites.push({
+            assignmentId,
+            settlement: null,
+            onlyIfCurrent: 'error_settled',
+          });
         }
         if (
           rec.status === 'settled'
@@ -2854,6 +2934,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         } else if (rec.status === 'waiting_peer' || rec.status === 'delivery_unknown') {
           rec.status = 'active';
         }
+      }
+      for (const write of turnSettlementWrites) {
+        await persistLeadAssignmentSettlement(
+          peerHub,
+          params.sessionId,
+          write.assignmentId,
+          write.settlement,
+          write.onlyIfCurrent,
+        );
       }
       const map = peerLeadAssignments.get(params.sessionId);
       if (map) {
@@ -2935,11 +3024,24 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           } else {
             peerLeadErrorSettled.get(params.sessionId)?.delete(target.assignmentId);
           }
+          await persistLeadAssignmentSettlement(
+            peerHub,
+            params.sessionId,
+            target.assignmentId,
+            params.status === 'error' ? 'error_settled' : 'settled',
+          );
           markTurnBridged();
         } else if (deliveryUnknown) {
           if (currentRec && currentRec.status !== 'settled') {
             currentRec.status = 'delivery_unknown';
             markPeerLeadReportUncertain(params.sessionId, target.assignmentId);
+            const effective = await persistLeadAssignmentSettlement(
+              peerHub,
+              params.sessionId,
+              target.assignmentId,
+              'delivery_unknown',
+            );
+            if (effective === 'settled') currentRec.status = 'settled';
           }
           markTurnBridged();
         }
@@ -2998,6 +3100,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         for (const id of readyIds) {
           const currentRec = map?.get(id);
           if (currentRec && currentRec.status === 'active') currentRec.status = 'reminded';
+          await persistLeadAssignmentSettlement(peerHub, params.sessionId, id, 'reminded');
         }
         markTurnBridged();
       } else if (deliveryUnknown) {
@@ -3006,6 +3109,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           if (currentRec && currentRec.status === 'active') {
             currentRec.status = 'delivery_unknown';
             markPeerLeadReportUncertain(params.sessionId, id);
+            const effective = await persistLeadAssignmentSettlement(
+              peerHub,
+              params.sessionId,
+              id,
+              'delivery_unknown',
+            );
+            if (effective === 'settled') currentRec.status = 'settled';
           }
         }
         markTurnBridged();
@@ -3193,9 +3303,17 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
                   if (isConfirmedReceipt) {
                     rec.status = 'settled';
                     peerLeadErrorSettled.get(sessionId)?.delete(assignmentId);
+                    await persistLeadAssignmentSettlement(peerHub, sessionId, assignmentId, 'settled');
                   } else if (isUnknownReceipt && rec.status !== 'settled') {
                     rec.status = 'delivery_unknown';
                     markPeerLeadReportUncertain(sessionId, assignmentId);
+                    const effective = await persistLeadAssignmentSettlement(
+                      peerHub,
+                      sessionId,
+                      assignmentId,
+                      'delivery_unknown',
+                    );
+                    if (effective === 'settled') rec.status = 'settled';
                   }
                 }
                 if (!hasOpenPeerLeadAssignmentForWorker(sessionId)) {
@@ -3208,7 +3326,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
               if (transitionWorkerId) {
                 await withWorkerTransition(transitionWorkerId, applyReportSettlement);
               } else {
-                applyReportSettlement();
+                await applyReportSettlement();
               }
             }
           }

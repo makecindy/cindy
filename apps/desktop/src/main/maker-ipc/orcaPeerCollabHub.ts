@@ -9,6 +9,7 @@ import {
   type OrcaPeerMessageKind,
 } from '../../shared/agentInputQueue.js';
 import type {
+  OrcaLeadAssignmentSettlementState,
   OrcaPeerCollabStore,
   OrcaReviewNoticeDeliveryState,
   OrcaReviewNoticeRecipientRole,
@@ -133,6 +134,7 @@ export interface OrcaWorkerTurnPeerEvaluation {
   notifiedMissingReplyQuestionIds: string[];
   notifiedMutualWaitKeys: string[];
   isPurePeerTurn: boolean;
+  persistedAssignmentSettlements?: Record<string, OrcaLeadAssignmentSettlementState>;
 }
 
 export interface OrcaPeerCollabStartupRecoveryResult {
@@ -400,6 +402,12 @@ export interface OrcaPeerCollabHub {
     status: 'done' | 'error';
     turnKey?: string;
   }): Promise<OrcaWorkerTurnPeerEvaluation>;
+  recordLeadAssignmentSettlement?(params: {
+    sessionId: string;
+    assignmentId: string;
+    settlement: OrcaLeadAssignmentSettlementState | null;
+    onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+  }): Promise<OrcaLeadAssignmentSettlementState | null>;
   recoverPeerCollabOnStartup(params?: {
     teamId?: string;
   }): Promise<OrcaPeerCollabStartupRecoveryResult>;
@@ -496,6 +504,40 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
   const unknownHostNoticeKeys = new Set<string>();
   const notifiedMissingReplyIds = new Set<string>();
   const pendingReviewEmitTeams = new Map<string, number>();
+  const recordedAssignmentSettlements = new Map<string, OrcaLeadAssignmentSettlementState>();
+  const SETTLEMENT_RANK: Record<OrcaLeadAssignmentSettlementState, number> = {
+    error_settled: 1,
+    reminded: 2,
+    delivery_unknown: 3,
+    settled: 4,
+  };
+  const assignmentSettlementKey = (teamId: string, senderSessionId: string, assignmentId: string): string =>
+    `${teamId}::${senderSessionId}::${assignmentId}`;
+  const mergeSettlementState = (
+    a: OrcaLeadAssignmentSettlementState | undefined,
+    b: OrcaLeadAssignmentSettlementState | undefined,
+  ): OrcaLeadAssignmentSettlementState | undefined => {
+    if (!a) return b;
+    if (!b) return a;
+    return SETTLEMENT_RANK[b] >= SETTLEMENT_RANK[a] ? b : a;
+  };
+  const nextSettlementState = (
+    prev: OrcaLeadAssignmentSettlementState | undefined,
+    next: OrcaLeadAssignmentSettlementState | null,
+    onlyIfCurrent?: OrcaLeadAssignmentSettlementState,
+  ): OrcaLeadAssignmentSettlementState | undefined => {
+    if (next === null) {
+      if (onlyIfCurrent) return prev === onlyIfCurrent ? undefined : prev;
+      return undefined;
+    }
+    if (next === 'settled') return 'settled';
+    if (next === 'delivery_unknown') return prev === 'settled' ? 'settled' : 'delivery_unknown';
+    if (next === 'reminded') {
+      return prev === 'settled' || prev === 'delivery_unknown' ? prev : 'reminded';
+    }
+    if (prev === 'settled' || prev === 'delivery_unknown' || prev === 'reminded') return prev;
+    return 'error_settled';
+  };
   let disposed = false;
   let pendingConvergenceTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingConvergenceScheduledAttempt: number | null = null;
@@ -539,6 +581,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     deliveredHostNoticeKeys.clear();
     unknownHostNoticeKeys.clear();
     notifiedMissingReplyIds.clear();
+    recordedAssignmentSettlements.clear();
   }
 
   function dispose(): void {
@@ -2546,6 +2589,13 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       }
     }
 
+    const initialAssignmentSettlement =
+      typeof resolvedAssignmentId === 'string' && resolvedAssignmentId.trim().length > 0
+        ? recordedAssignmentSettlements.get(
+            assignmentSettlementKey(senderCtx.teamId, params.senderSessionId, resolvedAssignmentId.trim()),
+          )
+        : undefined;
+
     const reserved = await deps.store.reservePeerMessage({
       teamId: senderCtx.teamId,
       senderSessionId: params.senderSessionId,
@@ -2556,6 +2606,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       ...(replyToMessageIds.length ? { replyToMessageIds } : {}),
       ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
       ...(resolvedAssignmentId !== undefined ? { assignmentId: resolvedAssignmentId } : {}),
+      ...(initialAssignmentSettlement ? { initialAssignmentSettlement } : {}),
       body,
       deliveryMode: delivery,
       now: now(),
@@ -4235,6 +4286,34 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
         && params.deliveredTurn.inputs.every((entry) => entry.sourceKind === 'orca-peer'),
       );
 
+    const retryOriginIds = (params.deliveredTurn?.inputs ?? [])
+      .filter((entry) => entry.sourceKind === 'orca-lead' && Boolean(entry.retrySourceClientId))
+      .map((entry) => entry.retrySourceClientId as string);
+    const settlementLookupIds = [...new Set([...enteredLeadSet, ...resumedLeadSet, ...retryOriginIds])];
+    const persistedAssignmentSettlements: Record<string, OrcaLeadAssignmentSettlementState> = {};
+    for (const aid of settlementLookupIds) {
+      const mem = recordedAssignmentSettlements.get(assignmentSettlementKey(ctx.teamId, params.sessionId, aid));
+      if (mem) persistedAssignmentSettlements[aid] = mem;
+    }
+    for (const msg of graphData.messages) {
+      if (msg.channelKind !== 'peer' || msg.senderSessionId !== params.sessionId || !msg.assignmentId) continue;
+      const stored = msg.references?.leadAssignmentSettlement;
+      if (!stored) continue;
+      const merged = mergeSettlementState(persistedAssignmentSettlements[msg.assignmentId], stored);
+      if (merged) persistedAssignmentSettlements[msg.assignmentId] = merged;
+    }
+    if (settlementLookupIds.length > 0 && deps.store.getLeadAssignmentSettlements) {
+      const storedMap = await deps.store.getLeadAssignmentSettlements({
+        teamId: ctx.teamId,
+        senderSessionId: params.sessionId,
+        assignmentIds: settlementLookupIds,
+      });
+      for (const [aid, stored] of Object.entries(storedMap)) {
+        const merged = mergeSettlementState(persistedAssignmentSettlements[aid], stored);
+        if (merged) persistedAssignmentSettlements[aid] = merged;
+      }
+    }
+
     return {
       enabled: true,
       enteredLeadAssignmentIds: [...enteredLeadSet],
@@ -4245,7 +4324,46 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       notifiedMissingReplyQuestionIds,
       notifiedMutualWaitKeys,
       isPurePeerTurn,
+      persistedAssignmentSettlements,
     };
+  }
+
+  async function recordLeadAssignmentSettlement(params: {
+    sessionId: string;
+    assignmentId: string;
+    settlement: OrcaLeadAssignmentSettlementState | null;
+    onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+  }): Promise<OrcaLeadAssignmentSettlementState | null> {
+    if (!checkEnabled()) return null;
+    const assignmentId = params.assignmentId.trim();
+    if (!assignmentId) return null;
+    const ctx = await deps.resolveTeamContext(params.sessionId);
+    if (!ctx) return null;
+    const key = assignmentSettlementKey(ctx.teamId, params.sessionId, assignmentId);
+    const nextMem = nextSettlementState(
+      recordedAssignmentSettlements.get(key),
+      params.settlement,
+      params.onlyIfCurrent,
+    );
+    if (nextMem) recordedAssignmentSettlements.set(key, nextMem);
+    else recordedAssignmentSettlements.delete(key);
+    if (!deps.store.recordLeadAssignmentSettlement) {
+      return nextMem ?? null;
+    }
+    const storedEffective = await deps.store.recordLeadAssignmentSettlement({
+      teamId: ctx.teamId,
+      senderSessionId: params.sessionId,
+      assignmentId,
+      settlement: params.settlement,
+      ...(params.onlyIfCurrent ? { onlyIfCurrent: params.onlyIfCurrent } : {}),
+    });
+    const combined =
+      params.settlement === null
+        ? storedEffective ?? undefined
+        : mergeSettlementState(nextMem, storedEffective ?? undefined);
+    if (combined) recordedAssignmentSettlements.set(key, combined);
+    else recordedAssignmentSettlements.delete(key);
+    return combined ?? null;
   }
 
   async function recoverPeerCollabOnStartup(params?: {
@@ -4617,6 +4735,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     flushPendingReviewNotices,
     resolveTurnLeadAssignments,
     evaluateWorkerTurnPeerState,
+    recordLeadAssignmentSettlement,
     recoverPeerCollabOnStartup,
     handlePeerCollabHotDisabled,
     authorizeSessionQueueRead,

@@ -5551,3 +5551,141 @@ test('Host: clears peer assignment tracking on manual stop, explicit idle, and a
     }
   });
 });
+
+test('Host preserves settled and delivery_unknown report settlements across restarts when outstanding peer requests later reply', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const profileDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-orca-pr4-sr-'));
+    cleanupPaths.push(profileDir);
+    const ownerId = `orca-pr4-sr-${randomUUID().slice(0, 8)}`;
+    const h1 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    let q1Id;
+    let q2Id;
+    let q3Id;
+    let id1;
+    let id2;
+    let id3;
+    try {
+      seedTeam(h1.rawDb, 'team-hsr', 'lead-hsr', [
+        { workerId: 'wh-sr1', sessionId: 'sh-sr1', label: 'Alpha' },
+        { workerId: 'wh-sr2', sessionId: 'sh-sr2', label: 'Beta' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId: 'team-hsr',
+        actor: 'user',
+        changes: [{ memberASessionId: 'sh-sr1', memberBSessionId: 'sh-sr2', action: 'connect' }],
+      });
+
+      const d1 = await h1.team.sendToWorker({ callerLeadSessionId: 'lead-hsr', targetSessionId: 'sh-sr1', message: 'Host A1 settled' });
+      assert.equal(d1.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get('sh-sr1')?.length ?? 0) === 1, 'A1 arrived');
+      id1 = h1.deliveredTurns.get('sh-sr1').at(-1).clientId;
+      const q1 = await h1.hub.sendPeerMessage({
+        senderSessionId: 'sh-sr1',
+        recipientSessionId: 'sh-sr2',
+        requestId: 'hsr-q1',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id1,
+        body: 'Host Q1',
+      });
+      assert.equal(q1.ok, true);
+      q1Id = q1.message.id;
+      const finish1 = h1.team.captureLocalWorkerReport('sh-sr1', { assignmentId: id1 });
+      await finish1(true, { delivered: true });
+      await h1.finishTurn('sh-sr1', 'Reported A1');
+
+      const d2 = await h1.team.sendToWorker({ callerLeadSessionId: 'lead-hsr', targetSessionId: 'sh-sr1', message: 'Host A2 uncertain' });
+      assert.equal(d2.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get('sh-sr1')?.length ?? 0) === 2, 'A2 arrived');
+      id2 = h1.deliveredTurns.get('sh-sr1').at(-1).clientId;
+      const q2 = await h1.hub.sendPeerMessage({
+        senderSessionId: 'sh-sr1',
+        recipientSessionId: 'sh-sr2',
+        requestId: 'hsr-q2',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id2,
+        body: 'Host Q2',
+      });
+      assert.equal(q2.ok, true);
+      q2Id = q2.message.id;
+      const finish2 = h1.team.captureLocalWorkerReport('sh-sr1', { assignmentId: id2 });
+      await finish2(true, { delivered: false, deliveryUnknown: true });
+      await h1.finishTurn('sh-sr1', 'Reported A2 uncertain');
+
+      const d3 = await h1.team.sendToWorker({ callerLeadSessionId: 'lead-hsr', targetSessionId: 'sh-sr1', message: 'Host A3 unreported' });
+      assert.equal(d3.ok, true);
+      await settleUntil(() => (h1.deliveredTurns.get('sh-sr1')?.length ?? 0) === 3, 'A3 arrived');
+      id3 = h1.deliveredTurns.get('sh-sr1').at(-1).clientId;
+      const q3 = await h1.hub.sendPeerMessage({
+        senderSessionId: 'sh-sr1',
+        recipientSessionId: 'sh-sr2',
+        requestId: 'hsr-q3',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id3,
+        body: 'Host Q3',
+      });
+      assert.equal(q3.ok, true);
+      q3Id = q3.message.id;
+      await h1.finishTurn('sh-sr1', 'Waiting on Beta for A3');
+      assert.equal((h1.deliveredTurns.get('lead-hsr') ?? []).length, 0);
+    } finally {
+      await h1.closeWithoutDelete();
+    }
+
+    const h2 = await openRealHostOrcaEnv({ profileDir, ownerId });
+    try {
+      const r1 = await h2.hub.sendPeerMessage({
+        senderSessionId: 'sh-sr2',
+        recipientSessionId: 'sh-sr1',
+        requestId: 'hsr-r1',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q1Id],
+        body: 'Late reply 1',
+      });
+      assert.equal(r1.ok, true);
+      await settleUntil(() => (h2.deliveredTurns.get('sh-sr1')?.length ?? 0) === 1, 'r1 arrived');
+      await h2.finishTurn('sh-sr1', 'HOST_A1_MUST_NOT_DUP');
+      assert.equal((h2.deliveredTurns.get('lead-hsr') ?? []).length, 0);
+      assert.equal(h2.team.getWorkerPendingLeadAssignments('sh-sr1').find((a) => a.assignmentId === id1)?.status, 'settled');
+
+      const r2 = await h2.hub.sendPeerMessage({
+        senderSessionId: 'sh-sr2',
+        recipientSessionId: 'sh-sr1',
+        requestId: 'hsr-r2',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q2Id],
+        body: 'Late reply 2',
+      });
+      assert.equal(r2.ok, true);
+      await settleUntil(() => (h2.deliveredTurns.get('sh-sr1')?.length ?? 0) === 2, 'r2 arrived');
+      await h2.finishTurn('sh-sr1', 'HOST_A2_UNCERTAIN_MUST_NOT_DUP');
+      assert.equal((h2.deliveredTurns.get('lead-hsr') ?? []).length, 0);
+      assert.equal(h2.team.getWorkerPendingLeadAssignments('sh-sr1').find((a) => a.assignmentId === id2)?.status, 'delivery_unknown');
+
+      const r3 = await h2.hub.sendPeerMessage({
+        senderSessionId: 'sh-sr2',
+        recipientSessionId: 'sh-sr1',
+        requestId: 'hsr-r3',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q3Id],
+        body: 'Reply 3',
+      });
+      assert.equal(r3.ok, true);
+      await settleUntil(() => (h2.deliveredTurns.get('sh-sr1')?.length ?? 0) === 3, 'r3 arrived');
+      await h2.finishTurn('sh-sr1', 'HOST_A3_REPORT_AFTER_RESTART');
+      await settleUntil(
+        () => (h2.deliveredTurns.get('lead-hsr') ?? []).some((t) => t.text.includes('HOST_A3_REPORT_AFTER_RESTART')),
+        'Lead received unreported A3 report after restart',
+      );
+      assert.equal((h2.deliveredTurns.get('lead-hsr') ?? []).length, 1);
+      assert.equal(h2.team.getWorkerPendingLeadAssignments('sh-sr1').find((a) => a.assignmentId === id3)?.status, 'settled');
+    } finally {
+      await h2.closeWithoutDelete();
+    }
+  });
+});

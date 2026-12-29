@@ -52,11 +52,18 @@ export interface OrcaReviewNoticePairReceipts {
   reporter?: OrcaReviewNoticeStoredReceipt;
 }
 
+export type OrcaLeadAssignmentSettlementState =
+  | 'settled'
+  | 'reminded'
+  | 'delivery_unknown'
+  | 'error_settled';
+
 export interface OrcaTeamMessageReferences {
   replyToMessageIds?: string[];
   correctsMessageId?: string;
   adoptedMessageIds?: string[];
   reviewNotices?: Record<string, OrcaReviewNoticePairReceipts>;
+  leadAssignmentSettlement?: OrcaLeadAssignmentSettlementState;
 }
 
 export interface OrcaTeamMessageRecord {
@@ -128,6 +135,7 @@ export type OrcaPeerCollabTxArgs =
       replyToMessageIds?: string[];
       correctsMessageId?: string;
       assignmentId?: string | null;
+      initialAssignmentSettlement?: OrcaLeadAssignmentSettlementState;
       body: string;
       deliveryMode: OrcaTeamMessageDeliveryMode;
       now: number;
@@ -315,6 +323,20 @@ export type OrcaPeerCollabTxArgs =
       excludeMessageIds?: string[];
       confirmedQueuedMessageIds?: string[];
       now: number;
+    }
+  | {
+      action: 'recordLeadAssignmentSettlement';
+      teamId: string;
+      senderSessionId: string;
+      assignmentId: string;
+      settlement: OrcaLeadAssignmentSettlementState | null;
+      onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+    }
+  | {
+      action: 'getLeadAssignmentSettlements';
+      teamId: string;
+      senderSessionId: string;
+      assignmentIds: string[];
     };
 
 export type OrcaPeerCollabTxResult =
@@ -344,6 +366,8 @@ export type OrcaPeerCollabTxResult =
       correctionsByAdoptedId?: Record<string, OrcaTeamMessageRecord[]>;
       closedByNoticeQuestionIds?: string[];
       teamIds?: string[];
+      leadAssignmentSettlement?: OrcaLeadAssignmentSettlementState | null;
+      leadAssignmentSettlements?: Record<string, OrcaLeadAssignmentSettlementState>;
     }
   | {
       ok: false;
@@ -450,6 +474,52 @@ export function runOrcaPeerCollabTransaction(
     return Object.keys(out).length > 0 ? out : undefined;
   }
 
+  const LEAD_ASSIGNMENT_SETTLEMENT_RANK: Record<OrcaLeadAssignmentSettlementState, number> = {
+    error_settled: 1,
+    reminded: 2,
+    delivery_unknown: 3,
+    settled: 4,
+  };
+
+  function parseLeadAssignmentSettlement(raw: unknown): OrcaLeadAssignmentSettlementState | undefined {
+    if (
+      raw === 'settled'
+      || raw === 'reminded'
+      || raw === 'delivery_unknown'
+      || raw === 'error_settled'
+    ) {
+      return raw;
+    }
+    return undefined;
+  }
+
+  function mergeLeadAssignmentSettlement(
+    a: OrcaLeadAssignmentSettlementState | undefined,
+    b: OrcaLeadAssignmentSettlementState | undefined,
+  ): OrcaLeadAssignmentSettlementState | undefined {
+    if (!a) return b;
+    if (!b) return a;
+    return LEAD_ASSIGNMENT_SETTLEMENT_RANK[b] >= LEAD_ASSIGNMENT_SETTLEMENT_RANK[a] ? b : a;
+  }
+
+  function resolveNextLeadAssignmentSettlement(
+    prev: OrcaLeadAssignmentSettlementState | undefined,
+    next: OrcaLeadAssignmentSettlementState | null,
+    onlyIfCurrent?: OrcaLeadAssignmentSettlementState,
+  ): OrcaLeadAssignmentSettlementState | undefined {
+    if (next === null) {
+      if (onlyIfCurrent) return prev === onlyIfCurrent ? undefined : prev;
+      return undefined;
+    }
+    if (next === 'settled') return 'settled';
+    if (next === 'delivery_unknown') return prev === 'settled' ? 'settled' : 'delivery_unknown';
+    if (next === 'reminded') {
+      return prev === 'settled' || prev === 'delivery_unknown' ? prev : 'reminded';
+    }
+    if (prev === 'settled' || prev === 'delivery_unknown' || prev === 'reminded') return prev;
+    return 'error_settled';
+  }
+
   function parseReferences(rawJson: unknown): OrcaTeamMessageReferences | null {
     if (typeof rawJson !== 'string' || !rawJson.trim()) return null;
     try {
@@ -462,7 +532,14 @@ export function runOrcaPeerCollabTransaction(
           ? parsed.correctsMessageId.trim()
           : undefined;
       const reviewNotices = parseReviewNotices(parsed.reviewNotices);
-      if (!replyToMessageIds.length && !adoptedMessageIds.length && !correctsMessageId && !reviewNotices) {
+      const leadAssignmentSettlement = parseLeadAssignmentSettlement(parsed.leadAssignmentSettlement);
+      if (
+        !replyToMessageIds.length
+        && !adoptedMessageIds.length
+        && !correctsMessageId
+        && !reviewNotices
+        && !leadAssignmentSettlement
+      ) {
         return null;
       }
       return {
@@ -470,6 +547,7 @@ export function runOrcaPeerCollabTransaction(
         ...(correctsMessageId ? { correctsMessageId } : {}),
         ...(adoptedMessageIds.length ? { adoptedMessageIds } : {}),
         ...(reviewNotices ? { reviewNotices } : {}),
+        ...(leadAssignmentSettlement ? { leadAssignmentSettlement } : {}),
       };
     } catch {
       return null;
@@ -484,7 +562,14 @@ export function runOrcaPeerCollabTransaction(
         ? refs.correctsMessageId.trim()
         : undefined;
     const reviewNotices = parseReviewNotices(refs.reviewNotices);
-    if (!replyToMessageIds.length && !adoptedMessageIds.length && !correctsMessageId && !reviewNotices) {
+    const leadAssignmentSettlement = parseLeadAssignmentSettlement(refs.leadAssignmentSettlement);
+    if (
+      !replyToMessageIds.length
+      && !adoptedMessageIds.length
+      && !correctsMessageId
+      && !reviewNotices
+      && !leadAssignmentSettlement
+    ) {
       return null;
     }
     return JSON.stringify({
@@ -492,6 +577,7 @@ export function runOrcaPeerCollabTransaction(
       ...(correctsMessageId ? { correctsMessageId } : {}),
       ...(adoptedMessageIds.length ? { adoptedMessageIds } : {}),
       ...(reviewNotices ? { reviewNotices } : {}),
+      ...(leadAssignmentSettlement ? { leadAssignmentSettlement } : {}),
     });
   }
 
@@ -1066,9 +1152,37 @@ export function runOrcaPeerCollabTransaction(
         }
       }
 
+      let inheritedSettlement = parseLeadAssignmentSettlement(args.initialAssignmentSettlement);
+      const normalizedAssignmentId =
+        typeof args.assignmentId === 'string' && args.assignmentId.trim().length > 0
+          ? args.assignmentId.trim()
+          : null;
+      if (normalizedAssignmentId) {
+        const priorRows = db
+          .prepare(
+            `SELECT references_json
+             FROM orca_team_messages
+             WHERE team_id = ?
+               AND sender_session_id = ?
+               AND channel_kind = 'peer'
+               AND assignment_id = ?
+               AND references_json IS NOT NULL`,
+          )
+          .all(args.teamId, args.senderSessionId, normalizedAssignmentId) as Array<{
+          references_json: string | null;
+        }>;
+        for (const prior of priorRows) {
+          inheritedSettlement = mergeLeadAssignmentSettlement(
+            inheritedSettlement,
+            parseReferences(prior.references_json)?.leadAssignmentSettlement,
+          );
+        }
+      }
+
       const referencesJson = encodeReferences({
         ...(replyToMessageIds.length ? { replyToMessageIds } : {}),
         ...(correctsMessageId ? { correctsMessageId } : {}),
+        ...(inheritedSettlement ? { leadAssignmentSettlement: inheritedSettlement } : {}),
       });
       const linkEpoch = Number(linkRow.link_epoch);
       db.prepare(
@@ -3041,6 +3155,88 @@ export function runOrcaPeerCollabTransaction(
       }
       return { ok: true, voidedMessages };
     });
+  }
+
+  if (args.action === 'recordLeadAssignmentSettlement') {
+    return runImmediate(() => {
+      const assignmentId = typeof args.assignmentId === 'string' ? args.assignmentId.trim() : '';
+      if (!assignmentId) {
+        return { ok: false, errorCode: 'INVALID_ARGS', message: 'assignmentId is required' };
+      }
+      const rows = db
+        .prepare(
+          `SELECT id, references_json
+           FROM orca_team_messages
+           WHERE team_id = ?
+             AND sender_session_id = ?
+             AND channel_kind = 'peer'
+             AND assignment_id = ?`,
+        )
+        .all(args.teamId, args.senderSessionId, assignmentId) as Array<{
+        id: string;
+        references_json: string | null;
+      }>;
+      const updateRefs = db.prepare(`UPDATE orca_team_messages SET references_json = ? WHERE id = ?`);
+      let updatedCount = 0;
+      let effective: OrcaLeadAssignmentSettlementState | undefined = args.settlement ?? undefined;
+      for (const row of rows) {
+        const prevRefs = parseReferences(row.references_json) ?? {};
+        const nextSettlement = resolveNextLeadAssignmentSettlement(
+          prevRefs.leadAssignmentSettlement,
+          args.settlement,
+          args.onlyIfCurrent,
+        );
+        effective = mergeLeadAssignmentSettlement(effective, nextSettlement);
+        const nextRefs: OrcaTeamMessageReferences = { ...prevRefs };
+        if (nextSettlement) {
+          nextRefs.leadAssignmentSettlement = nextSettlement;
+        } else {
+          delete nextRefs.leadAssignmentSettlement;
+        }
+        const encoded = encodeReferences(nextRefs);
+        if (encoded !== row.references_json) {
+          updateRefs.run(encoded, row.id);
+          updatedCount += 1;
+        }
+      }
+      return {
+        ok: true,
+        updated: updatedCount > 0,
+        leadAssignmentSettlement: effective ?? null,
+      };
+    });
+  }
+
+  if (args.action === 'getLeadAssignmentSettlements') {
+    const assignmentIds = normalizeIdList(args.assignmentIds);
+    if (assignmentIds.length === 0) {
+      return { ok: true, leadAssignmentSettlements: {} };
+    }
+    const placeholders = assignmentIds.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT assignment_id, references_json
+         FROM orca_team_messages
+         WHERE team_id = ?
+           AND sender_session_id = ?
+           AND channel_kind = 'peer'
+           AND assignment_id IN (${placeholders})
+           AND references_json IS NOT NULL`,
+      )
+      .all(args.teamId, args.senderSessionId, ...assignmentIds) as Array<{
+      assignment_id: string | null;
+      references_json: string | null;
+    }>;
+    const settlements: Record<string, OrcaLeadAssignmentSettlementState> = {};
+    for (const row of rows) {
+      const aid = typeof row.assignment_id === 'string' ? row.assignment_id.trim() : '';
+      if (!aid) continue;
+      const parsed = parseReferences(row.references_json)?.leadAssignmentSettlement;
+      if (!parsed) continue;
+      const merged = mergeLeadAssignmentSettlement(settlements[aid], parsed);
+      if (merged) settlements[aid] = merged;
+    }
+    return { ok: true, leadAssignmentSettlements: settlements };
   }
 
   throw new Error('Unknown orcaPeerCollab transaction action');

@@ -6886,4 +6886,181 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(h.team.hasPendingWorkerReports('lead-abandon')).toBe(false);
     expect(h.leadReportsSettled).toEqual(['lead-abandon', 'lead-abandon', 'lead-abandon', 'lead-abandon']);
   });
+
+  it('preserves settled and delivery_unknown report settlements across restarts when outstanding peer requests later reply', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr4-settlement-restart-'));
+    const dbPath = path.join(tempDir, 'pr4-restart.sqlite');
+    let activeHarness: ReturnType<typeof createDesktopPr4Harness> | null = null;
+    try {
+      const h1 = createDesktopPr4Harness({ dbPath });
+      activeHarness = h1;
+      seedTeam(h1.rawDb, 'team-sr', 'lead-sr', [
+        { workerId: 'w-sr1', sessionId: 's-sr1', label: 'Alpha' },
+        { workerId: 'w-sr2', sessionId: 's-sr2', label: 'Beta' },
+      ]);
+      await h1.hub.setTeamLinks({
+        teamId: 'team-sr',
+        actor: 'user',
+        changes: [{ memberASessionId: 's-sr1', memberBSessionId: 's-sr2', action: 'connect' }],
+      });
+
+      const d1 = await h1.team.sendToWorker({
+        callerLeadSessionId: 'lead-sr',
+        targetSessionId: 's-sr1',
+        message: 'Task A1 settled before restart',
+      });
+      expect(d1.ok).toBe(true);
+      const id1 = h1.deliveredTurns.get('s-sr1')!.at(-1)!.clientId;
+      const q1 = await h1.hub.sendPeerMessage({
+        senderSessionId: 's-sr1',
+        recipientSessionId: 's-sr2',
+        requestId: 'sr-q1',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id1,
+        body: 'Question 1 for A1',
+      });
+      expect(q1.ok).toBe(true);
+      if (!q1.ok) throw new Error('q1 failed');
+      const finish1 = h1.team.captureLocalWorkerReport('s-sr1', { assignmentId: id1 });
+      await finish1(true, { delivered: true });
+      await h1.completeTurn('s-sr1', 'Reported A1 explicitly before peer reply');
+      expect(h1.deliveredTurns.get('lead-sr') ?? []).toHaveLength(0);
+
+      const d2 = await h1.team.sendToWorker({
+        callerLeadSessionId: 'lead-sr',
+        targetSessionId: 's-sr1',
+        message: 'Task A2 uncertain before restart',
+      });
+      expect(d2.ok).toBe(true);
+      const id2 = h1.deliveredTurns.get('s-sr1')!.at(-1)!.clientId;
+      const q2 = await h1.hub.sendPeerMessage({
+        senderSessionId: 's-sr1',
+        recipientSessionId: 's-sr2',
+        requestId: 'sr-q2',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id2,
+        body: 'Question 2 for A2',
+      });
+      expect(q2.ok).toBe(true);
+      if (!q2.ok) throw new Error('q2 failed');
+      const finish2 = h1.team.captureLocalWorkerReport('s-sr1', { assignmentId: id2 });
+      await finish2(true, { delivered: false, deliveryUnknown: true });
+      await h1.completeTurn('s-sr1', 'Reported A2 uncertain before peer reply');
+      expect(h1.deliveredTurns.get('lead-sr') ?? []).toHaveLength(0);
+
+      const d3 = await h1.team.sendToWorker({
+        callerLeadSessionId: 'lead-sr',
+        targetSessionId: 's-sr1',
+        message: 'Task A3 reported before peer ask',
+      });
+      expect(d3.ok).toBe(true);
+      const id3 = h1.deliveredTurns.get('s-sr1')!.at(-1)!.clientId;
+      const finish3 = h1.team.captureLocalWorkerReport('s-sr1', { assignmentId: id3 });
+      await finish3(true, { delivered: false, deliveryUnknown: true });
+      const q3 = await h1.hub.sendPeerMessage({
+        senderSessionId: 's-sr1',
+        recipientSessionId: 's-sr2',
+        requestId: 'sr-q3',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id3,
+        body: 'Question 3 sent after uncertain report for A3',
+      });
+      expect(q3.ok).toBe(true);
+      if (!q3.ok) throw new Error('q3 failed');
+      await h1.completeTurn('s-sr1', 'Finished A3 after late peer ask');
+      expect(h1.deliveredTurns.get('lead-sr') ?? []).toHaveLength(0);
+
+      const d4 = await h1.team.sendToWorker({
+        callerLeadSessionId: 'lead-sr',
+        targetSessionId: 's-sr1',
+        message: 'Task A4 unreported waiting_peer control',
+      });
+      expect(d4.ok).toBe(true);
+      const id4 = h1.deliveredTurns.get('s-sr1')!.at(-1)!.clientId;
+      const q4 = await h1.hub.sendPeerMessage({
+        senderSessionId: 's-sr1',
+        recipientSessionId: 's-sr2',
+        requestId: 'sr-q4',
+        messageKind: 'request',
+        expectsReply: true,
+        assignmentId: id4,
+        body: 'Question 4 for unreported A4',
+      });
+      expect(q4.ok).toBe(true);
+      if (!q4.ok) throw new Error('q4 failed');
+      await h1.completeTurn('s-sr1', 'Still waiting on Beta for A4');
+      expect(h1.deliveredTurns.get('lead-sr') ?? []).toHaveLength(0);
+
+      await h1.dispose(true);
+      activeHarness = null;
+
+      const h2 = createDesktopPr4Harness({ dbPath });
+      activeHarness = h2;
+      expect(h2.team.getWorkerPendingLeadAssignments('s-sr1')).toEqual([]);
+
+      const r1 = await h2.hub.sendPeerMessage({
+        senderSessionId: 's-sr2',
+        recipientSessionId: 's-sr1',
+        requestId: 'sr-r1',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q1.message.id],
+        body: 'Late reply for settled A1',
+      });
+      expect(r1.ok && r1.dispatchMode === 'dispatched').toBe(true);
+      await h2.completeTurn('s-sr1', 'A1_DUPLICATE_MUST_NOT_AUTOBRIDGE');
+      expect(h2.deliveredTurns.get('lead-sr') ?? []).toHaveLength(0);
+      expect(h2.team.getWorkerPendingLeadAssignments('s-sr1').find((a) => a.assignmentId === id1)?.status).toBe('settled');
+
+      const r2 = await h2.hub.sendPeerMessage({
+        senderSessionId: 's-sr2',
+        recipientSessionId: 's-sr1',
+        requestId: 'sr-r2',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q2.message.id],
+        body: 'Late reply for uncertain A2',
+      });
+      expect(r2.ok && r2.dispatchMode === 'dispatched').toBe(true);
+      await h2.completeTurn('s-sr1', 'A2_UNCERTAIN_MUST_NOT_AUTOBRIDGE');
+      expect(h2.deliveredTurns.get('lead-sr') ?? []).toHaveLength(0);
+      expect(h2.team.getWorkerPendingLeadAssignments('s-sr1').find((a) => a.assignmentId === id2)?.status).toBe('delivery_unknown');
+
+      const r3 = await h2.hub.sendPeerMessage({
+        senderSessionId: 's-sr2',
+        recipientSessionId: 's-sr1',
+        requestId: 'sr-r3',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q3.message.id],
+        body: 'Late reply for pre-reported A3',
+      });
+      expect(r3.ok && r3.dispatchMode === 'dispatched').toBe(true);
+      await h2.completeTurn('s-sr1', 'A3_PRE_REPORTED_MUST_NOT_AUTOBRIDGE');
+      expect(h2.deliveredTurns.get('lead-sr') ?? []).toHaveLength(0);
+      expect(h2.team.getWorkerPendingLeadAssignments('s-sr1').find((a) => a.assignmentId === id3)?.status).toBe('delivery_unknown');
+
+      const r4 = await h2.hub.sendPeerMessage({
+        senderSessionId: 's-sr2',
+        recipientSessionId: 's-sr1',
+        requestId: 'sr-r4',
+        messageKind: 'reply',
+        expectsReply: false,
+        replyToMessageIds: [q4.message.id],
+        body: 'Reply for unreported A4',
+      });
+      expect(r4.ok && r4.dispatchMode === 'dispatched').toBe(true);
+      await h2.completeTurn('s-sr1', 'A4_FINAL_REPORT_AFTER_RESTART');
+      const leadReports = h2.deliveredTurns.get('lead-sr') ?? [];
+      expect(leadReports).toHaveLength(1);
+      expect(leadReports[0]!.text).toContain('A4_FINAL_REPORT_AFTER_RESTART');
+      expect(h2.team.getWorkerPendingLeadAssignments('s-sr1').find((a) => a.assignmentId === id4)?.status).toBe('settled');
+    } finally {
+      if (activeHarness) await activeHarness.dispose(true).catch(() => undefined);
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getDbClient } from './client/current.js';
 import type {
+  OrcaLeadAssignmentSettlementState,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
   OrcaReviewNoticeDeliveryState,
@@ -15,6 +16,7 @@ import type {
 } from './worker/opHandlers/orcaPeerCollabTx.js';
 
 export type {
+  OrcaLeadAssignmentSettlementState,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
   OrcaReviewNoticeDeliveryState,
@@ -76,6 +78,7 @@ export interface OrcaPeerCollabStore {
     replyToMessageIds?: string[];
     correctsMessageId?: string;
     assignmentId?: string | null;
+    initialAssignmentSettlement?: OrcaLeadAssignmentSettlementState;
     body: string;
     deliveryMode: OrcaTeamMessageDeliveryMode;
     now?: number;
@@ -254,6 +257,18 @@ export interface OrcaPeerCollabStore {
     confirmedQueuedMessageIds?: string[];
     now?: number;
   }): Promise<OrcaTeamMessageRecord[]>;
+  recordLeadAssignmentSettlement?(params: {
+    teamId: string;
+    senderSessionId: string;
+    assignmentId: string;
+    settlement: OrcaLeadAssignmentSettlementState | null;
+    onlyIfCurrent?: OrcaLeadAssignmentSettlementState;
+  }): Promise<OrcaLeadAssignmentSettlementState | null>;
+  getLeadAssignmentSettlements?(params: {
+    teamId: string;
+    senderSessionId: string;
+    assignmentIds: string[];
+  }): Promise<Record<string, OrcaLeadAssignmentSettlementState>>;
 }
 
 export function createOrcaPeerCollabStore(
@@ -308,6 +323,9 @@ export function createOrcaPeerCollabStore(
         ...(params.replyToMessageIds?.length ? { replyToMessageIds: params.replyToMessageIds } : {}),
         ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
         ...(params.assignmentId !== undefined ? { assignmentId: params.assignmentId } : {}),
+        ...(params.initialAssignmentSettlement
+          ? { initialAssignmentSettlement: params.initialAssignmentSettlement }
+          : {}),
         body: params.body,
         deliveryMode: params.deliveryMode,
         now: params.now ?? Date.now(),
@@ -572,6 +590,37 @@ export function createOrcaPeerCollabStore(
         now: params.now ?? Date.now(),
       });
       return res.ok && res.voidedMessages ? res.voidedMessages : [];
+    },
+    recordLeadAssignmentSettlement: async (params) => {
+      const res = await runTx({
+        action: 'recordLeadAssignmentSettlement',
+        teamId: params.teamId,
+        senderSessionId: params.senderSessionId,
+        assignmentId: params.assignmentId,
+        settlement: params.settlement,
+        ...(params.onlyIfCurrent ? { onlyIfCurrent: params.onlyIfCurrent } : {}),
+      });
+      if (!res.ok) {
+        throw new Error(res.message || res.errorCode || 'Failed to persist lead assignment settlement');
+      }
+      return res.leadAssignmentSettlement ?? null;
+    },
+    getLeadAssignmentSettlements: async (params) => {
+      if (params.assignmentIds.length === 0) return {};
+      const res = await runTx({
+        action: 'getLeadAssignmentSettlements',
+        teamId: params.teamId,
+        senderSessionId: params.senderSessionId,
+        assignmentIds: params.assignmentIds,
+      });
+      if (!res.ok || !res.leadAssignmentSettlements) {
+        throw new Error(
+          res.ok
+            ? 'Failed to read lead assignment settlements'
+            : (res.message || res.errorCode || 'Failed to read lead assignment settlements'),
+        );
+      }
+      return res.leadAssignmentSettlements;
     },
   };
 }
