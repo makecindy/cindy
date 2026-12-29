@@ -501,12 +501,11 @@ function isInlineOtpSend(
   run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
 ): boolean {
   if (!isBareSendAction(controls[index]) || !run.length) return false;
-  const hasContact = run.some(isContactField);
-  if (run.some((field) => isOtpCodeField(field, hasContact))) return true;
-  if (!hasContact) return false;
+  if (!run.some(isContactField)) return false;
+  const hasOtp = run.some((field) => isOtpCodeField(field, true));
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
-    if (isOwnerField(candidate)) return isOtpCodeField(candidate, true);
+    if (isOwnerField(candidate)) return hasOtp ? candidate.contentType === 'password' : isOtpCodeField(candidate, true);
     if (isFormEndAction(candidate)) return false;
   }
   return false;
@@ -536,11 +535,13 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
   }
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
-  const isCandidate = (control: ScreenControl) =>
+  const isCandidate = (control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> =>
     isSubmitAction(control) && (!hasCodeField || !isSendCodeAction(control));
-  const exactNext = controls.findIndex((control, i) =>
-    i > lastInput && i < end && isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label);
-  if (exactNext >= 0) return exactNext;
+  if (hasCodeField) {
+    const exactNext = controls.findIndex((control, i) =>
+      i > lastInput && i < end && isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label);
+    if (exactNext >= 0) return exactNext;
+  }
   return controls.findIndex((control, i) => i > lastInput && i < end && isCandidate(control));
 }
 

@@ -643,6 +643,39 @@ describe('extractStep', () => {
       expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([nextLabel]);
     },
   );
+
+  it('preserves final Send boundary on standalone OTP form before an offscreen newsletter form', () => {
+    const standalone = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: 'Verification code', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXButton', { title: 'Send', frame: [100, 250, 100, 36] }),
+      node('0.3', 'AXTextField', { title: 'Newsletter', frame: [100, 900, 300, 0] }),
+      node('0.4', 'AXButton', { title: 'Submit', frame: [100, 900, 120, 0] }),
+    ]));
+    expect(standalone.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Verification code']);
+    expect(standalone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+
+    const withPhone = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXTextField', { title: '验证码', frame: [100, 250, 300, 30] }),
+      node('0.3', 'AXButton', { title: '发送', frame: [420, 250, 80, 30] }),
+      node('0.4', 'AXTextField', { title: '订阅邮箱', frame: [100, 900, 300, 0] }),
+      node('0.5', 'AXButton', { title: '提交', frame: [100, 900, 120, 0] }),
+    ]));
+    expect(withPhone.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['手机号', '验证码']);
+    expect(withPhone.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+  });
+
+  it('preserves non-OTP suffixed Send submit over an exact secondary Continue button', () => {
+    const step = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/compose', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextArea', { title: 'Message', frame: [100, 200, 400, 120] }),
+      node('0.2', 'AXButton', { title: 'Send message', frame: [100, 340, 140, 36] }),
+      node('0.3', 'AXButton', { title: 'Continue', frame: [260, 340, 120, 36] }),
+    ]));
+    expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send message']);
+  });
 });
 
 describe('contentTypeFor', () => {
