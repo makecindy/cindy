@@ -7,10 +7,10 @@ import { CompanionImportError } from './types.js';
 
 export function readOpenClawCronDatabase(input: {
   database: string; storeKey: string; agentId: string; defaultAgent: boolean;
-}): Promise<Record<string, unknown>[]> {
+}, workerFile = path.join(__dirname, 'openclawCronWorker.js')): Promise<Record<string, unknown>[]> {
   return new Promise((resolve, reject) => {
     const require = createRequire(typeof __filename === 'string' ? __filename : import.meta.url);
-    const worker = new Worker(path.join(__dirname, 'openclawCronWorker.js'), {
+    const worker = new Worker(workerFile, {
       workerData: { ...input, modulePath: require.resolve('better-sqlite3'), nativeBinding: resolveBetterSqliteNativeBinding() },
     });
     let settled = false;

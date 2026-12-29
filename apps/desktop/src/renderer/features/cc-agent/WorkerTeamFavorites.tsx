@@ -137,8 +137,14 @@ export function useWorkerTeamFavorites({
   const modified = !!matched && hasEdits(members) && signature !== activeFavorite?.justSavedSignature;
   const matchSignature = !matched && entries.length > 0 && members.some(({ values }) => values.selectedBotKey)
     ? draftSignature(members, { companionByKey }) : signature;
-  const saved = modified ? undefined : matched ?? entries.find((entry) => entry.id !== activeId
-    && draftSignature(entry.members.map((member, index) => ({ id: String(index), values: restoreWorkerTeamFavoriteMember(member) }))) === matchSignature);
+  const favoriteSignature = (entry: OrcaTeamFavorite) => draftSignature(entry.members.map((member, index) => ({
+    id: String(index), values: restoreWorkerTeamFavoriteMember(member),
+  })));
+  const matchesSelection = matched && (matched.revision === activeFavorite?.revision
+    || favoriteSignature(matched) === (activeFavorite?.persistedSignature ?? baselineSignature));
+  const saved = modified ? undefined : matched
+    ? matchesSelection ? matched : undefined
+    : entries.find((entry) => entry.id !== activeId && favoriteSignature(entry) === matchSignature);
   const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
   useEffect(() => {
@@ -278,6 +284,7 @@ export function useWorkerTeamFavorites({
           revision: base?.revision ?? favorite.revision,
           signature: base?.signature ?? draftSignature(originalMembers.map(({ member }) => member)),
           justSavedSignature: base?.justSavedSignature,
+          persistedSignature: base?.persistedSignature,
         },
       }));
       setMarked((previous) => {
@@ -365,6 +372,7 @@ export function useWorkerTeamFavorites({
         selection: latest.current.members.length ? {
           favoriteId: result.value.id, revision: result.value.revision, signature: draftSignature(savedDraft, { withTasks: false }),
           justSavedSignature: draftSignature(savedDraft),
+          persistedSignature: favoriteSignature(result.value),
         } : undefined,
       }));
       setMarked((previous) => {

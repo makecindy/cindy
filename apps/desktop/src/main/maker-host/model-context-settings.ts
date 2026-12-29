@@ -19,6 +19,7 @@ import { readModelContextLimit } from './model-context-limit-store.js';
 import { resolveRouteModelEfforts } from './routeModelEfforts.js';
 import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
+import { isSubscriptionAccountPoolProvider } from '../subscription-accounts/placement.js';
 
 export const resolveDesktopModelContextProviderId = createModelContextProviderResolver({
   readGatewayKey: readClaudeApiKey, hasClaudeNativeLogin,
@@ -29,6 +30,7 @@ const desktopContextBudget = createSessionContextBudget({
   resolveContextProviderId: (catalog, agent, providerId, modelId) =>
     resolveDesktopModelContextProviderId(catalog, agent, providerId, modelId),
   readSessionContextWindowBudget: (sessionId) => readSessionContextWindowBudget(sessionId),
+  isSubscriptionAccountPoolProvider,
   logger: { warn: (message, fields) => desktopMakerLogger.warn(message, fields) },
 });
 

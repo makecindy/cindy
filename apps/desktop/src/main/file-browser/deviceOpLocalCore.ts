@@ -20,6 +20,7 @@ import {
   type SearchMatch,
 } from '@cindy/file-browser-core';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 import {
   checkRemoteWorkingDir,
   remoteWorkingDirRejectionToIpcError,
@@ -36,6 +37,7 @@ export interface LocalFileOpPorts {
   rgPath(): string;
   logger: SearcherLogger;
   assertWritable?(): void;
+  preserveAccessAcl?: boolean;
   searchExclude?: readonly string[];
   accepts?(relPath: string): boolean;
   projectRootOnly?: boolean;
@@ -322,6 +324,7 @@ export async function runLocalFileOp(
           writeContent ?? '',
           args.expectedResolvedPath,
           ports.assertWritable,
+          { preserveAccessAcl: ports.preserveAccessAcl },
         );
         return { ok: true as const, ...r };
       } catch (err) {
@@ -393,7 +396,7 @@ export async function runLocalFileOp(
         const abs = path.join(workdir, st.relPath);
         const realAbs = await fsp.realpath(abs);
         const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        if (!isSameOrInside(realRoot, realAbs)) {
           return bad(`path escapes workdir: ${relPath}`);
         }
         const thumb = await generateFileThumbnail(realAbs);

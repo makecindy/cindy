@@ -4,8 +4,9 @@ import { PickerBrand } from '../services/modelBrand';
 
 @Component
 struct FilterReminderDot {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   build() {
-    Circle().width(6).height(6).fill($r('app.color.running')).accessibilityLevel('no')
+    Circle().width(6).height(6).fill((this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running'))).accessibilityLevel('no')
   }
 }
 
@@ -93,6 +94,7 @@ export struct IconAction {
 
 @Component
 export struct DirectoryRow {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop title: string = '';
   @Prop subtitle: string = '';
@@ -113,7 +115,7 @@ export struct DirectoryRow {
           Text(this.title).fontSize(16 * this.uiScale).lineHeight(22 * this.uiScale).fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.subtitle) { Text(this.subtitle).fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }) }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        if (this.running) { LoadingProgress().width(14).height(14).color($r('app.color.running')).accessibilityText($r('app.string.working')) }
+        if (this.running) { LoadingProgress().width(14).height(14).color((this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running'))).accessibilityText($r('app.string.working')) }
         if (this.offline) { Text($r('app.string.offline')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.faint')]).accessibilityLevel('no')
       }.width('100%').padding({ left: 14, right: 12, top: 12, bottom: 12 })

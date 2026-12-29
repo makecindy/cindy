@@ -223,6 +223,7 @@ describe('isAccountUsageLimitError', () => {
     expect(isAccountUsageLimitError({ errorStatus: 529, message: 'overloaded_error' })).toBe(false);
     expect(isAccountUsageLimitError({ sdkError: 'billing_error', message: 'credit balance too low' })).toBe(false);
     expect(isAccountUsageLimitError({ sdkError: 'billing_error', message: 'quota exceeded' })).toBe(false);
+    expect(isAccountUsageLimitError({ reason: 'acp-policy-refusal', errorStatus: 429, message: 'Policy declined: quota exceeded / rate limit reached' })).toBe(false);
     expect(isAccountUsageLimitError({ errorStatus: 429, message: 'insufficient_quota' })).toBe(false);
     expect(isAccountUsageLimitError({ message: 'Connection closed mid-response' })).toBe(false);
   });
@@ -776,6 +777,121 @@ describe('UsageLimitAutoResume', () => {
       await h.flush();
       expect(h.deps.arm).not.toHaveBeenCalled();
     }
+  });
+
+  it('does not resurrect consecutive budget or arm a stale wait when invalidated during capacity-wait', async () => {
+    let releaseContinue!: (outcome: 'capacity-wait' | 'resumed') => void;
+    let deferContinue = false;
+    const saveWait = vi.fn(async () => true);
+    const h = harness({
+      saveWait,
+      continueSession: vi.fn(async () => {
+        if (!deferContinue) return 'resumed' as const;
+        return new Promise<'capacity-wait' | 'resumed'>((resolve) => { releaseContinue = resolve; });
+      }),
+    });
+
+    for (let i = 0; i < USAGE_LIMIT_MAX_CONSECUTIVE_RESUMES - 1; i += 1) {
+      await h.guard.onTurnError('s1', LIMIT);
+      await h.fireLast();
+    }
+    deferContinue = true;
+    await h.guard.onTurnError('s1', LIMIT);
+    const armCountBeforeFire = vi.mocked(h.deps.arm).mock.calls.length;
+    const saveCountBeforeFire = saveWait.mock.calls.length;
+    const timerCountBeforeFire = h.timers.length;
+    h.timers.at(-1)!.fn();
+    await h.flush();
+
+    h.guard.noteUserAction('s1');
+    releaseContinue('capacity-wait');
+    await h.flush();
+
+    expect(h.deps.arm).toHaveBeenCalledTimes(armCountBeforeFire);
+    expect(saveWait).toHaveBeenCalledTimes(saveCountBeforeFire);
+    expect(h.timers).toHaveLength(timerCountBeforeFire);
+
+    deferContinue = false;
+    expect(await h.guard.onTurnError('s1', LIMIT)).toBe(true);
+    await h.fireLast();
+    expect(h.deps.continueSession).toHaveBeenLastCalledWith('s1', expect.any(Number), expect.objectContaining({ attempt: 1 }));
+  });
+
+  it('does not schedule a zombie timer when suspended or restored while capacity-wait saveWait is in flight', async () => {
+    let releaseSave!: (saved: boolean) => void;
+    let deferSave = false;
+    const saveWait = vi.fn(async () => {
+      if (!deferSave) return true;
+      return new Promise<boolean>((resolve) => { releaseSave = resolve; });
+    });
+    const h = harness({
+      saveWait,
+      continueSession: vi.fn(async () => 'capacity-wait' as const),
+    });
+
+    await h.guard.onTurnError('s1', LIMIT);
+    deferSave = true;
+    h.timers.at(-1)!.fn();
+    await h.flush();
+
+    h.guard.suspend();
+    const timersAfterSuspend = h.timers.length;
+    releaseSave(true);
+    await h.flush();
+    expect(h.timers).toHaveLength(timersAfterSuspend);
+
+    deferSave = false;
+    const h2 = harness({
+      saveWait: vi.fn(async () => {
+        if (!deferSave) return true;
+        return new Promise<boolean>((resolve) => { releaseSave = resolve; });
+      }),
+      continueSession: vi.fn(async () => 'capacity-wait' as const),
+    });
+    await h2.guard.onTurnError('s1', LIMIT);
+    deferSave = true;
+    h2.timers.at(-1)!.fn();
+    await h2.flush();
+
+    expect(h2.guard.restore('s1', 99, RESET_AT, 0)).toBe(true);
+    const restoredTimer = h2.timers.at(-1)!;
+    const timersAfterRestore = h2.timers.length;
+    releaseSave(true);
+    await h2.flush();
+
+    expect(h2.timers).toHaveLength(timersAfterRestore);
+    expect(restoredTimer.cleared).toBe(false);
+  });
+
+  it('does not cancel a suspended wait when in-flight eligibility or reset resolution finishes late', async () => {
+    let releaseEligible!: (eligible: boolean) => void;
+    let deferEligible = false;
+    const h = harness({
+      isEligible: vi.fn(async () => {
+        if (!deferEligible) return true;
+        return new Promise<boolean>((resolve) => { releaseEligible = resolve; });
+      }),
+    });
+    await h.guard.onTurnError('s1', LIMIT);
+    deferEligible = true;
+    h.timers.at(-1)!.fn();
+    await h.flush();
+
+    h.guard.suspend();
+    releaseEligible(false);
+    await h.flush();
+    expect(h.deps.cancel).not.toHaveBeenCalled();
+
+    let releaseReset!: (value: number | null) => void;
+    const h2 = harness({
+      resolveResetAt: vi.fn(() => new Promise<number | null>((resolve) => { releaseReset = resolve; })),
+    });
+    const pending = h2.guard.onTurnError('s2', LIMIT);
+    await h2.flush();
+    h2.guard.suspend();
+    releaseReset(null);
+    await expect(pending).resolves.toBe(false);
+    expect(h2.deps.cancel).not.toHaveBeenCalled();
   });
 });
 
