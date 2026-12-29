@@ -22,14 +22,19 @@ export function createMessageClearRecovery<Scope>(ports: MessageClearRecoveryPor
   return async function rewindPersistedUserMessageAfterClear(
     sessionId: string,
     clientId: string,
-    options?: { discard?: boolean; keepSessionMediaRefs?: boolean },
+    options?: { discard?: boolean; keepSessionMediaRefs?: boolean; onlySteerUuid?: string },
   ): Promise<void> {
     const ownerScope = captureOwnerBroadcastScope();
     if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
     const dbClient = getDbClient(ownerScope);
     const db = dbClient.drizzle;
     const [row] = await db
-      .select({ id: messages.id, clientId: messages.clientId, content: messages.content })
+      .select({
+        id: messages.id,
+        clientId: messages.clientId,
+        content: messages.content,
+        agentMeta: messages.agentMeta,
+      })
       .from(messages)
       .where(
         and(
@@ -42,6 +47,18 @@ export function createMessageClearRecovery<Scope>(ports: MessageClearRecoveryPor
       .limit(1);
     if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
     if (!row) return;
+    if (options?.onlySteerUuid !== undefined) {
+      let matched = false;
+      if (typeof row.agentMeta === 'string' && row.agentMeta.length > 0) {
+        try {
+          const meta = JSON.parse(row.agentMeta) as { delivery?: unknown; uuid?: unknown } | null;
+          matched = meta?.delivery === 'steer' && meta?.uuid === options.onlySteerUuid;
+        } catch {
+          matched = false;
+        }
+      }
+      if (!matched) return;
+    }
 
     const rewoundAt = Date.now();
     const updated = await dbClient.tx('message.rewindUserAfterClear', {
@@ -49,6 +66,7 @@ export function createMessageClearRecovery<Scope>(ports: MessageClearRecoveryPor
       clientId,
       rewoundAt,
       ...(options?.discard ? { discard: true } : {}),
+      ...(options?.onlySteerUuid !== undefined ? { onlySteerUuid: options.onlySteerUuid } : {}),
     });
     if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
     if (updated.changes === 0) return;

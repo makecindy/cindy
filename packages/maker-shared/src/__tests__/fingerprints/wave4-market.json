@@ -1,6 +1,8 @@
 {
   "plugin-market:consume-removal-notice": "cded5ab0515e9762",
   "plugin-market:detail": "424dbf1cd30aa23a",
+  "plugin-market:feedback": "a68f404c41c34083",
+  "plugin-market:feedback-write": "c29330a20f8cd32d",
   "plugin-market:install": "09d541f4b396fe0f",
   "plugin-market:install-local-share": "a4e45b2a19ec2842",
   "plugin-market:list-sources": "744c41dd7adb6c5a",
@@ -21,5 +23,6 @@
   "plugin-market:reviews": "39225219a2d88c89",
   "plugin-market:reviews:v2": "ad11e0f445aa2abe",
   "plugin-market:reviews:v3": "6e447b543d039498",
+  "plugin-market:reviews:v4": "dfbbd9cf6c5bfd48",
   "plugin-market:snapshot": "bfd378aacb59856a"
 }

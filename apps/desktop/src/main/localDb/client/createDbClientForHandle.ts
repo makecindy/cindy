@@ -5,6 +5,7 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import Database from 'better-sqlite3';
 
 import * as schema from '../schema.js';
+import { registerUnicodeLower } from '../registerUnicodeLower.js';
 import { isSqliteVecAvailable } from '../sqliteVecLoader.js';
 import type { DbClient } from './DbClient.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
@@ -21,6 +22,7 @@ export interface DbHandleClientDeps {
 }
 
 export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
+  registerUnicodeLower(deps.db);
   let disposed = false;
   let disposePromise: Promise<void> | undefined;
   const boundary = new DbErrorBoundary({ onCorruption: deps.onCorruption });

@@ -232,6 +232,32 @@ describe('repairForkedClaudeJsonlText', () => {
       'Fork JSONL parse error at line 2: {bad json',
     );
   });
+
+  it('keeps a tail line truncated mid-write while repairing earlier compact metadata', () => {
+    const oldUuid = '11111111-1111-4111-8111-111111111111';
+    const newUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const truncatedTail = '{"type":"user","uuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb';
+    const text = [
+      line({ type: 'user', uuid: newUuid, sessionId: 'fork', forkedFrom: { sessionId: 'source', messageUuid: oldUuid } }),
+      line({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        sessionId: 'fork',
+        compactMetadata: {
+          postTokens: 100,
+          preservedSegment: { headUuid: oldUuid, anchorUuid: oldUuid, tailUuid: oldUuid },
+        },
+      }),
+      truncatedTail,
+    ].join('\n');
+
+    const result = repairForkedClaudeJsonlText(text);
+
+    expect(result.changed).toBe(true);
+    expect(result.invalidPreservedSegmentRefCount).toBe(0);
+    expect(result.text.endsWith(`\n${truncatedTail}`)).toBe(true);
+  });
 });
 
 describe('repairForkedClaudeSessionJsonl', () => {
@@ -358,6 +384,78 @@ describe('repairForkedClaudeSessionJsonl', () => {
     });
     expect(result.invalidPreservedSegmentRefCount).toBe(0);
     expect(result.clearedInvalidPreservedSegmentRefCount).toBe(3);
+  });
+
+  it('throws a line-numbered error when the last line is malformed and newline-terminated', async () => {
+    const projectsRoot = await makeTempDir();
+    const workingDir = path.join(projectsRoot, 'repo');
+    const projectDir = path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    const sessionId = '99999999-9999-4999-8999-999999999995';
+    const jsonlPath = path.join(projectDir, `${sessionId}.jsonl`);
+    await fs.mkdir(projectDir, { recursive: true });
+    const original = [
+      line({ type: 'user', uuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sessionId }),
+      '{bad json',
+    ].join('\n') + '\n';
+    await fs.writeFile(jsonlPath, original, 'utf8');
+
+    await expect(repairForkedClaudeSessionJsonl({ sessionId, workingDir, projectsRoot }))
+      .rejects.toThrow('Fork JSONL parse error at line 2: {bad json');
+    expect(await fs.readFile(jsonlPath, 'utf8')).toBe(original);
+    expect((await fs.readdir(projectDir)).filter((name) => name.includes('.bak.'))).toHaveLength(0);
+  });
+
+  it('keeps a truncated tail line while persisting compact metadata repairs', async () => {
+    const projectsRoot = await makeTempDir();
+    const workingDir = path.join(projectsRoot, 'repo');
+    const projectDir = path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    const sessionId = '99999999-9999-4999-8999-999999999994';
+    const oldUuid = '11111111-1111-4111-8111-111111111111';
+    const newUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const truncatedTail = '{"type":"user","uuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb';
+    const jsonlPath = path.join(projectDir, `${sessionId}.jsonl`);
+    await fs.mkdir(projectDir, { recursive: true });
+    const original = [
+      line({
+        type: 'user',
+        uuid: newUuid,
+        sessionId,
+        forkedFrom: { sessionId: 'source', messageUuid: oldUuid },
+      }),
+      line({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        sessionId,
+        compactMetadata: {
+          postTokens: 100,
+          preservedSegment: { headUuid: oldUuid, anchorUuid: oldUuid, tailUuid: oldUuid },
+        },
+      }),
+      truncatedTail,
+    ].join('\n');
+    await fs.writeFile(jsonlPath, original, 'utf8');
+
+    const result = await repairForkedClaudeSessionJsonl({ sessionId, workingDir, projectsRoot });
+    const repaired = await fs.readFile(jsonlPath, 'utf8');
+
+    expect(result.changed).toBe(true);
+    expect(result.lineCount).toBe(3);
+    expect(result.invalidPreservedSegmentRefCount).toBe(0);
+    expect(result.backupPath).toBeDefined();
+    await expect(fs.readFile(result.backupPath as string, 'utf8')).resolves.toBe(original);
+    const repairedLines = repaired.split('\n');
+    expect(repairedLines).toHaveLength(3);
+    const compact = JSON.parse(repairedLines[1]) as {
+      compactMetadata: { preservedSegment: Record<string, string> };
+    };
+    expect(compact.compactMetadata.preservedSegment).toEqual({
+      headUuid: newUuid,
+      anchorUuid: newUuid,
+      tailUuid: newUuid,
+    });
+    expect(repairedLines[2]).toBe(truncatedTail);
+    expect(repaired.endsWith(`\n${truncatedTail}`)).toBe(true);
   });
 });
 
