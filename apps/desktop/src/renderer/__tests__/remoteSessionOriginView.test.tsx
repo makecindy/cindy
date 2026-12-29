@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { transferableAbortController } from 'node:util';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { Profiler } from 'react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -1291,6 +1292,177 @@ it.each([
       expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy();
       expect(liveNotices()).not.toMatch(/上下文/);
     }
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
+it('keeps a reopened Pi custom Ollama template error generic when the persisted row read fails', async () => {
+  const model = 'qwen3.6:35b-a3b-q4_K_M';
+  h.providers = [{
+    id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', connected: true,
+    auth: { method: 'none' }, agents: ['pi'], routing: { pi: {} },
+    models: { pi: [{ id: model, name: model, contextWindow: 32_768, contextWindowVerified: true, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  const row: Session = {
+    ...session('Reopened rejected Ollama task'), id: 'reopened-rejected-ollama-task', agentKind: 'pi',
+    providerId: MANAGED_OLLAMA_PROVIDER_ID, model, source: 'desktop',
+    contextWindow: 32_768, contextTokens: 32_042,
+  };
+  const prompt = { id: 'user', sessionId: row.id, clientId: 'user', role: 'user',
+    content: '继续检查日志', createdAt: row.createdAt };
+  const savedError = {
+    id: 'error', sessionId: row.id, clientId: 'error', role: 'error',
+    content: { message: `500 ${JSON.stringify({ error: { message: missingUserQuery } })}`, providerId: 'custom-ollama' },
+    createdAt: new Date(Date.parse(row.createdAt) + 1_000).toISOString(),
+  };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message: prompt });
+  window.electronAPI.localDb.messages.list = async () => [prompt] as never;
+  const rowRead = Promise.withResolvers<Array<typeof savedError>>();
+  const aroundClientId = vi.fn(async () => rowRead.promise);
+  window.electronAPI.localDb.messages.aroundClientId = aroundClientId as never;
+  const unsubscribe = () => () => {};
+  const projections = new Set<(projection: AgentInputProjection) => void>();
+  Object.assign(window.electronAPI.maker, {
+    onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+      projections.add(listener);
+      return () => projections.delete(listener);
+    },
+    onStatusChanged: unsubscribe, persistTurnErrorDeferred: vi.fn(async () => undefined),
+  });
+  Object.assign(window.electronAPI.localDb.messages, { onCreated: unsubscribe, onDeleted: unsubscribe, onErrorPersisted: unsubscribe });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/reopened-rejected-ollama-task']}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByText(prompt.content);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).historyLoaded).toBe(true));
+    const projected: AgentInputProjection = {
+      ...await window.electronAPI.maker.input.getProjection(row.id),
+      error: savedError.content.message,
+      errorPersistId: savedError.clientId,
+      errorReason: null,
+      errorRetryText: null,
+    };
+    act(() => { for (const notify of projections) notify(projected); });
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).error).toBe(savedError.content.message));
+    await waitFor(() => expect(aroundClientId).toHaveBeenCalled());
+    const liveNotices = () => [...view.container.querySelectorAll('[data-notice-tone]')]
+      .filter(node => node.getAttribute('data-testid') !== 'error-message-card')
+      .map(node => node.textContent ?? '').join(' ');
+    await waitFor(() => expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy());
+    expect(liveNotices()).not.toMatch(/上下文/);
+    await act(async () => {
+      rowRead.reject(new Error('local ipc read failed'));
+      await rowRead.promise.catch(() => undefined);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy();
+    expect(view.getByRole('button', { name: i18n.t('chat.errorBanner.networkShowRaw') })).toBeTruthy();
+    expect(liveNotices()).not.toMatch(/上下文/);
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
+it('keeps a reopened Pi custom Ollama template error generic on first render after returning while the persisted row read is pending', async () => {
+  const model = 'qwen3.6:35b-a3b-q4_K_M';
+  h.providers = [{
+    id: MANAGED_OLLAMA_PROVIDER_ID, name: 'Ollama', source: 'user', connected: true,
+    auth: { method: 'none' }, agents: ['pi'], routing: { pi: {} },
+    models: { pi: [{ id: model, name: model, contextWindow: 32_768, contextWindowVerified: true, efforts: [], defaultEffort: null }] },
+  } as unknown as ProviderView];
+  const row: Session = {
+    ...session('Reopened remounted Ollama task'), id: 'reopened-remounted-ollama-task', agentKind: 'pi',
+    providerId: MANAGED_OLLAMA_PROVIDER_ID, model, source: 'desktop',
+    contextWindow: 32_768, contextTokens: 32_042,
+  };
+  const prompt = { id: 'user', sessionId: row.id, clientId: 'user', role: 'user',
+    content: '继续检查日志', createdAt: row.createdAt };
+  const savedError = {
+    id: 'error', sessionId: row.id, clientId: 'error', role: 'error',
+    content: { message: `500 ${JSON.stringify({ error: { message: missingUserQuery } })}`, providerId: 'custom-ollama' },
+    createdAt: new Date(Date.parse(row.createdAt) + 1_000).toISOString(),
+  };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message: prompt });
+  window.electronAPI.localDb.messages.list = async () => [prompt] as never;
+  const reads: Array<ReturnType<typeof Promise.withResolvers<Array<typeof savedError>>>> = [];
+  const aroundClientId = vi.fn(() => {
+    const read = Promise.withResolvers<Array<typeof savedError>>();
+    reads.push(read);
+    return read.promise;
+  });
+  window.electronAPI.localDb.messages.aroundClientId = aroundClientId as never;
+  const unsubscribe = () => () => {};
+  const projections = new Set<(projection: AgentInputProjection) => void>();
+  Object.assign(window.electronAPI.maker, {
+    onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+      projections.add(listener);
+      return () => projections.delete(listener);
+    },
+    onStatusChanged: unsubscribe, persistTurnErrorDeferred: vi.fn(async () => undefined),
+  });
+  Object.assign(window.electronAPI.localDb.messages, { onCreated: unsubscribe, onDeleted: unsubscribe, onErrorPersisted: unsubscribe });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  const renderView = () => (
+    <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/reopened-remounted-ollama-task']}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>
+  );
+  const liveNoticesIn = (container: HTMLElement) => [...container.querySelectorAll('[data-notice-tone]')]
+    .filter(node => node.getAttribute('data-testid') !== 'error-message-card')
+    .map(node => node.textContent ?? '').join(' ');
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(renderView());
+    await view.findByText(prompt.content);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).historyLoaded).toBe(true));
+    const projected: AgentInputProjection = {
+      ...await window.electronAPI.maker.input.getProjection(row.id),
+      error: savedError.content.message,
+      errorPersistId: savedError.clientId,
+      errorReason: null,
+      errorRetryText: null,
+    };
+    act(() => { for (const notify of projections) notify(projected); });
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).error).toBe(savedError.content.message));
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await waitFor(() => expect(view.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy());
+    expect(liveNoticesIn(view.container)).not.toMatch(/上下文/);
+    window.electronAPI.maker.input.getProjection = async () => projected;
+    view.unmount();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const commits: string[] = [];
+    const remounted = render(
+      <Profiler id="remounted-ollama-task" onRender={() => { commits.push(liveNoticesIn(container)); }}>
+        {renderView()}
+      </Profiler>,
+      { container },
+    );
+    expect(commits[0]).toContain(i18n.t('chat.errorBanner.replyFailed'));
+    expect(commits[0]).not.toMatch(/上下文/);
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(liveNoticesIn(container)).not.toMatch(/上下文/);
+    await act(async () => { reads[1].resolve([savedError]); await reads[1].promise; });
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).liveErrorPersistedRow?.clientId).toBe(savedError.clientId));
+    expect(remounted.getByText(i18n.t('chat.errorBanner.replyFailed'))).toBeTruthy();
+    expect(liveNoticesIn(container)).not.toMatch(/上下文/);
   } finally {
     cleanup();
     makerChatStore.purgeSession(row.id);

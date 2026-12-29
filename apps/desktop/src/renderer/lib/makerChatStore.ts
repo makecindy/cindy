@@ -4517,8 +4517,7 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
 
 function loadActivePersistedErrorRow(sessionId: string, persistId: string, persisted = false): void {
   const state = sessions.get(sessionId);
-  if (!state || !_activeViewSessions.has(sessionId)
-    || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
+  if (!state || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
   if (state.errorPersistId !== persistId) {
     const pending = _deferredTurnErrorPersist.get(sessionId);
     if (pending && !state.errorPersistId) {
@@ -4529,6 +4528,12 @@ function loadActivePersistedErrorRow(sessionId: string, persistId: string, persi
     return;
   }
   if (state.liveErrorPersistedRow?.clientId === persistId) return;
+  if (!_activeViewSessions.has(sessionId)) {
+    setState(sessionId, s => s.errorPersistId === persistId
+      && s.liveErrorPersistedRow?.clientId !== persistId && !s.liveErrorPersistedRowPending
+      ? { ...s, liveErrorPersistedRowPending: true } : s);
+    return;
+  }
   const pending = _activeErrorReads.get(sessionId);
   if (pending?.isCurrent()) {
     pending.persisted ||= persisted;
@@ -4563,8 +4568,6 @@ function loadActivePersistedErrorRow(sessionId: string, persistId: string, persi
   }).catch((err: unknown) => log.warn('read active persisted error row failed:', err)).finally(() => {
     if (_activeErrorReads.get(sessionId) !== read) return;
     _activeErrorReads.delete(sessionId);
-    setState(sessionId, s => s.errorPersistId === persistId && s.liveErrorPersistedRowPending
-      ? { ...s, liveErrorPersistedRowPending: false } : s);
     if (!persisted && read.persisted && isCurrent()) loadActivePersistedErrorRow(sessionId, persistId, true);
   });
 }
@@ -4578,7 +4581,6 @@ function leaveView(sessionId: string): void {
   }
   _activeViewSessions.delete(sessionId);
   _activeErrorReads.delete(sessionId);
-  setState(sessionId, s => s.liveErrorPersistedRowPending ? { ...s, liveErrorPersistedRowPending: false } : s);
   const entry = remoteHistoryViews.get(sessionId);
   if (entry) entry.mirrorPaused = true;
   const view = getRemoteHistoryView(sessionId);
