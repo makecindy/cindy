@@ -3559,14 +3559,19 @@ export class Workspace {
   async routeNotification(target) {
     if (this.settings.relays.route) return;
     const current = this.notificationGuard(), version = this.version;
-    const openShared = async () => {
-      const guest = await this.guestTasks.linkTarget(target);
+    const openShared = guest => {
       if (!current() || version !== this.version) return;
       if (this.guestTasks.active && this.guestTasks.active.id !== guest.id) throw feedbackError('action_unavailable');
       this.guestTarget = guest;
       this.show({ invitationRevision: (this.state.invitationRevision || 0) + 1 });
     };
-    if (target.fromLink && isSharedTaskPeer(target.host)) return openShared();
+    if (target.fromLink && isSharedTaskPeer(target.host)) return openShared(await this.guestTasks.linkTarget(target));
+    const hostlessMessage = target.fromLink && !target.host && target.message;
+    if (hostlessMessage) {
+      const guest = await this.guestTasks.linkTarget(target, { allowMissing: true });
+      if (!current() || version !== this.version) return;
+      if (guest) return openShared(guest);
+    }
     await this.devices(false);
     if (!current() || version !== this.version) return;
     if (target.fromLink && !target.host) {
@@ -3589,7 +3594,10 @@ export class Workspace {
           if (!current() || version !== this.version) return;
         }
       }
-      if (!hosts.size) return openShared();
+      if (!hosts.size) {
+        if (hostlessMessage) throw feedbackError('guest_closed');
+        return openShared(await this.guestTasks.linkTarget(target));
+      }
       if (hosts.size !== 1) throw feedbackError('action_unavailable');
       target.host = [...hosts][0];
     }

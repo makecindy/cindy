@@ -209,10 +209,12 @@ export class GuestTasks {
       if (this.active === active) this.app.show({ guestRevision: (this.app.state.guestRevision || 0) + 1 });
     }, 150);
   }
-  async linkTarget({ task, host, message }) {
+  async linkTarget({ task, host, message }, { allowMissing = false } = {}) {
+    if (allowMissing && !supportsSharing(this.app.client)) return;
     const matches = (await this.api.list()).filter(row =>
       row.sessionId === task && !isCindyMakeSource(row.sessionSource) &&
       (host ? sharedTaskHostPeer(row.sharedTaskId, row.hostDeviceId) === host : row.ownerAccountId !== this.app.session?.id));
+    if (allowMissing && !matches.length) return;
     if (matches.length !== 1) throw feedbackError('guest_closed');
     const match = matches[0];
     return { id: match.sharedTaskId, task, host: match.hostDeviceId, message: message || '' };

@@ -2468,6 +2468,52 @@ test('opens historical Harmony Worker search results without injecting them into
   await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
 });
 
+test('mobile message links check shared identities before same-id home tasks and respect explicit devices', async t => {
+  const { app } = await workerNavigationFixture(t);
+  const shared = { sharedTaskId:'shared-task', sessionId:'task-a', ownerAccountId:'other', hostDeviceId:'foreign' };
+  const guest = app.guestTasks;
+  const { taskLink } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#hostless-guest');
+  const uri = 'cindy://session/task-a?message=example-message';
+  const message = () => ({...taskLink(uri),fromLink:true});
+  const local = app.state.homeIndex.find(row => row.id === shared.sessionId && row.host === 'a');
+  assert.ok(local);
+  guest.api.list = async () => [shared];
+  await app.routeNotification(message());
+  assert.deepEqual(app.guestTarget, {id:'shared-task',task:'task-a',host:'foreign',message:'example-message'});
+  assert.notEqual(app.state.task, 'task-a');
+  app.guestTarget = undefined;
+  const index = app.state.homeIndex;
+  app.show({homeIndex:[...index, {...local, host:'b'}]});
+  await app.routeNotification(message());
+  assert.equal(app.guestTarget.id, 'shared-task');
+  app.guestTarget = undefined;
+  app.show({homeIndex:index});
+  guest.api.list = async () => [shared, {...shared,sharedTaskId:'other-share'}];
+  await assert.rejects(app.routeNotification(message()), {feedbackKey:'guest_closed'});
+  guest.api.list = async () => { throw new Error('share list unavailable'); };
+  await assert.rejects(app.routeNotification(message()), /share list unavailable/);
+  assert.notEqual(app.state.task, 'task-a');
+  assert.equal(app.guestTarget, undefined);
+  const requested = Promise.withResolvers(), delayed = Promise.withResolvers();
+  guest.api.list = () => { requested.resolve(); return delayed.promise; };
+  const previous = app.routeNotification(message());
+  await requested.promise;
+  app.navigationEpoch++;
+  delayed.resolve([shared]);
+  await previous;
+  assert.equal(app.guestTarget, undefined);
+  guest.api.list = async () => [shared];
+  await app.routeNotification({...message(),host:'a'});
+  assert.equal(app.state.task,'task-a');
+  assert.equal(app.guestTarget, undefined);
+  await app.back();
+  guest.api.list = async () => [{...shared,ownerAccountId:'owner'}];
+  await app.routeNotification(message());
+  assert.equal(app.state.task,'task-a');
+  assert.equal(app.guestTarget, undefined);
+  await app.back();
+});
+
 test('Harmony Worker links resolve archived tasks across devices and focus the requested message', async t => {
   const { app } = await workerNavigationFixture(t);
   await assert.rejects(app.routeNotification({ fromLink: true, task: 'unknown-id' }), { feedbackKey: 'guest_closed' });
