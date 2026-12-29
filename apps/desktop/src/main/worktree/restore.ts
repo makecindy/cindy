@@ -23,6 +23,7 @@ import {
   resolveUnownedManagedWorktreeReadiness,
   type ManagedWorktreeReadiness,
   type UnownedWorktreeStatState,
+  type WorktreeRestoreFailureReason,
   type WorktreeRestorePlanReads,
   type WorktreeRestoreStatus,
 } from './restorePlanCore';
@@ -142,7 +143,7 @@ const restorePlanReads: WorktreeRestorePlanReads = {
   warn: (...args) => log.warn(...args),
 };
 
-const autoRestoreFailures = new Map<string, 'git-error' | 'references-unverified'>();
+const autoRestoreFailures = new Map<string, WorktreeRestoreFailureReason>();
 
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
   const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
@@ -349,7 +350,7 @@ async function confirmedMissingWorktree(worktreePath: string, probeScope: string
 
 function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {
   if (result.ok) autoRestoreFailures.delete(ownerSessionId);
-  else if (result.reason === 'git-error' || result.reason === 'references-unverified') {
+  else if (result.reason && result.reason !== 'gone' && result.reason !== 'no-worktree') {
     autoRestoreFailures.set(ownerSessionId, result.reason);
   }
 }
@@ -554,6 +555,31 @@ export async function ensureAttachedWorktreeReadyForSession(
 
 export async function restoreMissingManagedWorktreeForSession(sessionId: string, expectedWorkingDir: string): Promise<boolean> {
   return await getManagedWorktreeReadinessForSession(sessionId, expectedWorkingDir) === 'ready';
+}
+
+export async function prepareMissingWorkspaceRestore(sessionId: string): Promise<(() => Promise<boolean>) | null> {
+  const [row] = await getDbClient().drizzle
+    .select({
+      workingDir: sessions.workingDir,
+      worktreePath: sessions.worktreePath,
+      status: sessions.status,
+      remoteHostId: sessions.remoteHostId,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId));
+  if (!row?.workingDir || row.status !== 'active' || row.remoteHostId) return null;
+  const { workingDir } = row;
+  const worktreePath = findManagedWorktreeRoot(workingDir) ??
+    (row.worktreePath && parseManagedWorktreePath(row.worktreePath) ? row.worktreePath : null);
+  const worktreeKey = pathKey(worktreePath);
+  if (!worktreePath || !worktreeKey) return null;
+  const state = await boundedUnownedWorktreeStatState(
+    worktreePath,
+    `card-workspace-stat:${worktreeSendProbeScope(sessionId, worktreeKey)}`,
+  );
+  return state === 'enoent' || restoreInFlight.has(sessionId)
+    ? () => ensureImWorktreeReady(sessionId, workingDir)
+    : null;
 }
 
 export async function ensureImWorktreeReady(sessionId: string, workingDir: string): Promise<boolean> {

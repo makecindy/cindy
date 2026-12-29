@@ -109,14 +109,17 @@ export async function loadMemoryContext(input: {
   hosted?: boolean;
   snapshot?: string;
   projectDirectory?: string;
+  projectOnly?: boolean;
 }): Promise<{ rules: string; index: string; projectDirectory?: string }> {
   const projectDirectory = input.projectDirectory
     ?? (input.hosted ? undefined : input.manager?.getProjectMemoryDirectory?.(input.scopeKey));
   if (projectDirectory) {
     const core = input.hosted ? '' : await readProjectCoreMemoryIndex(projectDirectory);
-    const account = input.snapshot !== undefined
-      ? (input.snapshot.startsWith(USER_INDEX_HEADING) ? input.snapshot : '')
-      : (input.hosted ? '' : await input.manager?.getPromptIndex?.(input.scopeKey).catch(() => '') ?? '');
+    const account = input.projectOnly
+      ? ''
+      : input.snapshot !== undefined
+        ? (input.snapshot.startsWith(USER_INDEX_HEADING) ? input.snapshot : '')
+        : (input.hosted ? '' : await input.manager?.getPromptIndex?.(input.scopeKey).catch(() => '') ?? '');
     const index = input.hosted ? (input.snapshot ?? '') : [account.trimEnd(), core].filter(Boolean).join('\n\n');
     return {
       rules:
@@ -135,6 +138,9 @@ export async function loadMemoryContext(input: {
   }
   return {
     rules: input.scopeKey.startsWith('bot:') ? '' : MAKER_MEMORY_RULES,
-    index: input.snapshot ?? (input.hosted ? '' : await input.manager?.getPromptIndex(input.scopeKey) ?? ''),
+    index: input.snapshot ?? (input.hosted ? '' : await input.manager?.getPromptIndex(
+      input.scopeKey,
+      input.projectOnly ? { projectOnly: true } : undefined,
+    ) ?? ''),
   };
 }

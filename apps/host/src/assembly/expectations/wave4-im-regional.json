@@ -1,0 +1,8 @@
+{
+  "nativeOwnerPush": [
+    "dingtalkBot:owner-change",
+    "dingtalkBot:status-change",
+    "wechatBot:channel-settings-changed",
+    "wechatBot:state-changed"
+  ]
+}

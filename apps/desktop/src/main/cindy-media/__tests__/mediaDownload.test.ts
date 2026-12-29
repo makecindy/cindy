@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { SsrFBlockedError } from '@cindy/browser-control-runtime/ssrf-runtime';
@@ -144,6 +145,44 @@ describe('media download approval and network recovery', () => {
       expect(mocks.release).toHaveBeenCalledOnce();
     },
   );
+
+  it('asks again only when URL credentials change within a turn', async () => {
+    const ctx = context();
+    await download(ctx, 'https://user:secret@known.example.com/video');
+    await download(ctx, 'https://user:secret@known.example.com/other');
+    expect(ctx.confirm).toHaveBeenCalledTimes(1);
+    expect(ctx.confirm).toHaveBeenLastCalledWith({ source: 'https://known.example.com', reasons: ['credentials'] });
+    await download(ctx, 'https://user:rotated@known.example.com/video');
+    await download(ctx, 'https://other:secret@known.example.com/video');
+    expect(ctx.confirm).toHaveBeenCalledTimes(3);
+    await download(ctx, 'https://user:rotated@known.example.com/video');
+    expect(ctx.confirm).toHaveBeenCalledTimes(3);
+  });
+
+  it('approval keys carry no value derived from URL credentials', async () => {
+    const first = context();
+    const second = context();
+    const raw = 'http://user:test-password@127.0.0.1:8080/video';
+    mocks.fetch.mockReset()
+      .mockRejectedValueOnce(new SsrFBlockedError('private network'))
+      .mockImplementation(async (_url, _init, gate) => { await gate(); return response(); });
+    await download(first, raw);
+    mocks.fetch.mockReset()
+      .mockRejectedValueOnce(new SsrFBlockedError('private network'))
+      .mockImplementation(async (_url, _init, gate) => { await gate(); return response(); });
+    await download(second, raw);
+    const keys = [...first.approvals!, ...second.approvals!];
+    expect(keys.some((key) => key.startsWith('network:'))).toBe(true);
+    expect(keys.some((key) => key.includes(':credentials:'))).toBe(true);
+    const derived = ['test-password', 'user:test-password', raw, new URL(raw).href].flatMap((value) =>
+      ['md5', 'sha1', 'sha256', 'sha512'].map((algorithm) => createHash(algorithm).update(value).digest('hex')));
+    for (const key of keys) {
+      expect(key).not.toContain('test-password');
+      for (const digest of derived) expect(key).not.toContain(digest);
+    }
+    expect([...first.approvals!].filter((key) => key.includes(':credentials:')))
+      .not.toEqual([...second.approvals!].filter((key) => key.includes(':credentials:')));
+  });
 
   it('does not forward URL credentials on a redirect', async () => {
     const ctx = context();

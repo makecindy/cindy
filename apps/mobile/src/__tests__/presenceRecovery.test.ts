@@ -8,6 +8,7 @@ import {
   isInvokeResultReachabilityEvidence,
   isPresenceAvailabilityEpochCurrent,
   isPresenceEligibleForRemoteRequest,
+  keepPendingOpenOnInitialPresence,
   markPresenceAvailabilityEpoch,
   PRESENCE_WIPE_MAX_LIFETIME_MS,
   reconcileAvailabilityAfterInboundFrame,
@@ -630,6 +631,20 @@ describe('presence availability epochs', () => {
     expect(capturePresenceAvailabilityEpoch(epochs, 'dev-1')).toBe(0);
     expect(epochs.next).toBe(0);
   });
+});
+
+describe('preserving a pending open while the first roster arrives', () => {
+  const initial = { previousAvailable: undefined, available: true, recovered: false,
+    wasDisabledVerdict: false, wasRetained: false, pending: true };
+  it('preserves only the first positive observation of a pending open', () => {
+    expect(keepPendingOpenOnInitialPresence(initial)).toBe(true);
+  });
+  it.each([{ available: false }, { previousAvailable: false }, { previousAvailable: true },
+    { recovered: true }, { wasDisabledVerdict: true }, { wasRetained: true }, { pending: false }])(
+    'invalidates the old open for %j', change => {
+      expect(keepPendingOpenOnInitialPresence({ ...initial, ...change })).toBe(false);
+    },
+  );
 });
 
 describe('shouldAdvanceDeviceAvailabilityEpoch', () => {

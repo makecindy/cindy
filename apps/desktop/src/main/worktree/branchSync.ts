@@ -23,7 +23,6 @@ const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const MAX_DIVERGED_CONFLICT_FILES = 6;
 const GIT_IN_PROGRESS_MARKERS = [
   'MERGE_HEAD',
-  'REBASE_HEAD',
   'rebase-merge',
   'rebase-apply',
   'CHERRY_PICK_HEAD',
@@ -108,11 +107,7 @@ async function hasGitOperationInProgressWith(git: SyncGit, checkoutPath: string)
 }
 
 export function parseMergeTreeConflictFiles(stdout: string): string[] {
-  const lines = stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [];
+  const lines = stdout.split('\0');
   const start = /^[0-9a-f]{40,64}$/i.test(lines[0]) ? 1 : 0;
   const seen = new Set<string>();
   const files: string[] = [];
@@ -126,7 +121,7 @@ export function parseMergeTreeConflictFiles(stdout: string): string[] {
   return files;
 }
 
-const MERGE_TREE_ARGS = ['merge-tree', '--write-tree', '--name-only', '--no-messages'] as const;
+export const MERGE_TREE_ARGS = ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z'] as const;
 
 export async function preflightDivergedMergeTree(
   baseRepo: string,

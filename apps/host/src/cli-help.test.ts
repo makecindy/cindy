@@ -26,6 +26,16 @@ test('recognizes every help spelling and keeps the requested topic', () => {
   assert.deepEqual(resolveHelpRequest(['nope', '--help']), { topic: 'nope' });
 });
 
+test('both help flags show the same topic as help <command> for every registered command', () => {
+  for (const { name } of HOST_CLI_COMMANDS) {
+    for (const flag of ['--help', '-h']) {
+      const request = resolveHelpRequest([name, flag]);
+      assert.ok(request);
+      assert.deepEqual(formatHostHelp(request.topic), formatHostHelp(name), `${name} ${flag}`);
+    }
+  }
+});
+
 test('overview lists every command once under a group and points to per-command help', () => {
   const { text, exitCode } = formatHostHelp(null);
   assert.equal(exitCode, 0);
@@ -44,11 +54,13 @@ test('command help shows full syntax, options and examples with a zero exit code
   const { text, exitCode } = formatHostHelp('providers');
   assert.equal(exitCode, 0);
   const lines = text.split('\n');
-  assert.equal(lines[0], 'cindy-host providers: List model providers and their models');
+  assert.equal(lines[0], 'cindy-host providers: List model providers and turn remote calls on or off');
   assert.ok(lines.some(line => /^ {2}cindy-host providers list \[--all\] \[--json\] +List the providers you can use$/.test(line)));
   assert.ok(lines.some(line => /^ {2}cindy-host providers show <provider-id> \[--json\] +Show one provider and its models$/.test(line)));
+  assert.ok(lines.some(line => /^ {2}cindy-host providers remote <provider-id> on\|off \[--json\] +Let your other computers run tasks with this provider, or stop them$/.test(line)));
   assert.ok(lines.includes('Options:'));
   assert.ok(lines.includes('  cindy-host providers show anthropic --json'));
+  assert.ok(lines.includes('  cindy-host providers remote anthropic on'));
 });
 
 test('every registered command renders help with at least one usage line', () => {
@@ -76,4 +88,13 @@ test('suggests by prefix or small typos and stays silent for unrelated words', (
   assert.equal(suggestHostCliCommand('nope'), null);
   assert.equal(suggestHostCliCommand('x'), null);
   assert.equal(formatUnknownCommand('zzzzzzzz'), "Unknown command: zzzzzzzz\nRun 'cindy-host help' to see all commands.");
+});
+
+test('login help distinguishes phone and email verification and names the available ways to sign in', () => {
+  const { text, exitCode } = formatHostHelp('login');
+  assert.equal(exitCode, 0);
+  assert.match(text, /email verification codes are not supported/);
+  assert.match(text, /--method=phone.*interactive terminal/);
+  assert.match(text, /social account/);
+  assert.match(text, /organization \(--org=<domain-or-id>\)/);
 });

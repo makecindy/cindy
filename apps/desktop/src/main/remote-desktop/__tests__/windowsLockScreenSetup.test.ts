@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { createRequire } from 'node:module';
@@ -24,7 +25,7 @@ vi.mock('node:module', async (importOriginal) => {
   return {
     ...actual,
     createRequire: () => (id: string) =>
-      id.endsWith('cindy-windows-desktop-host.node')
+      /cindy-windows-desktop-host(?:-[a-f0-9]{16})?\.node$/.test(id)
         ? { DesktopConnection: { open: desktopOpen } }
         : realRequire(id),
   };
@@ -46,6 +47,7 @@ import {
   openWindowsDesktopConnection,
   readWindowsDesktopDetail,
   readWindowsDesktopSupport,
+  readWindowsDesktopRegistration,
   resetWindowsDesktopSupportCache,
   resolveWindowsCargoExecutable,
   windowsCargoTarget,
@@ -144,6 +146,51 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(await readWindowsDesktopSupport()).toBe('missing');
   });
 
+  it('reuses development helpers until the input verifier changes', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-cache-'));
+    const appRoot = path.join(root, 'app');
+    const nativeRoot = path.join(appRoot, 'native', 'remote-desktop');
+    const verifier = path.join(nativeRoot, 'windows-input', 'src', 'verify.rs');
+    electronApp.isPackaged = false;
+    electronApp.getAppPath.mockReturnValue(appRoot);
+    electronApp.getPath.mockReturnValue(path.join(root, 'user-data'));
+    helperPrints('');
+    const read = fs.readFile;
+    const sources = vi.spyOn(fs, 'readFile').mockImplementation(async (file, options) => {
+      if (String(file).startsWith(nativeRoot + path.sep) && file !== verifier) return 'fixture';
+      return read(file, options);
+    });
+    const stage = vi.spyOn(fs, 'copyFile').mockImplementation(async (_, dest) => {
+      await fs.writeFile(dest, 'fixture binary');
+    });
+    const open = () => openWindowsDesktopConnection({ mode: 'probe' });
+    try {
+      await fs.mkdir(path.dirname(verifier), { recursive: true });
+      await fs.writeFile(verifier, 'original');
+      await open();
+      expect(execFile).toHaveBeenCalledTimes(3);
+      execFile.mockClear();
+      await open();
+      expect(execFile).not.toHaveBeenCalled();
+
+      await fs.writeFile(verifier, 'modified');
+      await open();
+      expect(execFile).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.arrayContaining(['build', path.join(nativeRoot, 'windows-input', 'Cargo.toml')]),
+        expect.anything(),
+        expect.any(Function),
+      );
+      execFile.mockClear();
+      await open();
+      expect(execFile).not.toHaveBeenCalled();
+    } finally {
+      sources.mockRestore();
+      stage.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not compile source helpers during a status-only read', async () => {
     electronApp.isPackaged = false;
     electronApp.getAppPath.mockReturnValue(
@@ -155,7 +202,7 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
       path.join(os.tmpdir(), `cindy-lock-screen-status-${process.pid}`),
     );
 
-    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(await readWindowsDesktopSupport()).toBe('installRequired');
     expect(execFile).not.toHaveBeenCalled();
   });
 
@@ -235,7 +282,7 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
       now = 9_000;
       throw new Error('DESKTOP_SYSTEM_SERVICE_UNAVAILABLE');
     });
-    expect(await readWindowsDesktopSupport()).toBe('missing');
+    expect(await readWindowsDesktopSupport()).toBe('refused');
     expect(desktopOpen).toHaveBeenCalledTimes(1);
     clock.mockRestore();
   });
@@ -264,5 +311,92 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(await setup).toBeUndefined();
     callbacks[1]('missing');
     expect(await raced).toBe('missing');
+  });
+});
+
+describe('Windows removal verification with a simulated host', () => {
+  it.each(['ready', 'unavailable', 'installRequired', '', 'missing'])('checks the service after uninstall (%s)', async status => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    try {
+      helperPrints(status);
+      const result = configureWindowsDesktopSupport(false);
+      if (status === 'missing') await expect(result).resolves.toBeUndefined();
+      else await expect(result).rejects.toBeInstanceOf(WindowsDesktopSetupError);
+      expect(execFile.mock.calls.map(call => call[1])).toEqual([['--elevate-uninstall'], ['--status']]);
+      expect(desktopOpen).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('Windows service registration with a simulated host', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('immediately retries an inconclusive registration check without requesting control', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints('unavailable');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('unavailable');
+    helperPrints('ready');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('ready');
+    expect(desktopOpen).not.toHaveBeenCalled();
+  });
+
+  it('checks registration while disabled without opening a service connection', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints('ready');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('ready');
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('ready');
+    expect(execFile.mock.calls.map(call => call[1])).toEqual([['--status']]);
+    expect(desktopOpen).not.toHaveBeenCalled();
+    helperPrints('missing');
+    await configureWindowsDesktopSupport(false);
+    await expect(readWindowsDesktopRegistration()).resolves.toBe('missing');
+    expect(desktopOpen).not.toHaveBeenCalled();
+  });
+
+  it('requests persistent approval only for the packaged app and re-probes without elevation', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints('ready');
+    await configureWindowsDesktopSupport(true);
+    resetWindowsDesktopSupportCache();
+    await expect(readWindowsDesktopSupport()).resolves.toBe('ready');
+    expect(execFile.mock.calls.map(call => call[1])).toEqual([
+      ['--elevate-install', String(process.pid), '--persistent'],
+      ['--status'],
+      ['--status'],
+    ]);
+    expect(desktopOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['stopped', 'mismatch', 'unavailable'])('reports %s without probing', async status => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    helperPrints(status);
+    expect(await readWindowsDesktopSupport()).toBe(status);
+    expect(desktopOpen).not.toHaveBeenCalled();
+  });
+
+  it('requires a fresh successful probe after restart and reauthorization', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    desktopOpen.mockResolvedValue({ close: vi.fn() });
+    helperPrints('ready');
+    await configureWindowsDesktopSupport(true);
+    expect(await readWindowsDesktopSupport()).toBe('ready');
+    resetWindowsDesktopSupportCache();
+    desktopOpen.mockRejectedValue(new Error('connection refused'));
+    const restarted = readWindowsDesktopSupport();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await restarted).toBe('refused');
+    helperPrints('missing');
+    await configureWindowsDesktopSupport(false);
+    expect(await readWindowsDesktopSupport()).toBe('missing');
+    helperPrints('ready');
+    desktopOpen.mockResolvedValue({ close: vi.fn() });
+    await configureWindowsDesktopSupport(true);
+    expect(await readWindowsDesktopSupport()).toBe('ready');
   });
 });

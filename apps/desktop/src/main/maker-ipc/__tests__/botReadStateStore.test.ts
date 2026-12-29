@@ -55,6 +55,32 @@ it('prunes deleted companions and local groups only when that kind is listed, ne
   expect(pruneBotReadPositions(current, { groupIds: ['g'] }).changed).toEqual(['group:gone']);
 });
 
+const oldTopics = (from: number, count: number) =>
+  Object.fromEntries(Array.from({ length: count }, (_, index) => [`thread:t${from + index}`, 1_000_000 - from - index]));
+
+it('keeps a freshly read old topic after 2001 records, through a reopen and an ordinary overflow', () => {
+  markBotReadPositions(oldTopics(0, 2000));
+  markBotReadPositions({ 'thread:oldest': 5 });
+  expect(loadBotReadState()['thread:oldest']).toBe(5);
+  expect(loadAcknowledgedBotReadState()['thread:oldest']).toBe(5);
+  expect(Object.keys(loadBotReadState())).toHaveLength(2001);
+  markBotReadPositions(Object.fromEntries(Array.from({ length: 2001 }, (_, index) => [`bot-${index}`, 2_000_000 + index])));
+  const reopened = loadBotReadState();
+  expect(reopened).toMatchObject({ 'thread:oldest': 5, 'thread:t1999': 1_000_000 - 1999, 'bot-2000': 2_002_000 });
+  expect(Object.keys(reopened).filter(key => !key.startsWith('thread:'))).toHaveLength(2000);
+  expect(reopened).not.toHaveProperty('bot-0');
+});
+
+it('forgets the topic written longest ago first and never the one just written', () => {
+  markBotReadPositions(oldTopics(0, 20_000));
+  markBotReadPositions({ 'thread:t0': 1_000_001 });
+  markBotReadPositions({ 'thread:late': 1 });
+  const positions = loadBotReadState();
+  expect(positions).toMatchObject({ 'thread:late': 1, 'thread:t0': 1_000_001 });
+  expect(positions).not.toHaveProperty('thread:t1');
+  expect(Object.keys(positions)).toHaveLength(20_000);
+});
+
 it('reads the original electron-store file and never promotes a new seed to an acknowledgement', () => {
   fs.writeFileSync(file(), JSON.stringify({ positions: { legacy: 90 } }, null, '\t'));
   const changed = vi.fn();

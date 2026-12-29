@@ -38,7 +38,7 @@ export interface RequestSizeController {
     route: ImageRouteInfo;
     signal: AbortSignal;
     reason?: string;
-    context?: RequestTransformCtx;
+    context?: RequestTransformCtx & { propagateControlErrors?: boolean };
     singleImageMaxBytes?: number;
     triggerBytes?: number;
     targetBytes?: number;
@@ -139,6 +139,8 @@ export interface InboundRejection {
   message: string;
 }
 
+type WebSocketTransformCtx = Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>;
+
 export interface ProxyOptions {
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];
@@ -148,7 +150,7 @@ export interface ProxyOptions {
     transformBody: (body: Buffer, ctx?: RequestTransformCtx) => Buffer;
     response: (headers: Readonly<Record<string, number | string | string[] | undefined>>) => Transform;
   } | null;
-  webSocketTransforms?: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => {
+  webSocketTransforms?: (ctx: WebSocketTransformCtx) => {
     outbound: Transform;
     inbound: Transform;
   };
@@ -163,6 +165,7 @@ export interface ProxyOptions {
   responseObserver?: ResponseObserver;
   localResponseObserver?: ResponseObserver;
   transformResponse?: ResponseTransform;
+  rewriteErrorResponse?: (ctx: ResponseObserverCtx) => ((body: Buffer) => Buffer | null) | null;
   logger?: ProxyLogger;
   recoveryRules?: RecoveryRule[];
   host?: string;
@@ -177,10 +180,7 @@ export interface ProxyOptions {
     readonly url: string;
     readonly headers: Readonly<Record<string, string>>;
   }) => string | null;
-  prepareWebSocketRequest?: (ctx: {
-    readonly url: string;
-    readonly headers: Readonly<Record<string, string>>;
-  }) => Promise<{
+  prepareWebSocketRequest?: (ctx: WebSocketTransformCtx) => Promise<{
     headers: Record<string, string>;
     signal: AbortSignal;
     authorize?: () => boolean;

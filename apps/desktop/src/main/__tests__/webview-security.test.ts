@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { app, session } from 'electron';
 import type { BrowserWindow, Session, WebContents } from 'electron';
 import { RSB_NOOPENER_HINT_CHANNEL } from '../../shared/rsbNativePopup';
 import {
@@ -29,6 +30,7 @@ import {
   LOGIN_CAPTCHA_PARTITION,
 } from '../../shared/webviewPartition';
 import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
+import { installNativeTrackpad } from '../nativeTrackpad';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
 import * as appSessionState from '../appSessionState';
 import * as appShortcuts from '../app-shortcuts/index';
@@ -50,6 +52,7 @@ import {
   RSB_BROWSER_COMMAND_CHANNEL,
   applyGhostWebviewHardening,
   applyLoginCaptchaWebviewHardening,
+  applyBrowserSessionUserAgent,
   applyWebviewHardening,
   authorizeGhostWebviewAttach,
   extractGhostPanelSlotAttachMeta,
@@ -59,6 +62,7 @@ import {
   installBrowserGuestHandlers,
   installBrowserVideoReferrer,
   installDeferredPopupRouter,
+  installWebviewHardener,
   installLoginCaptchaGuestHandlers,
   isAllowedLoginCaptchaUrl,
   isGuestShortcutKeyDownType,
@@ -66,6 +70,47 @@ import {
   setLoginCaptchaOriginResolver,
   setRsbPopupOpenerResolver,
 } from '../webview-security';
+
+it('removes app-specific user-agent tokens from the sidebar browser session', () => {
+  const setUserAgent = vi.fn();
+  applyBrowserSessionUserAgent({
+    setUserAgent,
+  } as unknown as Session, 'Mozilla/5.0 Chrome/134.0.0.0 Cindy/0.1.198 Electron/42.11.16');
+
+  expect(setUserAgent).toHaveBeenCalledExactlyOnceWith('Mozilla/5.0 Chrome/134.0.0.0');
+});
+
+it('defers sidebar browser session creation until the first browser attachment', () => {
+  const browserSession = {
+    setUserAgent: vi.fn(),
+    getPreloadScripts: vi.fn(() => []),
+    registerPreloadScript: vi.fn(),
+    webRequest: { onBeforeSendHeaders: vi.fn() },
+  } as unknown as Session;
+  const fromPartition = vi.spyOn(session, 'fromPartition').mockReturnValue(browserSession);
+  const appWithUserAgent = app as unknown as { userAgentFallback: string };
+  const previousUserAgent = appWithUserAgent.userAgentFallback;
+  appWithUserAgent.userAgentFallback = 'Mozilla/5.0 Chrome/134.0.0.0 Cindy/0.1.198 Electron/42.11.16';
+
+  let installedListener: ((...args: unknown[]) => void) | undefined;
+  try {
+    installWebviewHardener();
+    installedListener = app.listeners('web-contents-created').at(-1) as ((...args: unknown[]) => void) | undefined;
+    expect(fromPartition).not.toHaveBeenCalled();
+
+    const contents = new EventEmitter();
+    app.emit('web-contents-created', {}, contents as unknown as WebContents);
+    expect(fromPartition).not.toHaveBeenCalled();
+
+    contents.emit('will-attach-webview', { preventDefault: vi.fn() }, {}, { src: 'https://example.com' });
+    expect(fromPartition).toHaveBeenCalledExactlyOnceWith(BROWSER_PARTITION);
+    expect(browserSession.setUserAgent).toHaveBeenCalledExactlyOnceWith('Mozilla/5.0 Chrome/134.0.0.0');
+  } finally {
+    if (installedListener) app.removeListener('web-contents-created', installedListener);
+    appWithUserAgent.userAgentFallback = previousUserAgent;
+    vi.restoreAllMocks();
+  }
+});
 
 it('retains app identity on player return without replacing website embed origins', () => {
   const onBeforeSendHeaders = vi.fn();
@@ -257,6 +302,39 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     contents.getOpenHandler = () => openHandler;
     return contents;
   }
+
+  it('keeps one set of browser listeners when the same guest attaches repeatedly', async () => {
+    const trackpad = await vi.importActual<typeof import('../nativeTrackpad')>('../nativeTrackpad');
+    const host = makeContents(1);
+    const guest = Object.assign(makeContents(42), { debugger: new EventEmitter() });
+    const other = Object.assign(makeContents(43), { debugger: new EventEmitter() });
+    installWebviewHardener();
+    const created = app.listeners('web-contents-created').at(-1) as (...args: unknown[]) => void;
+    try {
+      vi.mocked(installNativeTrackpad).mockImplementation((owner, contents, current) => {
+        trackpad.installNativeTrackpad(owner, contents, current, {
+          platform: 'darwin', load: () => null, window: () => null,
+        });
+      });
+      created({}, host);
+      const counts = Array.from({ length: 12 }, () => {
+        host.emit('did-attach-webview', {}, guest);
+        return guest.listenerCount('render-process-gone');
+      });
+      expect(counts).toEqual(Array(12).fill(1));
+      expect(guest.listenerCount('before-input-event')).toBe(1);
+      expect(guest.debugger.listenerCount('message')).toBe(1);
+      expect(guest.ipc.listenerCount(RSB_NOOPENER_HINT_CHANNEL)).toBe(1);
+      host.emit('did-attach-webview', {}, other);
+      expect(other.listenerCount('render-process-gone')).toBe(1);
+      guest.emit('destroyed');
+      other.emit('destroyed');
+      expect(host.listenerCount('destroyed')).toBe(0);
+    } finally {
+      app.removeListener('web-contents-created', created);
+      vi.mocked(installNativeTrackpad).mockReset();
+    }
+  });
 
   it.each([
     ['darwin', true],
@@ -1029,6 +1107,11 @@ describe('installGhostGuestNavigationHandlers(Ghost settingsHtml / panel 共用�
       getOpenHandler: () => openHandler,
     };
   }
+
+  it('installs the edit menu only for guests with an instance and attach receipt', () => {
+    expect(makeHarness().guest.listenerCount('context-menu')).toBe(0);
+    expect(makeHarness('_ns__acme__xd-sites').guest.listenerCount('context-menu')).toBe(1);
+  });
 
   it('does not navigate or record a gesture after its attached instance is replaced', () => {
     const harness = makeHarness('_ns__acme__xd-sites');

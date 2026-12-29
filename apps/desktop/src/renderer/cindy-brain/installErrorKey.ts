@@ -7,8 +7,14 @@ export function ghostReinstallCleanupErrorKey(code: string | undefined): string 
   }
 }
 
+export function ghostRecoveryErrorKey(code: string | undefined): string | undefined {
+  return code === 'GHOST_RESTART_REQUIRED'
+    ? 'settings.ghosts.errors.restartRequired'
+    : ghostReinstallCleanupErrorKey(code);
+}
+
 export function ghostInstallErrorKey(code: string | undefined): string {
-  const recovery = ghostReinstallCleanupErrorKey(code);
+  const recovery = ghostRecoveryErrorKey(code);
   if (recovery) return recovery;
   switch (code) {
     case 'GHOST_FILE_INVALID':

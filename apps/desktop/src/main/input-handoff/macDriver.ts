@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { nativeImage } from 'electron';
 import { promisify } from 'node:util';
 import {
+  forgetDesktopInputChecks,
   readDesktopInputPermission,
   resolveDesktopInputBinary,
 } from '../remote-desktop/inputHost.js';
@@ -192,7 +193,12 @@ export function createMacHandoffDriver(): HandoffDriver {
     },
     async requestPermission() {
       const binary = await resolveDesktopInputBinary();
-      await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024 }).catch(() => undefined);
+      forgetDesktopInputChecks();
+      try {
+        await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024 }).catch(() => undefined);
+      } finally {
+        forgetDesktopInputChecks();
+      }
     },
     async windows(options) {
       const result = (await runHelper({

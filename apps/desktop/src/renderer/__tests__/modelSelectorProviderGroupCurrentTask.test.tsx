@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -128,6 +128,7 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
 }));
 vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
   useLocalProviderGroups: () => ({}),
+  useLocalProviderGroupsState: () => ({ groups: {}, ready: true, loading: false, failed: false }),
 }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
   isModelEnabled: () => true,

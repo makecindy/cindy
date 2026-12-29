@@ -4,6 +4,7 @@ import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../maker-ipc/orcaSavedTeamsTools.js';
 import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { getActiveTeamByLead, listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
+import { feishuLaneIdentityOf } from '../hook-control/providerRouting.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -11,6 +12,10 @@ import {
 } from '../scheduler-host/cindyGroupDelivery.js';
 import { hasScheduledCardDelivery, runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import {
+  evaluateCapabilityPolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
 import { resolveAutomaticProjectIcon } from '../projectAutomaticIcon.desktop.js';
 import { readSubscriptionSessionAccount, readSubscriptionUsage } from '../subscription-accounts/runtime.js';
@@ -19,7 +24,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
-import { listPluginEngineViews, pluginEngineDescriptors } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission, pluginEngineDescriptors } from '../maker-ipc/pluginEnginesIpc.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -30,6 +35,7 @@ import { deviceName } from '../device-link/deviceName';
 import { randomUUID } from 'node:crypto';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { gateBuiltinMcpProviders } from './provider-gate.js';
+import { isFrozenMcpServerAllowed } from './codexBuiltinToolPolicy.js';
 import { createIMessageMcpServer } from './imessageMcpServer';
 import { resolveIMessageLaneScope } from '../im/imessage/laneScope';
 import { createDiscordMcpServer } from './discordMcpServer';
@@ -50,6 +56,9 @@ import { manageAppSettings } from '../app-settings/sections.js';
 import { importThemePackageFromTask } from '../local-themes/agent.js';
 import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
+import { getAppCapabilities } from '../appCapabilities.js';
+import { createDesktopHostDevicesReader, isHostDevicesSessionBlocked, type HostDeviceDirectorySnapshot } from './historyDevices.js';
+import { setRemotePluginCallerGuard } from '../device-link/remotePluginCallService.js';
 import { runProviderSharingRequest } from './providerSharingTools.js';
 import { runProviderSettingsRequest } from './providerSettingsTools.js';
 import { handleProviderManagementRequest } from '../provider-group/management.js';
@@ -74,11 +83,20 @@ import { movedTaskRejection } from '../task-migration/moveFence.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { aiVirtualDisplay } from '../ai-virtual-display/index.js';
 import { setTaskActionLeaseTransport } from '../maker-ipc/remoteTaskActionReceipt.js';
+import { createBotDmThreadToolCallbacks } from '../localDb/botDmThreadToolCore.js';
+import { createBotPermissionSync } from '../maker-ipc/botPermissionSyncCore.js';
+import { getMakerIfReady } from '../maker-host/index.js';
+import { readEffectiveBotPrimaryRoute } from '../maker-host/bot-model-chain-settings-store.js';
+import { broadcastMessageRow } from '../localDb/ipc/messages.js';
+import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
+import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { executeTaskTags } from '../localDb/ipc/taskTags.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
+import { preparePluginShare } from '../plugin-market/sharing.js';
 import { resolveHelperSurface } from './helperSurface.js';
 import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { createProject } from './createProject.js';
@@ -109,6 +127,7 @@ import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 
 import {
   createLiziMcpProviders,
+  createSendToSessionCreateBreaker,
   createSendToSessionCreateDeduplicator,
   isProviderSettingsWrite,
   resolveLiziMcpSessionContext,
@@ -135,6 +154,8 @@ import {
   createImOutboundMcpServer,
 } from './imOutboundMcpServer.js';
 import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
+import { readDesktopPeerInbox } from '../peer-inbox/peerInbox.desktop.js';
+import { createPeerOutbound } from '../peer-inbox/peerInboxOutboundCore.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
 import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
@@ -172,6 +193,7 @@ import {
   getHandoffProvisioningService,
   captureRemotePluginTaskOpener,
   isSessionInTurn,
+  listActiveHandoffSessionIds,
   getTaskActionInputState,
   getSessionInputProvenance,
   isActiveInputAccountScoped,
@@ -210,9 +232,12 @@ import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog
 import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.js';
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
-import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
-import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { parseBlobUrl, readFile as readAvatarBlob } from '../cindy-media/blobStore.desktop.js';
+import { sessionCanRead } from '../cindy-media/ledger.js';
+import { authorizeGroupAvatar, authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../shared/sessionOrigin.js';
 import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
+import { groupReplyFollowPort } from '../maker-ipc/groupReplyFollows.desktop.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { createSharedTaskProgressReader } from './sharedTaskProgress.js';
 import { createSharedTaskDelivery } from './sharedTaskDelivery.js';
@@ -220,6 +245,7 @@ import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
   captureTaskActionGuard,
+  isTaskActionAdmittedByReceiptRoute,
   TaskActionAuthorizationError,
   taskActionRevocationCode,
 } from '../maker-ipc/taskActionAuthorization.js';
@@ -259,6 +285,10 @@ import { createDesktopCompleteSessionsHandler, createDesktopOpenSessionHandler }
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import { createAiVirtualDisplayToolCallbacks } from './aiVirtualDisplayCallbacks.js';
+import { createDesktopTeammateManagementCallbacks } from './teammateManagement.js';
+
+import { readSessionDelegationDepth } from '../maker-ipc/sessionDelegationDepthCore.js';
+import { readAgentResourceSettings } from '../maker-host/agent-resource-settings-store.js';
 
 let desktopSendToSessionCreateDeduplicator: ReturnType<typeof createSendToSessionCreateDeduplicator> | null = null;
 function getDesktopSendToSessionCreateDeduplicator() {
@@ -269,21 +299,50 @@ function getDesktopSendToSessionCreateDeduplicator() {
   }
   return desktopSendToSessionCreateDeduplicator;
 }
+
+let desktopSendToSessionCreateBreaker: ReturnType<typeof createSendToSessionCreateBreaker> | null = null;
+function getDesktopSendToSessionCreateBreaker() {
+  if (!desktopSendToSessionCreateBreaker) {
+    const breakerLogger = createLogger('mcp/cindy_helper:create-breaker');
+    desktopSendToSessionCreateBreaker = createSendToSessionCreateBreaker({
+      getScopeKey: () => activeOwnerScopeKey(),
+      listActiveSessionIds: () => listActiveHandoffSessionIds(),
+      readDelegationDepth: (sessionId, maxHops) => {
+        const db = isAppSessionBoundaryPending() ? null : tryGetDbClient();
+        return readSessionDelegationDepth(db, sessionId, maxHops);
+      },
+      limits: {
+        maxDelegationDepth: () => readAgentResourceSettings().maxDelegationDepth,
+      },
+      onCheckDegraded: (event) => breakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
+      onTripped: (event) => {
+        breakerLogger.warn('send_to_session create circuit breaker tripped', {
+          reason: event.reason,
+          callerKey: event.callerKey,
+          current: event.current,
+          limit: event.limit,
+          isLocalTarget: event.isLocalTarget,
+          ...(event.retryAfterSeconds !== undefined ? { retryAfterSeconds: event.retryAfterSeconds } : {}),
+        });
+      },
+    });
+  }
+  return desktopSendToSessionCreateBreaker;
+}
 import { asWechatIlinkError } from '@cindy/wechat-ilink';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
 import { botLearningTracker } from '../maker-ipc/botLearningTracker.js';
 import { assertSharedGuestMemoryAllowed } from '../maker-host/sharedGuestMemoryGuard.js';
-import { guardSharedTaskDispatch, runAgentDispatchAsOwner } from './sharedTaskDispatchGuard.js';
+import { guardSharedTaskDispatch, runAgentDispatchAsOwner, sharedTaskGuestsMayDelegate } from './sharedTaskDispatchGuard.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getLearnController } from '../learn-host/index.js';
 import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
 import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
-import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
 import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
-import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { getActiveModelGroupBindingReader, getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
 export interface DesktopMcpProvidersDeps {
   getWorkerBatchStore?: OrcaMcpDeps['getWorkerBatchStore'];
@@ -291,7 +350,8 @@ export interface DesktopMcpProvidersDeps {
   askUserQuestionAsync?: XdtHelperMcpDeps['askUserQuestionAsync'];
   manageUserQuestions?: XdtHelperMcpDeps['manageUserQuestions'];
   runtimeCapabilities?: XdtHelperMcpDeps['runtimeCapabilities'];
-  botCapabilities: Pick<ReturnType<typeof createBotCapabilityService>, 'list' | 'select'> & Partial<Pick<ReturnType<typeof createBotCapabilityService>, 'models' | 'setDefaultModel'>>;
+  botCapabilities: Pick<ReturnType<typeof createBotCapabilityService>, 'list' | 'select'> &
+    Partial<Pick<ReturnType<typeof createBotCapabilityService>, 'models' | 'setDefaultModel' | 'forSettings' | 'validateAdditions'>>;
   createMediaDownloadContext?: CindyGhostsHostDeps['createMediaDownloadContext'];
   isStartupToolSessionCurrent?: CindyGhostsHostDeps['isStartupToolSessionCurrent'];
   getAppVersion?: () => string;
@@ -303,12 +363,14 @@ export interface DesktopMcpProvidersDeps {
     channel: string,
     args: unknown[],
     options?: { preSend?: () => void; beforeDispatch?: () => void },
-  ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
+  ) => ReturnType<NonNullable<ChatHistoryReaderDeps['invokeRemote']>>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
   getLocalDeviceId?: () => string | null;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
   captureSharedTaskCommand?: (sessionId: string, assertCurrent: () => void) => (command: import('@cindy/device-link').SharedTaskHostCommand) => Promise<unknown>;
-  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'>;
+  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'> & {
+    listDeviceDirectory?: () => Promise<HostDeviceDirectorySnapshot>;
+  };
   getLiveSessionGrantState?: (
     sessionId: string,
     sessionInstanceId: string,
@@ -421,7 +483,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         invoke: deps.invokeRemote,
       })
     : null;
-  const remoteHandoffSender = async (dispatcherSessionId: string | undefined) => {
+  const remoteHandoffSender = async (dispatcherSessionId: string | undefined, purpose?: 'create') => {
     if (!dispatcherSessionId) {
       const plugin = getPluginHostToolCaller();
       if (!plugin) throw new Error('NO_SESSION_CONTEXT');
@@ -434,7 +496,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
         : Promise.resolve([]),
       dbClient
-        ? dbClient.drizzle.select({ botId: botSessionLinks.botId, botName: botProfiles.displayName })
+        ? dbClient.drizzle.select({ botId: botSessionLinks.botId, botName: botProfiles.displayName, role: botSessionLinks.role })
           .from(botSessionLinks)
           .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
           .where(and(
@@ -450,14 +512,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     const inheritedOrigin = parseSessionCreatedBy(row?.createdBySession ?? null);
     const botId = botRow?.botId ?? undefined;
     const botName = botId ? (botRow?.botName || botId) : undefined;
-    const sourceGroup = botId ? undefined : readGroupToolSource(dispatcherSessionId);
-    const groupId = botId ? undefined : (sourceGroup?.groupId ?? inheritedOrigin?.groupId);
-    const groupName = groupId ? (sourceGroup?.name ?? inheritedOrigin?.groupName) : undefined;
+    const sourceGroup = !botId || purpose === 'create' ? readGroupToolSource(dispatcherSessionId) : undefined;
     return {
       sessionId: dispatcherSessionId,
       ...(row?.title ? { title: row.title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
-      ...(groupId ? { groupId, ...(groupName ? { groupName } : {}) } : {}),
+      ...(botRow?.role === 'group' ? { sessionRole: 'group' as const } : {}),
+      ...resolveDispatchGroupOrigin(botId, sourceGroup, inheritedOrigin),
       ...(messageClientId ? { messageClientId } : {}),
     };
   };
@@ -726,6 +787,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     isScopeCurrent: (db) => !isAppSessionBoundaryPending() && db === tryGetDbClient(),
     authorizeAction: createDesktopTaskActionAuthorizer({
       getUiLocale: getResolvedMainLocale,
+      sharedTaskGuestsMayDelegate,
       input: getTaskActionInputState, getSession: getTaskActionSession, confirm: confirmTaskAction,
     }),
   });
@@ -805,6 +867,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...getBrowserMcpDeps(),
       renderHtmlScreenshot,
       writeRenderOutput: writeHostOutput,
+      pluginMarketSearchAvailable: (ctx) => isFrozenMcpServerAllowed(ctx?.vendorOptions, 'cindy'),
     },
     computer: getComputerMcpDeps({
       isComputerUseEnabled: (context) =>
@@ -1003,6 +1066,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         modelGroupStart: {
           prepare: (...args) => getModelGroupStartBridge()?.prepare(...args) ?? Promise.resolve(null),
           attach: (...args) => { getModelGroupStartBridge()?.attach(...args); },
+          readSourceBinding: (...args) => getActiveModelGroupBindingReader()?.(...args) ?? Promise.resolve(null),
         },
         broadcastCreated: broadcastSessionCreated,
       }),
@@ -1016,6 +1080,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           getSessionInstanceId: sessionId => getTaskActionSession(sessionId)?.instanceId,
         }),
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
+      isWechatCaller: context => {
+        const sessionInstanceId = context.sessionInstanceId
+          ?? (context.sessionId ? getTaskActionSession(context.sessionId)?.instanceId : undefined);
+        return readChannelToolScope({ sessionId: context.sessionId, sessionInstanceId })?.channel === 'wechat';
+      },
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getLocalDeviceId: deps.getLocalDeviceId,
@@ -1249,7 +1318,80 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }, assertCurrent);
         }),
       },
-      hostServices: createHostServiceToolExecutor(hostServiceCatalog, { pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId }),
+      hostServices: createHostServiceToolExecutor(hostServiceCatalog, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: findGhostForInstanceId,
+        listDevices: (() => {
+          const isSharedSessionBlocked = (sessionId: string) => {
+            const lane = readChannelToolScope({
+              sessionId,
+              sessionInstanceId: getTaskActionSession(sessionId)?.instanceId,
+            });
+            return isHostDevicesSessionBlocked({
+              sharedTaskActive: isSessionSharedTaskActive(sessionId),
+              sharedGuestTurnActive: isSharedGuestTurnActive(sessionId),
+              accountScopedInput: hasAccountScopedInput(sessionId, lane) && isActiveInputAccountScoped(sessionId),
+              channelRequesterIsOwner: lane?.requesterIsOwner,
+            });
+          };
+          setRemotePluginCallerGuard((context) => {
+            if (getPluginHostToolCaller() || !context?.sessionId || !context?.sessionInstanceId) {
+              return {
+                allowed: false,
+                assertCurrent: () => {
+                  throw createIpcError('PERMISSION_DENIED', '当前任务身份不可用，无法访问同账号其他电脑上的插件。');
+                },
+              };
+            }
+            const sessionId = context.sessionId;
+            const sessionInstanceId = context.sessionInstanceId;
+            const callerCtx = {
+              sessionId,
+              sessionInstanceId,
+              workingDir: '',
+              agentKind: 'codex' as const,
+            };
+            const captured = sharedTaskCallerAccess.caller(callerCtx);
+            const hasOwnerInteractiveInput = (): boolean => {
+              const inputState = getTaskActionInputState(sessionId);
+              if (inputState.ownerInput) return true;
+              const lane = readChannelToolScope({ sessionId, sessionInstanceId });
+              return lane?.requesterIsOwner === true;
+            };
+            const check = (): boolean => {
+              if (getPluginHostToolCaller()) return false;
+              const live = sharedTaskCallerAccess.caller(callerCtx);
+              return (
+                captured.accountScoped
+                && captured.current
+                && live.accountScoped
+                && live.current
+                && live.key === captured.key
+                && hasOwnerInteractiveInput()
+                && !isSharedSessionBlocked(sessionId)
+              );
+            };
+            const allowed = check();
+            return {
+              allowed,
+              assertCurrent: () => {
+                if (!allowed || !check()) {
+                  throw createIpcError('PERMISSION_DENIED', '当前任务或账号权限已变化，禁止调用同账号其他电脑上的插件。');
+                }
+              },
+            };
+          });
+          return createDesktopHostDevicesReader({
+            withAccountDataAccess,
+            isSharedSessionBlocked,
+            canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
+            isBoundaryPending: isAppSessionBoundaryPending,
+            listDeviceDirectory: deps.machineDirectory?.listDeviceDirectory,
+            listDevices: deps.machineDirectory?.listDevices,
+            captureRemoteAccess: deps.historyRemote?.captureAccess,
+          });
+        })(),
+      }),
       hostDiagnostics: {
         getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
           if (getPluginHostToolCaller()) {
@@ -1434,9 +1576,27 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       hibernateTaskWorktree: createHibernateTaskWorktreeHost(),
       groupChat: createGroupChatToolCallbacks({
         getService: () => tryGetBotGroupChatService()?.agentTools,
+        pluginMarket: {
+          async lookup(id) {
+            const item = await getPluginMarketService().detail(id, { usage: 'none' });
+            return item.pluginId === id && item.sourceType === 'server' ? item.scope : null;
+          },
+          share: async id => (await preparePluginShare(id, { includeAttribution: false })).url,
+        },
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+        replyFollows: groupReplyFollowPort,
+        avatar: {
+          getSession: getTaskActionSession, t,
+          async authorize(id) {
+            const input = getSessionInputProvenance(id).input;
+            if (!input || !isActiveInputAccountScoped(id)) throw new Error('GROUP_AUTHORIZATION_REQUIRED');
+            return authorizeGroupAvatar(id, input.retrySourceClientId ?? input.clientId);
+          },
+          media: { parseBlobUrl, readFile: readAvatarBlob },
+          canRead: (id, hash) => sessionCanRead(hash, id, getDbClient().drizzle),
+        },
       }),
       authorizeSkillLearning: async (request, context) => {
         if (!isCindyLearnSkillEnabled()) {
@@ -2009,7 +2169,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!service || !current()) return denied;
           const result = await service.listAvailableModels({
             callerSessionId: id, executionDeviceId: device, agentDeviceId: provider === 'local' ? null : provider,
-            snapshotOnly: true, omitLocations: true,
+            snapshotOnly: true, omitLocations: true, includeHostRoutedPluginEngines: true,
           });
           await assertCurrent();
           group?.assertCurrent();
@@ -2023,7 +2183,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return withAccountDataAccess(id, async assertCurrent => {
           const svc = tryGetOrcaCollabService();
           if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
-          const { overview, ...request } = params;
+          const { overview, ...query } = params;
+          const request = {
+            ...query,
+            includeHostRoutedPluginEngines: Boolean(id && !getPluginHostToolCaller()),
+          };
           if (!overview) return svc.listAvailableModels(request);
           const canRead = () => id && !getPluginHostToolCaller() && !isSessionSharedTaskActive(id)
             && !isSharedGuestTurnActive(id) && isActiveInputAccountScoped(id)
@@ -2079,6 +2243,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent })),
       supportsFileHandoff: true,
       sendToSessionCreateDeduplicator: getDesktopSendToSessionCreateDeduplicator(),
+      sendToSessionCreateBreaker: getDesktopSendToSessionCreateBreaker(),
       sendToSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({
         filePaths,
         expiresAtMs,
@@ -2101,6 +2266,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         agentDeviceId,
         silent,
         signal,
+        onLocalSessionAllocationChanged,
       }) => {
         if (signal?.aborted) {
           return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' };
@@ -2128,9 +2294,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 message: 'agent_kind "acp" requires provider_id (acp-plugin:...) from list_available_models plugin_engines',
               };
             }
-            if (fast) {
-              return { ok: false, errorCode: 'INVALID_ARGS', message: 'fast mode is not supported by plugin engine (acp)' };
-            }
           }
           if (!remoteSessionHandoff || !dispatcherSessionId)
             return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Remote task creation is unavailable in this host.' };
@@ -2139,7 +2302,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           let recordCreation: Awaited<ReturnType<typeof captureBotCreatedTaskResponsibility>> = null;
           const openedByPlugin = captureRemotePluginTaskOpener(dispatcherSessionId);
           const create = () => remoteSessionHandoff({ deviceId: device, sessionId: id }, {
-            message, sender: () => remoteHandoffSender(dispatcherSessionId),
+            message, sender: () => remoteHandoffSender(dispatcherSessionId, 'create'),
             ...(silent === true ? { silent: true } : {}),
             create: async () => {
               if (isSessionSharedTaskActive(dispatcherSessionId)) throw new Error('Shared tasks cannot create remote tasks');
@@ -2187,6 +2350,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!moved.movedTo) return { ok: false, errorCode: moved.errorCode, message: moved.message };
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
+              movedTo: movedReceipt(moved.movedTo) };
+          if (isTaskActionAdmittedByReceiptRoute())
+            return { ok: false, errorCode: moved.errorCode, message: `${moved.message} This reply was admitted only as a receipt to the dispatching task on this computer, so it was not forwarded to the new location. Send it to the new target_session_id if it should still go there; that send uses the normal task permission.`,
               movedTo: movedReceipt(moved.movedTo) };
           const delivered = await deliverToMovedTask(moved.movedTo, { message, delivery, dispatcherSessionId, silent });
           const result = withReplyAccessPrompt(delivered, dispatcherSessionId, delivered.movedTo?.deviceId ?? moved.movedTo.deviceId);
@@ -2254,6 +2420,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(modelGroup !== undefined ? { modelGroup } : {}),
             ...(silent === true ? { silent: true } : {}),
             ...(signal ? { signal } : {}),
+            ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
           }, true, recordCreation ? (childId) => {
             finishCreation = beginTeammateTaskCreation(childId);
           } : undefined);
@@ -2294,6 +2461,33 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return svc.listAgents(callerSessionId);
         },
       },
+      botDmThreads: createBotDmThreadToolCallbacks({
+        capture(context) {
+          const id = context.sessionId;
+          if (!id) return;
+          const owner = activeOwnerScopeKey();
+          const input = getTaskActionInputState(id);
+          const ownerCurrent = () => !isHostClientMode() && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey();
+          const current = () => {
+            const live = getTaskActionInputState(id);
+            return ownerCurrent() && live.key === input.key && live.boundary === input.boundary &&
+              getTaskActionSession(id)?.instanceId === context.sessionInstanceId && isActiveInputAccountScoped(id) &&
+              !isSessionSharedTaskActive(id) && !isSharedGuestTurnActive(id);
+          };
+          if (!current()) return;
+          return {
+            assertOwnerCurrent() { if (!ownerCurrent()) throw new Error('Private conversation owner changed'); },
+            assertCurrent() { if (!current()) throw new Error('Private conversation caller changed'); },
+          };
+        },
+        createPorts: guard => ({
+          ...createBotPermissionSync({ getMakerIfReady: () => getMakerIfReady(), broadcastSessionPatched }, { guard }),
+          userDataDir: ownerScopedUserDataPath(),
+          readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+          onAnchor: message => broadcastMessageRow(message.sessionId, message),
+          onCreated: id => emitSessionCreated(id),
+        }),
+      }),
       ...(deps.machineDirectory ? { machines: {
         requestRemoteControl: async ({ callerSessionId, deviceId, purpose }: { callerSessionId: string; deviceId: string; purpose: string }) => {
           if (isSessionSharedTaskActive(callerSessionId) || isAppSessionBoundaryPending()) {
@@ -2370,7 +2564,17 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         captureRemoteControlTargetAccess: deps.captureRemoteControlTargetAccess,
       }),
       teammateHome: {
-        get: async ({ teammateId }) => {
+        get: async ({ callerSessionId, teammateId }) => {
+          if (isSessionSharedTaskActive(callerSessionId)) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
+          }
+          const lane = readChannelToolScope({
+            sessionId: callerSessionId,
+            sessionInstanceId: getTaskActionSession(callerSessionId)?.instanceId,
+          });
+          if (lane && !lane.requesterIsOwner) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available for non-owner channel input' };
+          }
           const runtime = activeCompanionCloud();
           if (!runtime) return { ok: false, errorCode: 'NOT_ENABLED', message: 'Cloud companions are not available on this server' };
           const choices = await runtime.homeChoices(teammateId);
@@ -2379,7 +2583,26 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             home: choices.homeDeviceId ? { deviceId: choices.homeDeviceId, name: choices.homeName ?? '', isSelf: choices.mode === 'local' } : null,
             choices: choices.targets.map(target => ({ deviceId: target.deviceId, name: target.name, isSelf: target.isSelf === true })) };
         },
-        move: async ({ teammateId, targetDeviceId, whenBusy }) => {
+        move: async ({ callerSessionId, teammateId, targetDeviceId, whenBusy }) => {
+          if (isSessionSharedTaskActive(callerSessionId)) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
+          }
+          const lane = readChannelToolScope({
+            sessionId: callerSessionId,
+            sessionInstanceId: getTaskActionSession(callerSessionId)?.instanceId,
+          });
+          if (lane && !lane.requesterIsOwner) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available for non-owner channel input' };
+          }
+          const db = tryGetDbClient();
+          if (db) {
+            const [callerLink] = await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+              .from(botSessionLinks).where(eq(botSessionLinks.sessionId, callerSessionId)).limit(1);
+            if (callerLink?.role === 'group') {
+              await authorizeGroupTool(callerSessionId, callerLink.botId, 'owner-action');
+            }
+          }
+          await assertTaskActionCurrent();
           const runtime = activeCompanionCloud();
           if (!runtime) return { ok: false, errorCode: 'NOT_ENABLED', message: 'Cloud companions are not available on this server' };
           const result = await runtime.switchHome(teammateId, targetDeviceId, whenBusy ? { whenBusy } : undefined);
@@ -2395,6 +2618,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: result.code, message: `The buddy did not move (${result.code})` };
         },
       },
+      teammateManagement: createDesktopTeammateManagementCallbacks({
+        withAccountDataAccess,
+        isSharedTask: isSessionSharedTaskActive,
+        isCurrentLocalSessionInstance: deps.isCurrentLocalSessionInstance,
+        forSettingsCapabilities: deps.botCapabilities.forSettings,
+        validateCapabilityAdditions: deps.botCapabilities.validateAdditions,
+      }),
       workspaceMigration: {
         run: (request, signal) => withAccountDataAccess(request.callerSessionId, async assertAccess => {
           const db = getDbClient();
@@ -2444,21 +2674,46 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!tryGetDbClient()) {
             return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
           }
-          const owned = await resolveSessionTeammate(callerSessionId);
-          if (!owned) {
-            return { ok: false, errorCode: 'NOT_A_BOT_SESSION', message: '当前调用未绑定伙伴主任务' };
+          if (isSessionSharedTaskActive(callerSessionId)) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: '共享任务不支持创建伙伴' };
+          }
+          const lane = readChannelToolScope({
+            sessionId: callerSessionId,
+            ...(callerSessionInstanceId ? { sessionInstanceId: callerSessionInstanceId } : {}),
+          });
+          if (lane && !lane.requesterIsOwner) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: '非账号本人发起的外部渠道会话无权创建伙伴' };
+          }
+          if (
+            callerSessionInstanceId &&
+            deps.isCurrentLocalSessionInstance &&
+            !deps.isCurrentLocalSessionInstance(callerSessionId, callerSessionInstanceId)
+          ) {
+            return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '当前任务实例已切换，请重试' };
           }
           try {
-            const profile = await createBotProfile({
-              name,
-              description,
-              identitySource,
-              prepareInvitation: true,
+            return await withAccountDataAccess(callerSessionId, async (assertCurrent) => {
+              const db = getDbClient();
+              const [callerLink] = await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+                .from(botSessionLinks).where(eq(botSessionLinks.sessionId, callerSessionId)).limit(1);
+              await assertCurrent();
+              if (callerLink?.role === 'group') {
+                await authorizeGroupTool(callerSessionId, callerLink.botId, 'owner-action');
+              }
+              await assertTaskActionCurrent();
+              await assertCurrent();
+              const profile = await createBotProfile({
+                name,
+                description,
+                identitySource,
+                prepareInvitation: true,
+              });
+              await assertCurrent();
+              return {
+                ok: true as const,
+                bot: { id: profile.id, name: profile.name, description: profile.description },
+              };
             });
-            return {
-              ok: true,
-              bot: { id: profile.id, name: profile.name, description: profile.description },
-            };
           } catch (err) {
             return {
               ok: false,
@@ -2473,7 +2728,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const guard = async () => {
             await assertCurrent();
             if (input.operation === 'set' || input.operation === 'provider' || input.operation === 'connection' ||
-                (input.operation === 'mediaGuide' && input.change.action === 'save') ||
+                (input.operation === 'mediaGuide' && (input.change.action === 'save' || input.change.action === 'clear')) ||
                 (input.operation === 'customRoutes' && input.change.action !== 'list' && input.change.action !== 'get')) await assertTaskActionCurrent();
           };
           return manageAppModels(input, guard, async (name, endpoints, lifetime) => {
@@ -2495,7 +2750,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               });
               if (!started.ok) reject(new Error(started.errorCode));
             });
-          }, signal, { refresh: () => refreshAutoModelGroupRoutes({ requireLocalCatalog: true }), pluginEngines: listPluginEngineViews });
+          }, signal, {
+            refresh: () => refreshAutoModelGroupRoutes({ requireLocalCatalog: true }),
+            pluginEngines: (selection) => selection === 'all'
+              ? listPluginEngineViewsForAdmission({ selection: 'all' })
+              : selection
+                ? listPluginEngineViewsForAdmission({ selection })
+                : listPluginEngineViews(),
+          });
         }),
       },
       providerReads: {
@@ -2903,11 +3165,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const session = context.sessionId;
           if (!db || !session || !context.sessionInstanceId) throw new Error('OWNER_INPUT_REQUIRED');
           const owner = activeOwnerScopeKey();
-          const boundary = getTaskActionInputState(session).boundary;
+          const initialInput = getTaskActionInputState(session);
           const assertCurrent = () => {
             const input = getTaskActionInputState(session);
+            const subject = resolveHostExecutionSubject({
+              accountScopeActive: input.ownerInput || input.accountScoped === true,
+              outlet: 'companion',
+              sessionId: session,
+              sharedTaskGuest: isSharedGuestTurnActive(session),
+            });
             if (isAppSessionBoundaryPending() || owner !== activeOwnerScopeKey() || db !== tryGetDbClient() ||
-                !input.ownerInput || input.boundary !== boundary || getTaskActionSession(session)?.instanceId !== context.sessionInstanceId) {
+                readChannelToolScope(context) !== null ||
+                !evaluateCapabilityPolicy(subject, 'imessageDirect').allowed ||
+                input.boundary !== initialInput.boundary || input.key !== initialInput.key ||
+                getTaskActionSession(session)?.instanceId !== context.sessionInstanceId) {
               throw new Error('OWNER_INPUT_REQUIRED');
             }
           };
@@ -2939,6 +3210,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
              WHERE l.session_id = ? AND l.role = 'channel' AND l.archived_at IS NULL`, [id])) ?? null,
           target: getBotIMessageLaneTarget,
           boundary: () => isAppSessionBoundaryPending() ? Symbol('pending') : `${activeOwnerScopeKey()}`,
+          isSharedGuest: isSharedGuestTurnActive,
         }),
       }) }),
   });
@@ -2955,20 +3227,77 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const sessionId = context.sessionId;
         if (!db || !sessionId || !context.sessionInstanceId) throw new DiscordOperationError('DISCORD_CALLER_UNAVAILABLE');
         const input = getTaskActionInputState(sessionId);
-        const assertCurrent = () => {
+        const initialScope = readChannelToolScope(context);
+        const assertBoundary = () => {
+          const liveInput = getTaskActionInputState(sessionId);
           if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || db !== tryGetDbClient() ||
               getTaskActionSession(sessionId)?.instanceId !== context.sessionInstanceId ||
-              getTaskActionInputState(sessionId).boundary !== input.boundary || !isActiveInputAccountScoped(sessionId)) {
+              liveInput.boundary !== input.boundary || liveInput.key !== input.key ||
+              readChannelToolScope(context) !== initialScope) {
             throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
           }
         };
-        assertCurrent();
-        const row = await db.queryOne<{ source: string; status: string; botId: string | null }>(
-          'SELECT s.source, s.status, b.bot_id AS botId FROM sessions s LEFT JOIN bot_session_links b ON b.session_id = s.id WHERE s.id = ? LIMIT 1', [sessionId]);
-        assertCurrent();
-        if (!row || row.botId || !['active', 'archived'].includes(row.status) || !['desktop', 'scheduler', 'plugin', 'cindy-make', 'learn'].includes(row.source)) {
+        const assertCurrent = () => {
+          assertBoundary();
+          if (isSharedGuestTurnActive(sessionId)) {
+            throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+          }
+          if (initialScope) {
+            if (!initialScope.requesterIsOwner) {
+              throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+            }
+            if (initialScope.assertCurrent) {
+              try {
+                initialScope.assertCurrent();
+              } catch {
+                throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+              }
+            }
+          } else if (!isActiveInputAccountScoped(sessionId)) {
+            throw new DiscordOperationError('DISCORD_CALLER_CHANGED');
+          }
+        };
+        assertBoundary();
+        const row = await db.queryOne<{
+          source: string;
+          status: string;
+          botId: string | null;
+          botRole: string | null;
+          botRouteKey: string | null;
+          botArchivedAt: number | null;
+          botStatus: string | null;
+        }>(
+          'SELECT s.source, s.status, b.bot_id AS botId, b.role AS botRole, b.route_key AS botRouteKey, b.archived_at AS botArchivedAt, bp.status AS botStatus FROM sessions s LEFT JOIN bot_session_links b ON b.session_id = s.id LEFT JOIN bot_profiles bp ON bp.id = b.bot_id WHERE s.id = ? LIMIT 1',
+          [sessionId],
+        );
+        assertBoundary();
+        const inactiveBotLink = Boolean(
+          row?.botId && (row.botArchivedAt != null || (row.botStatus != null && row.botStatus !== 'active')),
+        );
+        const subject = resolveHostExecutionSubject({
+          accountScopeActive:
+            Boolean(row)
+            && !inactiveBotLink
+            && (initialScope !== null ? initialScope.requesterIsOwner : isActiveInputAccountScoped(sessionId)),
+          outlet: row?.botId || initialScope?.companion === true
+            ? 'companion'
+            : initialScope !== null
+              ? 'im-owner'
+              : row?.source === 'scheduler'
+                ? 'scheduler'
+                : 'desktop',
+          sessionId,
+          botId: row?.botId ?? null,
+          botLinkRole: row?.botRole ?? null,
+          botRouteKey: row?.botRouteKey ?? null,
+          channelNonOwner: initialScope !== null && !initialScope.requesterIsOwner,
+          channelGuest: row?.source === 'x',
+          sharedTaskGuest: row?.source === 'shared' || isSharedGuestTurnActive(sessionId),
+        });
+        if (!row || !evaluateCapabilityPolicy(subject, 'discordPersonal', { sessionStatus: row.status }).allowed) {
           throw new DiscordOperationError('DISCORD_TRIGGER_TRANSPORT_REQUIRED');
         }
+        assertCurrent();
         return { im: discordIm, assertCurrent };
       },
       authorizeFile: async (context, file) => (await authorizeDesktopSessionPath({
@@ -2980,11 +3309,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
   });
 
   const desktopImOutboundAdapter = createDesktopImOutboundAdapter(outboundFetch);
+  const peerOutbound = createPeerOutbound(readDesktopPeerInbox);
   gated.push({
     name: 'cindy_im',
     capability: {
       title: 'IM Messaging',
-      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat): list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
+      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat) and Cindy messages to other people\'s Cindy: list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
       source: 'builtin',
     },
     isEnabled: () => true,
@@ -2994,14 +3324,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       instance: createImOutboundMcpServer({
         getSessionContext: () => resolveLiziMcpSessionContext(ctx),
         adapter: desktopImOutboundAdapter,
+        peer: peerOutbound,
         authorizeCaller: createImOutboundCallerAuthorizer({
           getDb: tryGetDbClient,
           getActiveAccountScopeKey: activeOwnerScopeKey,
           isAppSessionBoundaryPending,
           getSessionInstanceId: (sessionId) => getTaskActionSession(sessionId)?.instanceId,
-          getInputBoundary: (sessionId) => getTaskActionInputState(sessionId).boundary,
-          getInputKey: (sessionId) => getTaskActionInputState(sessionId).key,
+          getInputState: getTaskActionInputState,
           readChannelScope: (context) => readChannelToolScope(context),
+          resolveFeishuPlacement(context) {
+            const scope = readChannelToolScope(context);
+            if (scope?.channel !== 'hook' || scope.hookSource !== 'feishu' || !scope.feishuPlacementRequestId || !scope.feishuPlacementChatId) return;
+            const identity = feishuLaneIdentityOf(scope.laneUserId);
+            if (identity) return {
+              appId: identity.appId, openId: identity.openId,
+              requestId: scope.feishuPlacementRequestId, chatId: scope.feishuPlacementChatId,
+            };
+          },
           isSharedGuestTurnActive,
           isActiveInputAccountScoped,
           loadSessionRow: async (db, sessionId) =>
@@ -3009,10 +3348,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               source: string;
               status: string;
               botId: string | null;
+              botRole: string | null;
+              botRouteKey: string | null;
+              botArchivedAt: number | null;
+              botStatus: string | null;
             }>(
-              `SELECT s.source, s.status, b.bot_id AS botId
+              `SELECT s.source, s.status, b.bot_id AS botId, b.role AS botRole, b.route_key AS botRouteKey, b.archived_at AS botArchivedAt, bp.status AS botStatus
                FROM sessions s
                LEFT JOIN bot_session_links b ON b.session_id = s.id
+               LEFT JOIN bot_profiles bp ON bp.id = b.bot_id
                WHERE s.id = ? LIMIT 1`,
               [sessionId],
             )) ?? null,
@@ -3060,8 +3404,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     toClaudeSdkConfig: (ctx) => ({
       type: 'sdk',
       name: 'cindy',
-      instance: createCindyGhostsMcpServer(
-        getCindyGhostsMcpDeps(ctx, {
+      instance: createCindyGhostsMcpServer({
+        ...getCindyGhostsMcpDeps(ctx, {
           pluginMarket: getPluginMarketService(),
           ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
             getLocalDeviceId: getDeviceId,
@@ -3086,7 +3430,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           createMediaDownloadContext: deps.createMediaDownloadContext,
           isStartupToolSessionCurrent: deps.isStartupToolSessionCurrent,
         }),
-      ),
+        progressiveDisclosure: ctx.agentKind === 'codex',
+      }),
     }),
   });
 

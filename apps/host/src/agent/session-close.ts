@@ -23,6 +23,7 @@ export interface HostTaskBusyPorts {
     isTurnContinuationPending(sessionId: string): boolean;
     hasPendingQueuedWork(sessionId: string): boolean;
     hasQueuedItems(sessionId: string): boolean;
+    hasActiveTurn?(sessionId: string): boolean;
   };
   readonly isProvisional: (sessionId: string) => boolean;
   readonly hasPendingInteraction: (sessionId: string) => boolean;
@@ -36,6 +37,9 @@ export function createHostTaskBusy(ports: HostTaskBusyPorts) {
     return !maker
       || ports.queue.isTurnRunning(sessionId)
       || ports.queue.isTurnRecovering(sessionId)
+      || ports.queue.isTurnSettling(sessionId)
+      || ports.queue.isTurnContinuationPending(sessionId)
+      || Boolean(ports.queue.hasActiveTurn?.(sessionId))
       || Boolean(live?.isTurnRunning())
       || (live?.listBackgroundTasks().length ?? 0) > 0
       || ports.isProvisional(sessionId);

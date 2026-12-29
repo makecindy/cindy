@@ -6,7 +6,7 @@ function baseDeps() {
   const openSessionCommit = vi.fn(async () => undefined);
   const broadcastCreated = vi.fn();
   const discardWorktree = vi.fn(async () => undefined);
-  const rollbackUnsentSession = vi.fn(async () => undefined);
+  const rollbackUnsentSession = vi.fn(async () => true);
   const openSession = vi.fn(async (req: { id: string; body: Record<string, unknown> }, commit?: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
     const row = {
       id: req.id,
@@ -103,7 +103,9 @@ describe('createRemoteSessionOpener', () => {
   it('routes baseRef through beginAsyncWorktree and rejects invalid baseRef without default fallback', async () => {
     const mocks = baseDeps();
     const prepareWorktree = vi.fn();
-    const beginAsyncWorktree = vi.fn(async ({ sourceRef }: { sourceRef?: string }) => {
+    const onLocalSessionAllocationChanged = vi.fn();
+    const beginAsyncWorktree = vi.fn(async ({ sessionId, sourceRef }: { sessionId: string; sourceRef?: string }) => {
+      expect(onLocalSessionAllocationChanged).toHaveBeenLastCalledWith(sessionId);
       if (sourceRef === 'origin/missing') {
         return { state: 'failed' as const, message: 'The remote has no such branch.' };
       }
@@ -141,7 +143,7 @@ describe('createRemoteSessionOpener', () => {
         permissionMode: 'bypassPermissions',
       },
       async () => undefined,
-      { signal: controller.signal },
+      { signal: controller.signal, onLocalSessionAllocationChanged },
     );
     expect(ok).toMatchObject({
       ok: true,
@@ -167,11 +169,13 @@ describe('createRemoteSessionOpener', () => {
         permissionMode: 'bypassPermissions',
       },
       async () => undefined,
+      { onLocalSessionAllocationChanged },
     );
     expect(invalid).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
     if (invalid.ok) throw new Error('expected failure');
     expect(invalid.message).toContain('origin/missing');
     expect(mocks.rollbackUnsentSession).toHaveBeenCalledWith('33333333-3333-4333-8333-333333333333');
+    expect(onLocalSessionAllocationChanged).toHaveBeenLastCalledWith(null);
     expect(mocks.broadcastCreated).toHaveBeenCalledTimes(1);
   });
 });

@@ -11,8 +11,7 @@ export function useMessageRichContentLifecycle(runtime: RichContentRuntime | nul
   }, [historyActive, runtime]);
   useLayoutEffect(() => {
     if (!runtime || !historyActive) return;
-    runtime.setPaused(!companion && AppState.currentState === 'background');
-    if (companion) return;
+    runtime.setPaused(AppState.currentState === 'background');
     const subscription = AppState.addEventListener('change', state => runtime.setPaused(state === 'background'));
     return () => subscription.remove();
   }, [runtime, historyActive, companion]);

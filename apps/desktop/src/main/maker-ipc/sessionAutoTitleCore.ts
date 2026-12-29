@@ -1,5 +1,5 @@
 import type { AgentKind } from '@cindy/maker-core';
-import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { normalizeAutoTitle, titleRepeatsInput } from '@cindy/maker-shared/session-title';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
@@ -32,7 +32,7 @@ export interface SessionAutoTitleDeps {
     synthesizedPlaceholder?: string,
   ) => Promise<OverwritableAutoTitleTarget | null>;
   generateTitle: (message: string, agentKind: AgentKind | null, sessionId?: string) => Promise<string | null>;
-  persistTitle: (sessionId: string, title: string, expectedTitle?: string) => Promise<boolean>;
+  persistTitle: (sessionId: string, title: string, expectedTitle?: string, repeatsInput?: boolean) => Promise<boolean>;
 }
 
 export type TitleOwner = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
@@ -169,7 +169,7 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
 
     let placeholderPersisted = false;
     try {
-      placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title);
+      placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title, true);
     } catch (err) {
       log.warn('auto-title placeholder write failed (continuing)', {
         sessionId: request.sessionId,
@@ -222,7 +222,9 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
 
     let smartPersisted = false;
     try {
-      smartPersisted = await deps.persistTitle(request.sessionId, generated, expectedForSmart);
+      smartPersisted = await deps.persistTitle(
+        request.sessionId, generated, expectedForSmart, titleRepeatsInput(generated, seedText),
+      );
     } catch (err) {
       log.warn('auto-title smart write failed', {
         sessionId: request.sessionId,
@@ -251,6 +253,7 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
     awaitingTopicText.delete(sessionId);
     const { initialTitle, format = normalizeAutoTitle, compose } = naming;
     let applied: string | null = null;
+    let topicRepeatsInput = false;
     const baseDeps = ports.getDefaultDeps();
     try {
       await enqueuePerSession(owner, sessionId, () =>
@@ -267,11 +270,12 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
               if (!current()) return null;
               const topic = await baseDeps.generateTitle(seed, kind, id);
               if (!topic || !current()) return null;
+              topicRepeatsInput = titleRepeatsInput(topic, seed);
               return (await compose?.(topic)) || format(topic);
             },
-            persistTitle: async (id, title, expected) => {
+            persistTitle: async (id, title, expected, repeatsInput) => {
               if (!current() || wasManuallyRenamed(owner, id)) return false;
-              const saved = await baseDeps.persistTitle(id, title, expected);
+              const saved = await baseDeps.persistTitle(id, title, expected, repeatsInput || topicRepeatsInput);
               if (saved && current()) applied = normalizeAutoTitle(title);
               return saved;
             },

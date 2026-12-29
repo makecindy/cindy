@@ -5,6 +5,7 @@ import {
   parsePushedPrStatusResult,
   prStatusQuery,
   qualifiedCardPrKey,
+  orderSessionPrs,
   remotePrStatuses,
 } from '@cindy/maker-shared';
 import type { RemoteResourceBlock } from '@cindy/device-link';
@@ -175,18 +176,8 @@ function isStaleByObservedAt(prev: PrStatusResult | null | undefined, next: PrSt
   );
 }
 
-function isSettledRow(row: HomeSessionPrInfo): boolean {
-  return row.status?.ok === true && (row.status.status === 'merged' || row.status.status === 'closed');
-}
-
 export function orderPrStripCards(rows: HomeSessionPrInfo[]): HomeSessionPrInfo[] {
-  return [...rows].sort((a, b) => {
-    const explicit = Number(!!b.ref.pinned) - Number(!!a.ref.pinned)
-      || (b.ref.priority ?? 0) - (a.ref.priority ?? 0);
-    if (explicit) return explicit;
-    return Number(isSettledRow(a)) - Number(isSettledRow(b))
-      || (b.ref.lastSeenAt ?? 0) - (a.ref.lastSeenAt ?? 0);
-  });
+  return orderSessionPrs(rows, (row) => row.ref, (row) => row.status);
 }
 
 function entryRows(value: HomeSessionPrInfo | null): HomeSessionPrInfo[] {
@@ -616,7 +607,23 @@ export function refreshHomeSessionPr(
       if (pending.isCancelled?.()) {
         cancelled = true;
         if (previousEntry) {
-          entries.set(key, { ...previousEntry, inflight: false, cancelLoad: undefined });
+          entries.set(key, {
+            ...previousEntry,
+            inflight: false,
+            cancelLoad: undefined,
+            ...(next.value !== previousSnapshot
+              ? { value: next.value, persist: previousEntry.persist ?? next.persist }
+              : {}),
+          });
+        } else if (next.value !== previousSnapshot) {
+          entries.set(key, {
+            ...next,
+            fetchedAt: Number.NEGATIVE_INFINITY,
+            refreshKey: undefined,
+            statusAt: undefined,
+            inflight: false,
+            cancelLoad: undefined,
+          });
         } else {
           entries.delete(key);
         }

@@ -20,10 +20,10 @@ const messages = {
   'snooze-failed': 'devices.list.menu.inbox.snoozeFailed',
 } as const;
 
-export function useOfflineInboxReplayNotice() {
+export function useOfflineInboxReplayNotice(visible = true) {
   const { t } = useTranslation();
   const [notices, setNotices] = useState(() => new Map<string, Notice>());
-  const report = useCallback((intent: OfflineInboxIntent, reason: ReplayReason) => {
+  const report = useCallback((intent: Pick<OfflineInboxIntent, 'deviceId' | 'sessionId' | 'sessionTitle'>, reason: ReplayReason) => {
     const key = offlineInboxIntentKey(intent.deviceId, intent.sessionId);
     setNotices(current => {
       if (current.get(key)?.reason === reason) return current;
@@ -32,10 +32,10 @@ export function useOfflineInboxReplayNotice() {
   }, []);
 
   useEffect(() => {
-    if (!notices.size) return;
+    if (!visible || !notices.size) return;
     const timer = setTimeout(() => setNotices(new Map()), 6000);
     return () => clearTimeout(timer);
-  }, [notices]);
+  }, [notices, visible]);
 
   const count = notices.size;
   if (!count) return { report, message: null };

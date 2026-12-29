@@ -28,6 +28,9 @@ interface Row {
   value: ColdStartValues[ColdStartKind];
 }
 const rowKey = (kind: ColdStartKind, id: string) => kind + ' ' + id;
+function retainAfterExpiry(kind: ColdStartKind): boolean {
+  return kind === 'defaults' || kind === 'directories' || kind === 'favorites';
+}
 function validId(kind: ColdStartKind, id: unknown): id is string {
   if (kind === 'route') return id === 'last';
   if (kind === 'capabilities' && typeof id === 'string') {
@@ -44,7 +47,7 @@ function project(kind: ColdStartKind, id: string, value: unknown, expiresAt: num
   const now = Date.now();
   const ttl = kind === 'route' ? LAST_SESSION_WINDOW_MS : PROVIDER_METADATA_TRUST_MS;
   if (!Object.hasOwn(coldStartProjections, kind) || !validId(kind, id)
-    || !Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + ttl) return null;
+    || !Number.isFinite(expiresAt) || expiresAt <= 0 || (!retainAfterExpiry(kind) && expiresAt <= now) || expiresAt > now + ttl) return null;
   const safe = kind === 'providers'
     ? coldStartProjections.providers(value, stored)
     : kind === 'providerShares'
@@ -105,11 +108,11 @@ function enqueue(work: () => Promise<void>) {
 }
 function armExpiry(scope: Scope) {
   clearTimeout(expiryTimer);
-  const deadline = Math.min(...Array.from(scope.rows.values(), r => r.expiresAt));
+  const deadline = Math.min(...Array.from(scope.rows.values(), r => retainAfterExpiry(r.kind) ? Infinity : r.expiresAt));
   if (!Number.isFinite(deadline)) return;
   expiryTimer = setTimeout(() => {
     if (active !== scope) return;
-    for (const [key, row] of scope.rows) if (row.expiresAt <= Date.now()) scope.rows.delete(key);
+    for (const [key, row] of scope.rows) if (!retainAfterExpiry(row.kind) && row.expiresAt <= Date.now()) scope.rows.delete(key);
     armExpiry(scope);
     notify();
     scheduleWrite(scope);
@@ -120,9 +123,9 @@ function boundedRows(scope: Scope) {
   let size = 240;
   const result: Row[] = [];
   for (const row of [...scope.rows.values()].sort((a, b) =>
-    Number(b.kind === 'route') - Number(a.kind === 'route') || b.expiresAt - a.expiresAt)) {
+    Number(b.kind === 'route') - Number(a.kind === 'route') || Number(b.kind === 'defaults') - Number(a.kind === 'defaults') || b.expiresAt - a.expiresAt)) {
     const bytes = utf8ByteLength(JSON.stringify(row)) + 1;
-    if (row.expiresAt <= Date.now() || size + bytes > MAX_BYTES || result.length >= MAX_ROWS) {
+    if ((!retainAfterExpiry(row.kind) && row.expiresAt <= Date.now()) || size + bytes > MAX_BYTES || result.length >= MAX_ROWS) {
       scope.rows.delete(rowKey(row.kind, row.id));
       continue;
     }
@@ -186,6 +189,10 @@ export function activateColdStartScope(accountKey: string, relayKey: string) {
         if (!row) { scope.dirty = true; continue; }
         const key = rowKey(row.kind, row.id);
         if (!scope.touched.has(key)) scope.rows.set(key, row);
+        else if (row.kind === 'defaults') {
+          const live = scope.rows.get(key);
+          if (live) live.value = { ...row.value, ...live.value };
+        }
       }
     } catch {
       if (active === scope) scope.dirty = true;
@@ -209,9 +216,9 @@ export function clearColdStartAccount(accountKey: string) {
     await Promise.all(keys.map(key => storage!.removeItem(key)));
   });
 }
-export function getColdStartValue<K extends ColdStartKind>(kind: K, id: string): ColdStartValues[K] | null {
+export function getColdStartValue<K extends ColdStartKind>(kind: K, id: string, options?: { allowRetainedDisplay: boolean }): ColdStartValues[K] | null {
   const row = active?.rows.get(rowKey(kind, id));
-  return row && row.expiresAt > Date.now() ? row.value as ColdStartValues[K] : null;
+  return row && (row.expiresAt > Date.now() || (options?.allowRetainedDisplay && retainAfterExpiry(kind))) ? row.value as ColdStartValues[K] : null;
 }
 export function putColdStartValue(kind: ColdStartKind, id: string, value: unknown,
   expiresAt = Date.now() + PROVIDER_METADATA_TRUST_MS) {

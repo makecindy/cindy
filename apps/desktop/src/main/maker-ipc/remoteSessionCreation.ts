@@ -26,8 +26,9 @@ export function createRemoteSessionExecutionResolver(deps: {
   resolveLocal(input: RemoteSessionCreation): Promise<Execution>;
   readDefault(): SessionExecutionSelection | undefined;
   readRemoteRouting(deviceId: string, agent: AgentKind): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
-  readLocalPluginEngines?: () => readonly PluginEngineView[];
+  readLocalPluginEngines?: (providerId?: string | null, model?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
   readRemotePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+  readLocalPluginEngineSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
 }) {
   return async (input: RemoteSessionCreation): Promise<Execution> => {
     const deviceId = input.agentDeviceId && !deps.isSelfDeviceId(input.agentDeviceId) ? input.agentDeviceId : null;
@@ -40,7 +41,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         if (!deps.readLocalPluginEngines) {
           throw Object.assign(new Error('Plugin engines are not supported on this computer'), { code: 'UNSUPPORTED_CAPABILITY' });
         }
-        engines = deps.readLocalPluginEngines();
+        engines = await deps.readLocalPluginEngines(input.providerId?.trim(), input.model);
       } else {
         if (!deps.readRemotePluginEngines) {
           throw Object.assign(new Error(`Cannot read plugin engines of provider_device_id "${deviceId}"`), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
@@ -66,6 +67,9 @@ export function createRemoteSessionExecutionResolver(deps: {
         engines,
         agentDeviceId: deviceId,
         locationChanged: Boolean(deviceId),
+        ...(!deviceId && deps.readLocalPluginEngineSettings
+          ? { localPluginEngineSettingsOf: deps.readLocalPluginEngineSettings }
+          : {}),
       });
       if (!resolved.ok) throw Object.assign(new Error(resolved.message), { code: resolved.errorCode });
       return {
@@ -73,7 +77,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         model: resolved.config.model,
         providerId: resolved.config.providerId ?? null,
         effort: resolved.config.effort ?? null,
-        fastMode: false,
+        fastMode: resolved.config.fastMode,
         agentDeviceId: deviceId,
         ...(resolved.config.permissionMode ? { permissionMode: resolved.config.permissionMode } : {}),
       };
@@ -128,14 +132,15 @@ export function createRemoteSessionOpener(deps: {
     | { state: 'failed'; message: string; cancelled?: true }
     | { state: 'provisioning' }
   >;
-  rollbackUnsentSession?: (id: string) => Promise<void>;
+  rollbackUnsentSession?: (id: string) => Promise<boolean>;
   broadcastCreated(id: string, options?: { silentPendingArchive?: boolean }): void;
 }) {
   return async (
     id: string,
     input: RemoteSessionCreation,
     guard: TaskActionDeliveryGuard,
-    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal },
+    options?: { createdBySession?: SessionCreatedBy; silentPendingArchive?: boolean; signal?: AbortSignal;
+      onLocalSessionAllocationChanged?: (sessionId: string | null) => void },
   ): Promise<({ ok: true } & RemoteSessionCreated) | Failure> => {
     const signal = options?.signal;
     const cancelledFailure = (): Failure => ({
@@ -205,7 +210,7 @@ export function createRemoteSessionOpener(deps: {
           model: route.model,
           providerId: route.providerId,
           effort: (route.effort ?? null) as RemoteSessionCreated['effort'],
-          fastMode: route.agentKind === 'acp' ? false : (input.fast ?? route.fastMode ?? false),
+          fastMode: input.fast ?? route.fastMode ?? false,
           agentDeviceId: route.agentDeviceId ?? null,
         };
       } else {
@@ -273,7 +278,9 @@ export function createRemoteSessionOpener(deps: {
             agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind,
             model: execution.model, providerId: execution.providerId,
             agentDeviceId: execution.agentDeviceId ?? null,
-            effort: execution.effort ?? '', fastMode: execution.fastMode,
+            effort: execution.effort ?? '',
+            ...(preparedModelGroup && execution.agentKind === 'acp'
+              ? { carriedFastMode: execution.fastMode } : { fastMode: execution.fastMode }),
             permissionMode: execution.permissionMode ?? input.permissionMode,
             ...(options?.createdBySession ? { createdBySession: options.createdBySession } : {}),
           },
@@ -282,6 +289,7 @@ export function createRemoteSessionOpener(deps: {
           if (signal?.aborted) throw Object.assign(new Error('Task creation cancelled by caller.'), { code: 'REQUEST_CANCELLED' });
           persistenceStarted = true;
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
+          options?.onLocalSessionAllocationChanged?.(row.id);
           if (preparedModelGroup) {
             deps.modelGroupStart?.attach(row.id, preparedModelGroup.token);
           }
@@ -289,8 +297,12 @@ export function createRemoteSessionOpener(deps: {
         assertOwner();
         let finalWorkingDir = row.workingDir ?? '';
         if (useAsyncWorktree && asyncBaseRepo) {
+          const rollback = async () => {
+            assertOwner();
+            if (await deps.rollbackUnsentSession?.(id)) options?.onLocalSessionAllocationChanged?.(null);
+          };
           if (signal?.aborted) {
-            await deps.rollbackUnsentSession?.(id).catch(() => undefined);
+            await rollback().catch(() => undefined);
             return cancelledFailure();
           }
           const outcome = await deps.beginAsyncWorktree!({
@@ -301,9 +313,7 @@ export function createRemoteSessionOpener(deps: {
             ...(signal ? { signal } : {}),
           });
           if (outcome.state === 'failed') {
-            if (deps.rollbackUnsentSession) {
-              await deps.rollbackUnsentSession(id);
-            }
+            await rollback();
             if (outcome.cancelled) return cancelledFailure();
             return {
               ok: false,
@@ -346,7 +356,7 @@ export function createRemoteSessionOpener(deps: {
       }
     }); } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-      return { ok: false, errorCode: code === 'PROVIDER_ROUTE_UNAVAILABLE' || code === 'BUDGET_MODEL_REQUIRES_API_MODE' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INVALID_ARGS',
+      return { ok: false, errorCode: code === 'PROVIDER_ROUTE_UNAVAILABLE' || code === 'BUDGET_MODEL_REQUIRES_API_MODE' || code === 'MODEL_CATALOG_UNCONFIRMED' || code === 'UNSUPPORTED_CAPABILITY' ? code : 'INVALID_ARGS',
         message: error instanceof Error ? error.message : 'Task creation validation failed' };
     }
   };

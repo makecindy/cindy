@@ -123,7 +123,7 @@ await fetch('/harnesses', {
 | `message` | 可选,最长 200 的纯文本,不可用时作为提示原样显示 |
 | `version` | 可选,最长 64,检测到的外部 Agent 版本 |
 | `modes` | 可选,Agent 自己的工作模式,用 Cindy 权限档 id:`default` / `acceptEdits` / `auto` / `plan`,按 Agent 的顺序;`defaultMode` 是 Agent 启动时所在的模式。对 ACP 引擎,取它 `mode` 配置项里能对上这些 id 的取值(`accept-edits` 对应 `acceptEdits`) |
-| `models` | 可选,这个引擎的模型列表,最多 200 个:`[{ id, name, description?, group?, efforts?, defaultEffort? }]`。`id` 最长 256、必须是引擎自己在任务里切换模型时接受的取值(ACP 的 `model` 配置项取值);`name` / `description` / `group` 最长 200 的纯文本;`id` 不能重复。`efforts` 是这个模型可选的思考深度,用 Cindy 的档位 id(`minimal` / `low` / `medium` / `high` / `xhigh` / `max`),`defaultEffort` 是引擎不指定时用的那一档 |
+| `models` | 可选,这个引擎的模型列表,最多 200 个:`[{ id, name, description?, group?, efforts?, defaultEffort?, speeds? }]`。`id` 最长 256、必须是引擎自己在任务里切换模型时接受的取值(ACP 的 `model` 配置项取值);`name` / `description` / `group` 最长 200 的纯文本;`id` 不能重复。`efforts` 是这个模型可选的思考深度,用 Cindy 的档位 id(`minimal` / `low` / `medium` / `high` / `xhigh` / `max`),`defaultEffort` 是引擎不指定时用的那一档。`speeds` 是这个模型可选的速度档位,取值 `standard` / `fast` / `ultrafast`;只有标准速度时省略 |
 
 只接受这些元数据,其它字段丢弃,不能借它传命令。`GET /harnesses` 读回当前状态。格式错误或写了
 未声明的 `id` 返回 400,`error` 说明原因,原状态不变;清单没声明 `harnesses` 时返回 403。
@@ -144,6 +144,13 @@ Cindy 存下最新状态,显示引擎列表时只读这份记录,**不调用插�
 没有对应档位、不要上报。ACP 只公布当前模型的 `thought_level`,要列出每个模型的档位,可以在插件自己的
 探测会话里逐个切换模型读取(不发提示,不会调用模型)。不认识的档位 id 会被跳过;不发 `efforts` 的模型
 没有可选档位。
+
+**速度档位**:模型带上 `speeds` 后,模型选择器按声明显示速度开关,只列出声明过的档位(例如只声明
+`standard` 和 `ultrafast` 时不显示 `fast`)。Cindy 会去重并按 `standard` / `fast` / `ultrafast` 排序,
+忽略不认识的取值;不发 `speeds` 或只有 `standard` 的模型没有速度开关。ACP 引擎用一个 `type: "select"`、
+`category: "speed"`、`id: "speed"` 的配置项公布当前模型支持的档位,取值与上面相同,`currentValue` 是当前档位。
+启动和任务内切换都经 `session/set_config_option`;模型和速度一起变时先切模型再切速度。引擎拒绝时返回错误,
+Cindy 会把失败告诉用户,不会静默改回标准速度。旧版 Cindy 忽略 `speeds`,任务照常以引擎默认速度运行。
 
 **工作模式**:发布了 `modes` 时,输入框的权限菜单列出这些模式,可用时由 Cindy 补入「自动审批」,末尾固定是 Cindy 的「全部允许」;没发布时是
 「逐项确认 / 自动审批 / 全部允许」。用户切换模式时 Cindy 让 Agent 切到对应模式(ACP 的 `mode` 配置项;Agent 未声明 `auto` 时切回其 `default`/`ask` 模式)。在 `auto` 档
@@ -185,7 +192,16 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 
 `toolCall.kind` 照 ACP 填写(`read`、`edit`、`delete`、`execute` 等),执行命令时把命令放在 `rawInput.command`:聊天的安全
 规则按它们判断,例如群聊里不能删除文件。没有声明的 Agent 收不到这类轮次,聊天里提示当前引擎不支持,本人私聊的普通消息
-照常运行;任务处在「全部允许」时这类轮次同样不运行,与内置引擎一致。声明了就必须做到,做不到时不要声明。
+照常运行;任务处在「全部允许」时这类轮次同样不运行,与内置引擎一致。声明了就必须做到,做不到时不要声明。当受限轮次带
+`permissionGate.scope: "all-tool-calls"` 时，必须覆盖此前由会话级 `allow_always` 缓存的放行规则，仍对该轮每一次工具调用发
+`session/request_permission`。
+
+**会话级「本任务总是允许」（可选）**:ACP 标准里的 `allow_always` 选项未限定作用范围,默认按一次性审批处理（Cindy 向控制端和 IM 卡片标记 `permissionScope: "once"`）。若 Agent 保证某条 `allow_always` 选项只在当前任务内存会话生效、不写入全局/项目磁盘配置文件、会话关闭即失效、在受限轮次（`permissionGate.scope: "all-tool-calls"`）会被覆盖，且在收到 Cindy 权限失效通知后立即清除会话级缓存，可在该 `option` 上显式附带 `_meta.cindy.scope: "session"`。Cindy 仅在普通交互审批（非 `auto` 自动审批转人工、非 `prompt-each-time` MCP 策略、非只读审查/工具限制模式/受限 `permissionGate` 轮次）中向用户展示「本任务总是允许」，并以不透明会话标记（`{ type: "acpSessionApproval", destination: "session" }`）回流；用户选择后回传该 `optionId`，否则回传 `allow_once`。
+
+- **切换权限模式或计划模式时失效（`_cindy/invalidateSessionPermissions`）**：当用户切换权限模式（如 `ask` → `auto`）或切换计划模式时，即使 Agent 未声明 `auto` 模式导致 Cindy 未发送 `session/set_config_option`，Cindy 也会立即发送 JSON-RPC 通知 `_cindy/invalidateSessionPermissions`，参数为 `{ sessionId, reason: "permission_mode_changed" | "plan_mode_changed", permissionMode, planMode?, generation }`（无需回复）。声明了 `_meta.cindy.scope: "session"` 的 Agent 收到该通知后**必须清除**对应 `sessionId` 的全部内存会话级 `allow_always` 缓存，使后续工具调用重新发起 `session/request_permission`（以便进入 `auto` 自动审批或新模式策略）。
+- **运行中途切换的生效时机**：Cindy 在切换发生时立即写入 stdin 通知，不等当前 `session/prompt` 轮次结束。能在运行中并发读取 stdin 通知的 Agent（与处理 `session/cancel` 相同）须在当前轮次下一次工具调用前立即清缓存生效；已派发执行中的工具调用不回溯中止；切换瞬间仍在等待用户确认的挂起审批，即便用户随后点选「本任务总是允许」，Cindy 也会降级回传 `allow_once` 而不写入新模式的缓存。若 Agent 仅在轮次间隙处理非取消类 stdin 通知，受 stdio 顺序保证，最晚在下一轮 `session/prompt` 开始前清缓存生效。旧版 Cindy 忽略 `_meta.cindy.scope` 并按一次性审批处理；未实现该通知的旧 Agent 按 JSON-RPC 2.0 与 ACP `_` 前缀扩展通知约定直接忽略即可。
+
+**发起者身份与策略拒绝（可选消费）**:Cindy 会在每条 `session/prompt` 与 `_session/steering` 请求的 `_meta.cindy.actor` 上默认按 append-only 方式附带发起者身份投影 `{ version: 1, kind: "owner" | "automation" | "guest" | "unknown", surface?: string }`（无需在 `initialize` 协商，旧引擎可安全忽略）。该字段仅作只读元数据，不改变 Cindy 宿主自身权限判定。当引擎需要基于自身访问策略拒绝本轮（且不希望 Cindy 按模型安全拒答触发换模型重试）时，可在 `session/prompt` 返回 `stopReason: "refusal"` 同时附带 `_meta.cindy.refusal: { kind: "policy", message?: string }`；Cindy 会清洗并截断 `message` 后按策略拒绝终止本轮。
 
 ### 入口进程
 
@@ -193,7 +209,7 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 [§4.12.4 childSpawn](plugin-node-worker.md#4124-宿主代启子进程childspawn) 同一通道,但由 Cindy 发起,
 不需要声明 `childSpawn`)。一个任务一个进程:
 
-- 工作目录是系统临时目录,环境与插件 Node 进程相同：默认保留原有基础环境；声明
+- 本机普通任务的工作目录是该任务的 `workingDir`（目录缺失、不可访问或落入插件目录内时回退到隔离临时目录）；只读审查、远程工作区（`--cindy-remote-workspace`）、访客分享（`--cindy-guest-workspace`）、应用工具限制模式（`--cindy-host-tools-only`）以及普通插件 worker / `childSpawn` 子进程的工作目录固定为隔离临时目录。环境与插件 Node 进程相同：默认保留原有基础环境；声明
   `node.inheritEnv: true` 时全量继承执行宿主已有环境，可能包含密钥，见
   [§4.12 继承宿主环境](plugin-node-worker.md#继承宿主环境);
 - `process.stdin` / `process.stdout` 只承载 ACP JSON-RPC,每条消息一行;日志写 `process.stderr`,
@@ -312,7 +328,7 @@ worker 只返回账号可显示的快照，例如：
 ```
 
 时间使用 Unix 毫秒，额度填剩余百分比（0–100），余额填币种及十进制字符串。只返回有依据的字段：
-可单独提供窗口或余额，也可两者都提供。标签应能区分套餐、模型组和周期。账号用量按需读取，
+可单独提供窗口或余额，也可两者都提供。`windows` 超过 24 条时只显示前 24 条，且不会用来选择账号，请把重要的排在前面；需要按余量选择账号时，请控制在 24 条以内。标签应能区分套餐、模型组和周期。账号用量按需读取，
 请把凭据留在 worker，避免把快照写入引擎列表。任务本身的上下文占用继续由 ACP `usage_update` 上报。
 
 支持分阶段读取的宿主会在 JSON-RPC 请求顶层提供 `cindy.usagePreview: true`。若已读到余量、仍在补全模型范围，worker 可先发一次 `cindy/harness-usage-preview` 通知，其 `params` 为 `{ requestId, usage }`，`requestId` 必须原样使用本次请求的 id。随后照常返回完整快照，两者使用同一读数时间。设置页可先显示预览，调度使用完整答复。读取余量超时可用 JSON-RPC 错误的 `data.reason: "usage-timeout"` 表示；用户重试时，宿主可附 `cindy.retryTimedOutUsage: true`。未提供 `usagePreview` 的宿主继续使用原有的单次答复。
@@ -357,13 +373,14 @@ Cindy 默认会根据 `agent_message_chunk`、`agent_thought_chunk`、工具暂�
 3. 主 worker 处理下面的方法(不带 `accountDir` 都指原有登录)：
    - `accountStatus({ harnessId, accountDir? })` → `null` 或 `{ state: "signed-in" | "signed-out", identity?: { email?, name?, detail? }, plan?, fingerprint?, models? }`。
      身份只给能显示的：邮箱、用户名，或「API Key ····abcd」这类说明；`fingerprint` 是同一账号的稳定摘要(例如 Key 的 sha256 前缀)，只用来识别重复登录；
-     `models` 只在这个账号的模型和引擎清单不同时给。
+     `models` 只在这个账号的模型和引擎清单不同时给。没给时，所选模型在引擎清单里、却不在该账号新会话的 `model` 配置项里，Cindy 会关掉这个会话改用下一个账号；
+     所有账号都不提供时报告没有可用账号，不会改用别的模型。
    - `accountLogin({ harnessId, accountDir?, methodId, secret? })` → `{ ok: true }` 或 `{ ok: false, error: "cancelled" | "timeout" | "busy" | "unsupported" | "invalid-secret" | "failed", message? }`。
      浏览器登录最长等 11 分钟，等待期间至少每 20 秒发一次进度 notification 或写一行 stderr，否则 60 秒没有动静就会超时。`secret` 只用来写进
      这个账号目录里 Agent 自己的凭据存储，不要写日志、不要回传。
    - `accountLoginCancel({ harnessId, accountDir? })` → `{ ok: true }`，结束正在等待的登录。
    - `usage` 多一个可选参数 `accountDir`，返回那个账号的用量。窗口可以加 `windowMinutes`(窗口长度，例如 5 小时为 300)和 `models`(这个窗口只限这些模型)，
-     Cindy 据此优先用快要作废的额度。
+     Cindy 据此优先用快要作废的额度。账号报告 `usage-limit` 后，Cindy 会立即重新读取它的用量。
 4. 让 Cindy 能换号与识别连接故障：Agent 在 `session/new`、`session/load`、`session/resume`、`session/prompt` 因账号或网络/代理原因失败时，入口在 JSON-RPC 错误里加
    `error.data._meta.cindy = { kind: "usage-limit" | "auth-required" | "overloaded" | "network-error", resetsAt?: <毫秒>, model?, proxy? }`：额度用完(有周期重置的给 `resetsAt`，
    余额不足这类没有重置时刻的不给)、需要重新登录、服务繁忙或限流、上游或出站代理不可达(`proxy` 可选，只放脱敏后的 `host:port` 或不含凭证的代理地址，避免把断网/代理拒连误判为账号故障或无法恢复历史会话；注意旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误视作无法恢复历史会话，需兼容旧端时优先在 `session/new` 和 `session/prompt` 上报 `network-error`)。若引擎向 `PUT /harnesses` 发布了具体模型列表，`session/new` 须返回对应 `model` 配置项，否则新建会话在缺少可用模型时会快速失败而不是继续发送 `session/prompt`（仅默认模型的引擎保持不发 `models` 列表即可）。其余消息原样转发。没有分类时 Cindy 只能识别启动失败和 `-32000` 登录失效。
@@ -409,6 +426,24 @@ button.addEventListener('click', async () => {
 4. **配置／模型探测必须响应取消并回收子进程**：用临时会话探测模型列表与 `efforts` 时，必须给探测加硬超时与并发上限，桥接取消或插件停用时立即中止探测子进程，并在升级 CLI 后回收旧安装目录。
 5. **外部 CLI 的工具数量上限**：部分外部 CLI 对所有 MCP 暴露的总工具数有共享上限，超限时可能丢弃后续工具；确保你的入口不额外膨胀冗余工具，并让 Cindy 的插件网关与 Orca 发现入口保持可用。
 6. **环境变量**：插件入口默认沿用基础环境和已有代理兼容；需要完整的 Proxy、证书或 CLI 环境时，声明 `node.inheritEnv: true`，按 [§4.12](plugin-node-worker.md#继承宿主环境) 全量继承执行宿主已有的环境。它不额外加载用户终端 shell 配置。CLI 专有路径或配置仍可通过插件设置提供，不假定宿主已持有所需变量。
+
+### 从其他界面发来的用户消息
+
+同一会话可能同时开在引擎自己的界面里。用户在那边发消息时，引擎可在该会话发标准 ACP `user_message_chunk`，
+Cindy 会把它显示为用户消息，并标明来自此插件。分段发送时用同一个 `messageId`，不同消息换新的 `messageId`。
+Cindy 自己发出的 `session/prompt` 或插话被原样回显时不会重复显示。这类消息只用于显示和历史，不作为用户授权。
+
+### 让用户打开引擎已有的会话
+
+用户可在「设置 → 任务导入」展开你的引擎，列出并打开它自己保存的会话。全部使用标准 ACP，不需要额外声明：
+
+- 在 `initialize` 声明 `sessionCapabilities.list` 后，Cindy 才会调用 `session/list`。只在用户展开或刷新时启动一次入口，
+  可能带 `cwd` 过滤，并按 `nextCursor` 翻页。没有 `sessionId` 或 `cwd` 的条目会被忽略。
+- 用户首次打开时，声明了 `loadSession` 就调用 `session/load`，即使同时声明 `resume`。返回响应前按原顺序发完全部历史，
+  用户消息用 `user_message_chunk`；响应之后才到的历史不会显示。没有历史也可以继续，Cindy 会提示历史不可见。
+- 只声明 `sessionCapabilities.resume` 时调用 `session/resume`；两者都没有时只展示列表。
+- 这次连接的 `mcpServers` 为空，读完历史就退出，不发 `session/prompt`。之后用户发消息时，Cindy 按平常的方式恢复同一个 `sessionId`。
+- 会话不存在或无法恢复时返回错误，不要改为新建会话。
 
 ### 子代理对话
 

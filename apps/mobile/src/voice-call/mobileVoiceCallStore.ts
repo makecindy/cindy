@@ -65,6 +65,8 @@ let state: MobileVoiceCallStoreState = {
   watchConnected: false,
 };
 
+let level = 0;
+
 let pendingSettingsAfterTranscript = false;
 
 let handlers: HostHandlers | null = null;
@@ -74,6 +76,7 @@ const questionStateBySession = new Map<
   { pending: boolean; target: MobileVoiceCallQuestionTarget | null }
 >();
 const listeners = new Set<() => void>();
+const levelListeners = new Set<() => void>();
 
 function sessionKey(deviceId: string, sessionId: string): string {
   return `${deviceId}\u0000${sessionId}`;
@@ -88,9 +91,33 @@ function emit(): void {
   }
 }
 
+function emitLevel(): void {
+  for (const listener of levelListeners) {
+    try {
+      listener();
+    } catch {
+    }
+  }
+}
+
 function setState(patch: Partial<MobileVoiceCallStoreState>): void {
   state = { ...state, ...patch };
   emit();
+}
+
+function snapshotEqualsIgnoringLevel(
+  prev: MobileVoiceCallSnapshot,
+  next: MobileVoiceCallSnapshot,
+): boolean {
+  const prevKeys = Object.keys(prev);
+  const nextKeys = Object.keys(next);
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of nextKeys) {
+    if (key === 'level') continue;
+    const field = key as keyof MobileVoiceCallSnapshot;
+    if (prev[field] !== next[field]) return false;
+  }
+  return true;
 }
 
 function syncInlineOwner(): void {
@@ -115,8 +142,19 @@ export const mobileVoiceCallStore = {
     };
   },
 
+  subscribeLevel(listener: () => void): () => void {
+    levelListeners.add(listener);
+    return () => {
+      levelListeners.delete(listener);
+    };
+  },
+
   getState(): MobileVoiceCallStoreState {
     return state;
+  },
+
+  getLevel(): number {
+    return level;
   },
 
   bindHost(next: HostHandlers | null): void {
@@ -149,14 +187,31 @@ export const mobileVoiceCallStore = {
     if (target == null) {
       pendingSettingsAfterTranscript = false;
     }
-    setState({
-      target,
-      snapshot,
-      startedAtMs,
-      ...(target == null
-        ? { transcriptOpen: false, settingsOpen: false, floatingDockTopInset: 0 }
-        : {}),
-    });
+    const levelChanged = !Object.is(level, snapshot.level);
+    const nonLevelChanged =
+      state.target !== target ||
+      state.startedAtMs !== startedAtMs ||
+      (target == null &&
+        (state.transcriptOpen || state.settingsOpen || state.floatingDockTopInset !== 0)) ||
+      !snapshotEqualsIgnoringLevel(state.snapshot, snapshot);
+    if (levelChanged) {
+      level = snapshot.level;
+    }
+    if (nonLevelChanged) {
+      setState({
+        target,
+        snapshot,
+        startedAtMs,
+        ...(target == null
+          ? { transcriptOpen: false, settingsOpen: false, floatingDockTopInset: 0 }
+          : {}),
+      });
+    } else if (levelChanged) {
+      state = { ...state, snapshot };
+    }
+    if (levelChanged) {
+      emitLevel();
+    }
   },
 
   setFloatingDockTopInset(inset: number): void {
@@ -194,7 +249,18 @@ export const mobileVoiceCallStore = {
   },
 
   retryCall(): void {
-    handlers?.retry();
+    const snapshot = state.snapshot;
+    const target = state.target;
+    if (!handlers || !target) return;
+    if (snapshot.phase !== 'error' && snapshot.phase !== 'paused') return;
+    mobileVoiceCallStore.setTargetAndSnapshot(target, {
+      ...snapshot,
+      phase: 'connecting',
+      error: null,
+      reconnecting: null,
+      exitCountdown: null,
+    });
+    handlers.retry();
   },
 
   openTranscript(): void {
@@ -301,7 +367,14 @@ export const mobileVoiceCallStore = {
       carPlayConnected: false,
       watchConnected: false,
     };
+    const levelChanged = !Object.is(level, 0);
+    if (levelChanged) {
+      level = 0;
+    }
     emit();
+    if (levelChanged) {
+      emitLevel();
+    }
   },
 };
 
@@ -318,5 +391,13 @@ export function useMobileVoiceFloatingTopInset(): number {
     mobileVoiceCallStore.subscribe,
     () => mobileVoiceCallStore.getState().floatingDockTopInset,
     () => mobileVoiceCallStore.getState().floatingDockTopInset,
+  );
+}
+
+export function useMobileVoiceCallLevel(): number {
+  return useSyncExternalStore(
+    mobileVoiceCallStore.subscribeLevel,
+    mobileVoiceCallStore.getLevel,
+    mobileVoiceCallStore.getLevel,
   );
 }

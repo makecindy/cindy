@@ -31,6 +31,7 @@ overrides:
   fast-uri: ^3.1.9
   sharp: ^0.35.6
   "@esbuild-kit/core-utils>esbuild": ^0.25.0
+  "tsup@8.5.1>esbuild": 0.28.1
   builder-util-runtime: ^9.7.0
   tinypool: ^2.2.0
   proxy-addr@^2.0.0: ^2.0.8
@@ -41,7 +42,7 @@ overrides:
   cross-spawn@^7.0.0: ^7.1.2
   undici@^6.0.0: ^6.29.2
   undici@^7.0.0: ^7.30.5
-  node-forge@^1.0.0: ^1.4.4
+  node-forge@^1.0.0: ^1.5.0
   dompurify@^3.0.0: ^3.5.1
   terser@^5.0.0: ^5.51.3
   exceljs>uuid: ^11.1.1
@@ -55,9 +56,11 @@ overrides:
   prosemirror-transform@^1.0.0: ^1.13.0
   source-map-js@^1.0.0: ^1.2.2
   unzipper@^0.10.0: ^0.12.4
-  hono@^4.0.0: ^4.13.16
+  hono@^4.0.0: ^4.13.26
+  es-toolkit@^1.0.0: ^1.53.1
   baseline-browser-mapping@^2.0.0: ^2.11.0
   postcss-selector-parser@^6.0.0: ^6.1.5
+  react-native-svg>css-select: ^7.0.0
   css-what@<8.1.0: ^8.1.0
   katex@^0.16.0: ^0.18.2
   glob@^10.0.0: ^14.0.9
@@ -68,7 +71,11 @@ overrides:
   ws@^8.0.0: ^8.23.0
   browserslist: ^4.28.7
   image-size: ^2.0.3
+  parse5@<8.1.1: ^8.1.1
+  http-cache-semantics@^4.0.0: ^4.3.0
+  plist@^3.0.0: 5.0.1
 patchedDependencies:
+  bonjour-service@1.4.4: dependency-patches/bonjour-service@1.4.4.patch
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
   harmonyos-sans-sc-webfont-splitted: dependency-patches/harmonyos-sans-sc-webfont-splitted.patch
@@ -89,6 +96,9 @@ patchedDependencies:
   react-native-reanimated@4.7.1: dependency-patches/react-native-reanimated@4.7.1.patch
   expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch
   '@electron-forge/plugin-vite@7.11.2': dependency-patches/@electron-forge__plugin-vite@7.11.2.patch
+  sortablejs@1.15.7: dependency-patches/sortablejs@1.15.7.patch
+  prosemirror-view@1.42.9: dependency-patches/prosemirror-view@1.42.9.patch
+  '@legendapp/list@3.3.3': dependency-patches/@legendapp__list@3.3.3.patch
 allowUnusedPatches: true
 allowBuilds:
   "@parcel/watcher": true

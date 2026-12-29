@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:hook-control:set-x-companion",
+  "row": "| `maker:hook-control:set-x-companion` | invoke | contract | — | 0 | `hook-control/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

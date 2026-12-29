@@ -271,7 +271,7 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
           }
         };
         if (name === CONSENT) return run();
-        const key = JSON.stringify([id, lease.key, team_id, toolArgs?.file_path, toolArgs?.channel_id, toolArgs?.thread_ts]);
+        const key = JSON.stringify([id, lease.key, team_id, toolArgs?.file_path, toolArgs?.channel_id, toolArgs?.thread_ts, toolArgs?.initial_comment]);
         const existing = sends.get(key);
         if (existing) return existing;
         const result = run().finally(() => sends.delete(key));

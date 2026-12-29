@@ -1,6 +1,7 @@
 import { app, net } from 'electron';
 import { request as httpRequest } from 'node:http';
 import * as https from 'node:https';
+import { ChatOfflineError } from './chatTransportRecovery.js';
 
 export const CHAT_REQUEST_TIMEOUT_MS = 15_000;
 export const CHAT_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
@@ -70,9 +71,12 @@ async function readResponseWithLimit(
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  controller.signal.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
       const next = await reader.read();
+      controller.signal.throwIfAborted();
       if (next.done) break;
       size += next.value.byteLength;
       if (size > maxBytes) {
@@ -82,7 +86,8 @@ async function readResponseWithLimit(
       chunks.push(next.value);
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
+    controller.signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
   return Buffer.concat(chunks);
 }
@@ -181,7 +186,12 @@ function performWithNodeHttp(options: ChatHttpRequestOptions): Promise<ChatTrans
 export function performChatHttpRequest(options: ChatHttpRequestOptions): Promise<ChatTransportResponse> {
   if (options.fetchImpl) return performWithNetFetch(options.fetchImpl, options);
   const useNetFetch = options.useNetFetch ?? shouldUseElectronNetFetch();
-  if (useNetFetch) return performWithNetFetch((url, init) => net.fetch(url, init), options);
+  if (useNetFetch) {
+    if (options.method === 'GET' && options.url.protocol === 'https:'
+      && /^\/v1\/conversations(?:\/[^/]+\/snapshot)?$/.test(options.url.pathname)
+      && net.isOnline?.() === false) return Promise.reject(new ChatOfflineError());
+    return performWithNetFetch((url, init) => net.fetch(url, init), options);
+  }
   return performWithNodeHttp(options);
 }
 

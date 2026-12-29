@@ -251,8 +251,16 @@ export class GhostLibrarySlot {
   private readonly pendingStrictDisposals = new Map<string, Set<(signal?: AbortSignal) => Promise<void>>>();
   private readonly stagingReleaseInflight = new Map<string, { count: number; drain: Promise<void> | null; resolveDrain: (() => void) | null }>();
   private readonly ghostExclusive = new Map<string, Promise<unknown>>();
+  private inFlightRequests = 0;
 
   constructor(private readonly deps: GhostLibrarySlotDeps) {}
+
+  maintenanceActiveCount(): number | null {
+    if (this.pendingStrictDisposals.size > 0) return null;
+    let count = this.inFlightRequests + this.writeEpochByStream.size + this.sessionTeardowns.size + this.relocating.size;
+    for (const state of this.stagingReleaseInflight.values()) count += state.count;
+    return count;
+  }
 
   setRelocating(ghostId: string, on: boolean): void {
     if (on) {
@@ -385,6 +393,7 @@ export class GhostLibrarySlot {
   }
 
   async handleLibraryRequest(ghostId: string, payload: unknown, window?: AuthorizedLibraryWindow): Promise<GhostPipeLibraryResult> {
+    this.inFlightRequests += 1;
     try {
       return await this.dispatch(ghostId, payload, window);
     } catch (err) {
@@ -396,6 +405,8 @@ export class GhostLibrarySlot {
         error: err instanceof Error ? err.message : String(err),
       });
       return fail('INTERNAL', 'Library 操作失败(主机内部错误)');
+    } finally {
+      this.inFlightRequests -= 1;
     }
   }
 
@@ -541,6 +552,7 @@ export class GhostLibrarySlot {
   }
 
   async resolvePanelFilePath(ghostId: string, relPath: string): Promise<string | null> {
+    this.inFlightRequests += 1;
     try {
       if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
       const preparing = this.deps.prepareRequest?.(ghostId);
@@ -554,6 +566,8 @@ export class GhostLibrarySlot {
       return resolved;
     } catch {
       return null;
+    } finally {
+      this.inFlightRequests -= 1;
     }
   }
 
@@ -564,31 +578,36 @@ export class GhostLibrarySlot {
     assertCurrent(): void;
     onProgress?(bytes: number, total?: number): void;
   }) {
-    if (!this.checkEligibility(this.deps.getGhost(ghostId))) {
-      return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: '插件未声明或未获准使用 Library' };
-    }
-    const target = this.captureRequestTarget(ghostId);
-    const preparing = this.deps.prepareRequest?.(ghostId);
-    if (preparing) await preparing;
-    return this.runGhostExclusive(ghostId, async () => {
-      input.assertCurrent();
-      const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
-      const assertCurrent = () => {
-        input.assertCurrent();
-        this.assertRequestCurrent(ghostId, target, session);
-      };
-      assertCurrent();
-      if (this.deps.routedWindows) {
-        const failure = await this.probeSessionRoot(session);
-        assertCurrent();
-        if (failure) return failure;
+    this.inFlightRequests += 1;
+    try {
+      if (!this.checkEligibility(this.deps.getGhost(ghostId))) {
+        return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: '插件未声明或未获准使用 Library' };
       }
-      const result = await this.observeVaultOperation(session, () => session.vault.importStream({ ...input, assertCurrent }));
-      assertCurrent();
-      if (!result.ok) return result;
-      return { ...result, ref: `library:${result.path}`,
-        libraryGeneration: session.generation, libraryIdentity: session.identity };
-    });
+      const target = this.captureRequestTarget(ghostId);
+      const preparing = this.deps.prepareRequest?.(ghostId);
+      if (preparing) await preparing;
+      return await this.runGhostExclusive(ghostId, async () => {
+        input.assertCurrent();
+        const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
+        const assertCurrent = () => {
+          input.assertCurrent();
+          this.assertRequestCurrent(ghostId, target, session);
+        };
+        assertCurrent();
+        if (this.deps.routedWindows) {
+          const failure = await this.probeSessionRoot(session);
+          assertCurrent();
+          if (failure) return failure;
+        }
+        const result = await this.observeVaultOperation(session, () => session.vault.importStream({ ...input, assertCurrent }));
+        assertCurrent();
+        if (!result.ok) return result;
+        return { ...result, ref: `library:${result.path}`,
+          libraryGeneration: session.generation, libraryIdentity: session.identity };
+      });
+    } finally {
+      this.inFlightRequests -= 1;
+    }
   }
 
   private async confirmLiveCustomRoot(
@@ -1273,14 +1292,17 @@ export class GhostLibrarySlot {
     session: GhostLibrarySession,
     dbPath: unknown,
     assertCurrent?: () => void,
+    readonly = false,
   ): Promise<{ abs: string } | GhostPipeLibraryResult> {
     const reason = validateLibraryRelPath(dbPath);
     if (reason) return fail('PATH_INVALID', `dbPath 非法:${reason}`, 'INVALID_REQUEST');
     const { id } = session.readonlyEpoch;
     const abs = await session.vault.resolveDbTarget(dbPath as string, failure => this.observeLibraryAvailability(session, id, failure));
     if (abs === null) return fail('PATH_INVALID', 'dbPath 越界或目标不可用作数据库', 'INVALID_REQUEST');
-    const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
-    if (gate) return this.vaultFailure(session, id, gate);
+    if (!readonly) {
+      const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
+      if (gate) return this.vaultFailure(session, id, gate);
+    }
     return { abs };
   }
 
@@ -1687,7 +1709,15 @@ export class GhostLibrarySlot {
       }
       case 'db.exec': {
         const diskGate = await this.dbDiskGate(session);
-        if (diskGate) return diskGate;
+        if (diskGate) {
+          this.assertRequestCurrent(ghostId, session.requestTarget, session);
+          const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent, true);
+          this.assertRequestCurrent(ghostId, session.requestTarget, session);
+          if (!('abs' in resolved)) return resolved;
+          const r = await session.sql.exec(resolved.abs, req.sql as string, req.params, { readonlyOnly: true });
+          if (!r.ok && r.code === 'DB_WRITE_BLOCKED') return diskGate;
+          return this.dbResultToPipe(op, r);
+        }
         const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;

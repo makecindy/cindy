@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readlink, realpath } from 'node:fs/promises';
-import type { BigIntStats } from 'node:fs';
-import { join } from 'node:path';
+import { constants, type BigIntStats } from 'node:fs';
+import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
+import { grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
+import { buildRemoteDaemonPaths, isSafeVersionString } from '../../../remote-daemon/src/paths.js';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
+import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
 
 export interface WriterBoot {
@@ -95,7 +98,133 @@ function encodeFields(path: string, stat: BigIntStats) {
 }
 type ShmFields = Map<string, string>;
 
+const MANAGED_REMOTE_DAEMON_DIRS = new Set(['remote-daemon', 'remote-desktop-service']);
+const MANAGED_REMOTE_DAEMON_LINKS = new Set(['current', 'previous']);
+const DESKTOP_SERVICE_DIR = 'remote-desktop-service';
+const RECOVERY_GRANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const RECOVERY_SCOPE = /^[0-9a-f]{64}$/;
+const RECOVERY_JSON_MAX_BYTES = 64n * 1024n;
+const DEVICE_LINK_SETTINGS_MAX_BYTES = 1024n * 1024n;
+
+async function pathExistsNoFollow(path: string): Promise<boolean> {
+  const stat = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  return stat !== null;
+}
+
+async function readRegularJson(path: string, maxBytes = RECOVERY_JSON_MAX_BYTES): Promise<Record<string, unknown> | null> {
+  const before = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!before || !before.isFile() || before.nlink !== 1n || before.size > maxBytes) {
+    return null;
+  }
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => null);
+  if (!handle) return null;
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== before.dev ||
+        opened.ino !== before.ino || opened.size > maxBytes) {
+      return null;
+    }
+    const value: unknown = JSON.parse(await handle.readFile({ encoding: 'utf8' }));
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function authorizedRecoveryFileName(root: string, serviceDir: string): Promise<string | null> {
+  const grant = await readRegularJson(grantPath(serviceDir));
+  if (!grant || typeof grant.id !== 'string' || !RECOVERY_GRANT_ID.test(grant.id) ||
+      typeof grant.scope !== 'string' || !RECOVERY_SCOPE.test(grant.scope) ||
+      typeof grant.installDir !== 'string' || !isAbsolute(grant.installDir) ||
+      (grant.serviceName !== 'cindy' && grant.serviceName !== 'cindycn')) {
+    return null;
+  }
+  if (await pathExistsNoFollow(stopRequestPath(serviceDir)) ||
+      await pathExistsNoFollow(removedScopePath(serviceDir, grant.scope))) {
+    return null;
+  }
+  const session = await readRegularJson(join(root, 'app-session.json'));
+  if (session?.activeMode !== 'cloud') return null;
+  const settings = await readRegularJson(join(root, 'device-link-settings.json'), DEVICE_LINK_SETTINGS_MAX_BYTES);
+  const revoked = settings?.revokedControllers ?? [];
+  if (settings?.remoteControlEnabled !== true || settings?.remoteDesktopEnabled !== true ||
+      !Array.isArray(revoked) || revoked.some(id => typeof id !== 'string' || !id)) {
+    return null;
+  }
+  return 'recovery-' + grant.id;
+}
+
+function comparablePath(value: string): string {
+  const plain = process.platform === 'win32'
+    ? value.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '')
+    : value;
+  const resolved = resolve(plain);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function sameLinkEntry(before: BigIntStats, after: BigIntStats): boolean {
+  return after.isSymbolicLink() && before.dev === after.dev && before.ino === after.ino &&
+    before.birthtimeNs === after.birthtimeNs && before.ctimeNs === after.ctimeNs && before.mode === after.mode;
+}
+
+async function verifyManagedRemoteDaemonLink(
+  managedDir: string,
+  path: string,
+  stat: BigIntStats,
+): Promise<string> {
+  if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const versionsDir = join(managedDir, 'versions');
+  const [versionsStat, realVersions, raw, destination] = await Promise.all([
+    lstat(versionsDir, { bigint: true }),
+    realpath(versionsDir),
+    readlink(path),
+    realpath(path),
+  ]).catch(() => {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  });
+  if (!versionsStat.isDirectory() || realVersions !== versionsDir || !raw || raw.includes('\0') ||
+      /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw)) {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+  const isAbsoluteTarget = isAbsolute(raw);
+  const declared = isAbsoluteTarget ? resolve(raw) : resolve(managedDir, raw);
+  const version = basename(declared);
+  if (!isSafeVersionString(version)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const expectedAbsolute = join(versionsDir, version);
+  const expectedRelative = join('versions', version);
+  const matchesTarget = isAbsoluteTarget
+    ? comparablePath(raw) === comparablePath(expectedAbsolute)
+    : raw === expectedRelative || (process.platform === 'win32' &&
+        raw.replaceAll('/', '\\').toLowerCase() === expectedRelative.toLowerCase());
+  if (!matchesTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  if (comparablePath(dirname(destination)) !== comparablePath(realVersions) ||
+      comparablePath(basename(destination)) !== comparablePath(version)) {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+  const [landed, after] = await Promise.all([
+    lstat(destination, { bigint: true }),
+    lstat(path, { bigint: true }),
+  ]).catch(() => {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  });
+  if (!landed.isDirectory() || !sameLinkEntry(stat, after)) {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+  return raw;
+}
+
 async function scanSharedProfile(root: string, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
+  const managedLinks = await readManagedSkillLinks(root);
   const shm = new Map<string, string>();
   const hash = createHash('sha256').update('shared-profile-business-state-v3\0');
   const logs = join(root, 'logs');
@@ -104,6 +233,21 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
   const versionPending = join(root, 'cindy-versions', 'pending.json');
   const clients = join(root, CLIENT_REGISTRY_DIRECTORY);
   const clientLocks = ['', '-wal', '-shm', '-journal'].map(suffix => CLIENT_REGISTRY_MIGRATION_LOCK + suffix);
+  const managedDaemonDirs = new Set([...MANAGED_REMOTE_DAEMON_DIRS].map(name => join(root, name)));
+  const desktopServiceDir = join(root, DESKTOP_SERVICE_DIR);
+  const desktopServiceStateDir = join(desktopServiceDir, 'state');
+  const daemonRuntimeFiles = new Set<string>();
+  const daemonTokens = new Set<string>();
+  for (const directory of managedDaemonDirs) {
+    const paths = buildRemoteDaemonPaths(directory);
+    daemonRuntimeFiles.add(paths.endpointFile);
+    daemonRuntimeFiles.add(paths.upgradeStateFile);
+    daemonRuntimeFiles.add(join(paths.logsDir, 'remote-daemon.stdout.log'));
+    daemonRuntimeFiles.add(join(paths.logsDir, 'remote-daemon.stderr.log'));
+    daemonRuntimeFiles.add(join(paths.logsDir, 'startup.log'));
+    daemonRuntimeFiles.add(join(paths.logsDir, 'startup.log.1'));
+    daemonTokens.add(paths.tokenFile);
+  }
   async function skipClientRegistration(path: string, name: string, stat: BigIntStats) {
     if (/^Singleton(?:Lock|Cookie|Socket)$/.test(name)) {
       if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -126,6 +270,9 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
   }
   async function visit(directory: string) {
     const names = new Set((await readdir(directory)).sort());
+    const recoveryFileName = directory === desktopServiceStateDir
+      ? await authorizedRecoveryFileName(root, desktopServiceDir)
+      : null;
     for (const name of names) {
       const path = join(directory, name);
       if (path === fencedRegistry && directory === root && name === '.dev-instances') continue;
@@ -152,6 +299,30 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (directory === join(root, 'cindy-versions', 'launches') && /^[a-f0-9-]{36}\.json$/i.test(name))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (managedDaemonDirs.has(directory) && MANAGED_REMOTE_DAEMON_LINKS.has(name)) {
+        const linkTarget = await verifyManagedRemoteDaemonLink(directory, path, stat);
+        hash.update(encodeFields(path, stat));
+        hash.update(JSON.stringify(['managed-remote-daemon-link', path, linkTarget]));
+        continue;
+      }
+      if (daemonRuntimeFiles.has(path) || daemonTokens.has(path)) {
+        if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        if (daemonTokens.has(path)) {
+          hash.update(JSON.stringify([path, 'daemon-token', ...[stat.dev, stat.mode, stat.size].map(String)]));
+        }
+        continue;
+      }
+      if (recoveryFileName !== null && name === recoveryFileName) {
+        if (!stat.isFile() || stat.nlink !== 1n) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        hash.update(JSON.stringify([path, 'recovery-file', ...[stat.dev, stat.mode, stat.size].map(String)]));
+        continue;
+      }
+      const managedTarget = path !== logs ? await managedLinks.verify(path, stat) : null;
+      if (managedTarget !== null) {
+        hash.update(encodeFields(path, stat));
+        hash.update(JSON.stringify(['managed-skill-link', path, managedTarget]));
+        continue;
+      }
       if ((path === logs && !stat.isDirectory()) || (!stat.isDirectory() && !stat.isFile())) throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (directory === root && stat.isFile() && stat.nlink === 1n) {
         const databaseName = name.replace(/-(?:journal|wal|shm)$/, '');

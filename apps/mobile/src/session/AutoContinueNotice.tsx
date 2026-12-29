@@ -15,10 +15,11 @@ interface WaitAction {
 }
 
 export function AutoContinueNotice({
-  title, status, testID, message, changeModel, cancel, busy, disabledReason, suggestion, detailActions, onDiagnose,
+  title, status, testID, message, footer, changeModel, cancel, busy, disabledReason, suggestion, detailActions, onDiagnose,
 }: {
   title: string;
   status: ReactNode;
+  footer?: ReactNode;
   testID: string;
   message: string;
   changeModel?: WaitAction;
@@ -80,6 +81,7 @@ export function AutoContinueNotice({
         </View>
       ) : null}
       {disabledReason ? <Text style={styles.status} testID="queue.inline.errorDisabledReason">{disabledReason}</Text> : null}
+      {footer}
       {expanded ? (
         <View>
           {suggestion ? <Text style={styles.status}>{suggestion}</Text> : null}

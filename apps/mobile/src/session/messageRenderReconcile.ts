@@ -155,6 +155,10 @@ function reconcileRenderItem(
         ? prior
         : next;
     }
+    case 'history_gap': {
+      const prior = previous as Extract<ReconciledRenderItem, { type: 'history_gap' }>;
+      return prior.loading === next.loading ? prior : next;
+    }
     case 'bot_started_tasks': {
       const prior = previous as Extract<ReconciledRenderItem, { type: 'bot_started_tasks' }>;
       return botStartedTasksEqual(prior.tasks, next.tasks) ? prior : next;
@@ -200,6 +204,7 @@ function normalizedMessageEqual(
     && previous.label === next.label
     && previous.body === next.body
     && previous.secondaryBody === next.secondaryBody
+    && previous.toolResultIsError === next.toolResultIsError
     && previous.systemCardType === next.systemCardType
     && previous.align === next.align
     && previous.createdAt === next.createdAt

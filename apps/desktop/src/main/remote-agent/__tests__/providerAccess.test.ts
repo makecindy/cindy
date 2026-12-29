@@ -9,9 +9,11 @@ import { providerShareGuestPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { startRemoteAgentSession } from '../controller/startRemote';
+import { createIpcError } from '../../../shared/ipc-errors';
+import { OWNER_TOKEN_LIMIT_UNREADABLE } from '../../../shared/providerShareBudget';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from '../host/providerAccess';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
-import { captureGuestRequestUsage, guestProviderModelAllowed, guestProviderRouteForToken, resetGuestProviderRoutesForTest } from '../../maker-host/guest-provider-route-store';
+import { captureGuestRequestUsage, checkGuestProviderModel, guestProviderModelAllowed, guestProviderRouteForToken, resetGuestProviderRoutesForTest } from '../../maker-host/guest-provider-route-store';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
 
@@ -27,6 +29,67 @@ const view = (id: string, models: string[]): ProviderView => ({
 describe('resolveSharedProviderId', () => {
   const views = [view('xd', ['opus']), view('spark', ['opus', 'sonnet'])];
   const sharedOnly = (allowed: string[]) => (providerId: string) => allowed.includes(providerId);
+
+  it.each([{}, { runtimeAxes: { effort: null, fastMode: false } }])('isolates unreadable limits to providers offering the requested model with %j', (context) => {
+    const allowed = (id: string) => {
+      if (id === 'xd') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(resolveSharedProviderId(views, allowed, 'claude-code', 'sonnet', null, context)).toBe('spark');
+    expect(() => resolveSharedProviderId(views, allowed, 'claude-code', 'opus', 'xd', context)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+    expect(() => resolveSharedProviderId([views[0]!], allowed, 'claude-code', 'opus', null, context)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+    expect(() => resolveSharedProviderId(views, allowed, 'claude-code', 'opus', null, context)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+  });
+
+  it.each([
+    ['disconnected', { connected: false }],
+    ['suspended', { suspended: true }],
+    ['model disabled', { models: { 'claude-code': [{ id: 'opus', name: 'opus', disabled: true, efforts: [], defaultEffort: null }] } }],
+    ['routing disabled', { routing: { 'claude-code': { disabled: true } } }],
+  ])('ignores unreadable limits on ineligible %s providers during auto-selection', (_label, patch) => {
+    const ineligible = { ...view('xd', ['opus']), ...patch } as unknown as ProviderView;
+    const candidateViews = [ineligible, view('spark', ['opus', 'sonnet'])];
+    const allowed = (id: string) => {
+      if (id === 'xd') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(resolveSharedProviderId(candidateViews, allowed, 'claude-code', 'opus', null)).toBe('spark');
+    expect(resolveSharedProviderId(candidateViews, allowed, 'claude-code', 'opus', null, { runtimeAxes: { effort: null, fastMode: false } })).toBe('spark');
+  });
+
+  it.each([{}, { runtimeAxes: { effort: null, fastMode: false } }])('checks only the preferred provider for a shared model with %j', (context) => {
+    const allowed = vi.fn((id: string) => {
+      if (id === 'spark') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    });
+    expect(resolveSharedProviderId([...views].reverse(), allowed, 'claude-code', 'opus', null, context)).toBe('xd');
+    expect(allowed.mock.calls).toEqual([['xd']]);
+  });
+
+  it('ignores an unreadable secondary provider when falling back to disabled models', () => {
+    const disabled = views.map(provider => ({
+      ...provider,
+      models: { 'claude-code': [{ id: 'opus', name: 'opus', disabled: true, efforts: [], defaultEffort: null }] },
+    })) as unknown as ProviderView[];
+    const allowed = (id: string) => {
+      if (id === 'spark') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(resolveSharedProviderId(disabled, allowed, 'claude-code', 'opus', null)).toBe('xd');
+  });
+
+  it('still rejects unreadable fallback provider when no eligible provider can serve the model', () => {
+    const disabledOpus = {
+      ...view('xd', ['opus']),
+      models: { 'claude-code': [{ id: 'opus', name: 'opus', disabled: true, efforts: [], defaultEffort: null }] },
+    } as unknown as ProviderView;
+    const allowed = (id: string) => {
+      if (id === 'xd') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(() => resolveSharedProviderId([disabledOpus], allowed, 'claude-code', 'opus', null)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+    expect(resolveSharedProviderId([disabledOpus], allowed, 'claude-code', 'opus', null, { runtimeAxes: { effort: null, fastMode: false } })).toBeNull();
+  });
 
   it('only accepts an explicit source this computer opened for remote use', () => {
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', 'spark')).toBe('spark');
@@ -158,6 +221,36 @@ describe('guest proxy binding for direct shares and same-account group relays', 
     expect(checks).toEqual(['alice', 'alice', 'alice', undefined]);
   });
 
+  it('propagates relay 30d token limit denials and treats memberTokenLimit as restricted', async () => {
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus', 'sonnet'])],
+      guestAccess: () => ({ providerId: 'spark', memberId: 'alice' }),
+      ownerAllowed: () => true,
+      providerAllowed: () => true,
+      modelAccess: {
+        allows: () => true,
+        read: () => ({ models: null, providerModels: null, memberTokenLimit: { enabled: true } }),
+      },
+    });
+    const guest = await binder({
+      kind: 'claude-code',
+      hostSessionId: 'guest-token-limit',
+      sessionId: 'guest-task-limit',
+      providerId: 'spark',
+      controller: providerShareGuestPeer('share', 'alice', 'phone'),
+      isCurrent: () => true,
+      relayModelAccess: {
+        models: ['opus', 'sonnet'],
+        allows: async () => {
+          throw new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] limit reached');
+        },
+      },
+    });
+    expect(await guest!.allowsModel!('opus')).toBe(false);
+    expect(guest!.modelDenial?.('opus')?.code).toBe('REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
+    guest?.release();
+  });
+
   it('pins each concurrent delegated task to its own local provider and model', async () => {
     const peer = providerShareGuestPeer('share-1', 'member-1', 'guest-device');
     const taskProviders = new Map([['task-spark', 'spark'], ['task-xd', 'xd']]);
@@ -212,6 +305,29 @@ describe('guest proxy binding for direct shares and same-account group relays', 
     expect(await binding?.allowsModel?.('sonnet')).toBe(true);
     binding?.release();
   });
+  it('tells a failed relay check apart from a refusal and a usage limit, then recovers', async () => {
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus'])], ownerAllowed: () => false, providerAllowed: () => true,
+      guestAccess: () => ({ providerId: 'spark', memberId: 'm' }),
+      modelAccess: { allows: () => true, read: () => ({ models: null, providerModels: null }) },
+    });
+    let answer: () => Promise<boolean> = async () => true;
+    await binder({ kind: 'claude-code', controller: providerShareGuestPeer('share', 'alice', 'phone'), providerId: 'spark',
+      sessionId: 'remote', hostSessionId: 'relay-check', isCurrent: () => true,
+      relayModelAccess: { models: ['opus'], allows: () => answer() } });
+    const check = () => checkGuestProviderModel('spark', 'opus', 'relay-check');
+
+    answer = () => Promise.reject(new Error('aborted'));
+    expect(await check()).toBe('check-failed');
+    expect(await guestProviderModelAllowed('spark', 'opus', 'relay-check')).toBe(false);
+    answer = async () => false;
+    expect(await check()).toBe('denied');
+    answer = () => Promise.reject(new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] limit'));
+    expect(await check()).toBe('denied');
+    answer = async () => true;
+    expect(await check()).toBe('allowed');
+  });
+
   it('rejects a failed grant query or one arriving after the task binding was released', async () => {
     let finish!: (allowed: boolean) => void;
     let unavailable = true;
@@ -307,7 +423,7 @@ async function setup(allowed: Set<string>, guest?: { sharedProviderId: string },
   const binds: Array<{ hostSessionId: string; providerId: string }> = [];
   const releases = { count: 0 };
   const views = guest ? [view('xd', ['opus', 'haiku']), view('spark', ['opus', 'sonnet'])] : [view('xd', ['opus']), view('spark', ['opus'])];
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     startHosted: async (input) => {
       inputs.push(input);
@@ -438,5 +554,122 @@ describe.each([false, true])('remote model access, shared guest=%s', (guest) => 
       expect(calls.sends).toBe(1);
       await handle.close({ reason: 'navigation' });
     } finally { host.dispose(); }
+  });
+});
+
+describe('resolveSharedProviderId quota-aware selection', () => {
+  const quotaError = (id: string) =>
+    Object.assign(new Error(`[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] ${id}`), {
+      code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED',
+    });
+
+  it.each([false, true])('skips exhausted unrelated and fallback providers during unpinned selection (runtimeAxes=%s)', (withAxes) => {
+    const views = [view('exhausted-other', ['haiku']), view('exhausted-opus', ['opus']), view('healthy-opus', ['opus'])];
+    const exhausted = new Set(['exhausted-other', 'exhausted-opus']);
+    const assertQuota = vi.fn((id: string) => {
+      if (exhausted.has(id)) throw quotaError(id);
+    });
+    const baseContext = {
+      ...(withAxes ? { runtimeAxes: { effort: null, fastMode: false } } : {}),
+      quotaAllows: (id: string) => !exhausted.has(id),
+      assertQuota,
+    };
+
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, baseContext)).toBe('healthy-opus');
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'sonnet', null, baseContext)).toBeNull();
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'haiku', null, baseContext))
+      .toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-other');
+
+    assertQuota.mockClear();
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', 'exhausted-opus', baseContext))
+      .toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+
+    assertQuota.mockClear();
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', 'missing-provider', baseContext)).toBeNull();
+    expect(assertQuota).not.toHaveBeenCalled();
+  });
+
+  it('reports quota denial instead of falling back to a disabled model copy on another provider', () => {
+    const disabledCopy = (id: string) => ({
+      ...view(id, []),
+      models: {
+        'claude-code': [{ id: 'opus', name: 'opus', efforts: [], defaultEffort: null, disabled: true }],
+      },
+    }) as unknown as ProviderView;
+    const views = [view('exhausted-opus', ['opus']), disabledCopy('disabled-opus')];
+    const assertQuota = vi.fn((id: string) => {
+      if (id === 'exhausted-opus') throw quotaError(id);
+    });
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, {
+      quotaAllows: (id) => id !== 'exhausted-opus',
+      assertQuota,
+    })).toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+
+    assertQuota.mockClear();
+    const disabledOnly = [disabledCopy('exhausted-opus'), disabledCopy('healthy-disabled')];
+    expect(() => resolveSharedProviderId(disabledOnly, () => true, 'claude-code', 'opus', null, {
+      quotaAllows: (id) => id !== 'exhausted-opus',
+      assertQuota,
+    })).toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+  });
+
+  it('still fails closed when the preferred provider has an unreadable owner limit', () => {
+    const views = [view('broken-opus', ['opus']), view('healthy-opus', ['opus'])];
+    const quotaAllows = (id: string) => {
+      if (id === 'broken-opus') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, {
+      quotaAllows,
+      assertQuota: () => {},
+    })).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+  });
+
+  it('does not invoke isAllowed for an explicit provider absent from views', () => {
+    const isAllowed = vi.fn(() => {
+      throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+    });
+    expect(resolveSharedProviderId([view('spark', ['opus'])], isAllowed, 'claude-code', 'opus', 'missing-provider')).toBeNull();
+    expect(isAllowed).not.toHaveBeenCalled();
+  });
+
+  it('skips runtime-incompatible fallback providers to find a compatible provider with quota', () => {
+    const withFast = (id: string, supportsFastMode = false) => ({
+      ...view(id, []),
+      models: {
+        'claude-code': [{ id: 'opus', name: 'opus', efforts: [], defaultEffort: null, supportsFastMode }],
+      },
+    }) as unknown as ProviderView;
+    const views = [withFast('exhausted-fast', true), withFast('healthy-no-fast'), withFast('healthy-fast', true)];
+    const assertQuota = vi.fn((id: string) => {
+      if (id === 'exhausted-fast') throw quotaError(id);
+    });
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, {
+      runtimeAxes: { effort: null, fastMode: true },
+      quotaAllows: (id) => id !== 'exhausted-fast',
+      assertQuota,
+    })).toBe('healthy-fast');
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(() => resolveSharedProviderId(views.slice(0, 2), () => true, 'claude-code', 'opus', null, {
+      runtimeAxes: { effort: null, fastMode: true },
+      quotaAllows: (id) => id !== 'exhausted-fast',
+      assertQuota,
+    })).toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-fast');
+
+    expect(() => resolveSharedProviderId([withFast('healthy-no-fast')], () => true, 'claude-code', 'opus', null, {
+      runtimeAxes: { effort: null, fastMode: true },
+      quotaAllows: () => true,
+      assertQuota,
+    })).toThrow('Fast setting');
   });
 });

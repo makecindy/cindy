@@ -21,6 +21,17 @@ export interface MobileMediaPlayerStatus {
   error?: string;
 }
 
+export const DEFAULT_MEDIA_PLAYER_BASE_URL = 'https://xdt-maker-mobile.local';
+
+export function resolveMediaPlayerBaseUrl(url: string): string {
+  const match = /^http:\/\/127\.0\.0\.1:(\d{1,5})\//i.exec(url);
+  if (match) {
+    const port = Number(match[1]);
+    if (port >= 1 && port <= 65535) return `http://127.0.0.1:${port}/`;
+  }
+  return DEFAULT_MEDIA_PLAYER_BASE_URL;
+}
+
 export function buildMediaPlayerWebViewCommand(command: MobileMediaPlayerCommand, value?: number | boolean): string {
   return JSON.stringify({
     type: 'xdt-media-player/command',
@@ -66,6 +77,7 @@ export function buildMediaPlayerWebViewHtml({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <link rel="icon" href="data:," />
   <style>
     html, body {
       background: ${externalControls ? 'transparent' : bodyBg};

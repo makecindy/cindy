@@ -17,7 +17,7 @@ const loaded: AddKeyToAgentResult = { success: true, failureReason: null, errorH
 
 async function agentServer(root: string) {
   const pipe = process.platform === 'win32';
-  const address = pipe ? String.raw`\\.\pipe\cindy-key-action-` + randomUUID() : path.join(root, 'agent.sock');
+  const address = pipe ? String.raw`\\.\pipe\cindy-key-action-` + randomUUID() : path.join(root, 'a');
   const received: string[] = [];
   const errors: Error[] = [];
   let generation = 0;
@@ -70,7 +70,7 @@ function send(address: string, text: string) {
 }
 
 async function fixture(options: { session?: boolean; unverified?: boolean } = {}) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'key-action-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ka-')));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'home'));
   const directory = path.join(root, 'home', '.ssh');
@@ -179,10 +179,22 @@ it('rejects an unlinked Linux socket even with identical path metadata and relea
   }
 });
 
-it('refuses to write with an unverifiable original agent even if it stays unavailable', async () => {
+it('generates without loading when the original agent cannot be verified and still refuses explicit loads', async () => {
   const f = await fixture({ unverified: true });
-  await expect(f.core.generate(f.event, f.ticket('generate'), { name: 'fixture' })).rejects.toThrow('PRECONDITION_FAILED');
-  expect([f.state.writes, f.state.loads.length, f.agent.received.length, fs.existsSync(f.directory)]).toEqual([0, 0, 0, false]);
+  const grant = f.ticket('generate');
+  hidden(grant);
+  const receipt = await f.core.generate(f.event, grant, { name: 'fixture', passphrase: secret });
+  expect(receipt).toMatchObject({
+    requestId: grant.requestId, action: 'generate', outcome: 'generated-load-failed',
+    agentFailureReason: 'agent_unavailable', agentErrorHint: 'SSH agent or key changed',
+  });
+  expect(f.exists('fixture')).toBe(true);
+  expect([f.state.writes, f.state.loads.length, f.agent.received.length]).toEqual([1, 0, 0]);
+  hidden(receipt);
+  const load = f.ticket('load');
+  await expect(f.core.load(f.event, load, { privateKeyPath: path.join(f.directory, 'fixture'), passphrase: secret }))
+    .rejects.toThrow('PRECONDITION_FAILED');
+  expect([f.state.loads.length, f.agent.received.length]).toEqual([0, 0]);
 });
 
 it('generates and loads through the original agent with single-use tickets and acknowledgements', async () => {

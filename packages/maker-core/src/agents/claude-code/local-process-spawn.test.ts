@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { fstatSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
 
@@ -31,6 +31,7 @@ function makeChild(pid = 4321) {
 }
 
 function spawnProcess(overrides: {
+  shouldTerminateAfterStdoutEnd?: () => boolean;
   registerProcess?: (pid: number) => void | (() => void);
   trackDebugFile?: () => () => void;
   onStderr?: (chunk: string) => void;
@@ -58,6 +59,79 @@ function spawnProcess(overrides: {
 
 beforeEach(() => {
   mocks.spawn.mockReset();
+});
+
+describe('observed Claude task stdout', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  function observe() {
+    const child = makeChild();
+    const controller = new AbortController();
+    const shouldTerminateAfterStdoutEnd = vi.fn(() => true);
+    const dispose = vi.fn();
+    const onExit = vi.fn();
+    mocks.spawn.mockReturnValueOnce(child);
+    spawnProcess({ shouldTerminateAfterStdoutEnd, onExit, signal: controller.signal, registerProcess: () => dispose });
+    return { child, controller, shouldTerminateAfterStdoutEnd, onExit, dispose };
+  }
+
+  it('retires only the child with a closed output and leaves exit reporting to the SDK', () => {
+    const first = observe();
+    const next = observe();
+    first.child.stdout.emit('end');
+    vi.advanceTimersByTime(249);
+    expect(first.child.kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(first.shouldTerminateAfterStdoutEnd).toHaveBeenCalledOnce();
+    expect(first.child.kill.mock.calls).toEqual([['SIGTERM']]);
+    expect(first.dispose).not.toHaveBeenCalled();
+    expect(first.onExit).not.toHaveBeenCalled();
+    first.child.emit('exit', null, 'SIGTERM');
+    vi.advanceTimersByTime(60_000);
+    expect(first.child.kill).toHaveBeenCalledOnce();
+    expect(first.dispose).toHaveBeenCalledOnce();
+    expect(first.onExit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stdoutDisconnected: true }));
+    expect(next.child.kill).not.toHaveBeenCalled();
+    expect(next.shouldTerminateAfterStdoutEnd).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('escalates once if the child ignores the termination request', () => {
+    const { child, shouldTerminateAfterStdoutEnd } = observe();
+    child.stdout.emit('end');
+    vi.advanceTimersByTime(250);
+    child.killed = true;
+    vi.advanceTimersByTime(3_000);
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    expect(shouldTerminateAfterStdoutEnd).toHaveBeenCalledOnce();
+    child.emit('exit', null, 'SIGKILL');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([0, 17, 'SIGKILL'] as const)('preserves a prompt exit (%s) after EOF', (status) => {
+    const { child, onExit, shouldTerminateAfterStdoutEnd } = observe();
+    child.stdout.emit('end');
+    vi.advanceTimersByTime(200);
+    const [code, signal] = typeof status === 'number' ? [status, null] : [null, status];
+    child.emit('exit', code, signal);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ exitCode: code, signal }));
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(shouldTerminateAfterStdoutEnd).not.toHaveBeenCalled();
+  });
+
+  it.each(['abort', 'closed input', 'exit before EOF', 'quiet'] as const)('leaves %s alone', (mode) => {
+    const { child, controller, shouldTerminateAfterStdoutEnd } = observe();
+    if (mode === 'exit before EOF') child.emit('exit', 0, null);
+    if (mode !== 'quiet') child.stdout.emit('end');
+    if (mode === 'abort') controller.abort();
+    if (mode === 'closed input') Object.assign(child.stdin, { writableEnded: true });
+    vi.advanceTimersByTime(60_000);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(shouldTerminateAfterStdoutEnd).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('spawnObservedClaudeProcess', () => {

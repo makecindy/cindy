@@ -9,7 +9,7 @@ import path from 'node:path';
 import { isValidPluginNamespace, isValidPluginResourceId, type VisiblePluginDetail, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
 import { confirmHostMarketInstance, marketSeedRoots } from '../plugins-installed.js';
 import { buildUnconfirmedConfirmationEvidence } from '../../../desktop/src/main/cindy-brain/pluginInstanceConfirmation.js';
-import { hasDeliveryNamespace, installedGhostPhysicalRelId, installedGhostStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
+import { hasDeliveryNamespace, installedGhostPhysicalRelId, installedGhostStoragePart, pluginNewInstallRelId, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { LEGACY_SIMULATOR_ID, isSimulatorMigrationTarget } from '../../../desktop/src/shared/simulatorIdentityMigration.js';
 import { isTrustedBuiltinSeedSource, readBuiltinSeededIds, readBuiltinSeedVersion, seedIsNewerThanStore } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.js';
 import * as compat from '../../../desktop/src/main/plugin-market/marketInstallCompatCore.js';
@@ -21,6 +21,7 @@ import { ghostInstallApprovalToken, ghostRequiresCindyAccount, GHOST_INSTALL_MAN
 import { installedGhostMatchingMarketPlugin } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { customMarketReleaseId, marketSourceKey, parseCustomMarketPluginId, type PluginMarketSourceIdentity, type PluginMarketInstallProgress, type PluginMarketInstallResult } from '../../../desktop/src/shared/pluginMarket.js';
 import type { PluginMarketApi } from '../../../desktop/src/main/plugin-market/api.js';
+import { pendingUpdateForGhost } from '../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import { marketInstallSelection } from '../../../desktop/src/main/plugin-market/marketLifecycleCore.js';
 import { assertReviewedMarketDownload, recordFrom } from '../../../desktop/src/main/plugin-market/marketReleaseCore.js';
 import { assertDetailMatchesSummary } from '../../../desktop/src/main/plugin-market/officialModelPageCore.js';
@@ -34,6 +35,7 @@ import { inspectMarketCommit } from '../../../desktop/src/main/cindy-brain/plugi
 import { withPluginDeliveryInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
 import { recordGhostAdded, recordGhostUpdated } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
+import { revokeForgeInstallAutoConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
 import { obtainGhostInstallConsent, type GhostInstallConsentPrompt } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { authorizeGhostTokenBroker } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyPrivilege.js';
 import { isReservedConnectionPluginSlug } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
@@ -55,6 +57,7 @@ export interface MarketInstallAccess {
   effects?: {
     assertDocumentCurrent(): void;
     progress(event: PluginMarketInstallProgress): void;
+    deferredFailure?(event: PluginMarketInstallProgress): void;
     markInstalled(instanceId: string): void;
   };
 }
@@ -106,6 +109,10 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
   let complete = false;
   const progress = createPluginInstallProgress(id, event => {
     if (!effects) return;
+    if (event.deferredFailurePluginName !== undefined && effects.deferredFailure) {
+      effects.deferredFailure(event);
+      return;
+    }
     if (complete) deliver(); else write();
     effects.assertDocumentCurrent();
     effects.progress(event);
@@ -214,6 +221,7 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
       originSource, originLabel: custom?.marketName, communityMarket: communityMarket || undefined, trust: inspected.trust.level,
       ...(sourceChanged ? { originSourceChanged: true, force: true, freshGrant: true } : {}),
     }, existing, inspected.manifest, inspected.packageSha256);
+    if (decision.mode === 'confirmed' && decision.grantForgeAlwaysAllow) changed();
     function checkRoute() {
       assertCurrent();
       verifyTarget?.();
@@ -281,6 +289,7 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
             committed(ghost, prior) {
               const instanceKey = installedGhostStoragePart(ghost);
               try {
+                check();
                 if (prior) recordGhostUpdated(instanceKey);
                 else recordGhostAdded(instanceKey);
               } catch {
@@ -320,6 +329,14 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
     runtime.marketInstalls.cancel(key);
     progress.installing();
     const ghost = await commit(file);
+    if (!existing) {
+      const storagePart = installedGhostStoragePart(ghost);
+      const logicalPart = pluginStoragePart({ namespace: ghost.namespace ?? null, ghostId: ghost.manifest.id });
+      try {
+        await revokeForgeInstallAutoConsent(storagePart, assertCurrent);
+        if (logicalPart !== storagePart) await revokeForgeInstallAutoConsent(logicalPart, assertCurrent);
+      } catch { log.warn('plugin forge auto consent cleanup unavailable'); }
+    }
     (access.assertDelivery ?? check)();
     if (ghost.approval.state !== 'approved') changed();
     const revision = ghost.approval.revision;
@@ -423,6 +440,15 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
         runtime.marketUser()?.orgId !== detail.organizationId || (legacyOrg ? runtime.marketUser()?.orgSlug !== originalSlug : runtime.marketUser()?.orgSlug !== namespace))) changed();
   };
   checkSource();
+  check();
+  if (access.effects && !options.allowSourceReplacement && options.expectedInstalledApproval) {
+    const existing = installedGhostMatchingMarketPlugin(resolvedTarget, runtime.manager.listReadOnly());
+    const pending = existing && pendingUpdateForGhost(existing);
+    if (existing && pending?.pluginId === id && pending.releaseId === options.expectedReleaseId &&
+        ghostInstallApprovalToken(existing.approval) === options.expectedInstalledApproval) {
+      return { ghost: existing, deferred: true };
+    }
+  }
   const ticket = structuredClone(await access.api.download(id, options.expectedReleaseId));
   checkSource();
   check();

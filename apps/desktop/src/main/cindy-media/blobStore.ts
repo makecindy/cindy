@@ -4,6 +4,7 @@ import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'n
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { assertSameMediaDirectory } from './mediaDirectory.js';
+import { SVG_MIME } from './svgDocument.js';
 export type BlobScope = 'blobs' | 'client-wallpaper' | 'org-splash';
 
 export interface WrittenBlob {
@@ -38,46 +39,63 @@ export interface BlobStorePaths {
   getUserDataDir(): string;
 }
 
+const SCHEME = 'cindy-media';
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.glb': 'model/gltf-binary',
+  '.svg': SVG_MIME,
+};
+
+const EXT_BY_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'model/gltf-binary': '.glb',
+};
+
+export function blobUrl(hash: string, ext: string, scope: BlobScope = 'blobs'): string {
+  return `${SCHEME}://${scope}/${hash}${ext}`;
+}
+
+export function extForMime(mimeType: string): string | null {
+  return EXT_BY_MIME[mimeType] ?? null;
+}
+
+export function supportedMime(mimeType: string): boolean {
+  return Boolean(EXT_BY_MIME[mimeType]);
+}
+
+export function mimeForExt(ext: string): string | null {
+  return ext === '.svg' ? null : MIME_BY_EXT[ext] ?? null;
+}
+
 export function createBlobStore(ports: BlobStorePaths) {
   const { getUserDataDir } = ports;
 
-
-  const SCHEME = 'cindy-media';
   const HOST_BLOBS = 'blobs';
   const destLocks = new Map<string, Promise<unknown>>();
 
   const HASH_RE = /^[0-9a-f]{64}$/;
-
-  const MIME_BY_EXT: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.mp4': 'video/mp4',
-    '.webm': 'video/webm',
-    '.mov': 'video/quicktime',
-    '.mp3': 'audio/mpeg',
-    '.wav': 'audio/wav',
-    '.m4a': 'audio/mp4',
-    '.ogg': 'audio/ogg',
-    '.glb': 'model/gltf-binary',
-  };
-
-  const EXT_BY_MIME: Record<string, string> = {
-    'image/png': '.png',
-    'image/jpeg': '.jpg',
-    'image/gif': '.gif',
-    'image/webp': '.webp',
-    'video/mp4': '.mp4',
-    'video/webm': '.webm',
-    'video/quicktime': '.mov',
-    'audio/mpeg': '.mp3',
-    'audio/wav': '.wav',
-    'audio/mp4': '.m4a',
-    'audio/ogg': '.ogg',
-    'model/gltf-binary': '.glb',
-  };
 
   function getBlobsRoot(scope: BlobScope = 'blobs'): string {
     if (scope !== 'blobs' && scope !== 'client-wallpaper' && scope !== 'org-splash') {
@@ -86,29 +104,14 @@ export function createBlobStore(ports: BlobStorePaths) {
     return path.join(getUserDataDir(), 'cindy-media', scope);
   }
 
-  function blobUrl(hash: string, ext: string, scope: BlobScope = 'blobs'): string {
-    return `${SCHEME}://${scope}/${hash}${ext}`;
-  }
-
-  function extForMime(mimeType: string): string | null {
-    return EXT_BY_MIME[mimeType] ?? null;
-  }
-
-  function supportedMime(mimeType: string): boolean {
-    return Boolean(EXT_BY_MIME[mimeType]);
-  }
-
-  function mimeForExt(ext: string): string | null {
-    return MIME_BY_EXT[ext] ?? null;
-  }
-
   async function writeBlob(params: BlobSource & {
     mimeType: string;
+    vector?: true;
     assertStillValid?: () => void;
     scope?: BlobScope;
   }): Promise<WrittenBlob> {
     const { mimeType } = params;
-    const ext = EXT_BY_MIME[mimeType];
+    const ext = params.vector && mimeType === SVG_MIME ? '.svg' : EXT_BY_MIME[mimeType];
     if (!ext) throw new Error(`cindy-media: unsupported mime type: ${mimeType}`);
     const source = params.filePath !== undefined ? await fs.open(params.filePath, noFollowReadFlags()) : undefined;
     try {
@@ -730,21 +733,29 @@ export function createBlobStore(ports: BlobStorePaths) {
     return stale;
   }
 
-  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void): Promise<number> {
+  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void) {
     let removed = 0;
+    let skipped = 0;
+    let freedBytes = 0;
     for (const abs of await listStaleTmpFiles(maxAgeMs, scope)) {
       try {
         const verifiedPath = scope !== 'blobs' ? await assertBlobPathContained(abs, scope) : abs;
-        if (ports.pinnedMaintenance) await removePinnedMediaPath(getUserDataDir(), verifiedPath, false, assertStillValid ?? (() => {}));
-        else {
+        let stat;
+        if (ports.pinnedMaintenance) {
+          stat = await removePinnedMediaPath(getUserDataDir(), verifiedPath, false, assertStillValid ?? (() => {}));
+          if (!stat) { skipped++; continue; }
+        } else {
+          stat = await fs.lstat(verifiedPath, { bigint: true });
           assertStillValid?.();
-          await fs.rm(verifiedPath, { force: true });
+          await fs.unlink(verifiedPath);
         }
         removed++;
+        if (stat.isFile() && stat.nlink === 1n) freedBytes += Number(stat.size);
       } catch {
+        skipped++;
       }
     }
-    return removed;
+    return { removed, skipped, freedBytes };
   }
   return { getBlobsRoot, blobUrl, extForMime, supportedMime, mimeForExt, writeBlob, resolveSafe, resolveHashRef, parseBlobUrl, readFile, parseClientWallpaperUrl, readClientWallpaperFile, openClientWallpaperVideo, parseOrgSplashUrl, readOrgSplashFile, hasContainedBlobSync, openBlobFile, listBlobFiles, deleteBlobFile, listStaleTmpFiles, cleanupTmpFiles };
 }

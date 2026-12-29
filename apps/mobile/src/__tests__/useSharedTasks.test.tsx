@@ -11,7 +11,8 @@ import type { RemoteSession } from '@/session/types';
 const state = vi.hoisted(() => ({
   auth: { isAuthenticated: true, accountGeneration: 1 },
   link: { status: 'online', sharedTaskAvailable: false as boolean | undefined,
-    openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn() },
+    openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(),
+    readDeviceList: vi.fn<() => Promise<{ devices: { deviceId: string }[]; stale?: boolean; partial?: boolean }>>(async () => ({ devices: [{ deviceId: 'desktop' }] })) },
   api: { list: vi.fn<() => Promise<SharedTaskListItem[]>>(async () => []), leave: vi.fn() },
   revoked: vi.fn(),
   store: { getSessions: vi.fn<() => RemoteSession[]>(() => []), removeDevice: vi.fn(), setDeviceSessions: vi.fn() },
@@ -41,12 +42,31 @@ beforeEach(() => {
   state.auth.isAuthenticated = true; state.auth.accountGeneration = 1;
   setMobileAuthOwner('owner');
   state.link.status = 'online'; state.link.sharedTaskAvailable = false;
+  state.link.readDeviceList.mockResolvedValue({ devices: [{ deviceId: 'desktop' }] });
   state.appState = 'active';
   root = createRoot(document.createElement('div'));
 });
 const owned = { sharedTaskId: 'owned', sessionId: 'owned-task', ownerAccountId: 'owner', hostDeviceId: 'desktop', title: 'My share', revision: 1 };
 const confirmedOwned = { ...owned, source: 'desktop' };
-it('discovers owner shares without opening guest links or requiring remote control', async () => {
+it('preserves only the pending guest host already on the phone until the list confirms removal', async () => {
+  const peer = sharedTaskHostPeer('joined', 'desktop');
+  const other = sharedTaskHostPeer('joined', 'old-desktop');
+  const task = { id: 'session', deviceLinkDeviceId: peer, source: 'desktop' } as RemoteSession;
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([task, { ...task, deviceLinkDeviceId: other }]);
+  state.api.list.mockResolvedValueOnce(Object.assign([], { authorityIncomplete: true, pendingGuestPeers: new Set([peer]) }));
+  await render();
+  expect(state.store.removeDevice).toHaveBeenCalledExactlyOnceWith(other);
+  expect(state.link.closeLink).toHaveBeenCalledExactlyOnceWith(other);
+  expect(state.link.openLink).not.toHaveBeenCalled();
+  expect(state.store.setDeviceSessions).not.toHaveBeenCalled();
+  state.store.getSessions.mockReturnValue([task]);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.store.removeDevice).toHaveBeenLastCalledWith(peer);
+  expect(state.link.closeLink).toHaveBeenLastCalledWith(peer);
+});
+
+it('discovers owner shares without opening guest links or requiring remote control, and drops the snapshot once it cannot refresh', async () => {
   state.link.sharedTaskAvailable = true;
   state.api.list.mockResolvedValue([owned]);
   await render();
@@ -54,14 +74,34 @@ it('discovers owner shares without opening guest links or requiring remote contr
   expect(state.link.openLink).not.toHaveBeenCalled();
   expect(state.link.invoke).not.toHaveBeenCalled();
   state.link.status = 'connecting'; await render();
-  expect(ownedTasks).toEqual([confirmedOwned]);
+  expect(ownedTasks).toEqual([]);
   state.link.status = 'online'; state.api.list.mockRejectedValue(new Error('offline')); await render();
-  expect(ownedTasks).toEqual([confirmedOwned]);
+  expect(ownedTasks).toEqual([]);
   state.api.list.mockResolvedValue([]);
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
   expect(ownedTasks).toEqual([]);
   expect(state.store.removeDevice).not.toHaveBeenCalled();
   expect(state.link.closeLink).not.toHaveBeenCalled();
+});
+it('drops owned shares whose host device left the account directory, unless the directory is partial or stale', async () => {
+  state.link.sharedTaskAvailable = true;
+  const removed = { ...owned, sharedTaskId: 'removed', sessionId: 'removed-task', hostDeviceId: 'removed-desktop' };
+  state.api.list.mockResolvedValue([owned, removed]);
+  state.link.invoke.mockImplementation(async (_peer, _channel, [sessionId]: [string]) => ({ id: sessionId, source: 'desktop' }));
+  await render();
+  expect(ownedTasks).toEqual([confirmedOwned]);
+  state.link.readDeviceList.mockResolvedValueOnce({ devices: [{ deviceId: 'desktop' }], partial: true });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(ownedTasks).toEqual([confirmedOwned, { ...removed, source: 'desktop' }]);
+  state.link.readDeviceList.mockResolvedValueOnce({ devices: [{ deviceId: 'desktop' }], stale: true });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(ownedTasks).toEqual([confirmedOwned, { ...removed, source: 'desktop' }]);
+  state.link.readDeviceList.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(ownedTasks).toEqual([confirmedOwned, { ...removed, source: 'desktop' }]);
+  state.link.readDeviceList.mockResolvedValue({ devices: [{ deviceId: 'desktop' }] });
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(ownedTasks).toEqual([confirmedOwned]);
 });
 it('keeps guest admission separate while listing shares owned by the same account', async () => {
   state.link.sharedTaskAvailable = true;

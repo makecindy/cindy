@@ -26,6 +26,7 @@ import type { GhostGrantConfirmDecision, GhostGrantConfirmPayload } from './ghos
 import { installedGhostMutationTargetToken } from '../../shared/pluginIdentity.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 import type { PickedDirectory } from './pickGrantsStore.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 
 export interface FsSessionSnapshot {
   workingDir: string | null;
@@ -211,10 +212,17 @@ function foldCase(p: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
-function isInsideDir(base: string, target: string): boolean {
-  const b = foldCase(path.resolve(base));
-  const t = foldCase(path.resolve(target));
-  return t === b || t.startsWith(b + path.sep);
+export function isInsideDir(
+  base: string,
+  target: string,
+  pathOps: Pick<typeof path, 'resolve' | 'parse' | 'sep'> = path,
+): boolean {
+  if (!base || !target) return false;
+  const fold = (value: string) =>
+    pathOps === path.win32 || (pathOps === path && process.platform === 'win32')
+      ? value.toLowerCase()
+      : value;
+  return isSameOrInside(fold(pathOps.resolve(base)), fold(pathOps.resolve(target)), pathOps);
 }
 
 async function deepestExistingAncestorInside(realBase: string, target: string): Promise<boolean> {
@@ -300,6 +308,7 @@ export class GhostFsSlot {
   }>();
   private readonly workdirGrants = new Set<string>();
   private readonly inFlightRequests = new Map<string, number>();
+  private taskInFlightRequests = 0;
 
   private sessionSnapshotResolver: FsSlotDeps['getSessionSnapshot'];
 
@@ -315,20 +324,31 @@ export class GhostFsSlot {
     return this.inFlightRequests.has(ghostId);
   }
 
+  inFlightCount(): number {
+    let count = this.taskInFlightRequests;
+    for (const active of this.inFlightRequests.values()) count += active;
+    return count;
+  }
+
   async handleTaskFsRequest(sessionId: string, instanceId: string | undefined, req: Record<string, unknown>,
     isCurrent: () => boolean, signal?: AbortSignal): Promise<GhostPipeFsResult> {
-    const owner = this.deps.ownerKey?.();
-    const session = await this.sessionSnapshotResolver(sessionId, instanceId);
-    if (!session || session.remoteHostId || !session.workingDir || req.directoryRef !== undefined) return fail('当前任务没有可用的本机工作目录');
-    const current = () => isCurrent() && session.isCurrent?.() !== false && this.deps.ownerKey?.() === owner && !signal?.aborted;
-    const mutation = req.op === 'write' || req.op === 'delete';
-    if (mutation && (session.planModeEnabled || session.permissionMode === 'plan')) return fail('计划模式不能修改文件');
-    const op = req.op as GhostFsOp;
-    if (!current() || !GHOST_FS_OPS.includes(op)) return fail('当前任务或文件操作已失效');
-    return this.handleDirectoryOperation(`task:${sessionId}`, op, req, { key: `task:${sessionId}:${instanceId ?? ''}`,
-      sessionId, session, root: await fs.promises.realpath(session.workingDir), current, signal, mutationApproved: true,
-      verify: async () => { if (!current()) throw new Error('TASK_AUTHORIZATION_EXPIRED'); },
-    });
+    this.taskInFlightRequests += 1;
+    try {
+      const owner = this.deps.ownerKey?.();
+      const session = await this.sessionSnapshotResolver(sessionId, instanceId);
+      if (!session || session.remoteHostId || !session.workingDir || req.directoryRef !== undefined) return fail('当前任务没有可用的本机工作目录');
+      const current = () => isCurrent() && session.isCurrent?.() !== false && this.deps.ownerKey?.() === owner && !signal?.aborted;
+      const mutation = req.op === 'write' || req.op === 'delete';
+      if (mutation && (session.planModeEnabled || session.permissionMode === 'plan')) return fail('计划模式不能修改文件');
+      const op = req.op as GhostFsOp;
+      if (!current() || !GHOST_FS_OPS.includes(op)) return fail('当前任务或文件操作已失效');
+      return await this.handleDirectoryOperation(`task:${sessionId}`, op, req, { key: `task:${sessionId}:${instanceId ?? ''}`,
+        sessionId, session, root: await fs.promises.realpath(session.workingDir), current, signal, mutationApproved: true,
+        verify: async () => { if (!current()) throw new Error('TASK_AUTHORIZATION_EXPIRED'); },
+      });
+    } finally {
+      this.taskInFlightRequests -= 1;
+    }
   }
 
   async handleFsRequest(ghostId: string, payload: unknown, pageCurrent: () => boolean = () => true): Promise<GhostPipeFsResult> {

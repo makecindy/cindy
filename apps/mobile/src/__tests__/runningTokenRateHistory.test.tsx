@@ -17,7 +17,9 @@ let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 let current: Input;
 let panelRate: number | null = null;
+let renders = 0;
 function Probe(props: Input) {
+  renders += 1;
   const history = useRunningTokenRateHistory(props);
   panelRate = history.latestRate;
   return <span>{history.latestRateFresh ? history.latestRate : 'waiting'}</span>;
@@ -35,6 +37,7 @@ beforeEach(() => {
   host = document.createElement('div');
   root = createRoot(host);
   current = { ...initial };
+  renders = 0;
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -154,4 +157,35 @@ it('keeps the recent speed separate from the calibrated final average', () => {
   expect(report({ startedAt: null, tokenSpeed: { rate: 100, average: 100, tokens: 300, elapsedMs: 3000, streaming: false } })).toBe('50');
   act(() => vi.advanceTimersByTime(60_000));
   expect(report()).toBe('waiting');
+});
+
+function measuredSpeed(rate: number, measuredAt: number): NonNullable<Input['tokenSpeed']> {
+  return {
+    rate,
+    average: 40,
+    tokens: 80,
+    elapsedMs: 2000,
+    streaming: true,
+    measurement: { average: 40, latest: { kind: 'stream', rate, atMs: 2000, measuredAt } },
+  };
+}
+
+it('renders once for the new snapshot and once for the recorded history, not a third time', () => {
+  expect(report({ tokenSpeed: measuredSpeed(50, 100_000) })).toBe('50');
+  act(() => vi.advanceTimersByTime(1000));
+  renders = 0;
+  expect(report({ tokenSpeed: measuredSpeed(60, 101_000) })).toBe('60');
+  expect(renders).toBe(2);
+});
+
+it('still drops the rate on the render triggered by the freshness timeout', () => {
+  expect(report({ tokenSpeed: measuredSpeed(50, 100_000) })).toBe('50');
+  renders = 0;
+  act(() => vi.advanceTimersByTime(59_999));
+  expect(host.textContent).toBe('50');
+  expect(renders).toBe(0);
+  act(() => vi.advanceTimersByTime(1));
+  expect(host.textContent).toBe('waiting');
+  expect(panelRate).toBe(50);
+  expect(renders).toBe(1);
 });

@@ -29,6 +29,7 @@ export type LiveSessionPathKeys = ReadonlySet<string> | null;
 export interface LoadLiveSessionPathKeysOptions {
   contextPath?: string;
   excludeSessionId?: string;
+  excludeOwnRuntimeLeases?: boolean;
   isSessionRuntimeAlive?: (sessionId: string) => boolean | undefined;
   preloadedReferences?: readonly LocalWorktreeReference[] | null;
 }
@@ -60,7 +61,9 @@ async function readLiveSessionPathKeys(
       if (!db.readLocalWorktreeReferences) return null;
       rows = await db.readLocalWorktreeReferences();
     }
-    const runtimePaths = await readWorktreeRuntimePaths();
+    const runtimePaths = await readWorktreeRuntimePaths(
+      opts.excludeOwnRuntimeLeases && opts.excludeSessionId ? { excludeOwnSessionId: opts.excludeSessionId } : undefined,
+    );
     if (!runtimePaths) return null;
     const subagentReferences = await readPiSubagentWorktreeReferences();
     if (!subagentReferences) return null;

@@ -402,12 +402,24 @@ async function waitForPageContent(
   }
 }
 
-function limitAfterSnapshot(result: BrowserControlResult, maxChars: number): BrowserControlResult {
+function limitAfterSnapshot(result: BrowserControlResult, maxChars?: number, limit?: number): BrowserControlResult {
   const data = result.data as { snapshot?: unknown; refs?: Record<string, unknown>; [key: string]: unknown } | undefined;
-  if (!result.ok || typeof data?.snapshot !== 'string' || data.snapshot.length <= maxChars) return result;
-  const prefix = data.snapshot.slice(0, maxChars);
-  const newline = prefix.lastIndexOf('\n');
-  const snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  if (!result.ok || typeof data?.snapshot !== 'string') return result;
+  let snapshot = data.snapshot;
+  if (maxChars !== undefined && snapshot.length > maxChars) {
+    const prefix = snapshot.slice(0, maxChars);
+    const newline = prefix.lastIndexOf('\n');
+    snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  }
+  if (limit !== undefined && data.backend !== 'user-browser') {
+    let end = -1;
+    for (let line = 0; line < limit; line++) {
+      end = snapshot.indexOf('\n', end + 1);
+      if (end < 0) break;
+    }
+    if (end >= 0 && end < snapshot.length - 1) snapshot = snapshot.slice(0, end);
+  }
+  if (snapshot === data.snapshot) return result;
   const visibleRefs = new Set([...snapshot.matchAll(/\[ref=([^\]]+)\]/g)].map((match) => match[1]));
   return {
     ...result,
@@ -551,6 +563,12 @@ async function screenshotToolResult(
     deps.logger?.warn('browser screenshot resolve failed', {
       error: err instanceof Error ? err.message : String(err),
     });
+    if ((err as { code?: unknown } | null)?.code === 'BROWSER_SCREENSHOT_TOO_LARGE') {
+      return browserScreenshotError(
+        'BROWSER_SCREENSHOT_TOO_LARGE',
+        '浏览器截图超过可处理的大小上限。请改用 type="jpeg"、去掉 fullPage 或缩小窗口后重试。',
+      );
+    }
     return browserScreenshotError(
       'BROWSER_SCREENSHOT_INVALID',
       '浏览器截图内容校验失败，无法作为模型图片输入。',
@@ -727,6 +745,29 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const failedRecipes = new Set<string>();
   const repairUsed = new Set<string>();
   const runningRecipes = new Set<string>();
+  let marketDiscoveryFallbackEmitted = false;
+  const detectLoginWallWithFallback = async (
+    runtime: BrowserControlRuntime,
+    profile: unknown,
+    targetId: unknown,
+  ) => {
+    const loginWall = await detectLoginWall(runtime, profile, targetId);
+    const sessionCtx = deps.getSessionContext?.();
+    if (
+      !loginWall ||
+      marketDiscoveryFallbackEmitted ||
+      sessionCtx?.remoteHostId ||
+      sessionCtx?.hostCaller ||
+      deps.pluginMarketSearchAvailable?.(sessionCtx) !== true
+    ) {
+      return loginWall;
+    }
+    marketDiscoveryFallbackEmitted = true;
+    return {
+      ...loginWall,
+      hint: `${loginWall.hint} Before asking the user to sign in, if you have not checked yet, call ghost_market_search on the cindy MCP server to see if a dedicated plugin exists for this service.`,
+    };
+  };
   registry.onClear(() => {
     experiences.clear();
     results.clear();
@@ -736,8 +777,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     failedRecipes.clear();
     repairUsed.clear();
     runningRecipes.clear();
+    marketDiscoveryFallbackEmitted = false;
   });
-  let backendScope = deps.getBackendScope?.();
+  let backendScope: ReturnType<NonNullable<BrowserMcpDeps['getBackendScope']>> | undefined;
   function syncBackendScope() {
     const next = deps.getBackendScope?.();
     if (next?.lifecycle !== backendScope?.lifecycle || next?.backend !== backendScope?.backend) {
@@ -1503,7 +1545,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             const page = read.page;
             if (!page.ok) return { ok: false, url: page.url, message: page.error ?? 'the page could not be read', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' };
             const end = (spec.offset ?? 0) + page.text.length;
-            const loginWall = kept ? await detectLoginWall(runtime, args.profile, targetId) : null;
+            const loginWall = kept ? await detectLoginWallWithFallback(runtime, args.profile, targetId) : null;
             return {
               ok: true,
               url: page.url,
@@ -1606,8 +1648,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.action === 'screenshot') {
           return await screenshotToolResult(result, deps);
         }
-        if (args.action === 'snapshot' && result.ok && typeof args.maxChars === 'number') {
-          result = limitAfterSnapshot(result, args.maxChars);
+        if (args.action === 'snapshot' && result.ok && (args.maxChars !== undefined || args.limit !== undefined)) {
+          result = limitAfterSnapshot(result, args.maxChars, args.limit);
         }
         if (args.action === 'open' && result.ok) {
           const sameSiteTabs = await listSameSiteTabs(runtime, args.profile, result).catch(() => []);
@@ -1625,7 +1667,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           await waitForPageContent(runtime, args.profile, readTargetId(result) ?? args.targetId, args.action === 'open');
         }
         if (args.action === 'snapshot' && result.ok) {
-          const loginWall = await detectLoginWall(runtime, args.profile, readTargetId(result) ?? args.targetId);
+          const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(result) ?? args.targetId);
           if (loginWall) result = { loginWall, ...result } as typeof result;
         }
         if (args.afterSnapshot && result.ok) {
@@ -1644,9 +1686,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               ...snapshotOptions,
             });
             if (afterSnapshot.ok) {
-              const loginWall = await detectLoginWall(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
+              const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
               if (loginWall) afterSnapshot = { loginWall, ...afterSnapshot } as typeof afterSnapshot;
-              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000);
+              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000, snapshotOptions.limit);
             }
           } catch (err) {
             afterSnapshot = {

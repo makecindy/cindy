@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { toast } from '@/lib/toast';
+import { parseImportedAutomationRestoreSkippedWarnings } from '../../../shared/botLifecycle';
 
 import type { BotProfile } from './botStore';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
@@ -42,7 +44,7 @@ export function BotDeleteDialog({
       if (deleteAction) {
         await deleteAction({ keepLocalProject });
       } else {
-        await target.lifecycle.run({
+        const result = await target.lifecycle.run({
           botId: bot.id,
           action: 'delete',
           confirmName: bot.name,
@@ -50,6 +52,18 @@ export function BotDeleteDialog({
           keepTaskHistory: keepLocalProject,
           worktreeDisposition: keepLocalProject ? 'retain' : 'recycle',
         });
+        if (target.kind === 'local' && result.warnings?.includes('COMPANION_LOCAL_COPY_DELETED')) {
+          toast.info(t('bots.lifecycle.localCopyDeleted'), { duration: 8000 });
+        }
+        const skippedAutomations = parseImportedAutomationRestoreSkippedWarnings(result.warnings);
+        if (skippedAutomations.length > 0) {
+          toast.info(
+            t('bots.lifecycle.importedAutomationsNotRestored', {
+              names: skippedAutomations.join(t('commonUi.listSeparator')),
+            }),
+            { duration: 8000 },
+          );
+        }
       }
       onOpenChange(false);
       onDeleted(bot.id);

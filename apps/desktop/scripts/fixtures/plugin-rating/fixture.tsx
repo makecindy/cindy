@@ -55,12 +55,16 @@ void mountPage({
   host: ctx => {
     const mode = detailMode(ctx.case);
     const accountFree = mode === 'account-free';
-    const status = mode === 'pending-review' ? 'pending' : mode === 'rejected-review' ? 'rejected' : null;
+    let status = mode === 'pending-review' ? 'pending' : mode === 'rejected-review' ? 'rejected' : null;
     let review = mode === 'empty' || mode === 'shortcut' || accountFree ? null : status
       ? { ...contract.created.review, text: moderatedReviewText, textModerationStatus: status }
       : contract.created.review;
-    const otherReviews = status === 'pending' || mode === 'shortcut' || accountFree ? [publishedReview] : [];
-    let summary = mode === 'empty' || status === 'rejected' ? noRatings : otherReviews.length ? publishedSummary : contract.created.summary;
+    const otherReviews = status === 'pending' || mode === 'shortcut' || accountFree ? [publishedReview]
+      : mode === 'installed' || mode === 'market' ? [
+          { ...publishedReview, anonymous: true, author: contract.created.review.author },
+          ...([1, 2, 3] as const).map(stars => ({ ...contract.created.review, id: 'rating-' + stars, stars })),
+        ] : [];
+    let summary = mode === 'empty' || status === 'rejected' ? noRatings : otherReviews.length === 1 ? publishedSummary : contract.created.summary;
     const counters = { target: 0, mine: 0, writes: 0, public: 0 };
     const paged = ctx.case.startsWith('installed-paged');
     const samples = paged ? Array.from({ length: 25 }, (_, index) => ({
@@ -84,23 +88,26 @@ void mountPage({
           counters.mine++;
           return { review: target.pluginId === pluginId ? review : null, authorPreview: { label: 'Example User', avatarUrl: null } };
         },
-        reviews: async (_target: PluginReviewTarget, cursor: string | null) => {
+        reviews: async (_target: PluginReviewTarget, cursor: string | null, textOnly: boolean) => {
           counters.public++;
           if (paged) return { items: cursor ? samples.slice(19) : samples.slice(0, 20),
-            nextCursor: cursor ? null : 'next-20', summary: { average: 5, count: 25, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 25 } } };
-          if (status || accountFree) return { items: otherReviews, nextCursor: null, summary };
-          return { items: review ? [review, ...otherReviews] : otherReviews, nextCursor: null, summary };
+            nextCursor: cursor ? null : 'next-20', textCount: samples.length, summary: { average: 5, count: 25, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 25 } } };
+          const all = review && !status ? [review, ...otherReviews] : otherReviews;
+          const written = all.filter(item => item.text.trim());
+          return { items: textOnly ? written : all, textCount: written.length, nextCursor: null, summary };
         },
         putMyReview: async (target: PluginReviewTarget, input: { anonymous: boolean; stars: 1 | 2 | 3 | 4 | 5; text: string }) => {
           counters.writes++;
           const distribution = { ...summary.distribution };
-          const count = summary.count + (review ? 0 : 1);
-          if (review) distribution[review.stars]--;
-          distribution[input.stars]++;
+          if (review && !status) distribution[review.stars]--;
+          status = input.text ? 'pending' : null;
+          if (!status) distribution[input.stars]++;
+          const count = Object.values(distribution).reduce((sum, votes) => sum + votes, 0);
           review = { ...contract.created.review, ...input, version: target.installedVersion ?? '1.0.0',
+            ...(status ? { textModerationStatus: status } : {}),
             author: { label: input.anonymous ? 'Anonymous' : 'Example User', avatarUrl: null }, updatedAt: '2026-11-17T01:00:00.000Z' };
           const total = Object.entries(distribution).reduce((sum, [stars, votes]) => sum + Number(stars) * votes, 0);
-          summary = { average: total / count, count, distribution };
+          summary = { average: count ? total / count : null, count, distribution };
           return { review, summary };
         },
       },

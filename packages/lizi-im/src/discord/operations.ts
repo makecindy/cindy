@@ -1,5 +1,6 @@
 import { decodeMessageId } from './codec.js';
-import { ChannelType, type Channel, type Client } from 'discord.js';
+import { loadDiscord } from './sdk.js';
+import type { Channel, Client } from 'discord.js';
 import { decodeDiscordLaneUserId, discordLaneOfChannel, discordLaneTargetChannelId, encodeDiscordLaneUserId, type DiscordLane } from './lane.js';
 
 export interface DiscordHistoryMessage {
@@ -20,6 +21,7 @@ export function discordOperationFailure(error: unknown): { ok: false; errorCode:
   if (error instanceof DiscordOperationError) return { ok: false, errorCode: error.code, ...(error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {}) };
   const e = error as { status?: number; code?: number; retry_after?: number; retryAfter?: number } | null;
   const code = e?.status === 403 || e?.code === 50001 || e?.code === 50013 ? 'DISCORD_PERMISSION_DENIED'
+    : e?.status === 413 || e?.code === 40005 ? 'FILE_EMPTY_OR_TOO_LARGE'
     : e?.status === 404 ? 'DISCORD_NOT_FOUND' : e?.status === 429 ? 'DISCORD_RATE_LIMITED' : 'DISCORD_OPERATION_UNCONFIRMED';
   const retryAfter = e?.retry_after ?? e?.retryAfter;
   return { ok: false, errorCode: code, ...(typeof retryAfter === 'number' ? { retryAfter } : {}) };
@@ -32,6 +34,7 @@ export function discordHistoryMessage(raw: unknown): DiscordHistoryMessage {
 }
 
 function guildTextLane(client: Client, channel: Channel): DiscordLane | null {
+  const { ChannelType } = loadDiscord();
   if (!('guildId' in channel)) return null;
   const lane = discordLaneOfChannel(channel.guildId, channel.id, channel);
   if (!lane) return null;

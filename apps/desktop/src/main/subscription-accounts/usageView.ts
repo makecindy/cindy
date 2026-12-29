@@ -25,16 +25,22 @@ export function subscriptionUsageView(input: {
   const usage = input.authenticated && !input.unavailable ? input.usage : undefined;
   const claude = usage?.claude;
   const updatedAt = claude?.source === 'oauth-endpoint' ? timestamp(claude.updatedAt) : null;
+  const claudeWindowAt = (window: { utilizationSource?: string; updatedAt?: number | null }) =>
+    window.utilizationSource === 'unified-headers'
+      ? null
+      : window.utilizationSource === 'oauth-endpoint' || claude?.source === 'oauth-endpoint'
+        ? (timestamp(window.updatedAt) ?? updatedAt)
+        : null;
   const add = (id: string, used: unknown, minutes: number | null, reset: unknown, observedAt: unknown) => {
     const percent = number(used);
     windows.push({ id, usedPercent: percent === null ? null : Math.min(100, Math.max(0, percent)),
       windowMinutes: number(minutes), resetsAt: timestamp(reset), updatedAt: timestamp(observedAt) });
   };
   if (claude) {
-    if (claude.fiveHour) add('five_hour', claude.fiveHour.utilization, 300, claude.fiveHour.resetsAt, updatedAt);
-    if (claude.sevenDay) add('seven_day', claude.sevenDay.utilization, 10080, claude.sevenDay.resetsAt, updatedAt);
+    if (claude.fiveHour) add('five_hour', claude.fiveHour.utilization, 300, claude.fiveHour.resetsAt, claudeWindowAt(claude.fiveHour));
+    if (claude.sevenDay) add('seven_day', claude.sevenDay.utilization, 10080, claude.sevenDay.resetsAt, claudeWindowAt(claude.sevenDay));
     for (const window of claude.scoped ?? []) {
-      add(`weekly:${window.modelId || window.modelDisplayName}`, window.utilization, 10080, window.resetsAt, updatedAt);
+      add(`weekly:${window.modelId || window.modelDisplayName}`, window.utilization, 10080, window.resetsAt, claudeWindowAt(window));
     }
   }
   for (const [id, bucket] of Object.entries(usage?.codex?.buckets ?? {})) {

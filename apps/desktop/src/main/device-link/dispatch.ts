@@ -1,6 +1,7 @@
 import type { admitMobileBoundByokSelection, projectMobileBoundByokCatalog } from '../maker-ipc/mobileBoundByok.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { captureTemplatePeer, templateCreateChannel } from '../maker-ipc/scheduleTemplateCreateCore.js';
-import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppFileInvoke, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
 import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
@@ -27,6 +28,8 @@ import type { RemoteAgentLimitUsage } from '../../shared/remoteAgentLimits.js';
 import type { executeTaskTags, TASK_TAG_CHANNEL } from '../localDb/ipc/taskTags.js';
 import { encodeMessageBodies, versionMessageBody } from './sessionMessageReuse.js';
 import type { TaskTagRequest } from '@cindy/maker-shared';
+import { routableHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, type SubscriptionAccountView } from '../../shared/subscriptionAccounts.js';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
@@ -46,6 +49,8 @@ import {
   sshAccessErrorCode,
   SSH_TUNNEL_CHANNEL,
   sshTunnelErrorCode,
+  WEB_TUNNEL_CHANNEL,
+  webTunnelErrorCode,
   TASK_MIGRATION_CHANNEL,
   encodeSessionTagCatalog,
   decodeSessionTagCatalog,
@@ -80,7 +85,7 @@ import {
 } from '../../shared/pluginEngines.js';
 import { compactToolCardResult } from '../../shared/toolResultPersistCap.js';
 
-import { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef, invokeIntendedHoldMs } from '@cindy/device-link';
+import { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticRequestRef, diagnosticOperation, shortDeviceRef, invokeIntendedHoldMs } from '@cindy/device-link';
 import { RemoteInvokeTiming, observeRemoteInvoke } from './remoteInvokeTiming.js';
 import type { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { observeRemoteSendPush } from './remoteSendTrace.js';
@@ -122,6 +127,8 @@ import {
   remoteTerminalErrorCode,
   type RemoteTerminalCloseReason,
   type RemoteTerminalPushPayload,
+  PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+  COMPANION_LIVE_CHANNEL,
   type OutboundSendGuard,
   type WsWireEpochCheck,
   DL_TELEGRAM_STATUS_CHANNEL,
@@ -159,7 +166,9 @@ import {
   type PushOwnerStamp,
   type Topic,
 } from '@cindy/device-link';
-import { projectDaemonWorkerCatalog, workerCatalogReferencesShare, workerCatalogShareId } from '@cindy/device-link';
+import { projectDaemonWorkerCatalog, workerCatalogReferencesShare } from '@cindy/device-link';
+import { COMPANION_LINK_NOT_OPEN_MESSAGE, isCompanionLiveRead, isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -216,13 +225,15 @@ import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_GET, ORCA_WORKER_R
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
+  redactNavRailEntryForSharedGuest,
   redactSessionRowForSharedGuest,
   redactSharedGuestPush,
 } from './sharedTaskMessageOrigin';
+import { shouldEnrichSharedGuestSessionPush } from './sharedTaskPluginEngineDisplayCore.js';
 import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
 import type { captureSharedTaskPeer, captureSharedTaskPush, assertSharedTaskInvoke, sharedTaskMetadataTopic, sharedTaskAccessFailure } from './sharedTaskDispatch.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
-import type { fetchLocalMediaToOss } from './mediaFetch';
+import type { createMediaFetch } from './mediaFetch';
 import type { MAX_SHARED_TASK_TOPICS, refreshSharedTaskPeer, releaseSharedTaskWatchesOnWorkdirChange } from './sharedTaskDispatch.js';
 import type { admitSharedTaskFsWatchTopics } from './sharedTaskFileAccess.js';
 import type { transcribeRemoteVoiceInput } from './voiceTranscribe';
@@ -236,7 +247,7 @@ import type * as broadcastTap from './broadcast-tap';
 import { createOfflinePushQueue } from './offlinePushQueue';
 import { SessionActivityPushStage } from './sessionActivityStage';
 import { SessionPatchStage, type SessionPatch } from './sessionPatchStage';
-import { LatestStatePushStage, latestStatePushKey } from './latestStatePushStage';
+import { LatestStatePushStage, latestStatePushKey, type LatestStatePush } from './latestStatePushStage';
 import { ScheduleEventPushStage } from './scheduleEventPushStage';
 import { createPushFailureLog } from './pushFailureLog';
 import * as subscriptions from './subscriptions';
@@ -266,6 +277,7 @@ type RemoteReviewInputGuard = (sessionId: string) => void | Promise<void>;
 export interface ProviderShareAccessPort {
   remoteModels?(providerId: string): string[] | null;
   modelAllowed?(controller: string, providerId: string, model: string): boolean;
+  hasExplicitModelSelection?(controller: string, providerId: string): boolean;
   refreshPluginEngine?(providerId: string): void;
   insights?(controller: string, request: unknown): Promise<unknown>;
   insightsCurrent?(controller: string, result: unknown): boolean;
@@ -283,6 +295,7 @@ export interface RemoteAgentHandler {
   handle(controller: string, raw: unknown): Promise<unknown>;
   abortAll(reason: RemoteAgentTeardownReason): void;
   abortControllers?(match: (controller: string) => boolean): Promise<void>;
+  abortSessions?(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void>;
   abortReshare?(match: (controller: string) => boolean, reshareKey: string): Promise<void>;
   purgeControllers?(match: (controller: string) => boolean, requireComplete?: boolean): Promise<void>;
   activeControllers?(): string[];
@@ -360,6 +373,8 @@ interface RemoteTerminalAuthSnapshot {
   deviceEpoch: number;
   wireEpochs: readonly WsWireEpochCheck[];
 }
+type CompanionReplyGuard = OutboundSendGuard & { revokedPayload: InvokeResultPayload };
+
 interface MemberReplyGuard {
   isLinkCurrent: () => boolean;
   isAuthorized: () => boolean;
@@ -396,6 +411,7 @@ interface QueuedRemoteInvokeResult {
   channel?: string;
   args?: unknown[];
   fingerprint?: string;
+  transientAdmission?: true;
   bytes: number;
   queuedAt: number;
   memberGuard?: MemberReplyGuard;
@@ -454,6 +470,10 @@ export interface DaemonInboundBridge {
 
 export interface InboundDispatchPorts {
   mobileBoundByok?: { project: typeof projectMobileBoundByokCatalog; admit: typeof admitMobileBoundByokSelection };
+  sharedGuestPluginEngineDisplay?: {
+    enrichSessionRow: (session: unknown) => Promise<unknown>;
+    enrichSessionPush: (channel: string, payload: unknown) => Promise<unknown>;
+  };
   supportsOwnedWorkerWorktree?: boolean;
   captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
   captureMemberAccess?: (peer: string, write: boolean) => MemberAccess;
@@ -486,6 +506,8 @@ export interface InboundDispatchPorts {
   syncRemoteControlAccessGeneration: typeof syncRemoteControlAccessGeneration;
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
+  companionLiveGuard?(controller: string, result: unknown): CompanionReplyGuard | undefined;
+  receivedCatalogGuard?(controller: string, result: unknown): OutboundSendGuard & { revokedPayload: InvokeResultPayload };
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   captureMessageDeleteAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
@@ -499,7 +521,7 @@ export interface InboundDispatchPorts {
   assertSharedTaskInvoke: typeof assertSharedTaskInvoke;
   sharedTaskMetadataTopic: typeof sharedTaskMetadataTopic;
   sharedTaskAccessFailure: typeof sharedTaskAccessFailure;
-  fetchLocalMediaToOss?: typeof fetchLocalMediaToOss;
+  fetchLocalMediaToOss?: ReturnType<typeof createMediaFetch>['fetchLocalMediaToOss'];
   MAX_SHARED_TASK_TOPICS: typeof MAX_SHARED_TASK_TOPICS;
   refreshSharedTaskPeer: typeof refreshSharedTaskPeer;
   releaseSharedTaskWatchesOnWorkdirChange: typeof releaseSharedTaskWatchesOnWorkdirChange;
@@ -519,6 +541,7 @@ export interface InboundDispatchPorts {
   remoteWorkingDirRejectionToIpcError: typeof remoteWorkingDirRejectionToIpcError;
   sshAccessTarget?: () => SshAccessDispatchTarget | null;
   sshTunnel?: () => SshTunnelDispatchTarget | null;
+  webTunnel?: () => WebTunnelDispatchTarget | null;
   remoteVoiceCall?: () => RemoteVoiceCallDispatchTarget | null;
   remoteTerminal?: () => RemoteTerminalDispatchTarget | null;
 }
@@ -531,6 +554,10 @@ export interface SshTunnelDispatchTarget {
   handle(controller: string, raw: unknown): Promise<unknown>;
   controllerGone(controller: string): void;
   closeAll(): void;
+}
+
+export interface WebTunnelDispatchTarget extends SshTunnelDispatchTarget {
+  sessionEnded(sessionId: string): void;
 }
 
 export interface RemoteVoiceCallDispatchTarget {
@@ -625,6 +652,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     remoteWorkingDirRejectionToIpcError,
     sshAccessTarget,
     sshTunnel,
+    webTunnel,
     remoteVoiceCall,
     remoteTerminal,
   } = ports;
@@ -687,6 +715,7 @@ const REMOTE_INVOKE_FRAME_SAFETY_BYTES = 1024;
 const UPDATE_RELAUNCH_NON_BLOCKING_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
   'local-db:sessions:get-many',
+  PEER_APP_UPDATE_CHANNEL,
 ]);
 const offlinePushQueue = createOfflinePushQueue({
   maxBytes: 2 * 1024 * 1024,
@@ -707,6 +736,7 @@ subscriptions.onRememberedControllersExpired((deviceIds) => {
   syncForwarding();
 });
 
+const sharedGuestPluginEngineDisplay = ports.sharedGuestPluginEngineDisplay;
 const botPushChecks = new Map<string, { tail: Promise<void>; bytes: number; count: number }>();
 function sendBotCheckedPush(
   dst: string, channel: string, payload: unknown, send: (payload: unknown) => void,
@@ -716,7 +746,11 @@ function sendBotCheckedPush(
   if (!sharedTaskFence) return;
   const deliver = send;
   send = (projected) => { if (sharedTaskFence()) deliver(projected); };
-  if (!hasRemoteBotSessionLookup()) { send(payload); return; }
+  const needsBotProjection = hasRemoteBotSessionLookup();
+  const needsSharedGuestDisplay = isSharedTaskPeer(dst)
+    && !!sharedGuestPluginEngineDisplay
+    && shouldEnrichSharedGuestSessionPush(channel, payload);
+  if (!needsBotProjection && !needsSharedGuestDisplay) { send(payload); return; }
   let size: number;
   try { size = payloadBytes ?? measurePushPayloadBytes(payload); } catch (error) { failed(error); return; }
   const queue = botPushChecks.get(dst) ?? { tail: Promise.resolve(), bytes: 0, count: 0 };
@@ -729,10 +763,17 @@ function sendBotCheckedPush(
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const atHead = queue.count === 0;
   queue.count += 1; queue.bytes += size;
-  const early = atHead ? projectRemoteBotPush(payload, channel) : null;
+  const projectPush = async (): Promise<unknown> => {
+    const botProjected = needsBotProjection ? await projectRemoteBotPush(payload, channel) : payload;
+    if (botProjected === null) return null;
+    if (!needsSharedGuestDisplay || !sharedGuestPluginEngineDisplay) return botProjected;
+    return await sharedGuestPluginEngineDisplay.enrichSessionPush(channel, botProjected)
+      .catch(() => botProjected);
+  };
+  const early = atHead ? projectPush() : null;
   early?.catch(() => undefined);
   queue.tail = queue.tail.then(async () => {
-    const projected = await (early ?? projectRemoteBotPush(payload, channel));
+    const projected = await (early ?? projectPush());
     if (projected !== null && activeClient === client && (remoteInvokeLinkEpoch.get(dst) ?? 0) === linkEpoch && !isControllerRevoked(dst) && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) send(projected);
   }).catch(failed).finally(() => {
     queue.count -= 1; queue.bytes -= size;
@@ -1092,7 +1133,7 @@ function projectVisibleModelList(
   if (!Array.isArray(value)) return value;
   return value.flatMap((model) => {
     if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
-    const { availability, ...legacyModel } = model as Record<string, unknown>;
+    const { availability, upstreamGuide: _guide, ...legacyModel } = model as Record<string, unknown>;
     const visible = isModelVisible(
       visibility[`${agent}:${providerId}:${legacyModel.id}`],
       typeof legacyModel.defaultEnabled === 'boolean' ? legacyModel.defaultEnabled : undefined,
@@ -1100,6 +1141,24 @@ function projectVisibleModelList(
     visibility[`${agent}:${providerId}:${legacyModel.id}`] = visible;
     return availability === 'requires_payment' || !visible ? [] : [legacyModel];
   });
+}
+
+function projectModelListForShareSource(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return value.flatMap((model) => {
+    if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
+    const { availability, upstreamGuide: _guide, ...legacyModel } = model as Record<string, unknown>;
+    return availability === 'requires_payment' || legacyModel.disabled === true ? [] : [legacyModel];
+  });
+}
+
+function projectModelsForShareSource(models: unknown): unknown {
+  if (!models || typeof models !== 'object' || Array.isArray(models)) return models;
+  return Object.fromEntries(
+    Object.entries(models as Record<string, unknown>).map(([agent, value]) => [
+      agent, projectModelListForShareSource(value),
+    ]),
+  );
 }
 
 const COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS = 512;
@@ -1187,14 +1246,26 @@ function capScheduleSidebarIndexForTunnel(result: unknown): unknown {
   return pack(record.runs.slice(record.runs.length - keep));
 }
 
+function withoutShortenedPluginUsage(channel: string, result: unknown): unknown {
+  if (!messageRecord(result)) return result;
+  if (channel === PLUGIN_ENGINES_INVOKE.USAGE) return routableHarnessUsage(result as unknown as GhostHarnessUsage);
+  if (channel !== SUBSCRIPTION_ACCOUNTS_CHANNEL || !Array.isArray(result.accounts)) return result;
+  return {
+    ...result,
+    accounts: result.accounts.map((account: SubscriptionAccountView) => account?.usage?.plugin?.windowsTruncated
+      ? { ...account, usage: { ...account.usage, plugin: routableHarnessUsage(account.usage.plugin) } } : account),
+  };
+}
+
 function projectInvokeResultForTunnel(
   channel: string,
   result: unknown,
   supportsFullLogoKinds = false,
   args: readonly unknown[] = [],
   sameAccountController = false,
+  ignoreOwnerModelVisibility = false,
 ): unknown {
-  result = encodeModelSpeedPayload(channel, result);
+  result = withoutShortenedPluginUsage(channel, encodeModelSpeedPayload(channel, result));
   const options = args[0];
   if (channel === 'maker:list-active' && options && typeof options === 'object'
     && !Array.isArray(options) && 'summary' in options && options.summary === true
@@ -1240,6 +1311,14 @@ function projectInvokeResultForTunnel(
   }
   if (channel === 'maker:schedule:list-sidebar-index-runs') {
     return projectScheduleSidebarIndexForTunnel(result, args);
+  }
+  if (channel === 'maker:schedule:list-runs' && Array.isArray(result)) {
+    return result.map((run) => {
+      if (!messageRecord(run) || !messageRecord(run.preRunHookResult)
+        || run.preRunHookResult.checkSucceeded !== true) return run;
+      const { checkSucceeded: _checkSucceeded, ...preRunHookResult } = run.preRunHookResult;
+      return { ...run, preRunHookResult };
+    });
   }
   const scheduleOptions = args[1];
   if (channel === 'maker:schedule:list'
@@ -1316,7 +1395,7 @@ function projectInvokeResultForTunnel(
       )
     : {};
   const providers = (r.providers as Record<string, unknown>[]).map((p) => {
-    const rest = { ...p };
+    const { upstreamGuide: _guide, ...rest } = p;
     const userThumbnail = supportsFullLogoKinds && p.source === 'user' && isProviderConnectionImage(p.customIcon);
     if (!sameAccountController || (p.source !== 'organization' && !userThumbnail)) delete rest.customIcon;
     if (!sameAccountController) {
@@ -1350,12 +1429,26 @@ function projectInvokeResultForTunnel(
     delete rest.remoteModelIds;
     const remoteModels = providerShareAccess?.remoteModels?.(providerId);
     if (remoteModels != null) rest.remoteModelIds = remoteModels;
-    const visibility = modelVisibilityOverrides ?? {};
-    rest.models = projectModelsForController(p.models, providerId, visibility);
+    const visibility = ignoreOwnerModelVisibility ? {} : (modelVisibilityOverrides ?? {});
+    rest.models = ignoreOwnerModelVisibility
+      ? projectModelsForShareSource(p.models)
+      : projectModelsForController(p.models, providerId, visibility);
+    if (Array.isArray(p.byokPluginModels)) {
+      rest.byokPluginModels = p.byokPluginModels.flatMap(model => {
+        if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
+        if (model.availability === 'requires_payment' || model.upstreamAccess) return [];
+        const { upstreamGuide: _guide, byokPluginOnly: _pluginOnly, ...remoteModel } = model;
+        return [remoteModel];
+      });
+    }
     const mediaAgent = Array.isArray(p.agents) && typeof p.agents[0] === 'string'
       ? p.agents[0] : 'claude-code';
     for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels'] as const) {
-      if (Array.isArray(p[field])) rest[field] = projectVisibleModelList(p[field], providerId, mediaAgent, visibility);
+      if (Array.isArray(p[field])) {
+        rest[field] = ignoreOwnerModelVisibility
+          ? projectModelListForShareSource(p[field])
+          : projectVisibleModelList(p[field], providerId, mediaAgent, visibility);
+      }
     }
     delete rest.zhipuCodingPlanUsage;
     delete rest.zhipuCodingPlanUsageAgents;
@@ -1382,7 +1475,9 @@ function projectInvokeResultForTunnel(
   return {
     providers,
     ...(sameAccountController && Array.isArray(r.deferredProviderIds) ? { deferredProviderIds: r.deferredProviderIds } : {}),
-    ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
+    ...(ignoreOwnerModelVisibility
+      ? { modelVisibilityOverrides: {} }
+      : modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
     ...(Array.isArray(r.providerOrder) ? { providerOrder: normalizeProviderOrder(r.providerOrder) } : {}),
     providerContinuity: continuity ?? { stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS },
   };
@@ -1675,6 +1770,7 @@ const topicSubscriptionControllers = new Set<string>();
 const acceptedLinkControllers = new Map<string, {
   connection: PeerLinks;
   inboundSession?: symbol;
+  inboundOwner?: broadcastTap.DataOwnerBroadcastScope;
   epoch: number;
   generation: number;
   background: boolean;
@@ -1722,12 +1818,45 @@ function templatePeerAtIngress(channel: string | undefined, peer: string, connec
     broadcastTap.isDataOwnerBroadcastScopeCurrent(owner), () =>
     [remoteInvokeEpoch(peer), accepted?.connection.getPeerLinkGeneration(peer), syncRemoteControlAccessGeneration()].join(':'));
 }
+function captureDesktopCompanionReply(client: PeerLinks, peer: string): CompanionReplyGuard {
+  const access = ports.captureMemberAccess?.(peer, false);
+  const link = captureInboundController(peer);
+  const epoch = remoteInvokeEpoch(peer);
+  const owner = broadcastTap.captureDataOwnerBroadcastScope();
+  const connection = connectionOf(client, peer);
+  const generation = connection.getPeerLinkGeneration(peer);
+  const current = (): boolean => {
+    try {
+      if (!access || isHostClientMode() || activeClient !== client || !link() ||
+          epoch !== remoteInvokeEpoch(peer) || generation !== connection.getPeerLinkGeneration(peer) ||
+          !isSameAccountController(peer) || isScopedPeer(peer) ||
+          !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return false;
+      access();
+      const settings = readDeviceLinkSettings();
+      return settings.remoteControlEnabled && !isControllerRevoked(peer) &&
+        !isExistingLinkStaleForSettings(peer, settings) && canUsePeerDataPath(client, peer) && !isKnownUnroutable(peer);
+    } catch {
+      return false;
+    }
+  };
+  let valid = current();
+  return {
+    isAuthorized: () => valid &&= current(),
+    revokedPayload: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' } },
+  };
+}
+
 function captureInboundController(peer: string): () => boolean {
   const link = acceptedLinkControllers.get(peer);
+  const epoch = link && (readConnectionEpoch(link.connection) ?? 0);
   return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
     connectionOf(activeClient, peer) === link.connection &&
-    link.connection.getConnectionEpoch() === link.epoch &&
-    (link.connection.getInboundSessionToken?.(peer) ?? link.connection.getPeerLinkGeneration(peer)) === (link.inboundSession ?? link.generation);
+    (!link.inboundOwner || broadcastTap.isDataOwnerBroadcastScopeCurrent(link.inboundOwner)) &&
+    (readConnectionEpoch(link.connection) ?? 0) === epoch &&
+    (epoch === link.epoch || (link.inboundSession !== undefined && !isScopedPeer(peer))) &&
+    (link.inboundSession !== undefined
+      ? link.connection.getInboundSessionToken?.(peer) === link.inboundSession
+      : (link.connection.getPeerLinkGeneration?.(peer) ?? 0) === link.generation);
 }
 const controllerConnectionEpochByDevice = new Map<string, number>();
 const controllerLinkGenerationByDevice = new Map<string, number>();
@@ -1825,7 +1954,14 @@ function markControllerLinkActive(
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
     previous?.pendingCatalog?.dispose();
     previous?.pendingPluginCatalog?.dispose();
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, inboundSession, background, catalogInvalidations, githubPluginOrigin });
+    const inboundOwner = inboundSession !== undefined && !isScopedPeer(deviceId)
+      ? (previous?.inboundSession === inboundSession
+          ? previous.inboundOwner
+          : broadcastTap.captureDataOwnerBroadcastScope())
+      : undefined;
+    acceptedLinkControllers.set(deviceId, {
+      connection, epoch: epoch ?? 0, generation, inboundSession, inboundOwner, background, catalogInvalidations, githubPluginOrigin,
+    });
   }
 }
 
@@ -1886,15 +2022,21 @@ function getActiveControllers(): ActiveController[] {
   );
 }
 
-function getUpdateRelaunchControllers(): ActiveController[] {
+function getUpdateRelaunchControllers(ignoredViewerDeviceId?: string): ActiveController[] {
   return remoteExecutionTracker.mergeControllers(
-    subscriptions.getUpdateRelaunchControllers(),
+    subscriptions.getUpdateRelaunchControllers().filter(({ deviceId }) => deviceId !== ignoredViewerDeviceId),
     (deviceId) => resolveControllerName(deviceId, undefined) ?? deviceId.slice(0, 8),
   );
 }
 
 function hasInFlightRemoteInvokes(): boolean {
   return inFlightRemoteInvokeCount > 0;
+}
+
+function maintenanceActiveCount(): number {
+  return Math.max(actualInboundExecutions.size, inFlightRemoteInvokeResults.size)
+    + remoteInvokeResultOutbox.size
+    + pendingSharedTaskOpens.size;
 }
 
 function notifyRemoteInvokeBusyChanged(busy: boolean): void {
@@ -1961,7 +2103,7 @@ function canSendStagedPush(client: PeerLinks, dst: string): boolean {
     if (!settings.remoteControlEnabled || settings.revokedControllers.includes(dst)) return false;
     const link = acceptedLinkControllers.get(dst);
     const stages = [sessionActivityStages.get(dst), sessionPatchStages.get(dst), scheduleEventPushStages.get(dst),
-      latestStatePushStages.get(dst), link?.pendingCatalog, link?.pendingPluginCatalog, sessionSyncStages.get(dst)];
+      latestStatePushStages.get(dst), listMessagePushStages.get(dst), link?.pendingCatalog, link?.pendingPluginCatalog, sessionSyncStages.get(dst)];
     return stages.some(stage => stage !== undefined && canRecoverPushStage.get(stage)?.() === true);
   }) !== false;
 }
@@ -2311,6 +2453,21 @@ function readPushSessionId(payload: unknown): string | null {
   return typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null;
 }
 
+function stagedListMessageWasDeleted(staged: LatestStatePush | undefined, deleted: unknown): boolean {
+  if (!staged) return false;
+  const record = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  const payload = record(deleted);
+  const message = record(record(staged.payload)?.message);
+  if (!payload || !message) return true;
+  const deletedIds = new Set<string>();
+  for (const value of [payload.messageId, payload.clientId, ...(Array.isArray(payload.clientIds) ? payload.clientIds : [])]) {
+    if (typeof value === 'string' && value.length > 0) deletedIds.add(value);
+  }
+  if (deletedIds.size === 0) return true;
+  return [message.id, message.clientId].some((id) => typeof id === 'string' && deletedIds.has(id));
+}
+
 function estimateMakerEventBytes(payload: unknown): number {
   try {
     return measurePushPayloadBytes(payload);
@@ -2462,11 +2619,24 @@ function clearAllMakerEventBatchStages(): void {
 const sessionActivityStages = new Map<string, SessionActivityPushStage>();
 const sessionPatchStages = new Map<string, SessionPatchStage>();
 const latestStatePushStages = new Map<string, LatestStatePushStage>();
+const listMessagePushStages = new Map<string, LatestStatePushStage>();
+const pushStageOwnerScope = new WeakMap<
+  LatestStatePushStage,
+  ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>
+>();
 const scheduleEventPushStages = new Map<string, ScheduleEventPushStage>();
+
+const LIST_MESSAGE_STAGE_MAX_KEYS = 64;
+const LIST_MESSAGE_STAGE_MAX_BYTES = 2 * 1024 * 1024;
 
 function clearLatestStatePushStage(dst: string): void {
   latestStatePushStages.get(dst)?.dispose();
   latestStatePushStages.delete(dst);
+}
+
+function clearListMessagePushStage(dst: string): void {
+  listMessagePushStages.get(dst)?.dispose();
+  listMessagePushStages.delete(dst);
 }
 
 function clearScheduleEventPushStage(dst: string): void {
@@ -2480,6 +2650,7 @@ function wakePeerPushStages(dst?: string): void {
     sessionPatchStages.get(dst)?.nudge();
     scheduleEventPushStages.get(dst)?.nudge();
     latestStatePushStages.get(dst)?.nudge();
+    listMessagePushStages.get(dst)?.nudge();
     const link = acceptedLinkControllers.get(dst);
     link?.pendingCatalog?.nudge();
     link?.pendingPluginCatalog?.nudge();
@@ -2489,6 +2660,7 @@ function wakePeerPushStages(dst?: string): void {
   for (const stage of sessionPatchStages.values()) stage.nudge();
   for (const stage of scheduleEventPushStages.values()) stage.nudge();
   for (const stage of latestStatePushStages.values()) stage.nudge();
+  for (const stage of listMessagePushStages.values()) stage.nudge();
   for (const link of acceptedLinkControllers.values()) {
     link.pendingCatalog?.nudge();
     link.pendingPluginCatalog?.nudge();
@@ -2542,17 +2714,27 @@ function stageLatestStatePush(
   channel: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  isItemCurrent?: () => boolean,
 ): void {
+  const currentScope = broadcastTap.captureDataOwnerBroadcastScope();
+  if (
+    ownerStamp
+    && currentScope.ownerStamp
+    && !makerEventBatchOwnerStampEquals(ownerStamp, currentScope.ownerStamp)
+  ) {
+    return;
+  }
   let stage = latestStatePushStages.get(dst);
-  if (stage && !makerEventBatchOwnerStampEquals(stage.ownerStamp, ownerStamp)) {
+  const existingOwner = stage ? pushStageOwnerScope.get(stage) : undefined;
+  if (stage && (!existingOwner || !broadcastTap.isDataOwnerBroadcastScopeCurrent(existingOwner))) {
     clearLatestStatePushStage(dst);
     stage = undefined;
   }
   if (!stage) {
-    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    const owner = currentScope;
     const subscribed = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
       && subscriptions.getControllersForTopic('sessions').includes(dst);
-    const created: LatestStatePushStage = new LatestStatePushStage(ownerStamp,
+    const created: LatestStatePushStage = new LatestStatePushStage(undefined,
       () => {
         if (!subscribed()) {
           if (latestStatePushStages.get(dst) === created) clearLatestStatePushStage(dst);
@@ -2564,7 +2746,7 @@ function stageLatestStatePush(
         let failure: unknown;
         await sendBotCheckedPush(dst, item.channel, item.payload, (projected) => {
           if (!isCurrent() || !subscribed()) return;
-          sendSessionState(dst, item.channel, projected, ownerStamp);
+          sendSessionState(dst, item.channel, projected, item.ownerStamp);
           observeRemoteSendPush(item.channel, projected);
         }, (error) => { failure = error; });
         if (failure) throw failure;
@@ -2572,11 +2754,77 @@ function stageLatestStatePush(
       (item, error) => reportPushFailure(dst, item.channel, error),
       () => canParkPushStage(dst),
     );
-    canRecoverPushStage.set(created, () => created.size > 0 && subscribed());
+    pushStageOwnerScope.set(created, owner);
+    canRecoverPushStage.set(created, () => created.hasCurrentItem() && subscribed());
     stage = created;
     latestStatePushStages.set(dst, stage);
   }
-  stage.enqueue(key, { channel, payload });
+  stage.enqueue(key, {
+    channel,
+    payload,
+    ...(ownerStamp ? { ownerStamp } : {}),
+    ...(isItemCurrent ? { isCurrent: isItemCurrent } : {}),
+  });
+}
+
+function stageListMessagePush(
+  dst: string,
+  sessionId: string,
+  payload: unknown,
+  ownerStamp?: PushOwnerStamp,
+): void {
+  const currentScope = broadcastTap.captureDataOwnerBroadcastScope();
+  if (
+    ownerStamp
+    && currentScope.ownerStamp
+    && !makerEventBatchOwnerStampEquals(ownerStamp, currentScope.ownerStamp)
+  ) {
+    return;
+  }
+  let stage = listMessagePushStages.get(dst);
+  const existingOwner = stage ? pushStageOwnerScope.get(stage) : undefined;
+  if (stage && (!existingOwner || !broadcastTap.isDataOwnerBroadcastScopeCurrent(existingOwner))) {
+    clearListMessagePushStage(dst);
+    stage = undefined;
+  }
+  if (!stage) {
+    const owner = currentScope;
+    const subscribed = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && receivesListMessages(dst);
+    const created: LatestStatePushStage = new LatestStatePushStage(undefined,
+      () => {
+        if (!subscribed()) {
+          if (listMessagePushStages.get(dst) === created) clearListMessagePushStage(dst);
+          return false;
+        }
+        return canSendSessionState(dst);
+      },
+      async (item, isCurrent) => {
+        let failure: unknown;
+        await sendBotCheckedPush(dst, item.channel, item.payload, (projected) => {
+          if (!isCurrent() || !subscribed()) return;
+          sendSessionState(dst, item.channel, projected, item.ownerStamp);
+          observeRemoteSendPush(item.channel, projected);
+        }, (error) => { failure = error; });
+        if (failure) throw failure;
+      },
+      (item, error) => reportPushFailure(dst, item.channel, error),
+      () => canParkPushStage(dst),
+      { maxKeys: LIST_MESSAGE_STAGE_MAX_KEYS, maxBytes: LIST_MESSAGE_STAGE_MAX_BYTES },
+    );
+    pushStageOwnerScope.set(created, owner);
+    canRecoverPushStage.set(created, () => created.hasCurrentItem() && subscribed());
+    stage = created;
+    listMessagePushStages.set(dst, stage);
+  }
+  const bytes = estimateMakerEventBytes(payload);
+  stage.enqueue(sessionId, {
+    channel: 'local-db:messages:created',
+    payload,
+    bytes,
+    ...(ownerStamp ? { ownerStamp } : {}),
+    isCurrent: () => receivesListMessages(dst) && !subscriptions.controllerHasTopic(dst, `session:${sessionId}`),
+  });
 }
 
 function clearSessionPatchStage(dst: string): void {
@@ -2699,6 +2947,7 @@ function clearSessionsPushStages(dst: string): void {
   clearSessionActivityStage(dst);
   clearSessionPatchStage(dst);
   clearLatestStatePushStage(dst);
+  clearListMessagePushStage(dst);
   clearScheduleEventPushStage(dst);
 }
 
@@ -2708,6 +2957,7 @@ function clearAllSessionActivityStages(): void {
   for (const dst of [...sessionActivityStages.keys()]) clearSessionActivityStage(dst);
   for (const dst of [...sessionPatchStages.keys()]) clearSessionPatchStage(dst);
   for (const dst of [...latestStatePushStages.keys()]) clearLatestStatePushStage(dst);
+  for (const dst of [...listMessagePushStages.keys()]) clearListMessagePushStage(dst);
   for (const dst of [...scheduleEventPushStages.keys()]) clearScheduleEventPushStage(dst);
 }
 
@@ -2944,7 +3194,14 @@ function forwardProviderGroupChange(
   }
 }
 
+function endWebTunnelsForClosedTask(channel: string, payload: unknown): void {
+  if (channel !== 'local-db:sessions:patched') return;
+  const { sessionId, patch } = (payload ?? {}) as Partial<SessionPatch>;
+  if (sessionId && (patch?.status === 'archived' || patch?.status === 'deleted')) webTunnel?.()?.sessionEnded(sessionId);
+}
+
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): boolean | void {
+  endWebTunnelsForClosedTask(channel, payload);
   if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
       && payload && typeof payload === 'object' && 'publisherConfirmation' in payload) {
     const { publisherConfirmation, ...event } = payload as { publisherConfirmation: unknown; sessionId?: string };
@@ -3175,6 +3432,19 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       });
     }
   }
+  if (
+    historySessionId !== null
+    && (channel === 'local-db:messages:deleted'
+      || (channel === 'local-db:sessions:patched'
+        && ((remotePayload as SessionPatch | null)?.patch?.status === 'deleted'
+          || (remotePayload as SessionPatch | null)?.patch?.status === 'archived')))
+  ) {
+    for (const stage of listMessagePushStages.values()) {
+      if (channel !== 'local-db:messages:deleted' || stagedListMessageWasDeleted(stage.peek(historySessionId), remotePayload)) {
+        stage.delete(historySessionId);
+      }
+    }
+  }
   for (const dst of liveTargets) {
     let targetPayload = payloadFor(dst);
     const kept = keptFolded(dst);
@@ -3207,7 +3477,12 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       if (item?.patch?.status === 'deleted' || item?.patch?.status === 'archived') {
         sessionActivityStages.get(dst)?.delete(item.sessionId);
       }
-      if (item?.patch && Object.keys(item.patch).every((key) => key === 'title' || key === 'extraDirs')) {
+      const metadataOnlyPatch = Boolean(
+        item?.patch && Object.keys(item.patch).every((key) => key === 'title' || key === 'extraDirs'),
+      );
+      const peerPausedOrSaturated = activeClient.canSendPush?.(dst) === false
+        || (activeClient.getReliableSendQueueDepth?.(dst) ?? 0) >= MAKER_EVENT_WINDOW_SOFT_CAP;
+      if (metadataOnlyPatch || peerPausedOrSaturated) {
         stageSessionPatch(dst, targetPayload, ownerStamp);
       } else {
         const stage = sessionPatchStages.get(dst);
@@ -3218,8 +3493,22 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       }
       continue;
     }
+    if (
+      channel === 'local-db:messages:created'
+      && listMessage
+      && historySessionId !== null
+      && receivesListMessages(dst)
+      && !subscriptions.controllerHasTopic(dst, `session:${historySessionId}`)
+    ) {
+      if (!canSendSessionState(dst)) {
+        stageListMessagePush(dst, historySessionId, targetPayload, ownerStamp);
+        continue;
+      }
+      listMessagePushStages.get(dst)?.delete(historySessionId);
+    }
     if (latestStateKey !== null && !isSharedTaskPeer(dst) && !isProviderSharePeer(dst)) {
-      stageLatestStatePush(dst, latestStateKey, channel, targetPayload, ownerStamp);
+      const prLinkCurrent = prContextChanged ? captureInboundController(dst) : undefined;
+      stageLatestStatePush(dst, latestStateKey, channel, targetPayload, ownerStamp, prLinkCurrent);
       continue;
     }
     if (channel === 'maker:schedule:event' && !isSharedTaskPeer(dst) && !isProviderSharePeer(dst)) {
@@ -3280,7 +3569,14 @@ function sendPushBestEffortAuthorized(
       stageSessionSync(dst, sessionId, channel !== 'maker:event' || !isNonFinalTextPush(payload));
     }
   };
-  if (channel === 'maker:event' && sessionId
+  const isListMessage = payload !== null && typeof payload === 'object'
+    && (payload as { listMessage?: unknown }).listMessage === true;
+  const canDivertToSessionSync = channel === 'maker:event'
+    || (channel === 'local-db:messages:created'
+      && !isListMessage
+      && sessionId !== null
+      && subscriptions.controllerHasTopic(dst, `session:${sessionId}`));
+  if (canDivertToSessionSync && sessionId
     && subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1)
     && (activeClient.canSendPush?.(dst) === false
       || sessionSyncStages.get(dst)?.sessions.has(sessionId)
@@ -3438,6 +3734,7 @@ function dropAllControllers(
   );
   remoteVoiceCall?.()?.endAll();
   sshTunnel?.()?.closeAll();
+  webTunnel?.()?.closeAll();
   invalidateRemoteTerminalAuthorization();
   remoteTerminal?.()?.closeAll(
     reason === 'shutdown' ? 'host-shutdown' : reason === 'toggle-off' ? 'disabled' : 'closed',
@@ -3484,6 +3781,18 @@ function dropAllControllers(
   syncForwarding();
 }
 
+function disconnectController(client: PeerLinks, deviceId: string): void {
+  retireClientInboundPendingFrames(client, deviceId);
+  remoteDesktop?.stop(deviceId, undefined, 'user-stop');
+  try {
+    client.closeLink(deviceId, 'user', 'inbound');
+  } catch (err) {
+    log.warn(`closeLink to ${shortId(deviceId)} failed during user: ${String(err)}`);
+  }
+  forgetControllerInvokeState(deviceId);
+  purgeRevokedController(deviceId, false, 'disconnected by user');
+}
+
 function deactivateControllerState(
   deviceId: string,
   observedConnectionEpoch?: number,
@@ -3525,6 +3834,7 @@ function deactivateControllerState(
     remoteVoiceCall?.()?.controllerGone(deviceId);
     remoteTerminal?.()?.controllerGone(deviceId);
     sshTunnel?.()?.controllerGone(deviceId);
+    webTunnel?.()?.controllerGone(deviceId);
   }
   void remoteCredentialHost?.close(deviceId).catch(() => remoteCredentialHost?.dispose());
   changed = controllerConnectionEpochByDevice.delete(deviceId) || changed;
@@ -3703,6 +4013,7 @@ function purgeUnversionedRetainedState(
   clearSessionActivityStage(src);
   clearSessionPatchStage(src);
   clearLatestStatePushStage(src);
+  clearListMessagePushStage(src);
   clearScheduleEventPushStage(src);
   clearSessionSyncStage(src);
   clearMakerEventBatchStage(src);
@@ -3851,12 +4162,17 @@ function hasUnversionedRetainedStateNeedingPurge(src: string, settings: DeviceLi
   return classifyRetainedStateStaleness(src, settings) === 'unversioned-only';
 }
 
-function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
+function purgeRevokedController(
+  deviceId: string,
+  preservePendingOpen = false,
+  cause: 'revoked' | 'disconnected by user' = 'revoked',
+): void {
   stopFilePeers?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
   remoteTerminal?.()?.controllerGone(deviceId);
   sshTunnel?.()?.controllerGone(deviceId);
+  webTunnel?.()?.controllerGone(deviceId);
   invalidateRemoteTerminalAuthorizationForDevice(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   controllerRetainedStateVersion.delete(deviceId);
@@ -3867,7 +4183,7 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   subscriptions.forgetKnownController(deviceId);
   remoteExecutionTracker.clearDevice(deviceId);
   if (changed || wasKnown) {
-    log.info(`controller ${shortId(deviceId)} deactivated (revoked)`);
+    log.info(`controller ${shortId(deviceId)} deactivated (${cause})`);
     syncForwarding();
   }
 }
@@ -4288,10 +4604,12 @@ async function handleInvoke(
     }
     return;
   }
+  const desktopCompanion = payload?.channel === COMPANION_LIVE_CHANNEL && !ports.companionLiveGuard
+    ? captureDesktopCompanionReply(client, src) : undefined;
   const templatePeer = templatePeerAtIngress(payload?.channel, src, client);
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const catalog = payload?.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
-  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context' || (catalog && !!workerCatalogShareId(payload.args?.[0])));
+  const member = payload && isMemberLinkInvoke(payload.channel, payload.args);
   const assertMemberOrigin = (member || catalog) && ports.captureMemberAccess?.(src, false);
   const assertMemberWrite = member && isOrcaMemberWrite(payload.channel) && ports.captureMemberAccess?.(src, true);
   const link = (member || catalog) && captureInboundController(src);
@@ -4303,6 +4621,38 @@ async function handleInvoke(
     && remoteInvokeEpoch(src) === epoch
     && !!link
     && link();
+  const companion = payload && isCompanionLiveRead(payload.channel, payload.args) && !isScopedPeer(src);
+  if ((member && !isMemberLinkCurrent()) || (companion && !captureInboundController(src)())) {
+    const queued = remoteInvokeResultOutbox.get(cacheKey);
+    const completed = completedRemoteInvokeResults.get(cacheKey);
+    const inFlight = inFlightRemoteInvokeResults.get(cacheKey);
+    if ([queued, completed, inFlight].some(entry => entry && entry.fingerprint !== fingerprint)) {
+      sendRequestIdReuseError(client, src, requestId, payload);
+      return;
+    }
+    const accepted = acceptedLinkControllers.get(src);
+    const isLostDirectSession = () => !isScopedPeer(src) && activeClient === client
+      && accepted?.inboundSession !== undefined && !!accepted.inboundOwner
+      && acceptedLinkControllers.get(src) === accepted
+      && broadcastTap.isDataOwnerBroadcastScopeCurrent(accepted.inboundOwner)
+      && connectionOf(client, src) === accepted.connection
+      && accepted.connection.hasDetachedInboundSession?.(src, accepted.inboundSession) === true;
+    const marker = companion ? COMPANION_LINK_NOT_OPEN_RESULT : MEMBER_LINK_NOT_OPEN_RESULT;
+    const recoverable = (!queued || queued.result === marker) && !completed && !inFlight && isLostDirectSession();
+    const result = recoverable ? marker : companion ? COMPANION_ACCESS_REVOKED_RESULT : MEMBER_ACCESS_REVOKED_RESULT;
+    const markerGuard: MemberReplyGuard | undefined = recoverable
+      ? { isLinkCurrent: isLostDirectSession, isAuthorized: () => {
+          const settings = readDeviceLinkSettings();
+          return settings.remoteControlEnabled && !settings.revokedControllers?.includes(src)
+            && !isExistingLinkStaleForSettings(src, settings);
+        } }
+      : undefined;
+    if (!sendInvokeResultSafe(client, src, requestId, result, payload.channel, payload.args,
+      fingerprint, false, undefined, markerGuard, true)) {
+      throw new DeviceLinkError('BACKPRESSURE', 'link admission failure invoke-result could not be queued');
+    }
+    return;
+  }
   const assertMemberAccess = () => {
     if (assertMemberOrigin) assertMemberOrigin();
     if (!isMemberLinkCurrent() || !isSameAccountController(src) ||
@@ -4364,6 +4714,7 @@ async function handleInvoke(
       queued.deviceRevocationVersion,
       queued.remoteTerminalAuth,
       queued.memberGuard,
+      queued.transientAdmission,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -4400,6 +4751,7 @@ async function handleInvoke(
       return;
     }
     if (inFlight.linkEpoch !== invokeLinkEpoch || (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent())) return;
+    if (payload?.channel === COMPANION_LIVE_CHANNEL) return;
     const rawResult = await inFlight.promise;
     if (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent()) return;
     const inFlightControlVer = inFlight.admittedControlRevocationVersion ?? admittedControlRevocationVersion;
@@ -4633,10 +4985,10 @@ async function handleInvoke(
     ? acquireRemoteInvokeBusyLease()
     : () => undefined;
   const handlerStartedAt = performance.now();
-  const timing = new RemoteInvokeTiming();
+  const timing = new RemoteInvokeTiming(undefined, payload?.channel);
   const intendedHoldMs = payload ? invokeIntendedHoldMs(payload.channel, payload.args) : 0;
   const finishDiagnostic = observeRemoteInvoke(timing, fields => executionDiagnostics.record('execution', {
-    request: diagnosticRef(requestId), src: diagnosticRef(src), channel: diagnosticChannel(payload?.channel ?? 'unknown'),
+    request: diagnosticRequestRef(requestId), src: diagnosticRef(src), channel: diagnosticChannel(payload?.channel ?? 'unknown'),
     operation: payload ? diagnosticOperation(payload) : 'unknown', ...fields,
   }), undefined, intendedHoldMs);
   const invokeTerminalAuth =
@@ -4760,6 +5112,8 @@ async function handleInvoke(
     false,
     invokeTerminalAuth,
     memberGuard,
+    undefined,
+    desktopCompanion,
   );
   if (slowResultLabel) log.debug(`remote invoke slow result handed off ${slowResultLabel} accepted=${accepted}`);
   if (!accepted) {
@@ -5212,6 +5566,29 @@ function sanitizeMessageInvokeResult(
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
   }
+  if (sharedTaskGuest && result.ok && channel === 'local-db:messages:nav-index') {
+    if (Array.isArray(result.result)) {
+      let changed = false;
+      const sanitized = result.result.map((entry: unknown) => {
+        const out = redactNavRailEntryForSharedGuest(entry);
+        if (out !== entry) changed = true;
+        return out;
+      });
+      return changed ? { ok: true, result: sanitized } : result;
+    }
+    if (result.result && typeof result.result === 'object') {
+      const page = result.result as { entries?: unknown[] };
+      if (Array.isArray(page.entries)) {
+        let changed = false;
+        const sanitized = page.entries.map((entry: unknown) => {
+          const out = redactNavRailEntryForSharedGuest(entry);
+          if (out !== entry) changed = true;
+          return out;
+        });
+        return changed ? { ok: true, result: { ...page, entries: sanitized } } : result;
+      }
+    }
+  }
   if (result.ok && (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details')) {
     const page = result.result as { items?: Array<{ type: string; messages?: unknown[] }>; messages?: unknown[] };
     const sanitize = (message: unknown) => message && typeof message === 'object' && !Array.isArray(message)
@@ -5271,6 +5648,7 @@ async function sendAuthorizedInvokeResultSafe(
   admittedDeviceVersion?: number,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  transientAdmission?: true,
 ): Promise<boolean> {
   if (!hasRemoteBotSessionLookup()) {
     return sendInvokeResultSafe(
@@ -5284,6 +5662,7 @@ async function sendAuthorizedInvokeResultSafe(
       coalescedWaiter,
       remoteTerminalAuthAtCapture,
       memberGuard,
+      transientAdmission,
     );
   }
   if (memberGuard && !memberGuard.isLinkCurrent()) {
@@ -5318,6 +5697,7 @@ async function sendAuthorizedInvokeResultSafe(
     coalescedWaiter,
     remoteTerminalAuthAtCapture,
     memberGuard,
+    transientAdmission,
   );
 }
 
@@ -5332,6 +5712,8 @@ function sendInvokeResultSafe(
   coalescedWaiter = false,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  transientAdmission?: true,
+  desktopCompanion?: CompanionReplyGuard,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -5372,6 +5754,7 @@ function sendInvokeResultSafe(
     !retryingQueued,
     remoteTerminalAuthAtCapture,
     memberGuard,
+    desktopCompanion,
   );
   if (attempt.dropped) {
     removeRemoteInvokeResultOutboxEntry(key, false);
@@ -5393,10 +5776,15 @@ function sendInvokeResultSafe(
   const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
     fingerprint !== undefined
+    && !transientAdmission
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== SSH_TUNNEL_CHANNEL
+    && channel !== WEB_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
+    && channel !== COMPANION_LIVE_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
+    && !isMcpAppFileInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -5427,6 +5815,7 @@ function sendInvokeResultSafe(
     channel,
     args: sanitizeArgsForOutbox(channel, args),
     fingerprint,
+    ...(transientAdmission ? { transientAdmission } : {}),
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
     memberGuard,
@@ -5449,6 +5838,7 @@ function trySendInvokeResult(
   logFailure = true,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  desktopCompanion?: CompanionReplyGuard,
 ): { sent: true; dropped?: false; result: InvokeResultPayload } | { sent: false; dropped?: boolean; result: InvokeResultPayload } {
   if (memberGuard && !memberGuard.isLinkCurrent()) {
     return { sent: false, dropped: true, result };
@@ -5502,6 +5892,20 @@ function trySendInvokeResult(
       sendGuard = { isAuthorized: () => memberGuard.isLinkCurrent() && memberGuard.isAuthorized() };
     }
   }
+  const catalogGuard = candidate.ok && channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
+    ? ports.receivedCatalogGuard?.(src, candidate.result) : undefined;
+  const companionGuard = candidate.ok && channel === COMPANION_LIVE_CHANNEL
+    ? (ports.companionLiveGuard ? ports.companionLiveGuard(src, candidate.result) : desktopCompanion)
+    : undefined;
+  if (candidate.ok && channel === COMPANION_LIVE_CHANNEL) {
+    if (!companionGuard) return { sent: false, dropped: true, result: candidate };
+    if (!companionGuard.isAuthorized()) candidate = companionGuard.revokedPayload;
+    else sendGuard = companionGuard;
+  }
+  if (catalogGuard) {
+    if (!catalogGuard.isAuthorized()) candidate = catalogGuard.revokedPayload;
+    else sendGuard = catalogGuard;
+  }
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
     const blockSignal = viewPackageBlocks.signalFor(src, requestId);
@@ -5529,6 +5933,8 @@ function trySendInvokeResult(
     if (logFailure) {
       log.warn(`invoke-result send failed for ${channel ?? '?'} from ${shortId(src)}: ${message}`);
     }
+    if (companionGuard) return { sent: false, result: companionGuard.revokedPayload };
+    if (catalogGuard) return { sent: false, result: catalogGuard.revokedPayload };
     if (code === 'PAYLOAD_TOO_LARGE') {
       if (memberGuard && !memberGuard.isLinkCurrent()) {
         return { sent: false, dropped: true, result: candidate };
@@ -5552,7 +5958,9 @@ function trySendInvokeResult(
       }
       candidate = channel === 'local-db:sessions:get-many'
         ? { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_SESSION_BATCH_TOO_LARGE' } }
-        : { ok: false, error: { code, message } };
+        : channel === 'local-db:messages:nav-index'
+          ? { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_NAV_INDEX_TOO_LARGE' } }
+          : { ok: false, error: { code, message } };
       try {
         if (memberGuard) client.sendInvokeResult(src, requestId, candidate, { isAuthorized: memberGuard.isLinkCurrent });
         else client.sendInvokeResult(src, requestId, candidate);
@@ -6222,6 +6630,35 @@ function isSubscriptionChannel(channel: string): boolean {
   return channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
 }
 
+const DEVICE_LINK_OPERATION_TAG_PREFIX = 'device-link:';
+const MAX_MAIN_LOOP_TAG_LENGTH = 48;
+const DEVICE_LINK_CHANNEL_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/;
+const DEVICE_LINK_CHANNEL_HASH_LENGTH = 8;
+
+function hashDeviceLinkChannel(channel: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < channel.length; i += 1) {
+    hash ^= channel.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(DEVICE_LINK_CHANNEL_HASH_LENGTH, '0');
+}
+
+function formatDeviceLinkOperationTag(channel: string): string {
+  const full = `${DEVICE_LINK_OPERATION_TAG_PREFIX}${channel}`;
+  if (full.length <= MAX_MAIN_LOOP_TAG_LENGTH) return full;
+  const suffix = `-${hashDeviceLinkChannel(channel)}`;
+  const channelBudget = MAX_MAIN_LOOP_TAG_LENGTH - DEVICE_LINK_OPERATION_TAG_PREFIX.length - suffix.length;
+  return `${DEVICE_LINK_OPERATION_TAG_PREFIX}${channel.slice(0, channelBudget)}${suffix}`;
+}
+
+function markDeviceLinkInvokeOperation(channel: unknown): void {
+  if (typeof channel !== 'string' || !channel) return;
+  if (!DEVICE_LINK_CHANNEL_TAG_RE.test(channel)) return;
+  if (channel.includes('..') || /^[a-zA-Z]:/.test(channel)) return;
+  markMainLoopOperation(formatDeviceLinkOperationTag(channel));
+}
+
 function dispatchSubscriptionInvoke(
   src: string,
   payload: InvokePayload,
@@ -6302,6 +6739,7 @@ function handleSubscriptionFrame(
     const admissionFailure = admitOrdinaryController(src, client);
     if (admissionFailure) return admissionFailure;
   }
+  if (isSubscriptionChannel(payload.channel)) markDeviceLinkInvokeOperation(payload.channel);
   const arg = (payload.args ?? [])[0];
   const o =
     arg && typeof arg === 'object'
@@ -6313,11 +6751,16 @@ function handleSubscriptionFrame(
   const name = resolveControllerName(src, o.controllerName);
   const isSub = payload.channel === DL_SUBSCRIBE_CHANNEL;
   if (isSub) {
-    const hadLegacyTopic = subscriptions.controllerHasTopic(src, LEGACY_TOPIC);
     subscriptions.subscribe(src, topics, name, optionalControllerCapabilities(o));
     if (topics.length > 0) {
       topicSubscriptionControllers.add(src);
-      if (hadLegacyTopic) subscriptions.unsubscribe(src, [LEGACY_TOPIC]);
+      subscriptions.unsubscribeLegacyTopic(src);
+      const listStage = listMessagePushStages.get(src);
+      if (listStage) {
+        for (const topic of topics) {
+          if (topic.startsWith('session:')) listStage.delete(topic.slice('session:'.length));
+        }
+      }
     }
   } else {
     subscriptions.unsubscribe(src, topics);
@@ -6567,6 +7010,11 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     if (isMcpAppPackageInvoke(channel, args) || (operation && typeof operation === 'object' &&
         'viewPackage' in operation && operation.viewPackage === 1))
       throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+    if (isMcpAppFileInvoke(channel, args)) throw new Error('MCP_APP_FILES_LOCAL_ONLY');
+    if (operation && typeof operation === 'object' && 'files' in operation) {
+      const { files: _files, ...rest } = operation as Record<string, unknown>;
+      args = [args[0], rest, ...args.slice(2)];
+    }
   }
   const templatePeer = templatePeerAtIngress(channel, src);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
@@ -6642,6 +7090,21 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     releaseBusyLease();
   }
 }
+
+const COMPANION_LINK_NOT_OPEN_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'LINK_NOT_OPEN', message: COMPANION_LINK_NOT_OPEN_MESSAGE },
+};
+
+const COMPANION_ACCESS_REVOKED_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' },
+};
+
+const MEMBER_LINK_NOT_OPEN_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE },
+};
 
 const MEMBER_ACCESS_REVOKED_RESULT: InvokeResultPayload = {
   ok: false,
@@ -6814,6 +7277,7 @@ async function readSharedProviderCatalogSnapshot(src: string): Promise<InvokeRes
         false,
         [],
         false,
+        true,
       );
       if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) {
         return { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Session does not exist' } };
@@ -6903,9 +7367,9 @@ async function projectProviderShareRead(
     const engines = parseOfferedPluginEngines(result)
       .filter((engine) => engine.providerId === providerId && engine.remoteUse?.shareSupported === true)
       .map(({ reportsUsage: _reportsUsage, ...engine }) => {
-        const models = providerShareAccess?.modelAllowed
+        const models = (providerShareAccess?.modelAllowed
           ? engine.models.filter((model) => providerShareAccess!.modelAllowed!(src, providerId, model.id))
-          : engine.models;
+          : engine.models).map(({ speeds: _speeds, ...model }) => model);
         const defaultModelAllowed = providerShareAccess?.modelAllowed
           ? providerShareAccess.modelAllowed(src, providerId, PLUGIN_ENGINE_DEFAULT_MODEL)
           : true;
@@ -6981,27 +7445,40 @@ function projectProviderListForShare(
   const providers = Array.isArray(value.providers)
     ? (value.providers as Array<Record<string, unknown>>).filter((provider) => provider?.id === providerId && provider.remoteInvocationEnabled === true)
     : [];
-  const overrides = value.modelVisibilityOverrides && typeof value.modelVisibilityOverrides === 'object' && !Array.isArray(value.modelVisibilityOverrides)
-    ? Object.fromEntries(Object.entries(value.modelVisibilityOverrides).filter(([key]) => key.slice(key.indexOf(':') + 1).startsWith(`${providerId}:`)))
-    : {};
+  const explicitSelection = Boolean(controller && providerShareAccess?.hasExplicitModelSelection?.(controller, providerId));
+  const overrides: Record<string, boolean> = {};
+  const filterModels = (models: unknown, agent: string): unknown[] => {
+    if (!Array.isArray(models)) return [];
+    return models.filter((model) => {
+      if (!model || typeof model !== 'object' || Array.isArray(model)) return false;
+      const entry = model as { id?: unknown; disabled?: unknown; availability?: unknown; defaultEnabled?: unknown };
+      if (typeof entry.id !== 'string' || !entry.id) return false;
+      if (entry.disabled === true || entry.availability === 'requires_payment') return false;
+      if (controller && providerShareAccess?.modelAllowed && !providerShareAccess.modelAllowed(controller, providerId, entry.id)) {
+        return false;
+      }
+      if (!explicitSelection && entry.defaultEnabled === false) return false;
+      if (explicitSelection && entry.defaultEnabled === false) {
+        overrides[`${agent}:${providerId}:${entry.id}`] = true;
+      }
+      return true;
+    });
+  };
   const rest = Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'dataOwnerId' && key !== 'ownerGeneration'));
   const groupSize = providerGroupRemoteHandler?.sharedGroupSize(providerId) ?? null;
   return {
     ...rest,
     providers: providers.map((provider) => {
       const scrubbed: Record<string, unknown> = { ...scrubSharedProvider(provider) };
-      if (controller && providerShareAccess?.modelAllowed) {
-        const allowed = (model: unknown) => Boolean(model) && typeof model === 'object'
-          && typeof (model as { id?: unknown }).id === 'string'
-          && providerShareAccess!.modelAllowed!(controller, providerId, (model as { id: string }).id);
-        if (scrubbed.models && typeof scrubbed.models === 'object') {
-          scrubbed.models = Object.fromEntries(Object.entries(scrubbed.models as Record<string, unknown>).map(([agent, models]) => [
-            agent, Array.isArray(models) ? models.filter(allowed) : [],
-          ]));
-        }
-        for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels', 'evaluationModels']) {
-          if (Array.isArray(scrubbed[field])) scrubbed[field] = (scrubbed[field] as unknown[]).filter(allowed);
-        }
+      if (scrubbed.models && typeof scrubbed.models === 'object') {
+        scrubbed.models = Object.fromEntries(Object.entries(scrubbed.models as Record<string, unknown>).map(([agent, models]) => [
+          agent, filterModels(models, agent),
+        ]));
+      }
+      const mediaAgent = Array.isArray(provider.agents) && typeof provider.agents[0] === 'string'
+        ? provider.agents[0] : 'claude-code';
+      for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels', 'evaluationModels']) {
+        if (Array.isArray(scrubbed[field])) scrubbed[field] = filterModels(scrubbed[field], mediaAgent);
       }
       delete scrubbed[PROVIDER_SHARE_GROUP_SIZE_FIELD];
       delete scrubbed[PROVIDER_SHARE_GROUP_STATUS_FIELD];
@@ -7031,6 +7508,7 @@ async function runProviderShareInvoke(
     log.warn(`blocked provider-share channel from ${shortId(src)}: ${payload.channel}`);
     return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed for shared providers` } };
   }
+  markDeviceLinkInvokeOperation(payload.channel);
   const args = Array.isArray(payload.args) ? payload.args : [];
   if (payload.channel === PROVIDER_SHARE_INSIGHTS_CHANNEL) {
     if (!providerShareAccess?.insights) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Provider share insights are not supported' } };
@@ -7117,6 +7595,11 @@ async function revokeProviderShareControllers(
   await (purge ? handler?.purgeControllers?.(guarded, requireComplete) : handler?.abortControllers?.(guarded));
 }
 
+async function abortProviderShareSessions(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+  const guests = new Map([...sessions].filter(([controller]) => isProviderSharePeer(controller)));
+  if (guests.size) await remoteAgentHandler?.abortSessions?.(guests);
+}
+
 async function abortProviderShareReshareRuns(
   match: (controller: string) => boolean,
   reshareKey: string,
@@ -7156,6 +7639,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     if (!isSameAccountController(src)) {
       return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
     }
+    markDeviceLinkInvokeOperation(payload.channel);
     try {
       return {
         ok: true,
@@ -7173,6 +7657,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     log.warn(`blocked non-allowlisted channel from ${shortId(src)}: ${payload.channel}`);
     return channelNotAllowed(payload.channel);
   }
+  markDeviceLinkInvokeOperation(payload.channel);
 
   if (payload.channel === FILE_PEER_CHANNEL) {
     try { return { ok: true, result: await requestFilePeer(src, payload.args?.[0], (channel, args) => runInvoke(src, { channel, args })) }; }
@@ -7289,6 +7774,21 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     } catch (error) {
       const code = sshTunnelErrorCode(error instanceof Error ? error.message : '') ?? 'SSH_TUNNEL_UNAVAILABLE';
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] ssh tunnel request failed` } };
+    }
+  }
+  if (payload.channel === WEB_TUNNEL_CHANNEL) {
+    if (!isSameAccountController(src) || isMobilePlatform(getControllerPlatform(src))) return channelNotAllowed(payload.channel);
+    const tunnels = webTunnel?.() ?? null;
+    if (!tunnels) return { ok: false, error: { code: 'IPC_ERROR', message: '[WEB_TUNNEL_UNAVAILABLE] web pages cannot be opened from this computer' } };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => tunnels.handle(src, payload.args?.[0]),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const code = webTunnelErrorCode(error instanceof Error ? error.message : '') ?? 'WEB_TUNNEL_UNAVAILABLE';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] web tunnel request failed` } };
     }
   }
   if (payload.channel === PEER_APP_UPDATE_CHANNEL) {
@@ -7738,6 +8238,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
     const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
       ? ports.captureMessageDeleteAccess?.(src) : undefined;
+    const companionLink = payload.channel === COMPANION_LIVE_CHANNEL ? captureInboundController(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE ||
       payload.channel === ORCA_WORKER_ROLES_GET || payload.channel === ORCA_WORKER_ROLES_APPLY
       ? captureInboundController(src) : undefined;
@@ -7815,6 +8316,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       && typeof args[0] === 'string' ? subscriptions.prepareHistoryView(src, args[0]) : undefined;
     if (payload.channel === 'local-db:messages:list' && typeof args[0] === 'string') subscriptions.forgetFoldedAcrossLink(src, args[0]);
     if (hasRemoteBotSessionLookup()) await timing.measure('authorizeBefore', () => assertRemoteBotInvocationAllowed(args, payload.channel));
+    if (companionLink && (!companionLink() || !isSameAccountController(src) || isScopedPeer(src) ||
+        !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
+        !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src) ||
+        isExistingLinkStaleForSettings(src, readDeviceLinkSettings()))) {
+      return COMPANION_ACCESS_REVOKED_RESULT;
+    }
     const isTurnChangeAction = payload.channel === 'maker:turn-change-set:apply';
     const isTaskTagsAction = payload.channel === TASK_TAG_CHANNEL;
     if (!isTurnChangeAction && !isTaskTagsAction && hasLocalChannel?.(payload.channel, args) === false) {
@@ -7840,6 +8347,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       {
         controllerDeviceId: src,
         channel: payload.channel,
+        ...(payload.channel === 'local-db:recent-workdirs:list' ? { workdirTiming: timing } : {}),
         ...(listingCapabilities.includes(CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1) && isSameAccountController(src)
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
@@ -7922,6 +8430,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         || listingCapabilities.includes(CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2),
         args,
         isSameAccountController(src),
+        isProviderSharePeer(src),
       ));
     const ownList = payload.channel === 'maker:provider:list' && isSameAccountController(src);
     const decorated = ownList && providerGroupRemoteHandler
@@ -7936,14 +8445,21 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         typeof provider?.id === 'string' ? [provider.id] : []));
       return { ok: true, result: { ...decorated, mobileBoundByok: ports.mobileBoundByok.project(providerIds) } };
     }
+    const guestDecorated = isSharedTaskPeer(src)
+      && payload.channel === 'local-db:sessions:get'
+      && sharedGuestPluginEngineDisplay
+      ? await sharedGuestPluginEngineDisplay.enrichSessionRow(decorated).catch(() => decorated)
+      : decorated;
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
+    if (getDeviceLinkInvokeContext()?.sharedTask?.isCurrent() === false &&
+        !getDeviceLinkInvokeContext()?.sharedTaskSetting?.admitted) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
     if (catalogLinkCurrent?.() && activeClient && canUsePeerDataPath(activeClient, src)
-      && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && decorated && typeof decorated === 'object'
-      && (decorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
-      return { ok: true, result: { ...decorated, backgroundCatalogInvalidations: true } };
+      && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && guestDecorated && typeof guestDecorated === 'object'
+      && (guestDecorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
+      return { ok: true, result: { ...guestDecorated, backgroundCatalogInvalidations: true } };
     }
     return { ok: true, result: payload.channel.startsWith('maker:input:') && !supportsUnsentInputs
-      ? withoutUnsentInputs(decorated) : decorated };
+      ? withoutUnsentInputs(guestDecorated) : guestDecorated };
   } catch (err) {
     if (remoteCommandToken) {
       remoteExecutionTracker.finishCommand(remoteCommandToken, false);
@@ -8093,6 +8609,7 @@ const __testing = {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   controllerSupports: subscriptions.controllerSupports,
   optionalControllerCapabilities,
   sendInvokeResultSafe,
@@ -8226,10 +8743,12 @@ return {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   publishHostTaskActivity,
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,
@@ -8249,6 +8768,7 @@ return {
   providerShareActiveControllers,
   revokeProviderShareControllers,
   abortProviderShareReshareRuns,
+  abortProviderShareSessions,
   __testing,
   remoteAgentLimitUsage
 };

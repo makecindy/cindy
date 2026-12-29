@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import {
   MODEL_FAVORITES_GET,
@@ -34,6 +34,7 @@ import {
 import type { MobileModelFavorite } from "./unifiedMobileModels";
 
 const lastFavorites = new Map<string, RemoteModelFavorite[]>();
+const EMPTY_REMOTE_FAVORITES: RemoteModelFavorite[] = [];
 export function clearRemoteMobileFavoritesCache(): void {
   lastFavorites.clear();
 }
@@ -142,7 +143,14 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
     binding: string;
     error: unknown;
   } | null>(null);
-  const valid = () => current.current === binding;
+  const mounted = useRef(true);
+  const appliedSeq = useRef(0);
+  const writeEpoch = useRef(0);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const valid = () => mounted.current && current.current === binding;
   const refresh = async (options?: { throwOnError?: boolean }) => {
     if (!deviceId || !visible || status !== "online" || unavailable) return;
     const request = ++seq.current;
@@ -164,6 +172,7 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
         && isMobileAuthOwnerCurrent(owner)
         && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
       ) {
+        appliedSeq.current = request;
         lastFavorites.set(cacheKey, items);
         if (canUseColdStartFavorites()) {
           putColdStartValue("favorites", deviceId, items);
@@ -203,19 +212,21 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       off();
       stop();
       app.remove();
-      ++seq.current;
+      appliedSeq.current = ++seq.current;
+      ++writeEpoch.current;
     };
   }, [binding, deviceId, invoke, subscribe, unsubscribe, unavailable]);
   const cached = deviceId ? lastFavorites.get(cacheKey) : undefined;
   const diskCached = cached === undefined && deviceId && canUseColdStartFavorites()
-    ? (getColdStartValue("favorites", deviceId) ?? undefined)
+    ? (getColdStartValue("favorites", deviceId, { allowRetainedDisplay: true }) ?? undefined)
     : undefined;
   const loaded = state?.binding === binding || cached !== undefined;
-  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? []);
+  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? EMPTY_REMOTE_FAVORITES);
+  const mappedItems = useMemo(() => items.map(mobileFavorite), [items]);
   const error = errorState?.binding === binding ? errorState.error : null;
   return {
     ready: !!deviceId && loaded && status === "online" && !unavailable,
-    items: items.map(mobileFavorite),
+    items: mappedItems,
     error,
     save: async (next: MobileModelFavorite[]) => {
       const mutation = mobileFavoriteMutation(items, next);
@@ -223,6 +234,8 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
       if (!deviceId || !valid() || !loaded || status !== "online")
         throw new Error("Favorites not ready");
       const saveSeq = ++seq.current;
+      appliedSeq.current = saveSeq;
+      const saveEpoch = ++writeEpoch.current;
       const owner = getMobileAuthOwner();
       const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
       try {
@@ -238,7 +251,9 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
         } catch {
           parsed = null;
         }
-        if (parsed !== null && seq.current === saveSeq) {
+        if (writeEpoch.current !== saveEpoch) return;
+        if (parsed === null) { await refresh({ throwOnError: true }); return; }
+        if (appliedSeq.current === saveSeq) {
           lastFavorites.set(cacheKey, parsed);
           if (canUseColdStartFavorites()) {
             putColdStartValue("favorites", deviceId, parsed);
@@ -246,10 +261,11 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
           setState({ binding, items: parsed });
           setErrorState(null);
         }
-        await refresh({ throwOnError: parsed === null });
+        void refresh({ throwOnError: false }).catch(() => undefined);
       } catch (error) {
         if (
           valid()
+          && writeEpoch.current === saveEpoch
           && isMobileAuthOwnerCurrent(owner)
           && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
         ) {

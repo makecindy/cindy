@@ -1,15 +1,5 @@
-import {
-  ChannelType,
-  Client,
-  DefaultRestOptions,
-  DefaultWebSocketManagerOptions,
-  Events,
-  GatewayIntentBits,
-  MessageType,
-  Partials,
-  SimpleShardingStrategy,
-} from 'discord.js';
-import type { ButtonInteraction, Message, WebSocketFactory } from 'discord.js';
+import type { ButtonInteraction, Client, DefaultRestOptions, Message, WebSocketFactory } from 'discord.js';
+import { loadDiscord } from './sdk.js';
 
 import { defaultLogger } from '../logger.js';
 import type { IMStatus } from '../types.js';
@@ -54,18 +44,14 @@ export function createDiscordGateway(ev: DiscordGatewayEvents, options: DiscordG
   return new DiscordJsGateway(ev, options);
 }
 
-const GUILD_MESSAGE_CHANNEL_TYPES: ReadonlySet<number> = new Set([
-  ChannelType.GuildText,
-  ChannelType.PublicThread,
-  ChannelType.PrivateThread,
-  ChannelType.AnnouncementThread,
-]);
-
 export function isGuildMessageChannelType(type: number): boolean {
-  return GUILD_MESSAGE_CHANNEL_TYPES.has(type);
+  const { ChannelType } = loadDiscord();
+  return type === ChannelType.GuildText || type === ChannelType.PublicThread ||
+    type === ChannelType.PrivateThread || type === ChannelType.AnnouncementThread;
 }
 
 export function isUserAuthoredMessageType(type: number): boolean {
+  const { MessageType } = loadDiscord();
   return type === MessageType.Default || type === MessageType.Reply;
 }
 
@@ -145,6 +131,9 @@ class DiscordJsGateway implements DiscordGateway {
     this.ev.onStatus({ kind: 'connecting' });
     const createWebSocket = this.options.createWebSocket;
     const makeRequest = this.options.makeRequest;
+    const {
+      Client, DefaultRestOptions, DefaultWebSocketManagerOptions, GatewayIntentBits, Partials, SimpleShardingStrategy,
+    } = loadDiscord();
     const sdkRequest: DiscordRestRequest = (url, init) => DefaultRestOptions.makeRequest(url, init);
     const client: Client = new Client({
       intents: [
@@ -226,6 +215,7 @@ class DiscordJsGateway implements DiscordGateway {
   }
 
   #bindClient(client: Client): void {
+    const { ChannelType, Events } = loadDiscord();
     client.once(Events.ClientReady, (readyClient) => {
       if (this.#client !== client) return;
       this.#terminalGatewayCode = null;

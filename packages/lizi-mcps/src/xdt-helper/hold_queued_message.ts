@@ -24,6 +24,7 @@ export interface HoldQueuedMessageDeps {
   >;
   releaseOwnQueueHold: (params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }) => Promise<ControlResult<{ released: true }, QueuedMessageControlErrorCode>>;
 }
 
@@ -39,9 +40,9 @@ export function registerHoldQueuedMessageTool(
     name: 'hold_queued_message',
     category: 'control',
     description:
-      '把队列停点挂到一条排队中的协同消息上:它之前的消息照常执行,到它为止不再自动发送,等用户决定。' +
-      '只能挂在自己发的条目上;省略 worker_id 时挂到你自己队列里的协同消息。' +
-      '至多一个停点,挂新的会顶掉旧的(含用户手设的);用户按停止不会清掉停点。' +
+      '暂停一条排队中的协同消息:只有这条先不自动发送,队列里其他消息照常按顺序发送,等用户决定。' +
+      '只能暂停自己发的条目;省略 worker_id 时暂停你自己队列里的协同消息。' +
+      '可以同时暂停多条,互不影响;用户按停止不会解除暂停。' +
       HOLD_FAILURE_CODES,
     inputShape: {
       worker_id: z
@@ -52,7 +53,7 @@ export function registerHoldQueuedMessageTool(
       queued_message_id: z
         .string()
         .min(1)
-        .describe('要挂停点的排队消息 id(来自排队回传或 get_worker_queue_status)'),
+        .describe('要暂停的排队消息 id(来自排队回传或 get_worker_queue_status)'),
     },
     handler: async ({ worker_id, queued_message_id }) => {
       const ctx = deps.getSessionContext?.();
@@ -78,15 +79,24 @@ export function registerHoldQueuedMessageTool(
     name: 'release_queue_hold',
     category: 'control',
     description:
-      '解掉你自己队列上的停点,队列恢复自动派发。只能解自己的队列——worker 队列上的停点由用户自己抬,你解不了。' +
-      '队列没有停点时也返回成功。',
-    inputShape: {},
-    handler: async () => {
+      '恢复你自己队列里被暂停的消息,让它回到原位置继续自动发送。传 queued_message_id 只恢复这一条;省略时恢复全部暂停的消息。' +
+      '只能恢复自己的队列——worker 队列里的暂停由用户自己恢复,你恢复不了。没有暂停的消息时也返回成功。',
+    inputShape: {
+      queued_message_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('要恢复的排队消息 id;省略时恢复你队列里全部暂停的消息'),
+    },
+    handler: async ({ queued_message_id }) => {
       const ctx = deps.getSessionContext?.();
       if (!ctx?.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead, 已拒绝队列操作。');
       }
-      const result = await deps.releaseOwnQueueHold({ callerLeadSessionId: ctx.sessionId });
+      const result = await deps.releaseOwnQueueHold({
+        callerLeadSessionId: ctx.sessionId,
+        ...(queued_message_id ? { queuedMessageId: queued_message_id } : {}),
+      });
       if (!result.ok) {
         return errorPayload(result.errorCode, result.message);
       }

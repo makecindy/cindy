@@ -57,6 +57,17 @@ describe('benchmark plan', () => {
     expect(() => freezeHard30([first, { taskId: ' ', solveRate: 0.2 }], 2)).toThrow(/task id/i);
   });
 
+  it.each([undefined, null, '0.2', NaN, Infinity, -0.1, 1.1])('rejects invalid historical solveRate %s before selection', (solveRate) => {
+    const history = Array.from({ length: 30 }, (_, i) => ({ taskId: `task-${i}`, solveRate: 0.5 }));
+    const invalid = solveRate === undefined ? { taskId: 'a' } : { taskId: 'a', solveRate };
+    expect(() => freezeHard30([...history, invalid] as typeof history)).toThrow(/solveRate/);
+  });
+
+  it('accepts both endpoints of the historical solveRate range', () => {
+    const history = [{ taskId: 'easy', solveRate: 1 }, { taskId: 'hard', solveRate: 0 }];
+    expect(freezeHard30(history, 2).taskIds).toEqual(['hard', 'easy']);
+  });
+
   it('keeps the hardest independent tasks and their digest stable when the input is reordered', () => {
     const history = [
       { taskId: 'c', solveRate: 0.2 }, { taskId: 'b', solveRate: 0.1 }, { taskId: 'a', solveRate: 0.1 },

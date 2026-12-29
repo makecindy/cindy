@@ -69,10 +69,12 @@ function view(kind: string): SlackHookView {
     feishu: disabledLane,
     discord: disabledLane,
     wecom: wecom(kind),
+    dingtalk: disabledLane,
   };
 }
 
 void mountPage({
+  route: '/settings?tab=im-bot',
   host: (ctx) => ({
     hookControl: {
       get: async () => ({ hook: view(String(ctx.data.kind)) }),

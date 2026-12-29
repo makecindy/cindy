@@ -38,11 +38,13 @@ import { clearUnusedNativeSessionInDrizzle, commitContextRebuildWithPorts } from
 import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../../../desktop/src/main/localDb/contextRebuildQueries.ts';
 import { COMPANION_SESSION_IDS_LIMIT } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
-import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
+import { listMessagesForAgentHandoff, readAgentHandoffHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { findPendingAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffPendingQueries.ts';
-import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.ts';
+import { dbToMakerAgentKind, dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.ts';
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../../desktop/src/shared/modelContextLimit.ts';
 import { MESSAGE_METADATA_REFRESH } from '../events.mjs';
+import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
+import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
 import { explicitPorts } from './explicit-ports.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { sharedNativeSessionNeedsAccountIndexScrub } from '../../../desktop/src/main/im/shared/channelSessionLanes.ts';
@@ -79,7 +81,7 @@ export interface HostRecoveryRuntimePorts {
   assertCurrent(): void;
   drainHistories(): Promise<void>;
   behindDurableWrites(sessionId: string, label: string, write: () => Promise<void>): Promise<void>;
-  resetWireNotes(sessionId: string): void;
+  resetWireNotes: RecoveryCallbackPorts['resetWireNotes'];
   readAutoReviewHistory: ReplayContextRecoveryPorts['readAutoReviewHistory'];
   coordinator: NonNullable<ReturnType<RecoveryCallbackPorts['getCoordinator']>>;
   noteRebuilt(sessionId: string): void;
@@ -91,7 +93,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
   }, sessionId);
   const callbacks: RecoveryCallbackPorts = explicitPorts<RecoveryCallbackPorts>({
     getCoordinator: () => runtime.coordinator,
-    resetWireNotes: id => runtime.resetWireNotes(id),
+    resetWireNotes: (id, deviceNote) => runtime.resetWireNotes(id, deviceNote),
     persistSkippedOversizedInput: (sessionId, clientId) => {
       const owner = getCurrentDbClientSnapshot();
       if (!owner) return;
@@ -113,7 +115,11 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     hasExternalRecoveryOwner: () => false,
     listCompanionSessionIds: (sessionId) => listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT),
     sendToSessionHint: undefined,
-    needsNativeSessionHandoff: undefined,
+    needsNativeSessionHandoff: async (sessionId, row) => {
+      const target = { ...row, id: sessionId, agentKind: dbToMakerEngineKind(row.agentKind), model: row.model ?? undefined };
+      applySessionRuntimeOverrideForStart(target, false);
+      return await activeHostClaudeAccounts()?.needsNewSession(sessionId, target) ?? false;
+    },
     needsSharedAccountIndexRebuild: (id, row) => sharedNativeSessionNeedsAccountIndexScrub(id, row, isSessionSharedTaskActive(id)),
     getRuntimeSession: sessionId => host.getMaker().getSession(sessionId),
     rehydrateColdPiRuntimeForWindowVerification: host.rehydrateColdPiRuntimeForWindowVerification,
@@ -126,7 +132,7 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     resolveVerifiedWindow: host.resolveVerifiedWindow,
     resolveHandoffWindow: host.resolveHandoffWindow,
     listMessages: sessionId => listMessagesForAgentHandoff(sessionId, 400) as ReturnType<ContextOverflowRolloverDeps['listMessages']>,
-    listReplayMessages: sessionId => listMessagesForAgentHandoff(sessionId, null, undefined, 'replay'),
+    listReplayMessages: sessionId => readAgentHandoffHistoryPage(sessionId, { limit: null, role: 'replay' }),
     findLatestUser: sessionId => findLatestUserMessageForRebuild(sessionId) as ReturnType<NonNullable<ContextOverflowRolloverDeps['findLatestUser']>>,
     findLatestRebuildMeta: findLatestContextRebuildMeta,
     getLiveSession: sessionId => host.getMaker().getSession(sessionId),

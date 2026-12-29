@@ -20,6 +20,10 @@ type Session = {
   screen?: string;
 };
 
+function matchesTarget(session: Session, deviceId: string, handoff?: string, screen?: string) {
+  return session.deviceId === deviceId && session.handoff === handoff && session.screen === screen;
+}
+
 export function RemoteDesktopHost({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const router = useRouter();
@@ -62,9 +66,7 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
     if (routeDevice) {
       setSession((current) =>
         current?.account === account &&
-        current.deviceId === routeDevice &&
-        current.handoff === routeHandoff &&
-        current.screen === routeScreen
+        matchesTarget(current, routeDevice, routeHandoff, routeScreen)
           ? current
           : {
               account,
@@ -78,7 +80,12 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
     } else
       setSession((current) => (current?.account === account ? current : null));
   }, [account, routeDevice, routeName, routeHandoff, routeScreen]);
-  const current = session?.account === account ? session : null;
+  const current =
+    session &&
+    session.account === account &&
+    (!routeDevice || matchesTarget(session, routeDevice, routeHandoff, routeScreen))
+      ? session
+      : null;
   const owner = useRef(current);
   owner.current = current;
   useEffect(

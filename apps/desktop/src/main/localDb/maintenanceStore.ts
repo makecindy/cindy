@@ -123,8 +123,8 @@ export function clearDbSlimmingRequest(userDataDir: string): boolean {
   return removeAtomicMarker(dbSlimmingRequestPath(userDataDir));
 }
 
-export function readDbSlimmingResult(userDataDir: string): DbSlimmingResultRecord | null {
-  const raw = readAtomicFileSync(dbSlimmingResultPath(userDataDir));
+export function readDbSlimmingResult(userDataDir: string, repair = true): DbSlimmingResultRecord | null {
+  const raw = readAtomicFileSync(dbSlimmingResultPath(userDataDir), { repair });
   if (raw === null) return null;
   const value: unknown = JSON.parse(raw);
   if (!isDbSlimmingResultRecord(value)) {

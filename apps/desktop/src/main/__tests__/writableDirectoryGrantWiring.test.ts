@@ -22,9 +22,39 @@ describe('writable directory grant wiring', () => {
     expect(recent).toContain('assertTrustedAppRendererEvent(event)');
     expect(recent).toContain('isRecentProject: (candidate) => hasRecentWorkdir(candidate)');
     expect(recent).toContain('senderId: event.sender.id');
+    expect(recent).toContain("client: {");
+    expect(recent).toContain('/api/recent-workdirs/list');
     expect(register).toContain('consumeWritableDirectoryPickerGrants({');
     expect(register).toContain('scopeId: sessionId');
     expect(register).toContain('senderId: options.senderId');
+  });
+
+  it('routes a share import pick to its own original-window picker before any writable grant handling', () => {
+    const bootstrap = read('main/bootstrap-electron.ts');
+    const dialogStart = bootstrap.indexOf("'dialog:show-open-directory'");
+    const dialog = bootstrap.slice(dialogStart, bootstrap.indexOf("'dialog:show-open-file'", dialogStart));
+    const share = dialog.indexOf('if (sessionShareDraftId !== undefined) {');
+    const shareBranch = dialog.slice(share, dialog.indexOf('const projectOwner = projectWindowOwnerStamp();', share));
+    expect(share).toBeGreaterThan(0);
+    expect(shareBranch).toContain('assertTrustedAppRendererEvent(event)');
+    expect(shareBranch).toContain("throwIpcError('INVALID_PARAMS'");
+    expect(shareBranch).toContain('return pickSessionShareDirectory(event,');
+    expect(dialog.indexOf('writableGrantScope !== undefined')).toBeGreaterThan(share);
+    expect(dialog.indexOf('issueWritableDirectoryPickerGrant({')).toBeGreaterThan(share);
+    expect(dialog).not.toContain('SessionShareDirectory(event, targetWin');
+    const wizard = read('renderer/components/settings/SessionShareImportWizard.tsx');
+    expect(wizard).toContain('{ sessionShareDraftId: draftId }');
+    expect(wizard).not.toContain('writableGrantScope');
+  });
+
+  it('creates a Host task through the window that made the request, with its worktree progress', () => {
+    const bootstrap = read('main/bootstrap-electron.ts');
+    const start = bootstrap.indexOf('createWindowTask: async (event, body) => {');
+    const create = bootstrap.slice(start, bootstrap.indexOf('assertTrusted: assertTrustedAppRendererEvent', start));
+    expect(start).toBeGreaterThan(0);
+    expect(create).toContain("findHostIpcEntry('local-db:sessions:create:v2')");
+    expect(create).toContain('capturePickerDocument?.(event.sender, event)');
+    expect(create).toContain('invokeWithWorktreeProgress(event, entry, [body], document)');
   });
 
   it('uses the reserved local draft task id for picker scope and persisted session creation', () => {

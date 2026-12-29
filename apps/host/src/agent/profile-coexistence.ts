@@ -329,7 +329,7 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
 export function createHostProfileHoldInput(ports: {
   queue: { isHeldForDesktop(): boolean; releaseDesktopHold(): Promise<boolean> };
   hold(message: string): void;
-  holds: { notify(): void };
+  holds: { notify(): void; mayRelease?(): Promise<boolean> };
   afterHold(): void;
   mayRelease(): Promise<boolean>;
 }): HostProfileCoexistenceOptions['input'] {
@@ -341,6 +341,7 @@ export function createHostProfileHoldInput(ports: {
       ports.afterHold();
     },
     async releaseDesktopHold() {
+      if (ports.holds.mayRelease && !await ports.holds.mayRelease()) return false;
       if (!await ports.mayRelease()) return false;
       return ports.queue.releaseDesktopHold();
     },

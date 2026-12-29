@@ -1,5 +1,7 @@
+import type { CatalogInvoke } from './providerShareCommandsCore.js';
 import {
   PROVIDER_METADATA_TRUST_MS,
+  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_SHARE_AUTHORITY_GRACE_MS,
   isProviderAccessDeniedError,
   providerShareHostPeer,
@@ -10,7 +12,7 @@ import {
 } from '@cindy/device-link';
 
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import type { ProviderShareFavoriteRecovery, ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '../../shared/providerShare.js';
+import { PROVIDER_SHARE_ID_PATTERN, type ProviderShareFavoriteRecovery, type ProviderShareReceivedSnapshot, type ProviderShareRegionBudget } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 import { getPowerSleepTime } from '../sleepAware.js';
 import { providerListElapsed, providerListTime, type ProviderListTime } from './providerShareListAuthority.js';
@@ -30,7 +32,15 @@ const GROUP_LOCAL_REFRESH_INTERVAL_MS = 30_000;
 const CONSENT_DIAGNOSTIC_INTERVAL_MS = 30_000;
 const MAX_CONSENT_DIAGNOSTICS = 128;
 const SHARE_DEVICE_PREFIX = 'share:';
-const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
+
+export function providerCatalogLinkOpen(appVersion: string) {
+  return {
+    controllerName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
+    protocolVersion: 1,
+    appVersion,
+    capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+  };
+}
 
 type Region = 'cn' | 'global';
 
@@ -50,6 +60,7 @@ export interface ProviderShareGuestPendingRequest {
   preview: ProviderShareLinkPreview | null;
   timer: ReturnType<typeof setTimeout> | null;
   cross: { region: Region; requestToken: string } | null;
+  requestedLocally: boolean;
 }
 
 export interface ProviderShareGuestCrossRegion {
@@ -72,6 +83,34 @@ export interface ProviderShareGuestCrossRegion {
     peerRestart(event: ProviderSharePeerRestartEvent): void;
   }, options: { userDataDir: string }): void;
   stop(): void;
+}
+
+export interface PeerCatalog {
+  readonly region: Region;
+  readonly ownerKey: string;
+  readonly ownerLifetime: number;
+  readonly shares: readonly ProviderShareReceived[];
+  readonly invoke: CatalogInvoke | null;
+  accessEpoch?(shareId: string): number;
+  assertCurrent(): void;
+}
+
+export function captureCrossRegionCatalog(view: Omit<PeerCatalog, 'accessEpoch' | 'assertCurrent'>,
+  available: () => boolean, epoch: (row: ProviderShareReceived) => number): PeerCatalog | null {
+  if (!available()) return null;
+  const members = new Map(view.shares.map(share => [share.shareId, share]));
+  function assertCurrent() {
+    if (!available()) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+  }
+  return {
+    ...view, assertCurrent,
+    accessEpoch(id) {
+      assertCurrent();
+      const member = members.get(id);
+      if (!member) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+      return epoch(member);
+    },
+  };
 }
 
 export interface ProviderShareGuestPorts {
@@ -155,14 +194,14 @@ export function isProviderShareRefusal(code: string, message: string): boolean {
 }
 
 export function providerShareAgentDeviceId(shareId: string): string {
-  if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
+  if (!PROVIDER_SHARE_ID_PATTERN.test(shareId)) throw new Error('Invalid provider share id');
   return `${SHARE_DEVICE_PREFIX}${shareId}`;
 }
 
 export function parseProviderShareAgentDeviceId(value: string | null | undefined): string | null {
   if (!value || !value.startsWith(SHARE_DEVICE_PREFIX)) return null;
   const shareId = value.slice(SHARE_DEVICE_PREFIX.length);
-  return SHARE_ID.test(shareId) ? shareId : null;
+  return PROVIDER_SHARE_ID_PATTERN.test(shareId) ? shareId : null;
 }
 
 function isAuthoritativeShareListDenial(error: unknown): boolean {
@@ -469,7 +508,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function refreshReceivedShares(reason: string): Promise<void> {
     const rt = runtime;
     if (!rt) return Promise.resolve();
-    if (rt.refreshing) return rt.refreshing;
+    if (rt.refreshing) {
+      return reason === 'approved' ? refreshReceivedSharesAfterCurrent(reason, rt) : rt.refreshing;
+    }
     const run = (async () => {
       try {
         while (current(rt)) {
@@ -711,6 +752,13 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     isReceivedShareExplicitlyLeft(shareId: string): boolean {
       const rt = runtime;
       return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
+    },
+
+    receivedShareRemoved(shareId: string): boolean {
+      const rt = runtime;
+      if (!rt || !current(rt)) return false;
+      if (rt.removalReceipts.get(shareId)?.isCurrent() || rt.leftShareIds.has(shareId)) return true;
+      return membershipConfirmedRegions(rt).length === 2 && !allReceived(rt).some(share => share.shareId === shareId);
     },
 
     skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {
