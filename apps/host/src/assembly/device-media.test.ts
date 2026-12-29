@@ -296,6 +296,38 @@ test('files that arrived for a task open, but not in another account', async t =
   assert.equal(state.requests.length, 0);
 });
 
+test('draft attachments of the account open for its devices and for a shared task that cites them', async t => {
+  const w = await setup(t);
+  const { phone, visitor, state } = await routed(t, w);
+  const put = (owner: string, rel: string, text = 'draft ' + rel) => {
+    const file = path.join(ownerScopedPath(w.profile, owner, 'chat-attachments', 'drafts'), rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    return file;
+  };
+  const sent = put('A', '0b7e4c1a-cindy-qa-note.txt', 'CINDY-QA-UNIQUE-TEXT');
+  const unshown = put('A', '0b7e4c1b-unshown.txt');
+  const nested = put('A', path.join('folder', 'nested.txt'));
+  const other = put('B', '0b7e4c1c-other.txt');
+  const sharedDraft = path.join(w.profile, 'chat-attachments', 'drafts', '0b7e4c1d-shared.txt');
+  fs.mkdirSync(path.dirname(sharedDraft), { recursive: true });
+  fs.writeFileSync(sharedDraft, 'shared draft');
+  const read = (ask: (request: object) => Promise<Reply>, file: string) => ask({ url: byPath(file), prepareOnly: true });
+  assert.equal(inline(await read(phone, sent)), 'CINDY-QA-UNIQUE-TEXT');
+  assert.equal(state.bodies.get((await phone({ url: byPath(sent) })).ossKey)?.toString(), 'CINDY-QA-UNIQUE-TEXT');
+  assert.equal(inline(await read(phone, unshown)), 'draft 0b7e4c1b-unshown.txt');
+  for (const file of [nested, other, sharedDraft]) await assert.rejects(read(phone, file), denied, file);
+  for (const file of [sent, unshown]) await assert.rejects(read(visitor, file), denied, file);
+  w.say('task', JSON.stringify({ text: 'see note', files: [{ path: sent }] }), 'user');
+  assert.equal(inline(await read(visitor, sent)), 'CINDY-QA-UNIQUE-TEXT');
+  await assert.rejects(read(visitor, unshown), denied);
+  w.b.signIn();
+  assert.equal(inline(await read(phone, other)), 'draft 0b7e4c1c-other.txt');
+  for (const file of [sent, unshown, sharedDraft]) await assert.rejects(read(phone, file), denied, file);
+  w.a.signIn();
+  await assert.rejects(read(phone, other), denied);
+});
+
 test('no Cindy profile on this computer opens because a task was started in or above it', async t => {
   const w = await setup(t);
   const { phone, visitor, guest } = await routed(t, w);

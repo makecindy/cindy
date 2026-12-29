@@ -40,6 +40,7 @@ const LOCAL_PATH = /(?:^|[^\w/])(?:\/(?!\/)|[A-Za-z]:[\\/](?!\/)|\\\\)/;
 const TASK_FILE = /^(?:cc-agent\/shared-media|hook-attachments)\/([^/]+)\/./;
 const OWN_TASK_FILE = /^im-attachments\/[^/]+\/sessions\/([^/]+)\/./;
 const OWN_GROUP_FILE = /^bot-groups\/[^/]+\/attachments\/[^/]+\/./;
+const OWN_DRAFT_FILE = /^chat-attachments\/drafts\/[^/]+$/;
 
 const REFUSED = '[PERMISSION_DENIED] Media is not available in this account';
 
@@ -135,7 +136,7 @@ async function assertLocalMediaPath(file: string, requested: string) {
   if (cached) return assertOwnSession(cached[0]);
   const holding = profiles.filter(profile => inside(profile, file));
   const places = holding.map(profile => placeOf(profile, file));
-  if (places.some(({ shared, place }) => !shared && OWN_GROUP_FILE.test(place))) return;
+  if (places.some(({ shared, place }) => !shared && (OWN_GROUP_FILE.test(place) || OWN_DRAFT_FILE.test(place)))) return;
   const task = places.map(({ shared, place }) => (shared ? TASK_FILE : OWN_TASK_FILE).exec(place)?.[1]).find(Boolean);
   if (task) return assertOwnSession(task);
   const folders = await sessionFolders([requested, file]);
