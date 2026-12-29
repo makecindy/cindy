@@ -40,11 +40,13 @@ function insertSorted(files: string[], file: string) {
 
 export function planHostShards(files: string[], weight: (file: string) => number, count: number, platform: HostPlatform, startupMutex: ReadonlySet<string>) {
   const serial = serialOn(platform, startupMutex);
+  const maxFiles = platform === 'windows' ? 2 * Math.ceil(files.length / count) : Infinity;
   const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0, parallel: [] as string[], serialMs: 0 }));
   for (const file of [...files].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : a > b ? 1 : 0))) {
     const ms = weight(file);
-    const apart = heavyReview.test(file) ? shards.filter(shard => !shard.files.some(other => heavyReview.test(other))) : shards;
-    const { shard: target } = (apart.length > 0 ? apart : shards).map(shard => ({ shard, wall: shard.serialMs + (serial(file)
+    const available = shards.filter(shard => shard.files.length < maxFiles);
+    const apart = heavyReview.test(file) ? available.filter(shard => !shard.files.some(other => heavyReview.test(other))) : available;
+    const { shard: target } = (apart.length > 0 ? apart : available).map(shard => ({ shard, wall: shard.serialMs + (serial(file)
       ? wallInRunOrder(shard.parallel, weight, platform) + ms
       : wallInRunOrder(insertSorted(shard.parallel, file), weight, platform)) }))
       .reduce((best, next) => next.wall < best.wall || (next.wall === best.wall && next.shard.ms < best.shard.ms) ? next : best);
