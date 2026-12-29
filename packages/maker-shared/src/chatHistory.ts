@@ -555,6 +555,39 @@ export function createChatHistory(input: {
     }
     return undefined;
   }
+  function readState(room: string, value: unknown, sequenceOnly?: boolean): Promise<boolean>;
+  function readState(room: string, value: unknown, sequenceOnly: boolean, advanceOnly: boolean): Promise<boolean | 'unchanged'>;
+  function readState(room: string, value: unknown, sequenceOnly = false, advanceOnly = false): Promise<boolean | 'unchanged'> {
+    return serial(room, async () => {
+      const values = Array.isArray(value) ? value : [value];
+      if (!values.length || values.some(item => !item || typeof item !== 'object')) return false;
+      const reads = values as Record<string, unknown>[];
+      if (reads.some(read =>
+        !isCursor(read.readSeq) || !Object.hasOwn(read, 'threadRootId')
+        || (read.threadRootId !== null && (typeof read.threadRootId !== 'string' || !read.threadRootId))
+        || typeof read.following !== 'boolean' || typeof read.muted !== 'boolean'
+        || (read.markedUnread !== undefined && typeof read.markedUnread !== 'boolean'))) return false;
+      const state = states.get(room) ?? (advanceOnly ? await restore(room) : undefined);
+      if (!state?.snapshot.reads) return false;
+      if (advanceOnly && !states.has(room)) states.set(room, state);
+      let changed = false;
+      for (const read of reads as Array<{ threadRootId?: string | null; readSeq: string; following: boolean; muted: boolean; markedUnread?: boolean; notificationScope?: ChatHistoryRead['notification_scope'] }>) {
+        const key = typeof read.threadRootId === 'string' ? read.threadRootId : 'main';
+        const previous: ChatHistoryRead | undefined = state.snapshot.reads.find(item => item.thread_key === key);
+        if (advanceOnly && previous && BigInt(previous.read_seq) >= BigInt(read.readSeq)) continue;
+        const next: ChatHistoryRead = { thread_key: key,
+          read_seq: previous && BigInt(previous.read_seq) > BigInt(read.readSeq) ? previous.read_seq : read.readSeq,
+          ...(sequenceOnly && previous ? { following: previous.following, muted: previous.muted, notification_scope: previous.notification_scope, marked_unread: previous.marked_unread }
+            : { following: read.following, muted: read.muted, notification_scope: read.notificationScope, ...(typeof read.markedUnread === 'boolean' ? { marked_unread: read.markedUnread } : {}) }) };
+        if (previous && (Object.keys(next) as Array<keyof ChatHistoryRead>).every(field => previous[field] === next[field])
+          && Object.keys(previous).length === Object.keys(next).length) continue;
+        changed = true;
+        state.snapshot.reads = previous ? state.snapshot.reads.map(item => item.thread_key === key ? next : item) : [...state.snapshot.reads, next];
+      }
+      if (changed) await save(room, state);
+      return advanceOnly && !changed ? 'unchanged' : true;
+    });
+  }
   return {
     async waitForIdle(room: string, timeoutMs: number): Promise<boolean> {
       assertCurrent();
@@ -766,33 +799,7 @@ export function createChatHistory(input: {
         ?? coveredPage(state, query) ?? await fetchPage<M>(room, state, key);
       return ids.map(id => state.messages[id] as M);
     }),
-    readState: (room: string, value: unknown, sequenceOnly = false): Promise<boolean> => serial(room, async () => {
-      const values = Array.isArray(value) ? value : [value];
-      if (!values.length || values.some(item => !item || typeof item !== 'object')) return false;
-      const reads = values as Record<string, unknown>[];
-      if (reads.some(read =>
-        !isCursor(read.readSeq) || !Object.hasOwn(read, 'threadRootId')
-        || (read.threadRootId !== null && (typeof read.threadRootId !== 'string' || !read.threadRootId))
-        || typeof read.following !== 'boolean' || typeof read.muted !== 'boolean'
-        || (read.markedUnread !== undefined && typeof read.markedUnread !== 'boolean'))) return false;
-      const state = states.get(room);
-      if (!state?.snapshot.reads) return false;
-      let changed = false;
-      for (const read of reads as Array<{ threadRootId?: string | null; readSeq: string; following: boolean; muted: boolean; markedUnread?: boolean; notificationScope?: ChatHistoryRead['notification_scope'] }>) {
-        const key = typeof read.threadRootId === 'string' ? read.threadRootId : 'main';
-        const previous: ChatHistoryRead | undefined = state.snapshot.reads.find(item => item.thread_key === key);
-        const next: ChatHistoryRead = { thread_key: key,
-          read_seq: previous && BigInt(previous.read_seq) > BigInt(read.readSeq) ? previous.read_seq : read.readSeq,
-          ...(sequenceOnly && previous ? { following: previous.following, muted: previous.muted, notification_scope: previous.notification_scope, marked_unread: previous.marked_unread }
-            : { following: read.following, muted: read.muted, notification_scope: read.notificationScope, ...(typeof read.markedUnread === 'boolean' ? { marked_unread: read.markedUnread } : {}) }) };
-        if (previous && (Object.keys(next) as Array<keyof ChatHistoryRead>).every(field => previous[field] === next[field])
-          && Object.keys(previous).length === Object.keys(next).length) continue;
-        changed = true;
-        state.snapshot.reads = previous ? state.snapshot.reads.map(item => item.thread_key === key ? next : item) : [...state.snapshot.reads, next];
-      }
-      if (changed) await save(room, state);
-      return true;
-    }),
+    readState,
     reconnect() { connection++; checked.clear(); },
     invalidate(room: string, metadata = false) {
       dirty.add(room); checked.delete(room);

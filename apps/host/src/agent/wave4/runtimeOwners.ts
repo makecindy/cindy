@@ -1655,7 +1655,7 @@ type RoomAction = Parameters<ReturnType<typeof createGroupRoomsExecutionRuntime>
 
 type GroupEntryPort = () => (NonNullable<ReturnType<Rooms['groupEntry']>> & Partial<Pick<
   ReturnType<typeof createHostGroupEntry>,
-  'knownPersonalMask' | 'personalList' | 'emitChanged' | 'subscribeRoom' | 'cleanupDetachedRoom'
+  'knownPersonalMask' | 'personalList' | 'emitChanged' | 'noteReadState' | 'subscribeRoom' | 'cleanupDetachedRoom'
   | 'cancelMessageEdits' | 'checkRoomLeases' | 'companionCanClaim' | 'retryAttachment'
 >>) | null;
 type CloudChatGrantChannel = Exclude<CloudChatServerChannel, 'maker:chat-server:status'>;
@@ -2015,6 +2015,11 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return entry?.retryAttachment ? entry.retryAttachment(groupId, mediaId, name, check) : Promise.resolve(null);
     },
     onChanged: groupId => { input.groupEntry()?.emitChanged?.(groupId); },
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => {
+      const entry = input.groupEntry();
+      if (entry?.noteReadState) return entry.noteReadState(groupId, body, reply, shouldPublish, options);
+      if (!options?.emitOnlyIfChanged && shouldPublish?.() !== false) entry?.emitChanged?.(groupId);
+    },
     onAttachmentsChanged: (groupId, attachments) => { input.cloudChat?.publishAttachments?.(groupId, attachments); },
     onCleanupDetachedRoom: async groupId => { await input.groupEntry()?.cleanupDetachedRoom?.(groupId); },
     onCancelMessageEdits: (groupId, messageId) => { input.groupEntry()?.cancelMessageEdits?.(groupId, messageId); },
