@@ -818,6 +818,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     if (wt?.worktreeAccountId && wt.recoveryKey) {
       await forgetWorktreeLedger(currentRecord, wt);
     }
+    if (!deps.isCurrent() || !deps.getRecords().includes(currentRecord) || deps.hidden(currentRecord)) {
+      return { kind: 'paused' };
+    }
     if (response.orcaError) {
       rememberOrcaFailure(currentRecord.item.sessionId, response.orcaError);
     }

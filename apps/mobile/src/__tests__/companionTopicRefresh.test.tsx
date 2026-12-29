@@ -31,6 +31,7 @@ vi.mock('@/session/SessionSidebarToggle', () => ({ SessionSidebarToggle: () => n
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children }: { onPress?: () => void; testID?: string; children?: ReactNode }) =>
   createElement('button', { onClick: onPress, 'data-testid': testID }, children) }));
 vi.mock('@/session/CompanionListRow', () => ({ CompanionTime: () => null }));
+vi.mock('@/session/TopicRenameMenu', () => ({ TopicRenameMenu: ({ session, children }: { session: { title?: string } | null; children(bind: object): ReactNode }) => children({ title: session?.title }) }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () => null }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { upsertDeviceSession: () => undefined } }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visible, onClose, onClosed }: { children?: ReactNode; visible: boolean; onClose(): void; onClosed(): void }) => {
