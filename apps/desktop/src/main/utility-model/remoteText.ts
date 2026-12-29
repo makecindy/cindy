@@ -4,6 +4,7 @@ import {
   isScopedPeer, parseRemoteAgentCaps, parseRemoteAgentRequest, REMOTE_AGENT_CHANNEL,
   REMOTE_TEXT_CHUNK_CHARS, REMOTE_TEXT_OUTPUT_CHARS, type RemoteAgentRequest,
 } from '@cindy/device-link';
+import { createLogger } from '../logger.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 
@@ -14,6 +15,25 @@ type Options = Deadline & Omit<Start, 'op' | 'action' | 'requestId' | 'prompt'> 
   onText?: (text: string) => void;
   beforeDispatch?: () => Promise<boolean>;
 };
+
+const log = createLogger('utility-model:remote-text');
+const failures = new Map<'start' | 'read' | 'release', string>();
+
+function failureCode(error: unknown) {
+  if (error instanceof Error && typeof error.message === 'string' && error.message.startsWith('[DEVICE_LINK_CONTROL_DISABLED]')) return 'DEVICE_LINK_CONTROL_DISABLED';
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  switch (code) {
+    case 'ACCESS_REVOKED':
+    case 'PERMISSION_DENIED':
+    case 'DEVICE_OFFLINE':
+    case 'NOT_CONNECTED':
+    case 'TIMEOUT':
+    case 'IPC_ERROR':
+      return code;
+    default:
+      return 'REMOTE_TEXT_UNAVAILABLE';
+  }
+}
 
 function connection(device: string, options: Deadline, timeout: number) {
   if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(device) || device === 'local' || device.startsWith('share:') || isScopedPeer(device)) {
@@ -31,12 +51,26 @@ function connection(device: string, options: Deadline, timeout: number) {
     const release = request.op === 'text' && request.action === 'release';
     const preSend = () => check(release);
     preSend();
-    const reply = await remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request], {
-      preSend, noResultCache: true,
-    }).catch(() => null);
-    preSend();
-    if (!reply?.ok) throw new Error('REMOTE_TEXT_UNAVAILABLE');
-    return reply.result;
+    const stage = request.op === 'text' ? request.action : undefined;
+    try {
+      const reply = await remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request], {
+        preSend, noResultCache: true,
+      });
+      if (!reply.ok) throw Object.assign(new Error('REMOTE_TEXT_UNAVAILABLE'), { code: reply.error.code });
+      preSend();
+      if (stage && !signal.aborted && failures.delete(stage)) log.info('remote text invocation recovered', { stage });
+      return reply.result;
+    } catch (error) {
+      if (stage && !signal.aborted && !(error instanceof Error && error.name === 'AbortError')) {
+        const code = failureCode(error);
+        if (failures.get(stage) !== code) {
+          failures.set(stage, code);
+          log.warn('remote text invocation failed', { stage, code });
+        }
+      }
+      preSend();
+      throw new Error('REMOTE_TEXT_UNAVAILABLE');
+    }
   }
   async function probe() {
     const caps = await invoke({ op: 'caps' });

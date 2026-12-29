@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { probeRemoteText, requestRemoteText } from '../remoteText';
 
 const { invoke, owner } = vi.hoisted(() => ({ invoke: vi.fn(), owner: vi.fn(() => 'a') }));
+const log = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => log }));
 vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: invoke }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: owner, isAppSessionBoundaryPending: () => false }));
 
@@ -13,6 +15,8 @@ const requests = () => invoke.mock.calls.map(call => call[2][0]);
 afterEach(() => {
   vi.useRealTimers();
   invoke.mockReset();
+  log.warn.mockClear();
+  log.info.mockClear();
   owner.mockReturnValue('a');
 });
 
@@ -31,6 +35,7 @@ it('bounds offline and stalled probes', async () => {
   const check = expect(probeRemoteText('other', { timeoutMs: 50 })).rejects.toThrow('REMOTE_TEXT_TIMEOUT');
   await vi.advanceTimersByTimeAsync(50);
   await check;
+  expect(log.warn).not.toHaveBeenCalled();
 });
 
 it('forwards only generation inputs and streams accumulated text before release', async () => {
@@ -68,4 +73,43 @@ it('does not send after an owner change during route validation', async () => {
     ...options, beforeDispatch: async () => { owner.mockReturnValue('b'); return true; },
   })).rejects.toThrow('REMOTE_TEXT_UNAVAILABLE');
   expect(requests()).toEqual([{ op: 'caps' }]);
+});
+
+it.each([
+  ['start', Object.assign(new Error('private detail'), { code: 'ACCESS_REVOKED' }), 'ACCESS_REVOKED'],
+  ['read', new Error('[DEVICE_LINK_CONTROL_DISABLED] private detail'), 'DEVICE_LINK_CONTROL_DISABLED'],
+  ['read', Object.assign(new Error('private detail'), { code: 'untrusted value' }), 'REMOTE_TEXT_UNAVAILABLE'],
+] as const)('sanitizes and throttles %s failures until recovery (case %#)', async (stage, error, code) => {
+  let revoked = true;
+  invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.op === 'caps') return ok({ ...caps, text: true });
+    if (request.action === stage && revoked) throw error;
+    if (request.action === 'start') return ok({ accepted: true });
+    if (request.action === 'read') return ok({ text: 'answer', done: true });
+    return ok({ released: true });
+  });
+  for (let i = 0; i < 2; i++) {
+    await expect(requestRemoteText('private prompt', options)).rejects.toThrow(/^REMOTE_TEXT_UNAVAILABLE$/);
+  }
+  expect(log.warn).toHaveBeenCalledExactlyOnceWith('remote text invocation failed', { stage, code });
+  revoked = false;
+  expect(await requestRemoteText('hello', options)).toBe('answer');
+  expect(log.info).toHaveBeenCalledWith('remote text invocation recovered', { stage });
+  revoked = true;
+  await expect(requestRemoteText('hello', options)).rejects.toThrow('REMOTE_TEXT_UNAVAILABLE');
+  expect(log.warn).toHaveBeenCalledTimes(2);
+  revoked = false;
+  await requestRemoteText('hello', options);
+});
+
+it('keeps cancellation and its best-effort release quiet', async () => {
+  const abort = new AbortController();
+  invoke.mockResolvedValueOnce(ok({ ...caps, text: true }))
+    .mockImplementationOnce(async () => {
+      abort.abort();
+      throw new Error('late failure');
+    }).mockRejectedValueOnce(new Error('release failed'));
+  await expect(requestRemoteText('hello', { ...options, signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(requests().at(-1)).toMatchObject({ action: 'release' });
+  expect(log.warn).not.toHaveBeenCalled();
 });
