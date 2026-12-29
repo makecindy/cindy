@@ -36,6 +36,8 @@ vi.mock('react-native', async () => {
     constructor(public value: number) {}
     interpolate() { return 0; }
     setValue(value: number) { this.value = value; }
+    addListener() { return ''; }
+    removeListener() {}
     stopAnimation() {}
   }
   const idle = () => ({ start() {}, stop() {} });

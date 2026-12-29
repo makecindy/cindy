@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { useSyncLayout } from '@legendapp/list/react-native';
 import type { SilentTurnGate } from '@cindy/maker-shared/silent-turn-fold';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { spacing } from '@/theme/tokens';
@@ -20,11 +21,12 @@ interface TurnSegment {
   items: MobileMessageRenderItem[];
 }
 
-function SilentTurnSegment({ open, arriving, replacesRows, instant, onVisibleHeight, onClosed, children }: {
+function SilentTurnSegment({ open, arriving, replacesRows, instant, onResize, onVisibleHeight, onClosed, children }: {
   open: boolean;
   arriving: boolean;
   replacesRows: boolean;
   instant: boolean;
+  onResize(): void;
   onVisibleHeight(height: number): void;
   onClosed(): void;
   children(): ReactNode;
@@ -33,7 +35,7 @@ function SilentTurnSegment({ open, arriving, replacesRows, instant, onVisibleHei
   const { height: screenHeight } = useWindowDimensions();
   return (
     <ProcessDisclosureBody open={open || !landed} instant={instant} onVisibleHeight={onVisibleHeight}
-      travel={arriving ? undefined : screenHeight}
+      travel={arriving ? undefined : screenHeight} onResize={open ? undefined : onResize}
       onMeasured={() => setLanded(true)} onClosed={onClosed}>
       <View style={replacesRows ? MESSAGE_STACK : SPACED_MESSAGE_STACK}>{children()}</View>
     </ProcessDisclosureBody>
@@ -52,6 +54,7 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
   const { t } = useTranslation();
   const animates = useReduceMotionEnabled() === false;
   const inspectViewport = useContext(ProcessDisclosureViewport);
+  const syncLayout = useSyncLayout();
   const blockIds = useMemo(() => item.turns.map(turn => silentTurnBlockId(turn.turnId)), [item.turns]);
   const readExpanded = useCallback(() => blockIds.some(isFoldableBlockExpanded), [blockIds]);
   const expanded = useSyncExternalStore(subscribeFoldableBlocks, readExpanded, readExpanded);
@@ -99,7 +102,7 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
   const title = t('chat.silentTurns.title', { count: item.turns.length });
   return (
     <>
-      <ProcessDisclosureBody open={headerShown}>
+      <ProcessDisclosureBody open={headerShown} onResize={syncLayout}>
         <View ref={headerRef} collapsable={false} style={headerStyle}>
           <ProcessSummaryRow title={title} detail={item.preview} expanded={open} onPress={toggle}
             accessibilityLabel={[title, item.preview, attention?.label].filter(Boolean).join(' · ')}
@@ -107,7 +110,7 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
         </View>
       </ProcessDisclosureBody>
       {segments.map((segment, index) => (
-        <SilentTurnSegment key={segment.key} open={open} arriving={segment.arriving} instant={revealing}
+        <SilentTurnSegment key={segment.key} open={open} arriving={segment.arriving} instant={revealing} onResize={syncLayout}
           replacesRows={segment.arriving && replacesRows && index === 0}
           onClosed={() => {
             segmentHeights.delete(segment.key);

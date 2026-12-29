@@ -32,6 +32,8 @@ vi.mock('react-native', () => ({
     Value: class {
       constructor(public current: number) {}
       setValue(value: number) { this.current = value; }
+      addListener() { return ''; }
+      removeListener() {}
       stopAnimation(read: (value: number) => void) { read(this.current); }
       interpolate() { return '0deg'; }
     },
@@ -48,6 +50,7 @@ vi.mock('react-native', () => ({
     }),
   },
 }));
+vi.mock('@legendapp/list/react-native', () => ({ useSyncLayout: () => () => {} }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, Layers: () => null }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children, numberOfLines }: any) => el('span', { 'data-lines': numberOfLines }, children),

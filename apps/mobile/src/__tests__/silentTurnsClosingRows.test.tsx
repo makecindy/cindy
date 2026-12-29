@@ -1,0 +1,272 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react';
+import { createRequire } from 'node:module';
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MobileMessageRenderItem, MobileSilentTurnsItem } from '@/session/messageRenderModel';
+
+const require = createRequire(import.meta.url);
+const LIST_MODULE = require.resolve('@legendapp/list/react-native').replace('react-native.web.js', 'react-native.mjs');
+const FRAME = 16;
+const HEADER = 24;
+const MESSAGE = 300;
+const ROW = 60;
+const LAYOUT_EVENT_DELAY = 40;
+
+type Style = Record<string, unknown>;
+type Laid = HTMLElement & { laidStyle?: Style; onLaid?: (event: unknown) => void; reported?: number; reporting?: boolean };
+const phone = { reduceMotion: true };
+
+function flatten(style: unknown): Style {
+  return Array.isArray(style) ? Object.assign({}, ...style.map(flatten)) : (style ?? {}) as Style;
+}
+
+class Value {
+  static moved = () => {};
+  private listeners = new Map<string, () => void>();
+  private nextListener = 0;
+  constructor(public current: number) {}
+  setValue(next: number) {
+    this.current = next;
+    Value.moved();
+    for (const listener of [...this.listeners.values()]) listener();
+  }
+  addListener(listener: () => void) {
+    const id = String(++this.nextListener);
+    this.listeners.set(id, listener);
+    return id;
+  }
+  removeListener(id: string) { this.listeners.delete(id); }
+  stopAnimation(read?: (value: number) => void) { read?.(this.current); }
+  interpolate() { return '0deg'; }
+}
+
+function heightOf(node: Laid): number {
+  const { height } = node.laidStyle ?? {};
+  if (height instanceof Value) return height.current;
+  if (typeof height === 'number') return height;
+  return [...node.children].reduce((total, child) => {
+    return (child as Laid).laidStyle?.position === 'absolute' ? total : total + heightOf(child as Laid);
+  }, 0);
+}
+
+function reportLayouts(root: HTMLElement) {
+  for (const node of root.querySelectorAll<Laid>('div')) {
+    if (!node.onLaid) continue;
+    if (node.reporting || node.reported === heightOf(node)) continue;
+    node.reporting = true;
+    setTimeout(() => {
+      node.reporting = false;
+      const height = heightOf(node);
+      node.reported = height;
+      if (node.isConnected) act(() => node.onLaid?.({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height } } }));
+    }, LAYOUT_EVENT_DELAY);
+  }
+}
+
+const Host = React.forwardRef<unknown, { style?: unknown; onLayout?: (event: unknown) => void; children?: React.ReactNode }>(
+  ({ style, onLayout, children }, ref) => {
+    const node = React.useRef<Laid | null>(null);
+    React.useImperativeHandle(ref, () => ({
+      measure(read: (x: number, y: number, width: number, height: number) => void) {
+        if (node.current) read(0, 0, 400, heightOf(node.current));
+      },
+    }));
+    return React.createElement('div', { ref: (laid: Laid | null) => {
+      node.current = laid;
+      if (laid) Object.assign(laid, { laidStyle: flatten(style), onLaid: onLayout });
+    } }, children);
+  });
+
+const Pressable = ({ onPress, children }: { onPress(): void; children: React.ReactNode }) =>
+  React.createElement('div', { 'data-tap': true, onClick: onPress, ref: (laid: Laid | null) => {
+    if (laid) laid.laidStyle = { height: HEADER };
+  } }, children);
+
+function timing(value: Value, { toValue, duration, useNativeDriver }: { toValue: number; duration: number; useNativeDriver: boolean }) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    start(done?: (result: { finished: boolean }) => void) {
+      if (useNativeDriver) return done?.({ finished: true });
+      const from = value.current;
+      let elapsed = 0;
+      const step = () => {
+        const progress = duration === 0 ? 1 : Math.min(1, elapsed / duration);
+        value.setValue(from + progress * (toValue - from));
+        if (progress === 1) return done?.({ finished: true });
+        elapsed += FRAME;
+        timer = setTimeout(() => act(step), FRAME);
+      };
+      step();
+    },
+    stop() { clearTimeout(timer); },
+  };
+}
+
+async function mountChat(os: 'android' | 'ios', arrives = false) {
+  vi.stubGlobal('nativeFabricUIManager', {});
+  // reset-modules: the list library reads Platform.OS and the renderer once at module load
+  vi.resetModules();
+  vi.doMock('react', () => React);
+  vi.doMock('react-native', () => ({
+    Animated: { Value, View: Host, ScrollView: Host, event: () => () => {}, timing },
+    Dimensions: { get: () => ({ width: 400, height: 800 }) },
+    Easing: { ease: (n: number) => n, inOut: (curve: unknown) => curve },
+    I18nManager: { isRTL: false },
+    PixelRatio: { get: () => 2, roundToNearestPixel: (value: number) => value },
+    Platform: { OS: os },
+    Pressable,
+    RefreshControl: Host,
+    ScrollView: Host,
+    StyleSheet: { create: <T,>(styles: T) => styles, flatten },
+    Text: Host,
+    View: Host,
+    unstable_batchedUpdates: (run: () => void) => run(),
+    useWindowDimensions: () => ({ width: 400, height: 800 }),
+  }));
+  vi.doMock('lucide-react-native', () => ({ ChevronRight: () => null, Layers: () => null, Sparkles: () => null, Terminal: () => null }));
+  vi.doMock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init() {} }, useTranslation: () => ({ t: (key: string) => key }) }));
+  vi.doMock('@/components/AppText', () => ({ Text: () => null }));
+  vi.doMock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: (make: (colors: object) => unknown) => make({}) }));
+  vi.doMock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => phone.reduceMotion }));
+  vi.doMock('@/session/CompanionTaskLinks', () => ({ useStartedTasksAttention: () => null, TaskAttentionDot: () => null }));
+  vi.doMock('expo-secure-store', () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn(), deleteItemAsync: vi.fn() }));
+  vi.doMock('@legendapp/list/react-native', () => import(LIST_MODULE));
+  const { LegendList } = await import(LIST_MODULE) as { LegendList: React.ComponentType<Record<string, unknown>> };
+  const { SilentTurns } = await import('@/session/SilentTurns');
+  const fold: MobileSilentTurnsItem = {
+    type: 'silent_turns', key: 'fold', preview: '',
+    turns: [{ turnId: 'one', items: ['letter', 'work'].map(key => ({ type: 'message', key, message: {} }) as unknown as MobileMessageRenderItem) }],
+  };
+  const gate = { isEntering: () => arrives, settle: () => {} };
+  const chat = (folded: boolean) => <LegendList
+    data={['before', ...(folded ? ['fold'] : ['letter', 'work']), 'next', 'last']}
+    keyExtractor={(key: string) => key}
+    estimatedItemSize={ROW}
+    recycleItems={false}
+    maintainVisibleContentPosition={{ data: false, size: true }}
+    renderItem={({ item }: { item: string }) => item === 'fold'
+      ? <Host style={{ name: 'fold' }}>
+        <SilentTurns item={fold} gate={gate} revealKey={null} renderItem={child => <Host key={child.key} style={{ height: MESSAGE }} />} />
+      </Host>
+      : <Host style={{ name: item, height: item === 'letter' || item === 'work' ? MESSAGE : ROW }} />}
+  />;
+  const view = render(chat(!arrives));
+  const root = view.container;
+  Value.moved = () => reportLayouts(root);
+  const observer = new MutationObserver(() => reportLayouts(root));
+  observer.observe(root, { attributes: true, childList: true, subtree: true });
+  const container = (name: string) => {
+    let node = [...root.querySelectorAll<Laid>('div')].find(child => child.laidStyle?.name === name)!;
+    while (typeof node.laidStyle?.top !== 'number' || node.laidStyle.position !== 'absolute') node = node.parentElement as Laid;
+    return node;
+  };
+  const row = (name: string) => {
+    const node = container(name);
+    const top = node.laidStyle!.top as number;
+    return { top, bottom: top + heightOf(node) };
+  };
+  const pass = async (ms: number) => {
+    for (let spent = 0; spent < ms; spent += FRAME) {
+      reportLayouts(root);
+      await act(async () => { await vi.advanceTimersByTimeAsync(FRAME); });
+    }
+  };
+  await act(async () => {
+    for (const scroller of root.querySelectorAll<Laid>('div')) {
+      if (scroller.onLaid) scroller.onLaid({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } } });
+      break;
+    }
+  });
+  await pass(400);
+  return {
+    pass,
+    tap: () => act(async () => root.querySelector<HTMLElement>('[data-tap]')!.click()),
+    foldHeight: () => row('fold').bottom - row('fold').top,
+    headerTop: () => row('fold').top,
+    fold: () => act(async () => { view.rerender(chat(true)); }),
+    tailGap: () => {
+      const { height } = (container('last').parentElement as Laid).laidStyle!;
+      return typeof height === 'number' ? height - row('last').bottom : 'moves apart from the rows';
+    },
+    gapBelow: () => row('next').top - row('fold').bottom,
+  };
+}
+
+beforeEach(() => { vi.useFakeTimers(); });
+
+afterEach(() => {
+  cleanup();
+  Value.moved = () => {};
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe.each(['ios', 'android'] as const)('rows below a folded row that closes on %s', os => {
+  it('take its place in the same frame under reduced motion', async () => {
+    phone.reduceMotion = true;
+    const chat = await mountChat(os);
+    await chat.tap();
+    await chat.pass(400);
+    expect([chat.foldHeight() > MESSAGE, chat.gapBelow()]).toEqual([true, 0]);
+    const headerTop = chat.headerTop();
+    await chat.tap();
+    expect(chat.foldHeight()).toBe(HEADER);
+    expect(chat.gapBelow()).toBe(0);
+    expect(chat.headerTop()).toBe(headerTop);
+  });
+
+  it('stay attached to it through every step of the motion', async () => {
+    phone.reduceMotion = false;
+    const chat = await mountChat(os);
+    await chat.tap();
+    await chat.pass(1000);
+    expect([chat.foldHeight() > MESSAGE, chat.gapBelow()]).toEqual([true, 0]);
+    await chat.tap();
+    const gaps = [chat.gapBelow()];
+    const tail = [chat.tailGap()];
+    while (chat.foldHeight() > HEADER) {
+      await chat.pass(FRAME);
+      gaps.push(chat.gapBelow());
+      tail.push(chat.tailGap());
+    }
+    expect(gaps.length).toBeGreaterThan(5);
+    expect(Math.max(...gaps.map(Math.abs))).toBeLessThan(0.5);
+    expect(new Set(tail)).toEqual(new Set([0]));
+  });
+
+  it('stay attached to it while finished messages fold into it', async () => {
+    phone.reduceMotion = false;
+    const chat = await mountChat(os, true);
+    await chat.fold();
+    const heights = [chat.foldHeight()];
+    const gaps = [chat.gapBelow()];
+    for (let frame = 0; frame < 25; frame += 1) {
+      await chat.pass(FRAME);
+      heights.push(chat.foldHeight());
+      gaps.push(chat.gapBelow());
+    }
+    expect(heights[0]).toBeGreaterThan(MESSAGE);
+    expect(heights.at(-1)).toBe(HEADER);
+    expect(Math.max(...gaps.map(Math.abs))).toBeLessThan(0.5);
+  });
+
+  it('turn around with it when it is tapped again halfway', async () => {
+    phone.reduceMotion = false;
+    const chat = await mountChat(os);
+    await chat.tap();
+    await chat.pass(1000);
+    const [opened, headerTop] = [chat.foldHeight(), chat.headerTop()];
+    await chat.tap();
+    await chat.pass(FRAME * 6);
+    const reached = chat.foldHeight();
+    expect(reached).toBeGreaterThan(HEADER);
+    expect(reached).toBeLessThan(opened);
+    await chat.tap();
+    expect(chat.foldHeight()).toBe(reached);
+    expect(chat.headerTop()).toBe(headerTop);
+    await chat.pass(1000);
+    expect([chat.foldHeight(), chat.headerTop()]).toEqual([opened, headerTop]);
+    expect(Math.abs(chat.gapBelow())).toBeLessThan(0.5);
+  });
+});

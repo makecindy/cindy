@@ -52,11 +52,12 @@ function ProcessChevron({ expanded }: { expanded: boolean }) {
   </Animated.View>;
 }
 
-export function ProcessDisclosureBody({ open, revision = open, instant = false, travel, onVisibleHeight, onMeasured, onClosed, children }: {
+export function ProcessDisclosureBody({ open, revision = open, instant = false, travel, onResize, onVisibleHeight, onMeasured, onClosed, children }: {
   open: boolean;
   revision?: boolean;
   instant?: boolean;
   travel?: number;
+  onResize?: () => void;
   onVisibleHeight?: (height: number) => void;
   onMeasured?: () => void;
   onClosed?: () => void;
@@ -87,6 +88,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     atRest.current = false;
     const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
     if (open && bounded && reduceMotion === false) return animateDisclosureOpening(height, furthest, settled);
+    const resizing = onResize ? height.addListener(onResize) : null;
     const animation = Animated.timing(height, { toValue: open ? furthest : 0,
       duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
     animation.start(({ finished }) => {
@@ -98,8 +100,11 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       }
       settled();
     });
-    return () => animation.stop();
-  }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving]);
+    return () => {
+      if (resizing !== null) height.removeListener(resizing);
+      animation.stop();
+    };
+  }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving, onResize]);
   if (!open && !mounted) return null;
   return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
     onLayout={event => {
