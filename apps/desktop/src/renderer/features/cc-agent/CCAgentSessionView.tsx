@@ -2072,7 +2072,7 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
   }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
-  const failedAgentSwitchToken = storedAgentSwitchIntent?.withdrawalToken;
+  const agentSwitchWithdrawalToken = storedAgentSwitchIntent?.withdrawalToken;
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
@@ -7390,6 +7390,9 @@ function CCAgentSessionContent({
     </>
   ) : undefined;
   const streamInstanceKey = JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, messageStreamKey]);
+  const showKeepCurrentModel = storedAgentSwitchIntent?.preparation === 'failed'
+    || (queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending
+      && !remoteWritesBlocked && !session?.remoteHostId && !session?.agentDeviceId);
   const sessionStreamProps: SessionMessageStreamProps = {
     switchView: switchingTask && (ownsRoute || embeddedWorker)
       ? (isOrcaLeadSessionView || embeddedWorker ? 'collaboration' : 'task')
@@ -7411,7 +7414,7 @@ function CCAgentSessionContent({
     header: effectiveMessageStreamHeader,
     footer: <>
       {queueNotices}
-      {sessionId && !remoteDeviceId && !readOnly && failedAgentSwitchToken && (
+      {sessionId && !remoteDeviceId && !readOnly && showKeepCurrentModel && agentSwitchWithdrawalToken && (
         <Button
           type="button"
           size="sm"
@@ -7419,7 +7422,7 @@ function CCAgentSessionContent({
           compact
           onClick={() => {
             const owner = getDataOwnerGeneration();
-            void window.electronAPI.maker.withdrawFailedAgentSwitch(sessionId, failedAgentSwitchToken).catch(() => {
+            void window.electronAPI.maker.withdrawFailedAgentSwitch(sessionId, agentSwitchWithdrawalToken).catch(() => {
               if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
             });
           }}

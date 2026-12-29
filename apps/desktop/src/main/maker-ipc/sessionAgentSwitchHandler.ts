@@ -591,7 +591,11 @@ export async function clearPendingAgentSwitchIfUnchanged(
   return typeof cleared === 'number' && !pending.get(sessionId);
 }
 
-const failedSwitchWithdrawals = new WeakMap<PendingAgentSwitchIntent, { token: string; revision: number }>();
+const agentSwitchWithdrawals = new WeakMap<PendingAgentSwitchIntent, {
+  token: string;
+  revision: number;
+  preparation?: 'failed';
+}>();
 
 export async function withdrawFailedAgentSwitch(
   pending: PendingAgentSwitchRegistry,
@@ -600,10 +604,10 @@ export async function withdrawFailedAgentSwitch(
   publish: (sessionId: string) => void,
 ): Promise<boolean> {
   const intent = pending.get(sessionId);
-  const failure = intent && failedSwitchWithdrawals.get(intent);
-  if (!failure || failure.token !== token || intent?.preparation !== 'failed'
-    || pendingAgentSwitchApplyInFlight.has(sessionId) || pending.revision?.(sessionId) !== failure.revision) return false;
-  const cleared = await pending.clearIfRevision?.(sessionId, failure.revision);
+  const withdrawal = intent && agentSwitchWithdrawals.get(intent);
+  if (!withdrawal || withdrawal.token !== token || intent?.preparation !== withdrawal.preparation
+    || pendingAgentSwitchApplyInFlight.has(sessionId) || pending.revision?.(sessionId) !== withdrawal.revision) return false;
+  const cleared = await pending.clearIfRevision?.(sessionId, withdrawal.revision);
   if (typeof cleared !== 'number') return false;
   if (pending.revision?.(sessionId) === cleared && !pending.get(sessionId)) publish(sessionId);
   return true;
@@ -611,11 +615,14 @@ export async function withdrawFailedAgentSwitch(
 
 export function projectPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
+  includeRestoredWithdrawal = false,
 ): PublicAgentSwitchIntent | null {
   if (!intent) return null;
-  const withdrawal = intent.preparation === 'failed' ? failedSwitchWithdrawals.get(intent) : undefined;
+  const withdrawal = agentSwitchWithdrawals.get(intent);
+  const canWithdraw = withdrawal && withdrawal.preparation === intent.preparation
+    && (withdrawal.preparation === 'failed' || includeRestoredWithdrawal);
   return {
-    ...(withdrawal ? { withdrawalToken: withdrawal.token } : {}),
+    ...(canWithdraw ? { withdrawalToken: withdrawal.token } : {}),
     targetAgentKind: intent.targetAgentKind,
     ...(intent.preparation ? { preparation: intent.preparation } : {}),
     ...(intent.preparationError ? { preparationError: intent.preparationError } : {}),
@@ -691,15 +698,21 @@ export function createPendingAgentSwitchRegistry(
     const current = snapshot.pending.get(sessionId);
     if (stored?.choice.kind === 'manual') {
       if (current?.persistedModelChoice !== stored.raw) {
-        const intent = stored.choice.intent;
+        const storedIntent = stored.choice.intent;
         const binding = readModelGroupSessionBinding(sessionId, { repair: false });
-        snapshot.pending.set(sessionId, { ...intent, persistedModelChoice: stored.raw,
-          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(intent))
+        const intent: PendingAgentSwitchIntent = { ...storedIntent, persistedModelChoice: stored.raw,
+          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(storedIntent))
             ? { modelGroupPickedKey: binding.pickedKey } : {}),
-          ...(isExplicitAgentSwitchIntent(intent)
-            ? { rememberAgentSelection: { targetAgentDeviceId: intent.targetAgentDeviceId ?? null } }
-            : intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
-        snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
+          ...(isExplicitAgentSwitchIntent(storedIntent)
+            ? { rememberAgentSelection: { targetAgentDeviceId: storedIntent.targetAgentDeviceId ?? null } }
+            : storedIntent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) };
+        const restoredRevision = (revision ?? 0) + 1;
+        snapshot.pending.set(sessionId, intent);
+        snapshot.revisions.set(sessionId, restoredRevision);
+        if (supportsRemotePersistence && intent.rememberLocalSelection && !intent.sameAgentSelection
+          && !intent.blockedLocalInputClientId && isUserPendingAgentSwitchIntent(intent)) {
+          agentSwitchWithdrawals.set(intent, { token: randomUUID(), revision: restoredRevision });
+        }
       }
     } else if (current?.persistedModelChoice) {
       if (stored?.choice.kind === 'applied' && current.preparation === 'preparing' &&
@@ -2683,9 +2696,9 @@ export function applyPendingAgentSwitchIfIdle(
       if (withdrawableContextFailure && intentRevision !== undefined
         && deps.pendingSwitches?.get(sessionId) === intent
         && deps.pendingSwitches.revision?.(sessionId) === intentRevision) {
-        failedSwitchWithdrawals.set(intent, { token: randomUUID(), revision: intentRevision });
+        agentSwitchWithdrawals.set(intent, { token: randomUUID(), revision: intentRevision, preparation: 'failed' });
       } else {
-        failedSwitchWithdrawals.delete(intent);
+        agentSwitchWithdrawals.delete(intent);
       }
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
@@ -2903,7 +2916,9 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
       await deps.pendingSwitches?.restore?.(sessionId);
-      const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId))
+      const includeRestoredWithdrawal = deps.enableFailedSwitchWithdrawal === true
+        && !isDeviceLinkInvoke() && !pendingAgentSwitchApplyInFlight.has(sessionId);
+      const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId), includeRestoredWithdrawal)
         ?? deps.projectDeferredCredentialSwitchIntent?.(sessionId) ?? null;
       if (intent?.targetAgentKind === 'acp' && isDeviceLinkInvoke()
         && !deviceLinkInvokeControllerSupports(CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1)) {

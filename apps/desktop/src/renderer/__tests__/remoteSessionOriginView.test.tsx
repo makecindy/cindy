@@ -27,6 +27,14 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
+import { createIpcError } from '../../shared/ipc-errors';
+import { IpcHarness } from '../../main/maker-ipc/__tests__/helpers/ipcHarness';
+import { testModelChoiceStore } from '../../main/maker-ipc/__tests__/helpers/modelChoiceStore';
+import { MAKER_INVOKE } from '../../main/maker-ipc/channels';
+import {
+  applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, registerMakerSessionAgentSwitchHandler,
+  withdrawFailedAgentSwitch, type MakerSessionAgentSwitchHandlerDeps,
+} from '../../main/maker-ipc/sessionAgentSwitchHandler';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '@/lib/ccAgent.types';
@@ -585,6 +593,84 @@ it.each(['archived', 'active'] as const)('locks execution-device Worker history 
   patch({ status: 'archived', orcaRemoteLead: null });
   await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('true'));
   expect(editor.textContent).toBe(draft);
+});
+
+it.each(['restored', 'failed'])('lets the user keep Pi without resending paused text after a %s Codex switch', async state => {
+  const row: Session = {
+    ...session('Previous task'), id: `keep-pi-${state}`, source: 'desktop', agentKind: 'pi', model: 'pi-model', providerId: 'pi-provider',
+  };
+  const { id } = row;
+  const store = testModelChoiceStore(() => h.owner);
+  const open = () => {
+    const ipc = new IpcHarness();
+    const pendingSwitches = createPendingAgentSwitchRegistry(store);
+    const deps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches, enableFailedSwitchWithdrawal: true,
+      getSessionRow: async () => ({
+        id, source: row.source, agentKind: row.agentKind, model: row.model, providerId: row.providerId ?? null,
+        status: row.status, sdkSessionId: row.sdkSessionId, remoteHostId: null, orcaRole: null, agentDeviceId: null,
+      }),
+      getLiveSession: () => null, closeSession: vi.fn(), listMessagesForHandoff: async () => [],
+      assertStoredLocalModelAvailable: async () => {
+        if (state === 'failed') throw createIpcError('MODEL_CONTEXT_USAGE_UNKNOWN', 'Unknown context usage');
+      },
+      applyAgentSwitchToDb: async (_id, patch, commit) => {
+        if (commit) store.land(id, commit);
+        Object.assign(row, patch);
+      },
+      setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(),
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    registerMakerSessionAgentSwitchHandler(ipc, deps, vi.fn());
+    return { ipc, pendingSwitches, deps };
+  };
+  await expect(open().ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, id, 'codex', 'gpt-6.3-astra', 'openai'))
+    .resolves.toMatchObject({ deferred: true });
+  const restored = open();
+  if (state === 'failed') {
+    await expect(applyPendingAgentSwitchIfIdle(restored.deps, id)).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  }
+  const { enqueue } = installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row),
+    message: { id: 'stored', sessionId: id, clientId: 'prior', role: 'assistant', content: 'Previous reply', createdAt: row.createdAt } });
+  const maker = window.electronAPI.maker;
+  const opts = { model: row.model, effort: row.effort, permissionMode: row.permissionMode, workingDir: '/fixture' };
+  const paused: AgentInputProjection = {
+    ...await maker.input.getProjection(id), queuePaused: true, queueExpanded: true,
+    pendingQueue: [{
+      ...opts, clientId: 'queued', text: '继续检查', persistedContent: '继续检查', createOpts: { ...opts, agentKind: 'pi' },
+      chatMessage: { clientId: 'queued', role: 'user', content: '继续检查', createdAt: row.updatedAt },
+    }],
+  };
+  maker.input.getProjection = async () => paused;
+  maker.input.resume = vi.fn(async () => paused);
+  maker.getSessionAgentSwitchIntent = sid =>
+    restored.ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, sid) as ReturnType<typeof maker.getSessionAgentSwitchIntent>;
+  maker.withdrawFailedAgentSwitch = (sid, token) => withdrawFailedAgentSwitch(restored.pendingSwitches, sid, token,
+    sessionId => makerChatStore.mirrorAgentSwitchIntent(sessionId, null));
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${id}`]}>
+        <CCAgentSessionView sessionIdProp={id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    await view.findByRole('button', { name: '继续发送' });
+    await waitFor(() => expect(makerChatStore.getAgentSwitchIntent(id)?.model).toBe('gpt-6.3-astra'));
+    const keep = { name: /保留当前模型|撤销切换|取消切换/ };
+    await userEvent.setup().click(await view.findByRole('button', keep));
+    await waitFor(() => expect(view.queryByRole('button', keep)).toBeNull());
+    expect(await open().ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, id)).toBeNull();
+    expect(row).toMatchObject({ agentKind: 'pi', model: 'pi-model' });
+    expect(view.getByText('Previous reply')).toBeTruthy();
+    expect(view.getByText('继续检查')).toBeTruthy();
+    expect(view.getByRole('button', { name: '继续发送' })).toBeTruthy();
+    expect(maker.input.resume).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    makerChatStore.purgeSession(id);
+  }
 });
 
 it('requests a model group switch only after automatic retries end', async () => {

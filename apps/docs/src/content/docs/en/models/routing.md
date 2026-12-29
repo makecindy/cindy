@@ -41,6 +41,8 @@ If the desktop app cannot confirm smart routing, open the session and check the 
 
 If a pending model switch is blocked because Cindy cannot verify context usage, select **Keep current model** below the message queue. Your queued messages and draft stay in place. Select **Retry** when you want to send the queued message.
 
+If the desktop app restarts with a paused queue and a pending engine switch for a local task, select **Keep current model** below the queue to cancel the switch. The queue stays paused. Select **Continue sending** when you’re ready.
+
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
 ## Keep backup sources in reserve

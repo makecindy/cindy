@@ -52,6 +52,7 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/ma
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
+import { StartupQueuedInputResumeRunner } from '../startupQueuedInputResume.js';
 import { HOST_STARTUP_ERROR_REASON, toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
@@ -19086,6 +19087,73 @@ describe('AgentInputCoordinator queue mutations', () => {
 });
 
 describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', () => {
+  it('leaves the same text paused on later restarts if startup dispatch never finished', async () => {
+    const sid = 'interrupted-startup-send';
+    const now = 10_000_000;
+    const item = makeItem('queued-text', '继续', { hostAcceptedAtMs: now - 60_000, model: 'pi-model' });
+    item.createOpts = { ...item.createOpts, agentKind: 'pi', model: item.model };
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'startup-send');
+    try {
+      await saveAgentInputQueueSnapshot(sid, [item]);
+      const restart = async (minutes: number) => {
+        const h = createHarness({
+          now: () => now + minutes * 60_000, awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+        });
+        h.setAgentKind('pi');
+        h.setLoadQueueSnapshot(loadAgentInputQueueSnapshotState);
+        h.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+        h.sendToAgent.mockImplementation(() => new Promise<never>(() => {}));
+        const resume = vi.fn((id: string) => h.coordinator.resumeRestoredQueueForStartup(id));
+        const runner = new StartupQueuedInputResumeRunner({
+          isCurrent: () => true, listCandidateSessionIds: async () => [sid], isEligible: async () => true,
+          ensureQueueRestored: id => h.coordinator.ensureQueueRestored(id),
+          resumeSessionQueue: resume,
+          setTimer: vi.fn(), clearTimer: vi.fn(), log: vi.fn(),
+        });
+        await runner.run();
+        await vi.waitFor(() => expect(resume).toHaveBeenCalledWith(sid));
+        if (!h.coordinator.getProjection(sid).queuePaused) {
+          await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+        }
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+        return h;
+      };
+      const first = await restart(0);
+      const second = await restart(4);
+      const third = await restart(8);
+      expect([first, second, third].map(h => h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)))
+        .toEqual([[item.clientId], [], []]);
+      for (const h of [second, third]) {
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          queuePaused: true, pendingQueue: [{ clientId: item.clientId, text: item.text }],
+        });
+      }
+    } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+    }
+  });
+
+  it('lets the user retrieve and remove restored text while paused without sending it', async () => {
+    const sid = 'take-back-restored-text';
+    const now = 10_000_000;
+    const h = createHarness({ now: () => now });
+    h.setLoadQueueSnapshot(async () => [makeItem('queued-text', '继续', { hostAcceptedAtMs: now - 60_000 })]);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.coordinator.resumeRestoredQueueForStartup(sid);
+    await flush();
+    const { pendingQueue, queuePaused } = h.coordinator.getProjection(sid);
+    expect(queuePaused).toBe(true);
+    expect(pendingQueue).toMatchObject([{ clientId: 'queued-text', text: '继续' }]);
+    expect(h.coordinator.remove(sid, pendingQueue[0]!.clientId).pendingQueue).toEqual([]);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual([]);
+  });
+
   it('refreshes a queued route and its crash snapshot after a model switch (#6793)', async () => {
     const sid = 'queued-route-switch';
     const h = createHarness();
