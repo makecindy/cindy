@@ -10,6 +10,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { extractIpcError } from '@/utils/ipcError';
 import { acknowledgeRemoteBotRead, getBotReadStateSyncStatus, getRemoteBotReadAt, seedRemoteBotReadState, subscribeBotReadState } from './botReadState';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -25,7 +27,7 @@ import {
 } from '@/features/device-link/remoteResourceCollectionCooldown';
 import { createRemoteResourceReadRetry } from '@/features/device-link/remoteResourceReadRetry';
 import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
-import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
+import { parseRemoteBots, remoteBotCreatedTaskIds, remoteBotReplyFields, type RemoteBot } from './remoteBotRoster';
 import { setRemoteBotsSnapshot } from './remoteBotsSnapshot';
 
 const CACHE_PREFIX = 'cindy.remoteBots.v1.';
@@ -165,6 +167,11 @@ export function useRemoteBotSync(): void {
   const actorsKey = cloud.actors.map(actor => `${actor.externalId}:${actor.homeDeviceId ?? ''}`).join(',');
   useEffect(startDeviceLinkFirstConnectionWatch, []);
   useEffect(() => {
+    if (isSecondaryWindow()) return undefined;
+    window.addEventListener('storage', takeOverTopicRead);
+    return () => window.removeEventListener('storage', takeOverTopicRead);
+  }, []);
+  useEffect(() => {
     let ready = getBotReadStateSyncStatus().phase === 'ready';
     const unsubscribe = subscribeBotReadState(() => {
       if (owner !== dataOwnerId || !isDataOwnerGenerationCurrent(dataOwner)) return;
@@ -189,6 +196,7 @@ export function useRemoteBotSync(): void {
       cindyIds = new Set();
       unreportedReads.clear();
       inFlightReads.clear();
+      confirmedTopicReads.clear();
       legacyDelegationHosts.clear();
       delegationRetryAt.clear();
       restoredAttribution.clear();
@@ -211,6 +219,7 @@ export function useRemoteBotSync(): void {
                 lastReplyAt: Number.isFinite(bot.lastReplyAt) ? bot.lastReplyAt : undefined,
                 pinned: typeof bot.pinned === 'boolean' ? bot.pinned : undefined,
                 pinnedAt: bot.pinned === true && Number.isFinite(bot.pinnedAt) && bot.pinnedAt > 0 ? bot.pinnedAt : undefined,
+                ...remoteBotReplyFields(bot),
                 online: false, connectionKnown: false,
               }));
             }
@@ -789,15 +798,18 @@ export function useRemoteBotSync(): void {
 
 const unreportedReads = new Map<string, number>();
 const inFlightReads = new Map<string, number>();
+const confirmedTopicReads = new Map<string, number>();
 let readReportOwner = getDataOwnerGeneration();
 function settleReadReportOwner(): void {
   const next = getDataOwnerGeneration();
   if (isDataOwnerGenerationCurrent(readReportOwner)) return;
   inFlightReads.clear();
+  confirmedTopicReads.clear();
   if (next.dataOwnerId !== readReportOwner.dataOwnerId) unreportedReads.clear();
   readReportOwner = next;
 }
-const readReportKey = (deviceId: string, botId: string) => `${deviceId}\n${botId}`;
+const readReportKey = (deviceId: string, botId: string, threadSessionId?: string) =>
+  [deviceId, botId, ...(threadSessionId ? [threadSessionId] : [])].join('\n');
 
 const legacyDelegationHosts = new Set<string>();
 const delegationRetryAt = new Map<string, number>();
@@ -819,10 +831,11 @@ function readLegacyDelegations(deviceId: string, sessionId: string): Promise<unk
   ]).finally(() => clearTimeout(timer));
 }
 
-function sendRemoteBotRead(deviceId: string, botId: string, at: number): void {
+function sendRemoteBotRead(deviceId: string, botId: string, at: number, threadSessionId?: string): void {
   settleReadReportOwner();
   const requestOwner = getDataOwnerGeneration();
-  const key = readReportKey(deviceId, botId);
+  const key = readReportKey(deviceId, botId, threadSessionId);
+  const settle = () => { if ((unreportedReads.get(key) ?? 0) <= at) unreportedReads.delete(key); };
   if ((inFlightReads.get(key) ?? 0) >= at) return;
   inFlightReads.set(key, at);
   void window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
@@ -830,11 +843,16 @@ function sendRemoteBotRead(deviceId: string, botId: string, at: number): void {
     collectionId: 'teammates',
     actionId: 'read',
     resourceRef: { collectionId: 'teammates', kind: 'bot', id: botId },
-    input: { at: Math.floor(at) },
-  }]).then(() => {
+    input: { at: Math.floor(at), ...(threadSessionId ? { threadSessionId } : {}) },
+  }]).then((result) => {
     if (!isDataOwnerGenerationCurrent(requestOwner)) return;
-    if ((unreportedReads.get(key) ?? 0) <= at) unreportedReads.delete(key);
-  }, () => undefined).finally(() => {
+    settle();
+    if (!threadSessionId) return;
+    const accepted = (result as { lastReadAt?: unknown } | null | undefined)?.lastReadAt;
+    confirmedTopicReads.set(key, Math.max(confirmedTopicReads.get(key) ?? 0, typeof accepted === 'number' ? Math.min(accepted, at) : at));
+  }, (error: unknown) => {
+    if (threadSessionId && isDataOwnerGenerationCurrent(requestOwner) && extractIpcError(error)?.code === 'NOT_FOUND') settle();
+  }).finally(() => {
     if (!isDataOwnerGenerationCurrent(requestOwner)) return;
     if (inFlightReads.get(key) === at) inFlightReads.delete(key);
   });
@@ -844,22 +862,55 @@ function flushUnreportedReads(deviceId: string, bots: readonly RemoteBot[]): voi
   settleReadReportOwner();
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   for (const [key, at] of [...unreportedReads]) {
-    const [keyDevice, botId] = key.split('\n');
+    const [keyDevice, botId, threadSessionId] = key.split('\n');
     if (keyDevice !== deviceId) continue;
     const bot = byId.get(botId);
-    if (!bot || bot.hostReadAt === undefined || bot.hostReadAt >= at) unreportedReads.delete(key);
+    if (threadSessionId) {
+      if (bot?.topicUnreadCount) sendRemoteBotRead(deviceId, botId, at, threadSessionId);
+      else unreportedReads.delete(key);
+    } else if (!bot || bot.hostReadAt === undefined || bot.hostReadAt >= at) unreportedReads.delete(key);
     else sendRemoteBotRead(deviceId, botId, at);
   }
 }
 
-export function markRemoteBotRead(deviceId: string, botId: string, at: number): void {
+const TOPIC_READ_HANDOVER_KEY = 'cindy.remoteTopicRead.v1';
+
+function handOverTopicRead(deviceId: string, botId: string, at: number, threadSessionId: string): void {
+  const ownerId = getDataOwnerGeneration().dataOwnerId;
+  if (!ownerId) return;
+  try {
+    window.localStorage.setItem(TOPIC_READ_HANDOVER_KEY, JSON.stringify({ ownerId, deviceId, botId, threadSessionId, at }));
+    window.localStorage.removeItem(TOPIC_READ_HANDOVER_KEY);
+  } catch { }
+}
+
+function takeOverTopicRead(event: StorageEvent): void {
+  if (event.key !== TOPIC_READ_HANDOVER_KEY || !event.newValue) return;
+  try {
+    const read = JSON.parse(event.newValue);
+    if (!owner || read?.ownerId !== owner || getDataOwnerGeneration().dataOwnerId !== owner
+      || typeof read.threadSessionId !== 'string' || !read.threadSessionId) return;
+    markRemoteBotRead(read.deviceId, read.botId, read.at, read.threadSessionId);
+  } catch { }
+}
+
+export function markRemoteBotRead(deviceId: string, botId: string, at: number, threadSessionId?: string): void {
   settleReadReportOwner();
   if (!Number.isFinite(at) || at <= 0) return;
+  if (threadSessionId && isSidebarWindow()) {
+    handOverTopicRead(deviceId, botId, at, threadSessionId);
+    return;
+  }
   const bot = snapshot.find((bot) => bot.deviceId === deviceId && bot.id === botId);
   if (!bot) return;
-  acknowledgeRemoteBotRead(deviceId, botId, at);
-  if (bot.hostReadAt !== undefined && bot.hostReadAt >= at) return;
-  const key = readReportKey(deviceId, botId);
+  const key = readReportKey(deviceId, botId, threadSessionId);
+  if (threadSessionId) {
+    if ((confirmedTopicReads.get(key) ?? 0) >= at) return;
+  } else {
+    acknowledgeRemoteBotRead(deviceId, botId, at);
+    if (bot.hostReadAt !== undefined && bot.hostReadAt >= at) return;
+  }
   unreportedReads.set(key, Math.max(unreportedReads.get(key) ?? 0, at));
-  if (bot.hostReadAt !== undefined && bot.online) sendRemoteBotRead(deviceId, botId, at);
+  const supported = (threadSessionId ? bot.topicUnreadCount : bot.hostReadAt) !== undefined;
+  if (supported && bot.online) sendRemoteBotRead(deviceId, botId, at, threadSessionId);
 }

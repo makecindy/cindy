@@ -35,3 +35,16 @@ export function useRemoteBotsSnapshot(): readonly RemoteBot[] {
     getRemoteBotsSnapshot,
   );
 }
+
+export function useRemoteBotValue<T extends string | number>(
+  deviceId: string | null | undefined, botId: string, select: (bot: RemoteBot) => T | undefined,
+): T | undefined {
+  const read = () => {
+    const bot = deviceId ? getRemoteBotsSnapshot().find((row) => row.deviceId === deviceId && row.id === botId) : undefined;
+    return bot && select(bot);
+  };
+  return useSyncExternalStore(subscribeRemoteBotsSnapshot, read, read);
+}
+
+export const useRemoteTopicUnreadCount = (deviceId: string | null | undefined, botId: string) =>
+  useRemoteBotValue(deviceId, botId, (bot) => bot.topicUnreadCount);

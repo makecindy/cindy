@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -9,6 +10,28 @@ import type { ThreadPanelResize } from './useThreadPanelResize';
 export interface BotDmThreadIndexRow extends IndexedTopic {
   rootSessionId: string;
   rootClientId: string;
+}
+
+function useSteadyRows(rows: readonly BotDmThreadIndexRow[]) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const placed = useRef(new Map<Element, { top: number; bottom: number }>());
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const origin = list.getBoundingClientRect().top - list.scrollTop;
+    const next = new Map([...list.querySelectorAll('[data-topic-session]')].map((row) => {
+      const { top, bottom } = row.getBoundingClientRect();
+      return [row, { top: top - origin, bottom: bottom - origin }] as const;
+    }));
+    const shifts = list.scrollTop > 0 ? [...placed.current].flatMap(([row, before]) => {
+      const after = next.get(row);
+      return after && before.bottom > list.scrollTop && before.top < list.scrollTop + list.clientHeight
+        ? [after.top - before.top] : [];
+    }).sort((a, b) => a - b) : [];
+    placed.current = next;
+    list.scrollTop += shifts[Math.floor(shifts.length / 2)] ?? 0;
+  }, [rows]);
+  return listRef;
 }
 
 export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingSessionId, onOpen, onRetryOpen, onRetry, onClose }: {
@@ -23,9 +46,10 @@ export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingS
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const listRef = useSteadyRows(rows);
   return (
     <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={resize} onClose={onClose}>
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto p-2 [overflow-anchor:none]">
         <BotDmTopicRename topics={rows} deviceId={deviceId}>
           {(topics) => <BotDmThreadIndexRows topics={topics} openingSessionId={openingSessionId} onOpen={onOpen} />}
         </BotDmTopicRename>

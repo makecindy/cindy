@@ -1,7 +1,7 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 import type { CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import type { BotProfile } from './botStore';
-import { isRemoteBotUnread, taskBotKey, type RemoteBot } from './remoteBotRoster';
+import { remoteBotUnread, taskBotKey, type RemoteBot } from './remoteBotRoster';
 
 export type CindyDeviceBot = BotProfile | RemoteBot;
 
@@ -65,13 +65,15 @@ export function cindyDeviceOptions(
   const remote = remoteCindys
     .map((bot) => {
       const name = deviceDisplayName(bot.deviceId, bot.deviceName, peers);
+      const { unread, count } = remoteBotUnread(bot);
       return {
         key: cindyDeviceKey(bot),
         bot,
         label: name,
         deviceName: name,
         online: bot.online,
-        unread: isRemoteBotUnread(bot),
+        unread,
+        unreadCount: count,
         route: `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}`,
       };
     })

@@ -21,6 +21,10 @@ export interface RemoteBot {
   lastReplyAt?: number;
   readAt?: number;
   hostReadAt?: number;
+  unreadCount?: number;
+  topicUnreadCount?: number;
+  topicPreview?: string;
+  topicTimestamp?: number;
   pinned?: boolean;
   pinnedAt?: number | null;
   followingSessionIds?: string[];
@@ -38,6 +42,19 @@ function text(value: unknown): string {
     : typeof record(value).fallback === 'string'
       ? (record(value).fallback as string)
       : '';
+}
+
+export function remoteMessageCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function remoteBotReplyFields(source: Record<string, unknown>): Pick<RemoteBot, 'unreadCount' | 'topicUnreadCount' | 'topicPreview' | 'topicTimestamp'> {
+  return {
+    unreadCount: remoteMessageCount(source.unreadCount),
+    topicUnreadCount: remoteMessageCount(source.topicUnreadCount),
+    topicPreview: typeof source.topicPreview === 'string' && source.topicPreview ? source.topicPreview : undefined,
+    topicTimestamp: remoteMessageCount(source.topicTimestamp) || undefined,
+  };
 }
 
 export function remoteBotTaskIds(links: unknown, rel: string): string[] {
@@ -120,6 +137,7 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       ...(status ? { status } : {}),
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
       hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
+      ...remoteBotReplyFields(display),
       ...(typeof display.pinned === 'boolean' ? { pinned: display.pinned } : {}),
       ...(display.pinned === true && typeof display.pinnedAt === 'number' && Number.isFinite(display.pinnedAt) && display.pinnedAt > 0
         ? { pinnedAt: display.pinnedAt } : {}),
@@ -144,6 +162,20 @@ export function remoteBotKey(bot: Pick<RemoteBot, 'deviceId' | 'id'>): string {
 
 export function isRemoteBotUnread(bot: RemoteBot): boolean {
   return bot.lastReplyAt !== undefined && bot.readAt !== undefined && bot.lastReplyAt > bot.readAt;
+}
+
+export function remoteBotUnread(bot: RemoteBot): { unread: boolean; count?: number } {
+  const mainUnread = isRemoteBotUnread(bot);
+  const { unreadCount, topicUnreadCount } = bot;
+  if (unreadCount === undefined && topicUnreadCount === undefined) return { unread: mainUnread };
+  const main = !mainUnread ? 0 : unreadCount === undefined || (!unreadCount && !bot.hostReadAt) ? 1 : unreadCount;
+  const count = main + (topicUnreadCount ?? 0);
+  return { unread: count > 0, count };
+}
+
+export function withLatestRemoteTopic(bot: RemoteBot): RemoteBot {
+  return bot.topicPreview && bot.topicTimestamp !== undefined
+    ? { ...bot, preview: bot.topicPreview, activityAt: bot.topicTimestamp } : bot;
 }
 
 export function taskBotKey(bot: { id: string; deviceId?: string }): string {

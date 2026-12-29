@@ -27,6 +27,8 @@ import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
+import { useRemoteTopicUnreadCount } from './remoteBotsSnapshot';
+import { markRemoteBotRead } from './useRemoteBots';
 
 function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -112,8 +114,10 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const [consumed, setConsumed] = useState<typeof jump>(null);
   const consumeJump = useCallback(() => setConsumed(jump), [jump]);
   const pendingJump = visible && jump !== consumed ? jump : null;
-  const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
-  const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
+  const remoteTopicUnread = useRemoteTopicUnreadCount(deviceId, bot.id);
+  const reportable = !deviceId || isSidebarWindow() || remoteTopicUnread !== undefined;
+  const readableThreadId = reportable && visible && !pendingJump ? threadSessionId : null;
+  const completion = useAgentIslandActivity(deviceId ? '' : readableThreadId ?? '', 'completed');
   const readOwner = useRef(getDataOwnerGeneration());
   const activeThread = useRef<{ sessionId: string; token?: string } | null>(null);
   const token = completion?.attention ? completion.completionToken : undefined;
@@ -129,6 +133,10 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     const canRead = () => activeThread.current === active && isDataOwnerGenerationCurrent(readOwner.current)
       && isWindowShown() && document.hasFocus();
     if (!canRead()) return;
+    if (deviceId) {
+      if (remoteTopicUnread !== undefined || isSidebarWindow()) markRemoteBotRead(deviceId, bot.id, at, threadSessionId);
+      return;
+    }
     markBotRead(botDmThreadReadKey(threadSessionId), at);
     if (!completion || !token || active.token !== token || isManualUnreadHeld(threadSessionId)) return;
     const restored = completion.startedAtMs === completion.lastActivityAtMs;
@@ -141,7 +149,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
         return window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', token);
       })
       .catch(() => undefined);
-  }, [bot.id, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
+  }, [bot.id, deviceId, remoteTopicUnread, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
