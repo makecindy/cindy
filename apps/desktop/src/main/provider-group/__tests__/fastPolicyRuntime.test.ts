@@ -208,6 +208,10 @@ vi.mock('../../cindy-evaluate/remoteDecisionHost.js', () => ({
   listHostedDecisionModels: () => [],
   runHostedDecision: vi.fn(),
 }));
+vi.mock('../../utility-model/remoteUtilityTextHost.js', () => ({
+  listHostedUtilityModels: () => [],
+  runHostedUtilityText: vi.fn(),
+}));
 vi.mock('../../goal-host/usageLimit.js', () => ({}));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({}));
 vi.mock('../../maker-host/session-provider-store.js', () => ({

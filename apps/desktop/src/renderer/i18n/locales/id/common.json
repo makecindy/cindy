@@ -4504,8 +4504,8 @@
         },
         "marker": {
           "from": "Percakapan asli di {{source}} · {{date}}",
-          "shown": "Semua di atas berasal dari percakapan asli. Pesan baru ditulis kembali ke sana.",
-          "unavailable": "Terhubung ke percakapan asli, tetapi {{source}} tidak menyediakan riwayatnya, jadi pesan sebelumnya tidak terlihat di sini. Pesan baru ditulis kembali ke sana."
+          "shown": "Semua di atas berasal dari percakapan asli. Pesan baru hanya disimpan di sana selama tugas ini masih tertaut ke percakapan tersebut.",
+          "unavailable": "Saat percakapan asli dibuka, {{source}} tidak menyediakan riwayatnya. Pesan baru hanya disimpan di sana selama tugas ini masih tertaut ke percakapan tersebut."
         }
       }
     },
@@ -6757,6 +6757,7 @@
       "autoReviewBillingHint": "Tinjauan otomatis aplikasi menggunakan model tinjauannya terlebih dahulu sebelum model bantu: pertama model tinjauan berbayar Cindy AI, lalu model tinjauan langganan OpenAI bawaan yang tersedia. Karena itu, mengganti hanya model bantu tidak mencegah tinjauan menggunakan saldo Cindy AI kamu. Rantai model bantu khusus hanya dicoba setelah kandidat bawaan tersebut tidak tersedia. Tinjauan native engine sendiri terpisah dari tinjauan otomatis aplikasi ini.",
       "autoReviewDisableCindyHint": "Untuk tidak menggunakan Cindy AI sama sekali, nonaktifkan penyedia Cindy AI di Penyedia model dan, di Kustom, pilih model dari penyedia lain. Menonaktifkan penyedia bersifat global: model penyedia tersebut tidak tersedia di mana pun, bukan hanya untuk tinjauan atau fitur bantu, dan rekomendasi otomatis tidak akan tersedia. Meski begitu, model tinjauan langganan OpenAI yang tersedia tetap dicoba sebelum cadangan khususmu.",
       "compatibilityHint": "Hanya model teks yang kompatibel ditampilkan. Sumber khusus gambar dan protokol yang belum didukung, termasuk Google native, tidak ditampilkan. Untuk teks Gemini, tambahkan koneksi Google Gemini API dengan OpenAI Chat.",
+      "remoteModelsHint": "Kamu juga dapat memilih model yang dibagikan kepadamu dan model di komputer lainmu. Isi tugas bantu dikirim ke komputer penyedia model, yang harus online dan menjalankan versi Cindy yang mendukung fitur ini. Tinjauan otomatis dan penyempurnaan suara tidak memakai model ini.",
       "claudeSubscriptionHint": "Langganan Claude dapat digunakan di engine bawaan Claude Code. Untuk memakai model Claude di sini, pilih penyedia yang kompatibel dengan kunci API yang sudah dikonfigurasi. Penggunaan API ditagih terpisah dari langganan.",
       "signInHint": "Masuk ke Cindy untuk memakai rekomendasi otomatis; jika belum masuk, pilih model penyedia lain yang sudah dikonfigurasi di Kustom.",
       "chooseAgent": "Pilih Agent",
@@ -20872,6 +20873,7 @@
       "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
       "inputItemLimit": "Permintaan ini berisi terlalu banyak item masukan. Buat tugas baru dengan hanya menyertakan informasi yang diperlukan untuk melanjutkan.",
       "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
+      "piContextWindowEstimate": "Menurut perkiraan lokal, menyertakan hasil alat dapat melampaui batas konteks model. Karena itu, permintaan ini tidak dikirim ke model. Ringkas konteks lalu coba lagi, atau mulai tugas baru dengan masukan yang lebih singkat.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentSourceUnavailableNamed": "“{{name}}” tidak lagi tersedia",
       "attachmentSourceUnavailable": "Ada lampiran yang tidak lagi tersedia",
@@ -21600,6 +21602,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Konteks ditata ulang, lalu dilanjutkan",
+        "labelNewSession": "Konteks ditata ulang, percakapan dilanjutkan di sesi mesin baru",
         "labelTimeout": "Giliran sebelumnya tidak merespons; konteks ditata ulang untuk melanjutkan",
         "labelStrip": "Gambar riwayat ditata ulang",
         "toggleHint": "Lihat konteks serah terima",
@@ -22413,6 +22416,7 @@
       "hostOffline": "Perangkat jarak jauh offline, sinkronisasi belum bisa dilakukan",
       "degraded": "Koneksi ke perangkat jarak jauh tidak stabil, mencoba ulang otomatis…",
       "actionsUnavailable": "Perangkat jarak jauh tidak tersedia. Sambungkan lagi sebelum mengubah tugas ini.",
+      "stopNotDelivered": "Permintaan berhenti tidak terkirim ke perangkat jarak jauh. Tugas ini mungkin masih berjalan.",
       "resync": "Sinkronkan ulang",
       "loading": "Memuat tugas…",
       "syncing": "Menyinkronkan tugas…",
@@ -22763,6 +22767,7 @@
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
         "teammates": "Tugas rekan",
+        "groupChat": "Tugas dari obrolan grup",
         "im": "Tugas IM",
         "emptyProjects": "Proyek kosong"
       },
