@@ -7,6 +7,9 @@ import type {
   OrcaBoardSnapshotPageTxData,
   OrcaLeadAssignmentReportCoverage,
   OrcaLeadAssignmentSettlementState,
+  OrcaLinkExpectedState,
+  OrcaLinkPreconditionConflict,
+  OrcaPairDisconnectPreview,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
   OrcaReviewNoticeDeliveryState,
@@ -27,6 +30,9 @@ export type {
   OrcaBoardSnapshotPageTxData,
   OrcaLeadAssignmentReportCoverage,
   OrcaLeadAssignmentSettlementState,
+  OrcaLinkExpectedState,
+  OrcaLinkPreconditionConflict,
+  OrcaPairDisconnectPreview,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
   OrcaReviewNoticeDeliveryState,
@@ -91,9 +97,13 @@ export interface OrcaPeerCollabStore {
       memberASessionId: string;
       memberBSessionId: string;
       action: 'connect' | 'disconnect';
+      expectedLink?: OrcaLinkExpectedState;
+      expectedVoidableMessageIds?: string[];
+      expectedUncertainMessageIds?: string[];
     }>;
     excludeMessageIds?: string[];
     confirmedQueuedMessageIds?: string[];
+    restoredQueueSessionIds?: string[];
     now?: number;
   }): Promise<OrcaPeerCollabTxResult>;
   listLinks(params: {
@@ -336,6 +346,10 @@ export interface OrcaPeerCollabStore {
     beforeCursor?: OrcaBoardPageCursor;
     summaryMaxChars?: number;
     includeLinks?: boolean;
+    includeDisconnectPreview?: boolean;
+    excludeMessageIds?: string[];
+    confirmedQueuedMessageIds?: string[];
+    restoredQueueSessionIds?: string[];
   }): Promise<{ ok: true; data: OrcaBoardSnapshotPageTxData } | { ok: false; errorCode: string; message: string }>;
   listBoardDelta(params: {
     teamId: string;
@@ -367,10 +381,20 @@ export function createOrcaPeerCollabStore(
           memberASessionId: c.memberASessionId,
           memberBSessionId: c.memberBSessionId,
           action: c.action,
+          ...(c.expectedLink !== undefined ? { expectedLink: c.expectedLink } : {}),
+          ...(c.expectedVoidableMessageIds !== undefined
+            ? { expectedVoidableMessageIds: c.expectedVoidableMessageIds }
+            : {}),
+          ...(c.expectedUncertainMessageIds !== undefined
+            ? { expectedUncertainMessageIds: c.expectedUncertainMessageIds }
+            : {}),
         })),
         ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
         ...(params.confirmedQueuedMessageIds?.length
           ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
+        ...(params.restoredQueueSessionIds !== undefined
+          ? { restoredQueueSessionIds: params.restoredQueueSessionIds }
           : {}),
       }),
     listLinks: async (params) => {
@@ -734,6 +758,14 @@ export function createOrcaPeerCollabStore(
         ...(params.beforeCursor ? { beforeCursor: params.beforeCursor } : {}),
         ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
         ...(params.includeLinks !== undefined ? { includeLinks: params.includeLinks } : {}),
+        ...(params.includeDisconnectPreview ? { includeDisconnectPreview: true } : {}),
+        ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
+        ...(params.confirmedQueuedMessageIds?.length
+          ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
+        ...(params.restoredQueueSessionIds !== undefined
+          ? { restoredQueueSessionIds: params.restoredQueueSessionIds }
+          : {}),
       });
       if (!res.ok) {
         return { ok: false, errorCode: res.errorCode, message: res.message };

@@ -33,6 +33,8 @@ import {
   readOrcaTxMaxChangeSeqByTeam,
   type OrcaLeadAssignmentReportCoverage,
   type OrcaLeadAssignmentSettlementState,
+  type OrcaLinkExpectedState,
+  type OrcaLinkPreconditionConflict,
   type OrcaPeerCollabStore,
   type OrcaReviewNoticeDeliveryState,
   type OrcaReviewNoticeRecipientRole,
@@ -246,10 +248,24 @@ export interface OrcaPeerCollabHub {
       memberASessionId: string;
       memberBSessionId: string;
       action: 'connect' | 'disconnect';
+      expectedLink?: OrcaLinkExpectedState;
+      expectedVoidableMessageIds?: string[];
+      expectedUncertainMessageIds?: string[];
     }>;
   }): Promise<
-    | { ok: true; links: OrcaTeamLinkRecord[]; voidedMessages: OrcaTeamMessageRecord[] }
-    | { ok: false; errorCode: string; message: string; lockedPair?: [string, string] }
+    | {
+        ok: true;
+        links: OrcaTeamLinkRecord[];
+        voidedMessages: OrcaTeamMessageRecord[];
+        preconditionsEnforced?: boolean;
+      }
+    | {
+        ok: false;
+        errorCode: string;
+        message: string;
+        lockedPair?: [string, string];
+        conflicts?: OrcaLinkPreconditionConflict[];
+      }
   >;
   listTeamLinks(params: {
     teamId: string;
@@ -476,6 +492,7 @@ export interface OrcaPeerCollabHub {
     summaryMaxChars?: number;
     includeLinks?: boolean;
     includeLiveQueue?: boolean;
+    includeDisconnectPreview?: boolean;
   }): Promise<OrcaBoardSnapshotResponse | OrcaBoardErrorResponse>;
   syncBoardDelta(params: {
     teamId: string;
@@ -2290,27 +2307,67 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     };
   }
 
-  async function collectDisconnectQueueEvidence(sessionIds: Iterable<string>): Promise<{
+  async function collectDisconnectQueueEvidence(
+    sessionIds: Iterable<string>,
+    opts?: { strict?: boolean },
+  ): Promise<{
     excludeMessageIds: string[];
     confirmedQueuedMessageIds: string[];
+    restoredQueueSessionIds: string[];
   }> {
+    const strict = opts?.strict === true;
     const uniqueSessions = [...new Set(sessionIds)].filter((sid) => typeof sid === 'string' && sid.length > 0);
-    if (deps.awaitQueuePersistence) {
-      for (const sid of uniqueSessions) {
-        await deps.awaitQueuePersistence(sid).catch(() => undefined);
+    const coordinator = deps.getCoordinator();
+    for (const sid of uniqueSessions) {
+      if (coordinator?.awaitLatestSnapshotPersistence) {
+        try {
+          await coordinator.awaitLatestSnapshotPersistence(sid);
+        } catch (err) {
+          if (strict) {
+            throw new Error(
+              err instanceof Error && err.message
+                ? `Queue snapshot persistence unavailable: ${err.message}`
+                : 'Queue snapshot persistence unavailable',
+            );
+          }
+        }
+      }
+      if (deps.awaitQueuePersistence) {
+        try {
+          await deps.awaitQueuePersistence(sid);
+        } catch (err) {
+          if (strict) {
+            throw new Error(
+              err instanceof Error && err.message
+                ? `Queue persistence unavailable: ${err.message}`
+                : 'Queue persistence unavailable',
+            );
+          }
+        }
       }
     }
     const exclude = new Set<string>([...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches]);
     const confirmedQueued = new Set<string>();
-    const coordinator = deps.getCoordinator();
+    const restoredQueueSessions = new Set<string>();
     if (coordinator) {
       for (const sid of uniqueSessions) {
-        for (const id of coordinator.getInFlightPeerDeliveryClientIds(sid)) {
-          exclude.add(id);
-        }
-        const plain = coordinator.getPlainQueuedPeerDeliveryClientIds(sid);
-        if (plain) {
-          for (const id of plain) confirmedQueued.add(id);
+        try {
+          for (const id of coordinator.getInFlightPeerDeliveryClientIds(sid)) {
+            exclude.add(id);
+          }
+          const plain = coordinator.getPlainQueuedPeerDeliveryClientIds(sid);
+          if (plain !== null) {
+            restoredQueueSessions.add(sid);
+            for (const id of plain) confirmedQueued.add(id);
+          }
+        } catch (err) {
+          if (strict) {
+            throw new Error(
+              err instanceof Error && err.message
+                ? `Queue state unavailable: ${err.message}`
+                : 'Queue state unavailable',
+            );
+          }
         }
       }
     }
@@ -2318,6 +2375,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     return {
       excludeMessageIds: [...exclude],
       confirmedQueuedMessageIds: [...confirmedQueued],
+      restoredQueueSessionIds: [...restoredQueueSessions],
     };
   }
 
@@ -3123,6 +3181,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       memberASessionId: string;
       memberBSessionId: string;
       action: 'connect' | 'disconnect';
+      expectedLink?: OrcaLinkExpectedState;
+      expectedVoidableMessageIds?: string[];
+      expectedUncertainMessageIds?: string[];
     }>;
   }) {
     if (!checkEnabled()) {
@@ -3177,6 +3238,12 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       }
     }
     await flushPendingDeliveryConfirmations();
+    const hasPreconditions = params.changes.some(
+      (change) =>
+        change.expectedLink !== undefined
+        || change.expectedVoidableMessageIds !== undefined
+        || change.expectedUncertainMessageIds !== undefined,
+    );
     const disconnectedSessions = new Set<string>();
     for (const change of params.changes) {
       if (change.action === 'disconnect') {
@@ -3184,9 +3251,32 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         disconnectedSessions.add(change.memberBSessionId);
       }
     }
-    const disconnectEvidence = disconnectedSessions.size > 0
-      ? await collectDisconnectQueueEvidence(disconnectedSessions)
-      : { excludeMessageIds: [...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches], confirmedQueuedMessageIds: [] };
+    let disconnectEvidence: {
+      excludeMessageIds: string[];
+      confirmedQueuedMessageIds: string[];
+      restoredQueueSessionIds?: string[];
+    };
+    if (disconnectedSessions.size > 0) {
+      try {
+        disconnectEvidence = await collectDisconnectQueueEvidence(disconnectedSessions, {
+          strict: hasPreconditions,
+        });
+      } catch (err) {
+        return {
+          ok: false as const,
+          errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          message:
+            err instanceof Error && err.message
+              ? err.message
+              : 'Queue evidence could not be read reliably',
+        };
+      }
+    } else {
+      disconnectEvidence = {
+        excludeMessageIds: [...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches],
+        confirmedQueuedMessageIds: [],
+      };
+    }
     const res = await deps.store.setLinksBatch({
       teamId: params.teamId,
       actor: params.actor,
@@ -3197,6 +3287,9 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       ...(disconnectEvidence.confirmedQueuedMessageIds.length > 0
         ? { confirmedQueuedMessageIds: disconnectEvidence.confirmedQueuedMessageIds }
         : {}),
+      ...(disconnectEvidence.restoredQueueSessionIds !== undefined
+        ? { restoredQueueSessionIds: disconnectEvidence.restoredQueueSessionIds }
+        : {}),
       now: now(),
     });
     if (!res.ok) {
@@ -3205,6 +3298,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
         errorCode: res.errorCode,
         message: res.message,
         ...(res.lockedPair ? { lockedPair: res.lockedPair } : {}),
+        ...(res.conflicts ? { conflicts: res.conflicts } : {}),
       };
     }
     const voidedMessages = res.voidedMessages ?? [];
@@ -3216,6 +3310,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       ok: true as const,
       links: res.links ?? [],
       voidedMessages,
+      ...(res.preconditionsEnforced ? { preconditionsEnforced: true } : {}),
     };
   }
 
@@ -5955,9 +6050,32 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
     summaryMaxChars?: number;
     includeLinks?: boolean;
     includeLiveQueue?: boolean;
+    includeDisconnectPreview?: boolean;
   }): Promise<OrcaBoardSnapshotResponse | OrcaBoardErrorResponse> {
     const auth = await authorizeBoardCaller(params);
     if (!auth.ok) return auth;
+    let previewEvidence:
+      | {
+          excludeMessageIds: string[];
+          confirmedQueuedMessageIds: string[];
+          restoredQueueSessionIds: string[];
+        }
+      | undefined;
+    if (params.includeDisconnectPreview) {
+      const candidateSessions = auth.roster.workers.map((w) => w.sessionId);
+      try {
+        previewEvidence = await collectDisconnectQueueEvidence(candidateSessions, { strict: true });
+      } catch (err) {
+        return {
+          ok: false,
+          errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          message:
+            err instanceof Error && err.message
+              ? err.message
+              : 'Queue evidence could not be read reliably',
+        };
+      }
+    }
     const page = await deps.store.getBoardSnapshotPage({
       teamId: params.teamId,
       callerSessionId: params.callerSessionId,
@@ -5967,6 +6085,16 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       ...(params.beforeCursor ? { beforeCursor: params.beforeCursor } : {}),
       ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
       ...(params.includeLinks !== undefined ? { includeLinks: params.includeLinks } : {}),
+      ...(params.includeDisconnectPreview ? { includeDisconnectPreview: true } : {}),
+      ...(previewEvidence?.excludeMessageIds.length
+        ? { excludeMessageIds: previewEvidence.excludeMessageIds }
+        : {}),
+      ...(previewEvidence?.confirmedQueuedMessageIds.length
+        ? { confirmedQueuedMessageIds: previewEvidence.confirmedQueuedMessageIds }
+        : {}),
+      ...(previewEvidence
+        ? { restoredQueueSessionIds: previewEvidence.restoredQueueSessionIds }
+        : {}),
     });
     if (!page.ok) {
       return { ok: false, errorCode: page.errorCode, message: page.message };
@@ -5998,6 +6126,7 @@ export function createOrcaPeerCollabHub(rawDeps: OrcaPeerCollabHubDeps): OrcaPee
       hasMore: data.hasMore,
       totalAuthorizedCount: data.totalAuthorizedCount,
       ...(liveQueue ? { liveQueue } : {}),
+      ...(data.disconnectPreviewByPair ? { disconnectPreviewByPair: data.disconnectPreviewByPair } : {}),
     };
   }
 

@@ -51,6 +51,33 @@ const linkViewFields = {
   createdAt: 'required',
   updatedAt: 'required',
 } as const;
+const disconnectPreviewFields = {
+  pairKey: 'required',
+  memberASessionId: 'required',
+  memberBSessionId: 'required',
+  voidableMessageIds: 'required',
+  uncertainMessageIds: 'required',
+  inFlightMessageIds: 'required',
+} as const;
+const actualLinkFields = {
+  status: 'required',
+  linkEpoch: 'required',
+  decisionSource: 'required',
+} as const;
+const linkPreconditionConflictFields = {
+  pairKey: 'required',
+  memberASessionId: 'required',
+  memberBSessionId: 'required',
+  reason: 'required',
+  actualLink: 'required',
+  actualVoidableMessageIds: 'required',
+  actualUncertainMessageIds: 'required',
+  actualInFlightMessageIds: 'required',
+} as const;
+const setTeamLinksErrorFields = {
+  ...errorFields,
+  conflicts: 'optional',
+} as const;
 const messageSummaryFields = {
   id: 'required',
   teamId: 'required',
@@ -188,6 +215,7 @@ export const orcaPeerCollabAssembly = {
         hasMore: 'required',
         totalAuthorizedCount: 'required',
         liveQueue: 'optional',
+        disconnectPreviewByPair: 'optional',
       },
       'result|0.cursor': syncCursorFields,
       ...messageSummarySubfields('result|0.messages[]'),
@@ -195,6 +223,7 @@ export const orcaPeerCollabAssembly = {
       'result|0.requestedBeforeCursor': pageCursorFields,
       'result|0.nextBeforeCursor': pageCursorFields,
       ...liveQueueSubfields('result|0.liveQueue'),
+      'result|0.disconnectPreviewByPair[*]': disconnectPreviewFields,
       'result|1': errorFields,
     },
     'maker:orca-peer-collab:get-message-detail': {
@@ -231,9 +260,16 @@ export const orcaPeerCollabAssembly = {
       'result.defaults': { enabled: 'required' },
     },
     'maker:orca-peer-collab:set-team-links': {
-      'result|0': { ok: 'required', links: 'required', voidedMessageIds: 'required' },
+      'result|0': {
+        ok: 'required',
+        links: 'required',
+        voidedMessageIds: 'required',
+        preconditionsEnforced: 'optional',
+      },
       'result|0.links[]': linkViewFields,
-      'result|1': errorFields,
+      'result|1': setTeamLinksErrorFields,
+      'result|1.conflicts[]': linkPreconditionConflictFields,
+      'result|1.conflicts[].actualLink': actualLinkFields,
     },
     'maker:orca-peer-collab:sync-board-delta': {
       'result|0': {

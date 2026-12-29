@@ -23,6 +23,36 @@ export interface OrcaBoardPageCursor {
   id: string;
 }
 
+export interface OrcaPairDisconnectPreview {
+  pairKey: string;
+  memberASessionId: string;
+  memberBSessionId: string;
+  voidableMessageIds: string[];
+  uncertainMessageIds: string[];
+  inFlightMessageIds: string[];
+}
+
+export interface OrcaLinkExpectedState {
+  status: 'none' | 'active' | 'disconnected';
+  linkEpoch: number;
+  decisionSource?: OrcaTeamLinkDecisionSource | null;
+}
+
+export interface OrcaLinkPreconditionConflict {
+  pairKey: string;
+  memberASessionId: string;
+  memberBSessionId: string;
+  reason: 'link_changed' | 'disconnect_impact_changed';
+  actualLink: {
+    status: 'none' | 'active' | 'disconnected';
+    linkEpoch: number;
+    decisionSource: OrcaTeamLinkDecisionSource | null;
+  };
+  actualVoidableMessageIds: string[];
+  actualUncertainMessageIds: string[];
+  actualInFlightMessageIds: string[];
+}
+
 export interface OrcaBoardSnapshotPageTxData {
   dbInstanceId: string;
   teamId: string;
@@ -36,6 +66,7 @@ export interface OrcaBoardSnapshotPageTxData {
   nextBeforeCursor: OrcaBoardPageCursor | null;
   hasMore: boolean;
   totalAuthorizedCount: number;
+  disconnectPreviewByPair?: Record<string, OrcaPairDisconnectPreview>;
 }
 
 export interface OrcaBoardDeltaTxData {
@@ -161,6 +192,9 @@ export interface OrcaTeamLinkBatchChange {
   memberASessionId: string;
   memberBSessionId: string;
   action: 'connect' | 'disconnect';
+  expectedLink?: OrcaLinkExpectedState;
+  expectedVoidableMessageIds?: string[];
+  expectedUncertainMessageIds?: string[];
 }
 
 export type OrcaPeerCollabTxArgs =
@@ -172,6 +206,7 @@ export type OrcaPeerCollabTxArgs =
       changes: OrcaTeamLinkBatchChange[];
       excludeMessageIds?: string[];
       confirmedQueuedMessageIds?: string[];
+      restoredQueueSessionIds?: string[];
     }
   | {
       action: 'listLinks';
@@ -431,6 +466,10 @@ export type OrcaPeerCollabTxArgs =
       beforeCursor?: OrcaBoardPageCursor;
       summaryMaxChars?: number;
       includeLinks?: boolean;
+      includeDisconnectPreview?: boolean;
+      excludeMessageIds?: string[];
+      confirmedQueuedMessageIds?: string[];
+      restoredQueueSessionIds?: string[];
     }
   | {
       action: 'listBoardDelta';
@@ -481,6 +520,7 @@ export type OrcaPeerCollabTxResult =
       leadAssignmentReportCoverages?: Record<string, OrcaLeadAssignmentReportCoverage>;
       boardSnapshot?: OrcaBoardSnapshotPageTxData;
       boardDelta?: OrcaBoardDeltaTxData;
+      preconditionsEnforced?: boolean;
       txMaxChangeSeqByTeam?: Record<string, number>;
     }
   | {
@@ -489,6 +529,7 @@ export type OrcaPeerCollabTxResult =
       message: string;
       action?: 'discard';
       lockedPair?: [string, string];
+      conflicts?: OrcaLinkPreconditionConflict[];
       existingMessage?: OrcaTeamMessageRecord;
       record?: OrcaTeamMessageRecord;
       txMaxChangeSeqByTeam?: Record<string, number>;
@@ -866,29 +907,44 @@ export function runOrcaPeerCollabTransaction(
     return current;
   }
 
-  function hasConfirmedPeerHandoffReceipt(recipientSessionId: string, clientId: string): boolean {
-    const found = db
-      .prepare(
-        `SELECT 1 FROM messages
-         WHERE session_id = ? AND role = 'user'
-           AND json_valid(agent_meta)
-           AND (
-             (
-               client_id = ?
-               AND (
-                 json_extract(agent_meta, '$.peerHandoffConfirmed') = 1
-                 OR (json_extract(agent_meta, '$.delivery') = 'steer' AND rewind_at IS NULL)
+  function hasConfirmedPeerHandoffReceipt(
+    recipientSessionId: string,
+    clientId: string,
+    strictEvidence = false,
+  ): boolean {
+    try {
+      const found = db
+        .prepare(
+          `SELECT 1 FROM messages
+           WHERE session_id = ? AND role = 'user'
+             AND json_valid(agent_meta)
+             AND (
+               (
+                 client_id = ?
+                 AND (
+                   json_extract(agent_meta, '$.peerHandoffConfirmed') = 1
+                   OR (json_extract(agent_meta, '$.delivery') = 'steer' AND rewind_at IS NULL)
+                 )
+               )
+               OR (
+                 json_extract(agent_meta, '$.peerCanonicalClientId') = ?
+                 AND json_extract(agent_meta, '$.peerHandoffConfirmed') = 1
                )
              )
-             OR (
-               json_extract(agent_meta, '$.peerCanonicalClientId') = ?
-               AND json_extract(agent_meta, '$.peerHandoffConfirmed') = 1
-             )
-           )
-         LIMIT 1`,
-      )
-      .get(recipientSessionId, clientId, clientId);
-    return Boolean(found);
+           LIMIT 1`,
+        )
+        .get(recipientSessionId, clientId, clientId);
+      return Boolean(found);
+    } catch (error) {
+      if (strictEvidence) {
+        throw new RollbackResultError({
+          ok: false,
+          errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          message: 'Peer handoff receipt evidence could not be read reliably',
+        });
+      }
+      throw error;
+    }
   }
 
   function promoteConfirmedHandoffRow(row: Record<string, unknown>, now: number): Record<string, unknown> {
@@ -901,7 +957,11 @@ export function runOrcaPeerCollabTransaction(
     return (selectMessageById.get(String(row.id)) as Record<string, unknown> | undefined) ?? row;
   }
 
-  function hasActiveUserMessageRow(recipientSessionId: string, messageId: string): boolean {
+  function hasActiveUserMessageRow(
+    recipientSessionId: string,
+    messageId: string,
+    strictEvidence = false,
+  ): boolean {
     try {
       const found = db
         .prepare(
@@ -912,6 +972,13 @@ export function runOrcaPeerCollabTransaction(
         .get(recipientSessionId, messageId);
       return Boolean(found);
     } catch {
+      if (strictEvidence) {
+        throw new RollbackResultError({
+          ok: false,
+          errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          message: 'Active message delivery evidence could not be read reliably',
+        });
+      }
       return false;
     }
   }
@@ -919,6 +986,7 @@ export function runOrcaPeerCollabTransaction(
   function readPlainQueuedClientIdsFromSnapshot(
     recipientSessionId: string,
     cache: Map<string, Set<string>>,
+    strictEvidence = false,
   ): Set<string> {
     const existing = cache.get(recipientSessionId);
     if (existing) return existing;
@@ -929,7 +997,15 @@ export function runOrcaPeerCollabTransaction(
         .get(recipientSessionId) as { payload?: unknown } | undefined;
       if (snap && typeof snap.payload === 'string') {
         const parsed = JSON.parse(snap.payload);
-        if (Array.isArray(parsed)) {
+        if (!Array.isArray(parsed)) {
+          if (strictEvidence) {
+            throw new RollbackResultError({
+              ok: false,
+              errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
+              message: 'Queue snapshot payload is not an array',
+            });
+          }
+        } else {
           const acceptedReplayIds = new Set<string>();
           for (const entry of parsed) {
             if (
@@ -969,7 +1045,15 @@ export function runOrcaPeerCollabTransaction(
           }
         }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof RollbackResultError) throw error;
+      if (strictEvidence) {
+        throw new RollbackResultError({
+          ok: false,
+          errorCode: 'QUEUE_EVIDENCE_UNAVAILABLE',
+          message: 'Queue snapshot evidence could not be read reliably',
+        });
+      }
     }
     cache.set(recipientSessionId, ids);
     return ids;
@@ -1079,12 +1163,114 @@ export function runOrcaPeerCollabTransaction(
     }
   }
 
+  type DisconnectRowClassification =
+    | 'excluded_in_flight'
+    | 'confirmed_handoff'
+    | 'voidable'
+    | 'uncertain';
+
+  function sortUniqueIds(ids?: readonly string[]): string[] {
+    return [...new Set(normalizeIdList(ids))].sort();
+  }
+
+  function sameSortedIds(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function classifyDisconnectRow(
+    row: Record<string, unknown>,
+    opts: {
+      excluded: Set<string>;
+      confirmedQueued: Set<string>;
+      restoredQueueSessions?: Set<string>;
+      plainQueuedCache: Map<string, Set<string>>;
+      strictEvidence?: boolean;
+    },
+  ): DisconnectRowClassification {
+    const rowId = String(row.id);
+    if (opts.excluded.has(rowId)) return 'excluded_in_flight';
+    const recipientSessionId = String(row.recipient_session_id);
+    if (hasConfirmedPeerHandoffReceipt(recipientSessionId, rowId, opts.strictEvidence)) {
+      return 'confirmed_handoff';
+    }
+    const inQueue = opts.restoredQueueSessions?.has(recipientSessionId)
+      ? opts.confirmedQueued.has(rowId)
+      : (
+          opts.confirmedQueued.has(rowId)
+          || readPlainQueuedClientIdsFromSnapshot(
+            recipientSessionId,
+            opts.plainQueuedCache,
+            opts.strictEvidence,
+          ).has(rowId)
+        );
+    const hasActiveUserRow = hasActiveUserMessageRow(
+      recipientSessionId,
+      rowId,
+      opts.strictEvidence,
+    );
+    if (inQueue && !hasActiveUserRow) {
+      return 'voidable';
+    }
+    return 'uncertain';
+  }
+
+  function classifyPairDisconnectMessages(
+    teamId: string,
+    memberA: string,
+    memberB: string,
+    opts: {
+      excluded: Set<string>;
+      confirmedQueued: Set<string>;
+      restoredQueueSessions?: Set<string>;
+      plainQueuedCache: Map<string, Set<string>>;
+      strictEvidence?: boolean;
+    },
+  ): {
+    voidableMessageIds: string[];
+    uncertainMessageIds: string[];
+    inFlightMessageIds: string[];
+  } {
+    const rows = db
+      .prepare(
+        `SELECT id, team_id, sender_session_id, recipient_session_id, delivery_status
+         FROM orca_team_messages
+         WHERE team_id = ? AND channel_kind = 'peer'
+           AND ((sender_session_id = ? AND recipient_session_id = ?) OR (sender_session_id = ? AND recipient_session_id = ?))
+           AND delivery_status IN ('pending', 'queued')`,
+      )
+      .all(teamId, memberA, memberB, memberB, memberA) as Record<string, unknown>[];
+    const voidable: string[] = [];
+    const uncertain: string[] = [];
+    const inFlight: string[] = [];
+    for (const row of rows) {
+      const rowId = String(row.id);
+      const cls = classifyDisconnectRow(row, opts);
+      if (cls === 'voidable') voidable.push(rowId);
+      else if (cls === 'uncertain') uncertain.push(rowId);
+      else if (cls === 'excluded_in_flight') inFlight.push(rowId);
+    }
+    voidable.sort();
+    uncertain.sort();
+    inFlight.sort();
+    return {
+      voidableMessageIds: voidable,
+      uncertainMessageIds: uncertain,
+      inFlightMessageIds: inFlight,
+    };
+  }
+
   function settleDisconnectOrArchiveRow(
     row: Record<string, unknown>,
     opts: {
       excluded: Set<string>;
       confirmedQueued: Set<string>;
+      restoredQueueSessions?: Set<string>;
       plainQueuedCache: Map<string, Set<string>>;
+      strictEvidence?: boolean;
       reasonCode: string;
       reasonMessage: string;
       bumpRevision: boolean;
@@ -1092,17 +1278,13 @@ export function runOrcaPeerCollabTransaction(
     },
   ): OrcaTeamMessageRecord | null {
     const rowId = String(row.id);
-    if (opts.excluded.has(rowId)) return null;
-    const recipientSessionId = String(row.recipient_session_id);
-    if (hasConfirmedPeerHandoffReceipt(recipientSessionId, rowId)) {
+    const cls = classifyDisconnectRow(row, opts);
+    if (cls === 'excluded_in_flight') return null;
+    if (cls === 'confirmed_handoff') {
       promoteConfirmedHandoffRow(row, opts.now);
       return null;
     }
-    const inQueue =
-      opts.confirmedQueued.has(rowId)
-      || readPlainQueuedClientIdsFromSnapshot(recipientSessionId, opts.plainQueuedCache).has(rowId);
-    const hasActiveUserRow = hasActiveUserMessageRow(recipientSessionId, rowId);
-    if (inQueue && !hasActiveUserRow) {
+    if (cls === 'voidable') {
       const changeSeq = allocateTeamChangeSeq(String(row.team_id));
       db.prepare(
         opts.bumpRevision
@@ -1180,9 +1362,13 @@ export function runOrcaPeerCollabTransaction(
 
   if (args.action === 'setLinksBatch') {
     return runImmediate(() => {
-      const updatedLinks: OrcaTeamLinkRecord[] = [];
-      const voidedMessages: OrcaTeamMessageRecord[] = [];
+      const normalizedChanges: Array<{
+        change: OrcaTeamLinkBatchChange;
+        pair: [string, string];
+        pairKey: string;
+      }> = [];
       const seenPairs = new Set<string>();
+      let hasPreconditions = false;
       for (const change of args.changes) {
         const pair = orderPair(change.memberASessionId, change.memberBSessionId);
         if (!pair) {
@@ -1201,7 +1387,126 @@ export function runOrcaPeerCollabTransaction(
           });
         }
         seenPairs.add(pairKey);
+        if (
+          change.action === 'connect'
+          && (change.expectedVoidableMessageIds !== undefined
+            || change.expectedUncertainMessageIds !== undefined)
+        ) {
+          throw new RollbackResultError({
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            message: 'Disconnect impact preconditions are only valid for disconnect actions',
+          });
+        }
+        if (
+          change.expectedLink !== undefined
+          || change.expectedVoidableMessageIds !== undefined
+          || change.expectedUncertainMessageIds !== undefined
+        ) {
+          hasPreconditions = true;
+        }
+        normalizedChanges.push({ change, pair, pairKey });
+      }
 
+      const excluded = new Set(normalizeIdList(args.excludeMessageIds));
+      const confirmedQueued = new Set(normalizeIdList(args.confirmedQueuedMessageIds));
+      const restoredQueueSessions =
+        args.restoredQueueSessionIds !== undefined
+          ? new Set(normalizeIdList(args.restoredQueueSessionIds))
+          : undefined;
+      const plainQueuedCache = new Map<string, Set<string>>();
+
+      if (hasPreconditions) {
+        const conflicts: OrcaLinkPreconditionConflict[] = [];
+        for (const { change, pair, pairKey } of normalizedChanges) {
+          const existing = selectLinkByPair.get(args.teamId, pair[0], pair[1]) as
+            | Record<string, unknown>
+            | undefined;
+          const actualLink: OrcaLinkPreconditionConflict['actualLink'] = existing
+            ? {
+                status: existing.status === 'disconnected' ? 'disconnected' : 'active',
+                linkEpoch: Number(existing.link_epoch),
+                decisionSource: existing.decision_source === 'user' ? 'user' : 'lead',
+              }
+            : {
+                status: 'none',
+                linkEpoch: 0,
+                decisionSource: null,
+              };
+          const linkMismatch =
+            change.expectedLink !== undefined
+            && (actualLink.status !== change.expectedLink.status
+              || actualLink.linkEpoch !== change.expectedLink.linkEpoch
+              || (change.expectedLink.decisionSource !== undefined
+                && actualLink.decisionSource !== change.expectedLink.decisionSource));
+
+          let actualVoidableMessageIds: string[] = [];
+          let actualUncertainMessageIds: string[] = [];
+          let actualInFlightMessageIds: string[] = [];
+          let impactMismatch = false;
+          const needsDisconnectImpact =
+            change.action === 'disconnect'
+            && (change.expectedVoidableMessageIds !== undefined
+              || change.expectedUncertainMessageIds !== undefined
+              || linkMismatch);
+          if (needsDisconnectImpact && actualLink.status === 'active') {
+            const impact = classifyPairDisconnectMessages(args.teamId, pair[0], pair[1], {
+              excluded,
+              confirmedQueued,
+              restoredQueueSessions,
+              plainQueuedCache,
+              strictEvidence: true,
+            });
+            actualVoidableMessageIds = impact.voidableMessageIds;
+            actualUncertainMessageIds = impact.uncertainMessageIds;
+            actualInFlightMessageIds = impact.inFlightMessageIds;
+          }
+          if (change.action === 'disconnect') {
+            if (
+              change.expectedVoidableMessageIds !== undefined
+              && !sameSortedIds(
+                actualVoidableMessageIds,
+                sortUniqueIds(change.expectedVoidableMessageIds),
+              )
+            ) {
+              impactMismatch = true;
+            }
+            if (
+              change.expectedUncertainMessageIds !== undefined
+              && !sameSortedIds(
+                actualUncertainMessageIds,
+                sortUniqueIds(change.expectedUncertainMessageIds),
+              )
+            ) {
+              impactMismatch = true;
+            }
+          }
+          if (linkMismatch || impactMismatch) {
+            conflicts.push({
+              pairKey,
+              memberASessionId: pair[0],
+              memberBSessionId: pair[1],
+              reason: linkMismatch ? 'link_changed' : 'disconnect_impact_changed',
+              actualLink,
+              actualVoidableMessageIds,
+              actualUncertainMessageIds,
+              actualInFlightMessageIds,
+            });
+          }
+        }
+        if (conflicts.length > 0) {
+          throw new RollbackResultError({
+            ok: false,
+            errorCode: 'PRECONDITION_CONFLICT',
+            message: 'Link state or disconnect impact changed since confirmation',
+            conflicts,
+          });
+        }
+      }
+
+      const updatedLinks: OrcaTeamLinkRecord[] = [];
+      const voidedMessages: OrcaTeamMessageRecord[] = [];
+      for (const { change, pair } of normalizedChanges) {
         const existing = selectLinkByPair.get(args.teamId, pair[0], pair[1]) as Record<string, unknown> | undefined;
         const desiredStatus: OrcaTeamLinkStatus = change.action === 'connect' ? 'active' : 'disconnected';
         if (args.actor === 'lead' && existing && existing.decision_source === 'user') {
@@ -1250,9 +1555,6 @@ export function runOrcaPeerCollabTransaction(
         updatedLinks.push(toLinkRecord(refreshed));
 
         if (desiredStatus === 'disconnected') {
-          const excluded = new Set(normalizeIdList(args.excludeMessageIds));
-          const confirmedQueued = new Set(normalizeIdList(args.confirmedQueuedMessageIds));
-          const plainQueuedCache = new Map<string, Set<string>>();
           const toVoid = db
             .prepare(
               `SELECT * FROM orca_team_messages
@@ -1265,7 +1567,9 @@ export function runOrcaPeerCollabTransaction(
             const voided = settleDisconnectOrArchiveRow(row, {
               excluded,
               confirmedQueued,
+              restoredQueueSessions,
               plainQueuedCache,
+              strictEvidence: hasPreconditions,
               reasonCode: 'LINK_DISCONNECTED',
               reasonMessage: 'Peer link was disconnected',
               bumpRevision: false,
@@ -1275,7 +1579,12 @@ export function runOrcaPeerCollabTransaction(
           }
         }
       }
-      return { ok: true, links: updatedLinks, voidedMessages };
+      return {
+        ok: true,
+        links: updatedLinks,
+        voidedMessages,
+        ...(hasPreconditions ? { preconditionsEnforced: true } : {}),
+      };
     });
   }
 
@@ -3917,7 +4226,8 @@ export function runOrcaPeerCollabTransaction(
   }
 
   if (args.action === 'getBoardSnapshotPage' || args.action === 'listBoardDelta') {
-    return db.transaction((): OrcaPeerCollabTxResult => {
+    try {
+      return db.transaction((): OrcaPeerCollabTxResult => {
       const teamRow = db
         .prepare(`SELECT status, created_at, board_change_seq, board_epoch FROM orca_teams WHERE id = ?`)
         .get(args.teamId) as
@@ -3935,8 +4245,7 @@ export function runOrcaPeerCollabTransaction(
       const teamStatus = String(teamRow.status ?? 'active');
       const dbInstanceId = getDbInstanceId(db);
 
-      const readAuthorizedLinks = (): OrcaTeamLinkRecord[] => {
-        if (args.includeLinks === false) return [];
+      const readAllAuthorizedLinks = (): OrcaTeamLinkRecord[] => {
         const linkRows =
           args.callerRole === 'lead'
             ? (db
@@ -3952,6 +4261,11 @@ export function runOrcaPeerCollabTransaction(
                 )
                 .all(args.teamId, args.callerSessionId, args.callerSessionId) as Record<string, unknown>[]);
         return linkRows.map(toLinkRecord);
+      };
+
+      const readAuthorizedLinks = (): OrcaTeamLinkRecord[] => {
+        if (args.includeLinks === false) return [];
+        return readAllAuthorizedLinks();
       };
 
       const readTotalAuthorizedCount = (): number => {
@@ -4042,6 +4356,76 @@ export function runOrcaPeerCollabTransaction(
         const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
         const { records, bodyTruncatedById } = mapBoundedRows(pageRows);
         const last = records[records.length - 1];
+        const allAuthorizedLinks = args.includeDisconnectPreview ? readAllAuthorizedLinks() : null;
+        const links =
+          args.includeLinks === false
+            ? []
+            : (allAuthorizedLinks ?? readAllAuthorizedLinks());
+        let disconnectPreviewByPair: Record<string, OrcaPairDisconnectPreview> | undefined;
+        if (args.includeDisconnectPreview) {
+          const excluded = new Set(normalizeIdList(args.excludeMessageIds));
+          const confirmedQueued = new Set(normalizeIdList(args.confirmedQueuedMessageIds));
+          const restoredQueueSessions =
+            args.restoredQueueSessionIds !== undefined
+              ? new Set(normalizeIdList(args.restoredQueueSessionIds))
+              : undefined;
+          const plainQueuedCache = new Map<string, Set<string>>();
+          disconnectPreviewByPair = {};
+          for (const link of allAuthorizedLinks ?? []) {
+            if (link.status !== 'active') continue;
+            const pairKey = `${link.memberASessionId}::${link.memberBSessionId}`;
+            disconnectPreviewByPair[pairKey] = {
+              pairKey,
+              memberASessionId: link.memberASessionId,
+              memberBSessionId: link.memberBSessionId,
+              voidableMessageIds: [],
+              uncertainMessageIds: [],
+              inFlightMessageIds: [],
+            };
+          }
+          const activePeerRows =
+            args.callerRole === 'lead'
+              ? (db
+                  .prepare(
+                    `SELECT id, team_id, sender_session_id, recipient_session_id, delivery_status
+                     FROM orca_team_messages
+                     WHERE team_id = ? AND channel_kind = 'peer'
+                       AND delivery_status IN ('pending', 'queued')`,
+                  )
+                  .all(args.teamId) as Record<string, unknown>[])
+              : (db
+                  .prepare(
+                    `SELECT id, team_id, sender_session_id, recipient_session_id, delivery_status
+                     FROM orca_team_messages
+                     WHERE team_id = ? AND channel_kind = 'peer'
+                       AND delivery_status IN ('pending', 'queued')
+                       AND (sender_session_id = ? OR recipient_session_id = ?)`,
+                  )
+                  .all(args.teamId, args.callerSessionId, args.callerSessionId) as Record<string, unknown>[]);
+          for (const row of activePeerRows) {
+            const pair = orderPair(String(row.sender_session_id), String(row.recipient_session_id));
+            if (!pair) continue;
+            const pairKey = `${pair[0]}::${pair[1]}`;
+            const bucket = disconnectPreviewByPair[pairKey];
+            if (!bucket) continue;
+            const rowId = String(row.id);
+            const cls = classifyDisconnectRow(row, {
+              excluded,
+              confirmedQueued,
+              restoredQueueSessions,
+              plainQueuedCache,
+              strictEvidence: true,
+            });
+            if (cls === 'voidable') bucket.voidableMessageIds.push(rowId);
+            else if (cls === 'uncertain') bucket.uncertainMessageIds.push(rowId);
+            else if (cls === 'excluded_in_flight') bucket.inFlightMessageIds.push(rowId);
+          }
+          for (const bucket of Object.values(disconnectPreviewByPair)) {
+            bucket.voidableMessageIds.sort();
+            bucket.uncertainMessageIds.sort();
+            bucket.inFlightMessageIds.sort();
+          }
+        }
         return {
           ok: true,
           boardSnapshot: {
@@ -4053,10 +4437,11 @@ export function runOrcaPeerCollabTransaction(
             boardEpoch,
             messages: records,
             bodyTruncatedById,
-            links: readAuthorizedLinks(),
+            links,
             nextBeforeCursor: hasMore && last ? { createdAt: last.createdAt, id: last.id } : null,
             hasMore,
             totalAuthorizedCount: readTotalAuthorizedCount(),
+            ...(disconnectPreviewByPair ? { disconnectPreviewByPair } : {}),
           },
         };
       }
@@ -4140,6 +4525,10 @@ export function runOrcaPeerCollabTransaction(
         },
       };
     })();
+    } catch (error) {
+      if (error instanceof RollbackResultError) return error.payload;
+      throw error;
+    }
   }
 
   throw new Error('Unknown orcaPeerCollab transaction action');

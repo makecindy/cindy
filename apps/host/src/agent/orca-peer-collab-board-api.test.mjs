@@ -1345,3 +1345,160 @@ test('Host PR5 audit hardening: atomic OFF cleanup, settings EACCES/truncated re
     else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
   }
 });
+
+test('PR 5 Host assembly enforces per-pair preconditions, exact disconnect preview, fail-closed evidence, and legacy compatibility over strict IPC schemas', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  const tempRoots = [];
+  const closers = [];
+  const CH = 'maker:orca-peer-collab:';
+  const pairKey = (a, b) => (a < b ? `${a}::${b}` : `${b}::${a}`);
+  try {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-host-pc-'));
+    tempRoots.push(profileDir);
+    const e = await openHostBoardEnv({ profileDir, ownerId: 'owner-hpc' });
+    closers.push(() => e.close(true));
+
+    seedTeam(e.rawDb, 'team-hpc', 'lead-hpc', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'A' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'B' },
+      { workerId: 'wh-c', sessionId: 'sh-c', label: 'C' },
+      { workerId: 'wh-d', sessionId: 'sh-d', label: 'D' },
+    ]);
+    await e.setBusy('sh-b', true);
+    await e.setBusy('sh-d', true);
+
+    const legacyConnect = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hpc',
+      actor: 'user',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', legacyConnect);
+    assert.equal(legacyConnect.ok, true);
+    assert.equal(legacyConnect.preconditionsEnforced, undefined);
+
+    const legacySnap = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hpc',
+      callerSessionId: 'lead-hpc',
+      callerRole: 'lead',
+      includeLinks: true,
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', legacySnap);
+    assert.equal(legacySnap.ok, true);
+    assert.equal(legacySnap.disconnectPreviewByPair, undefined);
+
+    const preview0 = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hpc',
+      callerSessionId: 'lead-hpc',
+      callerRole: 'lead',
+      channelKind: 'peer',
+      includeLinks: true,
+      includeDisconnectPreview: true,
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', preview0);
+    assert.equal(preview0.ok, true);
+    const abKey = pairKey('sh-a', 'sh-b');
+    assert.deepEqual(preview0.disconnectPreviewByPair?.[abKey]?.voidableMessageIds, []);
+    assert.deepEqual(preview0.disconnectPreviewByPair?.[abKey]?.uncertainMessageIds, []);
+
+    const mArrived = await e.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'hpc-m1',
+      body: 'HOST_PC_M1',
+    });
+    assert.equal(mArrived.ok, true);
+
+    const pushesBeforeConflict = e.publishedEvents.filter((p) => p.type === 'plugin_push' && p.channel === ORCA_PEER_BOARD_CHANGED).length;
+    const staleReject = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hpc',
+      actor: 'user',
+      changes: [
+        {
+          memberASessionId: 'sh-c',
+          memberBSessionId: 'sh-d',
+          action: 'connect',
+          expectedLink: { status: 'none', linkEpoch: 0, decisionSource: null },
+        },
+        {
+          memberASessionId: 'sh-a',
+          memberBSessionId: 'sh-b',
+          action: 'disconnect',
+          expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+          expectedVoidableMessageIds: [],
+          expectedUncertainMessageIds: [],
+        },
+      ],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', staleReject);
+    assert.equal(staleReject.ok, false);
+    assert.equal(staleReject.errorCode, 'PRECONDITION_CONFLICT');
+    assert.equal(staleReject.conflicts?.length, 1);
+    assert.equal(staleReject.conflicts[0].pairKey, abKey);
+    assert.equal(staleReject.conflicts[0].reason, 'disconnect_impact_changed');
+    assert.deepEqual(staleReject.conflicts[0].actualVoidableMessageIds, [mArrived.message.id]);
+    assert.equal(
+      e.publishedEvents.filter((p) => p.type === 'plugin_push' && p.channel === ORCA_PEER_BOARD_CHANGED).length,
+      pushesBeforeConflict,
+    );
+
+    const cdConnect = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hpc',
+      actor: 'user',
+      changes: [{
+        memberASessionId: 'sh-c',
+        memberBSessionId: 'sh-d',
+        action: 'connect',
+        expectedLink: { status: 'none', linkEpoch: 0, decisionSource: null },
+      }],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', cdConnect);
+    assert.equal(cdConnect.ok, true);
+    assert.equal(cdConnect.preconditionsEnforced, true);
+
+    const mCd = await e.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sh-c',
+      recipientSessionId: 'sh-d',
+      requestId: 'hpc-cd-unrelated',
+      body: 'HOST_CD_UNRELATED',
+    });
+    assert.equal(mCd.ok, true);
+
+    const freshDisconnect = await e.invoke(CH + 'set-team-links', [{
+      teamId: 'team-hpc',
+      actor: 'user',
+      changes: [{
+        memberASessionId: 'sh-a',
+        memberBSessionId: 'sh-b',
+        action: 'disconnect',
+        expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+        expectedVoidableMessageIds: [mArrived.message.id],
+        expectedUncertainMessageIds: [],
+      }],
+    }]);
+    assertIpcSchema(CH + 'set-team-links', freshDisconnect);
+    assert.equal(freshDisconnect.ok, true);
+    assert.equal(freshDisconnect.preconditionsEnforced, true);
+    assert.deepEqual(freshDisconnect.voidedMessageIds, [mArrived.message.id]);
+
+    const workerPreview = await e.invoke(CH + 'get-board-snapshot', [{
+      teamId: 'team-hpc',
+      callerSessionId: 'sh-c',
+      callerRole: 'worker',
+      includeLinks: true,
+      includeDisconnectPreview: true,
+    }]);
+    assertIpcSchema(CH + 'get-board-snapshot', workerPreview);
+    assert.equal(workerPreview.ok, true);
+    assert.deepEqual(Object.keys(workerPreview.disconnectPreviewByPair ?? {}), [pairKey('sh-c', 'sh-d')]);
+    assert.deepEqual(
+      workerPreview.disconnectPreviewByPair?.[pairKey('sh-c', 'sh-d')]?.voidableMessageIds,
+      [mCd.message.id],
+    );
+  } finally {
+    for (const close of closers) await close().catch(() => {});
+    for (const dir of tempRoots) fs.rmSync(dir, { recursive: true, force: true });
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});

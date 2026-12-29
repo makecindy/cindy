@@ -132,6 +132,8 @@ function createDesktopBoardApiHarness(opts: {
   now?: () => number;
   pendingConfirmationRetryMs?: number;
   shouldFailDirectSend?: (sessionId: string) => boolean;
+  awaitQueuePersistence?: (sessionId: string) => Promise<void>;
+  onVoidNotices?: (notices: unknown[]) => void;
 } = {}) {
   const tempDir = opts.dbPath ? path.dirname(opts.dbPath) : fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr5-board-'));
   const dbPath = opts.dbPath ?? path.join(tempDir, 'board.sqlite');
@@ -314,6 +316,13 @@ function createDesktopBoardApiHarness(opts: {
     },
     ...createDbOrcaTeamResolvers(),
     getCoordinator: () => coordinator,
+    ...(opts.onVoidNotices
+      ? {
+          notifyVoidedMessages: (notices) => {
+            opts.onVoidNotices!(notices);
+          },
+        }
+      : {}),
     dispatchPeerMessage: (params) =>
       dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
         targetSessionId: params.targetSessionId,
@@ -352,7 +361,10 @@ function createDesktopBoardApiHarness(opts: {
       }),
     isSessionWorking: (sid) => busySessions.has(sid) || Boolean(coordinator.getProjection(sid).turnInProgress),
     resumeWorkerQueueForRecovery: (sid) => coordinator.resumeRestoredQueueForStartup(sid),
-    awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+    awaitQueuePersistence: async (sid) => {
+      await awaitAgentInputQueueSnapshotPersistence(sid);
+      await opts.awaitQueuePersistence?.(sid);
+    },
     ...(opts.pendingConfirmationRetryMs !== undefined ? { pendingConfirmationRetryMs: opts.pendingConfirmationRetryMs } : {}),
     now: nowFn,
   });
@@ -3027,6 +3039,527 @@ describe('PR 5 Desktop shared board IPC, monotonic change_seq sync, triggers, an
         expect(settingsReads).toHaveLength(0);
       } finally {
         readFileSpy.mockRestore();
+        await h.dispose();
+      }
+    }
+  });
+
+  it('enforces per-pair preconditions and exact same-snapshot disconnect preview across TOCTOU races, handoffs, unrestored queues, failure fail-closed, and legacy compatibility', async () => {
+    const pairKey = (a: string, b: string) => (a < b ? `${a}::${b}` : `${b}::${a}`);
+    const chSnap = 'maker:orca-peer-collab:get-board-snapshot';
+    const chLinks = 'maker:orca-peer-collab:set-team-links';
+
+    for (const scenario of [
+      'clean',
+      'other-pair',
+      'arrival',
+      'same-count-swap',
+      'reconnect',
+      'arrival-and-second-change',
+      'decision-source-changed',
+      'entered-handoff-after-preview',
+      'orphaned-pending-uncertain',
+    ] as const) {
+      const voidNotices: unknown[] = [];
+      let failPersistenceFor: string | null = null;
+      const h = createDesktopBoardApiHarness({
+        awaitQueuePersistence: async (sid) => {
+          if (failPersistenceFor === sid) throw new Error('disk write failed');
+        },
+        onVoidNotices: (notices) => {
+          voidNotices.push(...notices);
+        },
+      });
+      try {
+        seedTeam(h.rawDb, 'tm-pc', 'ld-pc', [
+          { workerId: 'wa', sessionId: 's-a', label: 'A' },
+          { workerId: 'wb', sessionId: 's-b', label: 'B' },
+          { workerId: 'wc', sessionId: 's-c', label: 'C' },
+          { workerId: 'wd', sessionId: 's-d', label: 'D' },
+        ]);
+        for (const sid of ['ld-pc', 's-a', 's-b', 's-c', 's-d']) {
+          await h.coordinator.ensureQueueRestored(sid);
+        }
+        h.busySessions.add('s-b');
+        h.busySessions.add('s-d');
+
+        const initActor = scenario === 'decision-source-changed' ? 'lead' : 'user';
+        const initConn = await h.ipc.setTeamLinks({
+          teamId: 'tm-pc',
+          actor: initActor,
+          changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' }],
+        });
+        expect(initConn.ok).toBe(true);
+        assertIpcSchema(chLinks, initConn);
+        if (initConn.ok) expect(initConn.preconditionsEnforced).toBeUndefined();
+
+        const queuePeerMsg = async (sender: string, recipient: string, reqId: string) => {
+          const sent = await h.hub.sendPeerMessage({
+            senderSessionId: sender,
+            recipientSessionId: recipient,
+            requestId: reqId,
+            body: `msg ${reqId}`,
+          });
+          expect(sent.ok).toBe(true);
+          return sent.ok ? sent.message.id : '';
+        };
+
+        let m1Id = '';
+        if (['clean', 'other-pair', 'same-count-swap', 'entered-handoff-after-preview'].includes(scenario)) {
+          m1Id = await queuePeerMsg('s-a', 's-b', 'req-m1');
+        }
+
+        const snapBefore = await h.ipc.getBoardSnapshot({
+          teamId: 'tm-pc',
+          callerSessionId: 'ld-pc',
+          callerRole: 'lead',
+          channelKind: 'peer',
+          limit: 10,
+          includeLinks: true,
+          includeDisconnectPreview: true,
+        });
+        assertIpcSchema(chSnap, snapBefore);
+        expect(snapBefore.ok).toBe(true);
+        if (!snapBefore.ok) throw new Error('expected snapshot');
+
+        const abKey = pairKey('s-a', 's-b');
+        const abLink = snapBefore.links.find(
+          (l) => pairKey(l.memberASessionId, l.memberBSessionId) === abKey,
+        )!;
+        const abPreview = snapBefore.disconnectPreviewByPair?.[abKey];
+        expect(abPreview).toBeDefined();
+        expect(abPreview!.voidableMessageIds).toEqual(m1Id ? [m1Id] : []);
+        expect(abPreview!.uncertainMessageIds).toEqual([]);
+
+        let m2Id = '';
+        if (scenario === 'other-pair') {
+          const cdConn = await h.ipc.setTeamLinks({
+            teamId: 'tm-pc',
+            actor: 'user',
+            changes: [{ memberASessionId: 's-c', memberBSessionId: 's-d', action: 'connect' }],
+          });
+          expect(cdConn.ok).toBe(true);
+          await queuePeerMsg('s-c', 's-d', 'req-cd-unrelated');
+        } else if (scenario === 'arrival' || scenario === 'arrival-and-second-change') {
+          m2Id = await queuePeerMsg('s-a', 's-b', 'req-m2');
+        } else if (scenario === 'same-count-swap') {
+          const cancelled = await h.hub.cancelPeerQueuedMessage({
+            callerSessionId: 's-a',
+            targetSessionId: 's-b',
+            messageId: m1Id,
+          });
+          expect(cancelled.ok).toBe(true);
+          m2Id = await queuePeerMsg('s-a', 's-b', 'req-m2-swap');
+        } else if (scenario === 'reconnect') {
+          expect(
+            (await h.ipc.setTeamLinks({
+              teamId: 'tm-pc',
+              actor: 'user',
+              changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' }],
+            })).ok,
+          ).toBe(true);
+          expect(
+            (await h.ipc.setTeamLinks({
+              teamId: 'tm-pc',
+              actor: 'user',
+              changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' }],
+            })).ok,
+          ).toBe(true);
+        } else if (scenario === 'decision-source-changed') {
+          expect(
+            (await h.ipc.setTeamLinks({
+              teamId: 'tm-pc',
+              actor: 'user',
+              changes: [{ memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' }],
+            })).ok,
+          ).toBe(true);
+        } else if (scenario === 'entered-handoff-after-preview') {
+          h.rawDb
+            .prepare(
+              `INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+               VALUES (?, 's-b', ?, 'user', 'handed off', ?, ?)`,
+            )
+            .run(randomUUID(), m1Id, JSON.stringify({ peerHandoffConfirmed: true }), Date.now());
+        } else if (scenario === 'orphaned-pending-uncertain') {
+          const orphanRes = await h.store.reservePeerMessage({
+            id: 'm-orphan-pending',
+            teamId: 'tm-pc',
+            senderSessionId: 's-a',
+            recipientSessionId: 's-b',
+            requestId: 'req-orphan',
+            messageKind: 'request',
+            expectsReply: true,
+            body: 'orphan pending',
+            deliveryMode: 'queue',
+          });
+          expect(orphanRes.ok).toBe(true);
+        }
+
+        const eventsBefore = h.boardEvents.length;
+        const noticesBefore = voidNotices.length;
+        const changes =
+          scenario === 'arrival-and-second-change'
+            ? [
+                {
+                  memberASessionId: 's-c',
+                  memberBSessionId: 's-d',
+                  action: 'connect' as const,
+                  expectedLink: { status: 'none' as const, linkEpoch: 0, decisionSource: null },
+                },
+                {
+                  memberASessionId: 's-a',
+                  memberBSessionId: 's-b',
+                  action: 'disconnect' as const,
+                  expectedLink: {
+                    status: abLink.status,
+                    linkEpoch: abLink.linkEpoch,
+                    decisionSource: abLink.decisionSource,
+                  },
+                  expectedVoidableMessageIds: abPreview!.voidableMessageIds,
+                  expectedUncertainMessageIds: abPreview!.uncertainMessageIds,
+                },
+              ]
+            : [
+                {
+                  memberASessionId: 's-a',
+                  memberBSessionId: 's-b',
+                  action: 'disconnect' as const,
+                  expectedLink: {
+                    status: abLink.status,
+                    linkEpoch: abLink.linkEpoch,
+                    decisionSource: abLink.decisionSource,
+                  },
+                  expectedVoidableMessageIds: abPreview!.voidableMessageIds,
+                  expectedUncertainMessageIds: abPreview!.uncertainMessageIds,
+                },
+              ];
+
+        const writeRes = await h.ipc.setTeamLinks({
+          teamId: 'tm-pc',
+          actor: 'user',
+          changes,
+        });
+        assertIpcSchema(chLinks, writeRes);
+
+        if (scenario === 'clean' || scenario === 'other-pair') {
+          expect(writeRes.ok).toBe(true);
+          if (writeRes.ok) {
+            expect(writeRes.preconditionsEnforced).toBe(true);
+            expect(writeRes.voidedMessageIds).toEqual([m1Id]);
+          }
+          if (scenario === 'other-pair') {
+            const linksAfter = await h.store.listLinks({ teamId: 'tm-pc' });
+            expect(
+              linksAfter.find((l) => pairKey(l.memberASessionId, l.memberBSessionId) === pairKey('s-c', 's-d'))
+                ?.status,
+            ).toBe('active');
+          }
+        } else {
+          expect(writeRes.ok).toBe(false);
+          if (!writeRes.ok) {
+            expect(writeRes.errorCode).toBe('PRECONDITION_CONFLICT');
+            expect(writeRes.conflicts?.length).toBeGreaterThanOrEqual(1);
+            const conflict = writeRes.conflicts!.find((c) => c.pairKey === abKey);
+            expect(conflict).toBeDefined();
+            if (scenario === 'reconnect') {
+              expect(conflict!.reason).toBe('link_changed');
+              expect(conflict!.actualLink.linkEpoch).toBe(3);
+            } else if (scenario === 'decision-source-changed') {
+              expect(conflict!.reason).toBe('link_changed');
+              expect(conflict!.actualLink.decisionSource).toBe('user');
+            } else if (scenario === 'arrival' || scenario === 'arrival-and-second-change' || scenario === 'same-count-swap') {
+              expect(conflict!.reason).toBe('disconnect_impact_changed');
+              expect(conflict!.actualVoidableMessageIds).toEqual([m2Id]);
+              expect(
+                h.coordinator.getQueueControlSnapshot('s-b').pendingQueue.some((q) => q.clientId === m2Id),
+              ).toBe(true);
+            } else if (scenario === 'entered-handoff-after-preview') {
+              expect(conflict!.reason).toBe('disconnect_impact_changed');
+              expect(conflict!.actualVoidableMessageIds).toEqual([]);
+              const row = h.rawDb
+                .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+                .get(m1Id) as { delivery_status: string };
+              expect(row.delivery_status).toBe('queued');
+            } else if (scenario === 'orphaned-pending-uncertain') {
+              expect(conflict!.reason).toBe('disconnect_impact_changed');
+              expect(conflict!.actualUncertainMessageIds).toEqual(['m-orphan-pending']);
+              const row = h.rawDb
+                .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = 'm-orphan-pending'`)
+                .get() as { delivery_status: string };
+              expect(row.delivery_status).toBe('pending');
+            }
+          }
+          expect(h.boardEvents.slice(eventsBefore)).toHaveLength(0);
+          expect(voidNotices.slice(noticesBefore)).toHaveLength(0);
+          const linksAfter = await h.store.listLinks({ teamId: 'tm-pc' });
+          expect(
+            linksAfter.find((l) => pairKey(l.memberASessionId, l.memberBSessionId) === abKey)?.status,
+          ).toBe('active');
+          if (scenario === 'arrival-and-second-change') {
+            expect(
+              linksAfter.find((l) => pairKey(l.memberASessionId, l.memberBSessionId) === pairKey('s-c', 's-d')),
+            ).toBeUndefined();
+          }
+        }
+      } finally {
+        await h.dispose();
+      }
+    }
+
+    {
+      let failPersist = false;
+      const h = createDesktopBoardApiHarness({
+        awaitQueuePersistence: async () => {
+          if (failPersist) throw new Error('pending queue write failed');
+        },
+      });
+      try {
+        seedTeam(h.rawDb, 'tm-pc2', 'ld-pc2', [
+          { workerId: 'wa', sessionId: 's-a', label: 'A' },
+          { workerId: 'wb', sessionId: 's-b', label: 'B' },
+          { workerId: 'wc', sessionId: 's-c', label: 'C' },
+          { workerId: 'wd', sessionId: 's-d', label: 'D' },
+        ]);
+        expect(
+          (await h.ipc.setTeamLinks({
+            teamId: 'tm-pc2',
+            actor: 'user',
+            changes: [
+              { memberASessionId: 's-a', memberBSessionId: 's-b', action: 'connect' },
+              { memberASessionId: 's-c', memberBSessionId: 's-d', action: 'connect' },
+            ],
+          })).ok,
+        ).toBe(true);
+
+        const swappedDup = await h.ipc.setTeamLinks({
+          teamId: 'tm-pc2',
+          actor: 'user',
+          changes: [
+            { memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' },
+            { memberASessionId: 's-b', memberBSessionId: 's-a', action: 'disconnect' },
+          ],
+        });
+        expect(swappedDup.ok).toBe(false);
+        if (!swappedDup.ok) expect(swappedDup.errorCode).toBe('DUPLICATE_PAIR');
+
+        expect(
+          (await h.store.reservePeerMessage({
+            id: 'm-cold-old',
+            teamId: 'tm-pc2',
+            senderSessionId: 's-a',
+            recipientSessionId: 's-b',
+            requestId: 'req-cold-old',
+            messageKind: 'request',
+            expectsReply: true,
+            body: 'old unrestored queued',
+            deliveryMode: 'queue',
+            now: 1_700_000_001_000,
+          })).ok,
+        ).toBe(true);
+        expect(
+          (await h.store.finalizeDelivery({ id: 'm-cold-old', nextStatus: 'queued', now: 1_700_000_001_000 })).ok,
+        ).toBe(true);
+        expect(
+          (await h.store.reservePeerMessage({
+            id: 'm-cold-unconfirmed',
+            teamId: 'tm-pc2',
+            senderSessionId: 's-a',
+            recipientSessionId: 's-b',
+            requestId: 'req-cold-unconfirmed',
+            messageKind: 'request',
+            expectsReply: true,
+            body: 'unconfirmed batch item',
+            deliveryMode: 'queue',
+            now: 1_700_000_001_100,
+          })).ok,
+        ).toBe(true);
+        expect(
+          (await h.store.finalizeDelivery({
+            id: 'm-cold-unconfirmed',
+            nextStatus: 'queued',
+            now: 1_700_000_001_100,
+          })).ok,
+        ).toBe(true);
+        expect(
+          (await h.store.reservePeerMessage({
+            id: 'm-cold-handed',
+            teamId: 'tm-pc2',
+            senderSessionId: 's-a',
+            recipientSessionId: 's-b',
+            requestId: 'req-cold-handed',
+            messageKind: 'request',
+            expectsReply: true,
+            body: 'already handed off',
+            deliveryMode: 'queue',
+            now: 1_700_000_001_200,
+          })).ok,
+        ).toBe(true);
+        expect(
+          (await h.store.finalizeDelivery({
+            id: 'm-cold-handed',
+            nextStatus: 'queued',
+            now: 1_700_000_001_200,
+          })).ok,
+        ).toBe(true);
+        h.rawDb
+          .prepare(
+            `INSERT INTO messages (id, session_id, client_id, role, content, agent_meta, created_at)
+             VALUES (?, 's-b', 'm-cold-handed', 'user', 'handed', ?, ?)`,
+          )
+          .run(randomUUID(), JSON.stringify({ peerHandoffConfirmed: true }), 1_700_000_001_250);
+        h.rawDb
+          .prepare(`INSERT INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES (?, ?, ?)`)
+          .run(
+            's-b',
+            JSON.stringify([
+              { clientId: 'm-cold-old', orcaPeerDelivery: { teamMessageId: 'm-cold-old' } },
+              {
+                clientId: 'm-cold-unconfirmed',
+                orcaBatchDispatch: 'unconfirmed',
+                orcaPeerDelivery: { teamMessageId: 'm-cold-unconfirmed' },
+              },
+            ]),
+            1_700_000_001_300,
+          );
+        for (let idx = 0; idx < 15; idx += 1) {
+          const mid = `m-pad-${idx}`;
+          await h.store.reservePeerMessage({
+            id: mid,
+            teamId: 'tm-pc2',
+            senderSessionId: 's-c',
+            recipientSessionId: 's-d',
+            requestId: `req-pad-${idx}`,
+            messageKind: 'notice',
+            expectsReply: false,
+            body: `pad ${idx}`,
+            deliveryMode: 'queue',
+            now: 1_700_000_002_000 + idx,
+          });
+          await h.store.finalizeDelivery({ id: mid, nextStatus: 'accepted', now: 1_700_000_002_000 + idx });
+        }
+
+        const seqBeforeRead = (h.rawDb
+          .prepare(`SELECT board_change_seq FROM orca_teams WHERE id = 'tm-pc2'`)
+          .get() as { board_change_seq: number }).board_change_seq;
+        const snapLead = await h.ipc.getBoardSnapshot({
+          teamId: 'tm-pc2',
+          callerSessionId: 'ld-pc2',
+          callerRole: 'lead',
+          channelKind: 'peer',
+          limit: 5,
+          includeLinks: true,
+          includeDisconnectPreview: true,
+        });
+        assertIpcSchema(chSnap, snapLead);
+        expect(snapLead.ok).toBe(true);
+        if (snapLead.ok) {
+          expect(snapLead.messages.some((m) => m.id === 'm-cold-old')).toBe(false);
+          const abPrev = snapLead.disconnectPreviewByPair?.[pairKey('s-a', 's-b')];
+          expect(abPrev?.voidableMessageIds).toEqual(['m-cold-old']);
+          expect(abPrev?.uncertainMessageIds).toEqual(['m-cold-unconfirmed']);
+          expect(abPrev?.inFlightMessageIds).toEqual([]);
+          expect(snapLead.disconnectPreviewByPair?.[pairKey('s-c', 's-d')]?.voidableMessageIds).toEqual([]);
+        }
+        const seqAfterRead = (h.rawDb
+          .prepare(`SELECT board_change_seq FROM orca_teams WHERE id = 'tm-pc2'`)
+          .get() as { board_change_seq: number }).board_change_seq;
+        expect(seqAfterRead).toBe(seqBeforeRead);
+        const handedRowAfterRead = h.rawDb
+          .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = 'm-cold-handed'`)
+          .get() as { delivery_status: string };
+        expect(handedRowAfterRead.delivery_status).toBe('queued');
+
+        const snapWorker = await h.ipc.getBoardSnapshot({
+          teamId: 'tm-pc2',
+          callerSessionId: 's-a',
+          callerRole: 'worker',
+          channelKind: 'peer',
+          limit: 5,
+          includeLinks: true,
+          includeDisconnectPreview: true,
+        });
+        expect(snapWorker.ok).toBe(true);
+        if (snapWorker.ok) {
+          expect(Object.keys(snapWorker.disconnectPreviewByPair ?? {})).toEqual([pairKey('s-a', 's-b')]);
+        }
+
+        failPersist = true;
+        const failedPreview = await h.ipc.getBoardSnapshot({
+          teamId: 'tm-pc2',
+          callerSessionId: 'ld-pc2',
+          callerRole: 'lead',
+          includeLinks: true,
+          includeDisconnectPreview: true,
+        });
+        expect(failedPreview.ok).toBe(false);
+        if (!failedPreview.ok) expect(failedPreview.errorCode).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+        const failedWrite = await h.ipc.setTeamLinks({
+          teamId: 'tm-pc2',
+          actor: 'user',
+          changes: [
+            {
+              memberASessionId: 's-a',
+              memberBSessionId: 's-b',
+              action: 'disconnect',
+              expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+              expectedVoidableMessageIds: ['m-cold-old'],
+              expectedUncertainMessageIds: ['m-cold-unconfirmed'],
+            },
+          ],
+        });
+        expect(failedWrite.ok).toBe(false);
+        if (!failedWrite.ok) expect(failedWrite.errorCode).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+        failPersist = false;
+
+        h.rawDb
+          .prepare(`UPDATE agent_input_queue_snapshots SET payload = '{bad json' WHERE session_id = 's-b'`)
+          .run();
+        const corruptPreview = await h.ipc.getBoardSnapshot({
+          teamId: 'tm-pc2',
+          callerSessionId: 'ld-pc2',
+          callerRole: 'lead',
+          includeLinks: true,
+          includeDisconnectPreview: true,
+        });
+        expect(corruptPreview.ok).toBe(false);
+        if (!corruptPreview.ok) expect(corruptPreview.errorCode).toBe('QUEUE_EVIDENCE_UNAVAILABLE');
+
+        h.rawDb
+          .prepare(`UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = 's-b'`)
+          .run(
+            JSON.stringify([
+              { clientId: 'm-cold-old', orcaPeerDelivery: { teamMessageId: 'm-cold-old' } },
+              {
+                clientId: 'm-cold-unconfirmed',
+                orcaBatchDispatch: 'unconfirmed',
+                orcaPeerDelivery: { teamMessageId: 'm-cold-unconfirmed' },
+              },
+            ]),
+          );
+        const twinParams = {
+          teamId: 'tm-pc2',
+          actor: 'user' as const,
+          changes: [
+            {
+              memberASessionId: 's-a',
+              memberBSessionId: 's-b',
+              action: 'disconnect' as const,
+              expectedLink: { status: 'active' as const, linkEpoch: 1, decisionSource: 'user' as const },
+              expectedVoidableMessageIds: ['m-cold-old'],
+              expectedUncertainMessageIds: ['m-cold-unconfirmed'],
+            },
+          ],
+        };
+        const [r1, r2] = await Promise.all([
+          h.ipc.setTeamLinks(twinParams),
+          h.ipc.setTeamLinks(twinParams),
+        ]);
+        const successes = [r1, r2].filter((r) => r.ok);
+        const failures = [r1, r2].filter((r) => !r.ok);
+        expect(successes).toHaveLength(1);
+        expect(failures).toHaveLength(1);
+        if (!failures[0]!.ok) expect(failures[0]!.errorCode).toBe('PRECONDITION_CONFLICT');
+      } finally {
         await h.dispose();
       }
     }

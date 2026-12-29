@@ -112,6 +112,60 @@ const linkViewSchema = {
   },
 } as const satisfies HostIpcSchema;
 
+const disconnectPreviewSchema = {
+  type: 'object',
+  properties: {
+    pairKey: idString,
+    memberASessionId: idString,
+    memberBSessionId: idString,
+    voidableMessageIds: { type: 'array', items: idString },
+    uncertainMessageIds: { type: 'array', items: idString },
+    inFlightMessageIds: { type: 'array', items: idString },
+  },
+} as const satisfies HostIpcSchema;
+
+const linkExpectedStateSchema = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['none', 'active', 'disconnected'] },
+    linkEpoch: { type: 'number', integer: true },
+    decisionSource: { type: 'string', enum: ['user', 'lead'], optional: true, nullable: true },
+  },
+} as const satisfies HostIpcSchema;
+
+const actualLinkStateSchema = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['none', 'active', 'disconnected'] },
+    linkEpoch: { type: 'number', integer: true },
+    decisionSource: { type: 'string', enum: ['user', 'lead'], nullable: true },
+  },
+} as const satisfies HostIpcSchema;
+
+const linkPreconditionConflictSchema = {
+  type: 'object',
+  properties: {
+    pairKey: idString,
+    memberASessionId: idString,
+    memberBSessionId: idString,
+    reason: { type: 'string', enum: ['link_changed', 'disconnect_impact_changed'] },
+    actualLink: actualLinkStateSchema,
+    actualVoidableMessageIds: { type: 'array', items: idString },
+    actualUncertainMessageIds: { type: 'array', items: idString },
+    actualInFlightMessageIds: { type: 'array', items: idString },
+  },
+} as const satisfies HostIpcSchema;
+
+const setTeamLinksErrorResultSchema = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean', literal: false },
+    errorCode: { type: 'string', nonBlank: true, maxLength: 128 },
+    message: { type: 'string', maxLength: 2048 },
+    conflicts: { type: 'array', items: linkPreconditionConflictSchema, optional: true },
+  },
+} as const satisfies HostIpcSchema;
+
 const messageSummaryProps = {
   id: idString,
   teamId: idString,
@@ -262,6 +316,7 @@ export const ORCA_PEER_COLLAB_IPC: readonly HostIpcEntry[] = [
         summaryMaxChars: { type: 'number', integer: true, optional: true },
         includeLinks: { type: 'boolean', optional: true },
         includeLiveQueue: { type: 'boolean', optional: true },
+        includeDisconnectPreview: { type: 'boolean', optional: true },
       },
     }],
     result: {
@@ -280,6 +335,11 @@ export const ORCA_PEER_COLLAB_IPC: readonly HostIpcEntry[] = [
             hasMore: { type: 'boolean' },
             totalAuthorizedCount: { type: 'number', integer: true },
             liveQueue: { ...liveQueueOverlaySchema, optional: true },
+            disconnectPreviewByPair: {
+              type: 'record',
+              values: disconnectPreviewSchema,
+              optional: true,
+            },
           },
         },
         errorResultSchema,
@@ -389,6 +449,9 @@ export const ORCA_PEER_COLLAB_IPC: readonly HostIpcEntry[] = [
               memberASessionId: idString,
               memberBSessionId: idString,
               action: { type: 'string', enum: ['connect', 'disconnect'] },
+              expectedLink: { ...linkExpectedStateSchema, optional: true },
+              expectedVoidableMessageIds: { type: 'array', items: idString, optional: true },
+              expectedUncertainMessageIds: { type: 'array', items: idString, optional: true },
             },
           },
         },
@@ -403,9 +466,10 @@ export const ORCA_PEER_COLLAB_IPC: readonly HostIpcEntry[] = [
             ok: { type: 'boolean', literal: true },
             links: { type: 'array', items: linkViewSchema },
             voidedMessageIds: { type: 'array', items: idString },
+            preconditionsEnforced: { type: 'boolean', optional: true },
           },
         },
-        errorResultSchema,
+        setTeamLinksErrorResultSchema,
       ],
     },
   },

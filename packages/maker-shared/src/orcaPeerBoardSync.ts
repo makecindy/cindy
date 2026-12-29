@@ -149,6 +149,45 @@ export interface OrcaBoardLiveQueueOverlay {
   updatedAt: number;
 }
 
+export interface OrcaBoardPairDisconnectPreview {
+  pairKey: string;
+  memberASessionId: string;
+  memberBSessionId: string;
+  voidableMessageIds: string[];
+  uncertainMessageIds: string[];
+  inFlightMessageIds: string[];
+}
+
+export interface OrcaBoardLinkExpectedState {
+  status: 'none' | 'active' | 'disconnected';
+  linkEpoch: number;
+  decisionSource?: 'user' | 'lead' | null;
+}
+
+export interface OrcaBoardLinkChangeInput {
+  memberASessionId: string;
+  memberBSessionId: string;
+  action: 'connect' | 'disconnect';
+  expectedLink?: OrcaBoardLinkExpectedState;
+  expectedVoidableMessageIds?: string[];
+  expectedUncertainMessageIds?: string[];
+}
+
+export interface OrcaBoardLinkPreconditionConflict {
+  pairKey: string;
+  memberASessionId: string;
+  memberBSessionId: string;
+  reason: 'link_changed' | 'disconnect_impact_changed';
+  actualLink: {
+    status: 'none' | 'active' | 'disconnected';
+    linkEpoch: number;
+    decisionSource: 'user' | 'lead' | null;
+  };
+  actualVoidableMessageIds: string[];
+  actualUncertainMessageIds: string[];
+  actualInFlightMessageIds: string[];
+}
+
 export interface OrcaBoardSnapshotResponse {
   ok: true;
   cursor: OrcaBoardSyncCursor;
@@ -160,6 +199,7 @@ export interface OrcaBoardSnapshotResponse {
   hasMore: boolean;
   totalAuthorizedCount: number;
   liveQueue?: OrcaBoardLiveQueueOverlay;
+  disconnectPreviewByPair?: Record<string, OrcaBoardPairDisconnectPreview>;
 }
 
 export interface OrcaBoardDeltaResponse {
@@ -202,12 +242,14 @@ export interface OrcaBoardSetTeamLinksResponse {
   ok: true;
   links: OrcaBoardLinkView[];
   voidedMessageIds: string[];
+  preconditionsEnforced?: boolean;
 }
 
 export interface OrcaBoardErrorResponse {
   ok: false;
   errorCode: string;
   message: string;
+  conflicts?: OrcaBoardLinkPreconditionConflict[];
 }
 
 export interface OrcaPeerCollabSettingsView {

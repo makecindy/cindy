@@ -3,6 +3,8 @@ import type {
   OrcaBoardChannelKind,
   OrcaBoardDeltaResponse,
   OrcaBoardErrorResponse,
+  OrcaBoardLinkChangeInput,
+  OrcaBoardLinkExpectedState,
   OrcaBoardLiveQueueResponse,
   OrcaBoardMessageDetailResponse,
   OrcaBoardPageCursor,
@@ -29,6 +31,7 @@ export interface OrcaPeerCollabBoardSnapshotRequest {
   summaryMaxChars?: number;
   includeLinks?: boolean;
   includeLiveQueue?: boolean;
+  includeDisconnectPreview?: boolean;
 }
 
 export interface OrcaPeerCollabBoardDeltaRequest {
@@ -62,11 +65,7 @@ export interface OrcaPeerCollabMessageDetailRequest extends OrcaPeerCollabBoardS
 export interface OrcaPeerCollabSetTeamLinksRequest {
   teamId: string;
   actor?: 'user' | 'lead';
-  changes: Array<{
-    memberASessionId: string;
-    memberBSessionId: string;
-    action: 'connect' | 'disconnect';
-  }>;
+  changes: OrcaBoardLinkChangeInput[];
 }
 
 export interface OrcaPeerCollabSetSettingsRequest {
@@ -111,6 +110,40 @@ function parsePageCursor(raw: unknown): OrcaBoardPageCursor | undefined | null {
   const obj = raw as Record<string, unknown>;
   if (!isFiniteInteger(obj.createdAt) || !isNonBlankString(obj.id)) return null;
   return { createdAt: obj.createdAt, id: obj.id };
+}
+
+function parseExpectedLink(raw: unknown): OrcaBoardLinkExpectedState | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.status !== 'none' && obj.status !== 'active' && obj.status !== 'disconnected') {
+    return null;
+  }
+  if (!isFiniteInteger(obj.linkEpoch) || obj.linkEpoch < 0) return null;
+  if (
+    obj.decisionSource !== undefined
+    && obj.decisionSource !== null
+    && obj.decisionSource !== 'user'
+    && obj.decisionSource !== 'lead'
+  ) {
+    return null;
+  }
+  return {
+    status: obj.status,
+    linkEpoch: obj.linkEpoch,
+    ...(obj.decisionSource !== undefined ? { decisionSource: obj.decisionSource } : {}),
+  };
+}
+
+function parseExpectedIdList(raw: unknown): string[] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 10000) return null;
+  const parsed: string[] = [];
+  for (const item of raw) {
+    if (!isNonBlankString(item)) return null;
+    parsed.push(item);
+  }
+  return parsed;
 }
 
 export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
@@ -175,6 +208,9 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
         ...(isFiniteInteger(obj.summaryMaxChars) ? { summaryMaxChars: obj.summaryMaxChars } : {}),
         ...(typeof obj.includeLinks === 'boolean' ? { includeLinks: obj.includeLinks } : {}),
         ...(typeof obj.includeLiveQueue === 'boolean' ? { includeLiveQueue: obj.includeLiveQueue } : {}),
+        ...(typeof obj.includeDisconnectPreview === 'boolean'
+          ? { includeDisconnectPreview: obj.includeDisconnectPreview }
+          : {}),
       });
     },
 
@@ -317,10 +353,31 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
         ) {
           return invalidParams('Invalid link change fields');
         }
+        const expectedLink = parseExpectedLink(change.expectedLink);
+        if (expectedLink === null) {
+          return invalidParams('Invalid expectedLink precondition');
+        }
+        const expectedVoidableMessageIds = parseExpectedIdList(change.expectedVoidableMessageIds);
+        if (expectedVoidableMessageIds === null) {
+          return invalidParams('Invalid expectedVoidableMessageIds precondition');
+        }
+        const expectedUncertainMessageIds = parseExpectedIdList(change.expectedUncertainMessageIds);
+        if (expectedUncertainMessageIds === null) {
+          return invalidParams('Invalid expectedUncertainMessageIds precondition');
+        }
+        if (
+          change.action === 'connect'
+          && (expectedVoidableMessageIds !== undefined || expectedUncertainMessageIds !== undefined)
+        ) {
+          return invalidParams('Disconnect impact preconditions are only valid for disconnect actions');
+        }
         changes.push({
           memberASessionId: change.memberASessionId,
           memberBSessionId: change.memberBSessionId,
           action: change.action,
+          ...(expectedLink !== undefined ? { expectedLink } : {}),
+          ...(expectedVoidableMessageIds !== undefined ? { expectedVoidableMessageIds } : {}),
+          ...(expectedUncertainMessageIds !== undefined ? { expectedUncertainMessageIds } : {}),
         });
       }
       const result = await hub.setTeamLinks({
@@ -333,6 +390,7 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
           ok: false,
           errorCode: result.errorCode,
           message: result.message,
+          ...(result.conflicts ? { conflicts: result.conflicts } : {}),
         };
       }
       return {
@@ -349,6 +407,7 @@ export function createOrcaPeerCollabIpcCore(deps: OrcaPeerCollabIpcCoreDeps) {
           updatedAt: link.updatedAt,
         })),
         voidedMessageIds: result.voidedMessages.map((msg) => msg.id),
+        ...(result.preconditionsEnforced ? { preconditionsEnforced: true } : {}),
       };
     },
   };
