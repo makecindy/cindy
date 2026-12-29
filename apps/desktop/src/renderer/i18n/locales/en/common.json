@@ -15417,6 +15417,7 @@
       "moreActions": "More actions for {{name}}",
       "viewIcons": "Avatars",
       "viewCompact": "Compact list",
+      "restoreAutoOrder": "Restore automatic sorting",
       "showCollapsedTeammateAvatars": "Show avatars when collapsed",
       "sectionExpand": "Expand buddies",
       "showLess": "Show less",

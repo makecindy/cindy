@@ -15315,6 +15315,7 @@
       "moreActions": "{{name}} 的更多操作",
       "viewIcons": "头像",
       "viewCompact": "紧凑列表",
+      "restoreAutoOrder": "恢复自动排序",
       "showCollapsedTeammateAvatars": "收起时显示头像",
       "sectionExpand": "展开伙伴",
       "showLess": "收起",

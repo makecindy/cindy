@@ -15578,6 +15578,7 @@
       "moreActions": "Plus d'actions pour {{name}}",
       "viewIcons": "Avatars",
       "viewCompact": "Liste compacte",
+      "restoreAutoOrder": "Rétablir le tri automatique",
       "showCollapsedTeammateAvatars": "Afficher les avatars en mode réduit",
       "sectionExpand": "Développer les amis",
       "showLess": "Afficher moins",

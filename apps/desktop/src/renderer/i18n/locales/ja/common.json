@@ -15315,6 +15315,7 @@
       "moreActions": "{{name}} のその他の操作",
       "viewIcons": "アバター",
       "viewCompact": "コンパクトリスト",
+      "restoreAutoOrder": "自動並べ替えに戻す",
       "showCollapsedTeammateAvatars": "折りたたみ時にアバターを表示",
       "sectionExpand": "仲間を展開",
       "showLess": "折りたたむ",

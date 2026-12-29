@@ -6,6 +6,7 @@ export function companionDragProps(route: string | undefined, label: string) {
   return {
     draggable: true,
     'data-split-group-drag-source': 'true',
+    'data-teammate-drag-source': 'true',
     onDragStart: (event: DragEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest?.('[data-companion-cat-interactive="true"]')) {

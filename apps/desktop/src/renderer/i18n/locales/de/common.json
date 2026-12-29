@@ -15418,6 +15418,7 @@
       "moreActions": "Weitere Aktionen für {{name}}",
       "viewIcons": "Avatare",
       "viewCompact": "Kompakte Liste",
+      "restoreAutoOrder": "Automatische Sortierung wiederherstellen",
       "showCollapsedTeammateAvatars": "Avatare im eingeklappten Zustand anzeigen",
       "sectionExpand": "Freunde ausklappen",
       "showLess": "Weniger anzeigen",

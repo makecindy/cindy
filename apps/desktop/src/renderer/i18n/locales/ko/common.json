@@ -15315,6 +15315,7 @@
       "moreActions": "{{name}} 추가 작업",
       "viewIcons": "아바타",
       "viewCompact": "간결한 목록",
+      "restoreAutoOrder": "자동 정렬 복원",
       "showCollapsedTeammateAvatars": "접었을 때 아바타 표시",
       "sectionExpand": "동반자 펼치기",
       "showLess": "접기",

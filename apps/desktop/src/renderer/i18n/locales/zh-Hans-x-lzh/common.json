@@ -15315,6 +15315,7 @@
       "moreActions": "{{name}} 之余事",
       "viewIcons": "头像",
       "viewCompact": "密列",
+      "restoreAutoOrder": "复自动排序",
       "showCollapsedTeammateAvatars": "收时示头像",
       "sectionExpand": "展同伴",
       "showLess": "收",

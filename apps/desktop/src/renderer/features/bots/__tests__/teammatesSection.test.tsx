@@ -3348,3 +3348,114 @@ describe('pinned collapsed avatar strip linkage, style A indicators, and local s
     expect(screen.queryByRole('button', { name: '日程助手' })).toBeNull();
   });
 });
+
+describe('teammate list drop', () => {
+  const names = () => Array.from(document.querySelectorAll('[data-teammate-order]'), el => JSON.parse(el.getAttribute('data-teammate-order')!)[2]);
+  const drag = (from: string, to: string, y = 75, route = '/bots/' + from) => {
+    const source = screen.getByText(from).closest('[data-teammate-order]')!
+      .querySelector<HTMLElement>('[data-split-group-drag-source]')!;
+    const target = screen.getByText(to).closest<HTMLElement>('[data-teammate-order]')!;
+    const transfer = { setData: vi.fn(), dropEffect: 'none' };
+    const send = (node: HTMLElement, type: string, clientY: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY });
+      Object.defineProperty(event, 'dataTransfer', { value: transfer });
+      fireEvent(node, event);
+    };
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 40, 220, 40));
+    send(source, 'dragstart', 20);
+    expect(transfer.setData).toHaveBeenCalledWith('application/x-cindy-session-id', route);
+    return {
+      end: () => send(source, 'dragend', y),
+      drop: () => { send(target, 'dragover', y); send(target, 'drop', y); send(source, 'dragend', y); },
+    };
+  };
+  const setup = () => {
+    mocks.profiles = ['A', 'B', 'C'].map((id, i) => bot({ id, name: id, lastMessageAt: 30 - i }));
+  };
+
+  it('freezes on drag, persists across reload, isolates accounts and resets to latest activity', async () => {
+    setup();
+    const view = await renderSidebar();
+    const gesture = drag('A', 'B');
+    mocks.profiles = [...mocks.profiles.slice(0, 2), bot({ id: 'C', name: 'C', lastMessageAt: 100 })];
+    view.rerender(<TeammatesSection />);
+    expect(names()).toEqual(['A', 'B', 'C']);
+    gesture.drop();
+    expect(names()).toEqual(['B', 'A', 'C']);
+    cleanup();
+    const next = await renderSidebar();
+    expect(names()).toEqual(['B', 'A', 'C']);
+    mocks.dataOwnerId = 'other';
+    setDataOwnerGeneration('other', 2);
+    next.rerender(<TeammatesSection />);
+    expect(names()).toEqual(['C', 'A', 'B']);
+    mocks.dataOwnerId = 'fixture-owner';
+    setDataOwnerGeneration('fixture-owner', 3);
+    next.rerender(<TeammatesSection />);
+    expect(names()).toEqual(['B', 'A', 'C']);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.restoreAutoOrder' }));
+    expect(names()).toEqual(['C', 'A', 'B']);
+    cleanup();
+    await renderSidebar();
+    expect(names()).toEqual(['C', 'A', 'B']);
+  });
+
+  it('keeps local, remote and group identities distinct when a device reconnects', async () => {
+    mocks.profiles = [bot({ id: 'A', name: 'A', lastMessageAt: 30 })];
+    const remote = {
+      id: 'A', deviceId: 'mini', deviceName: 'Mini', name: 'Remote Mate',
+      avatar: '', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+      online: true, activityAt: 10,
+    };
+    mocks.remoteBots = [remote];
+    const spy = vi.spyOn(botGroupStore, 'useBotGroupList').mockReturnValue({
+      groups: [{
+        id: 'A', name: 'Group Mate', replyMode: 'all', speakingMode: 'auto', members: [],
+        speakingBotIds: [], organizerBotId: 'm1', projectDir: null, lastMessage: null,
+        planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 50,
+      }],
+      loaded: true,
+    });
+    try {
+      const view = await renderSidebar();
+      const keys = () => Array.from(view.container.querySelectorAll('[data-teammate-order]'),
+        el => JSON.parse(el.getAttribute('data-teammate-order')!));
+      drag('Group Mate', 'A', 75, '/bots/groups/A').drop();
+      drag('Remote Mate', 'A', 45, '/bots/remote/mini/A').drop();
+      expect(keys()).toEqual([['bot', 'mini', 'A'], ['bot', null, 'A'], ['group', 'A']]);
+      mocks.remoteBots = [];
+      view.rerender(<TeammatesSection />);
+      expect(keys()).toEqual([['bot', null, 'A'], ['group', 'A']]);
+      mocks.remoteBots = [remote];
+      view.rerender(<TeammatesSection />);
+      expect(keys()).toEqual([['bot', 'mini', 'A'], ['bot', null, 'A'], ['group', 'A']]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('cancels a pending drop when the account generation changes', async () => {
+    setup();
+    await renderSidebar();
+    const gesture = drag('A', 'B');
+    setDataOwnerGeneration('fixture-owner', 2);
+    gesture.drop();
+    expect(names()).toEqual(['A', 'B', 'C']);
+    expect(Object.keys(localStorage).some(key => key.startsWith('sidebar.teammateOrder'))).toBe(false);
+  });
+
+  it('does not enter manual mode on cancel, outside drop, same position, tiny motion or crossed pins', async () => {
+    setup();
+    mocks.profiles.unshift(bot({ id: 'P', name: 'P', pinnedAt: 123 }));
+    await renderSidebar();
+    drag('A', 'B').end();
+    drag('A', 'B', 42).drop();
+    drag('A', 'B', 22).drop();
+    drag('A', 'A').drop();
+    drag('A', 'P').drop();
+    expect(names()).toEqual(['P', 'A', 'B', 'C']);
+    expect(Object.keys(localStorage).some(key => key.startsWith('sidebar.teammateOrder'))).toBe(false);
+    expect(mocks.setBotPinned).not.toHaveBeenCalled();
+  });
+});
