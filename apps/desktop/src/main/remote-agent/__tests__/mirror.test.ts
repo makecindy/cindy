@@ -98,6 +98,7 @@ it.each([
     write(index, replacement);
   };
   const current = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const,
     runsRoot, isAgentAvailable: () => true, startHosted: async input => idleHandle(input),
     isControllerAuthorized: () => false, captureOwner: () => 'owner', isOwnerCurrent: () => true,
     purgeHostedTranscripts: async () => { if (change !== 'device') replace(); },
