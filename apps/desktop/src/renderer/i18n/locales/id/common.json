@@ -15209,7 +15209,6 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
-      "silentTasks": "Tugas senyap",
       "channelSessions": "Tugas pesan",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
