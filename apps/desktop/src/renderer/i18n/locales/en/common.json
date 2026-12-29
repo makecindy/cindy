@@ -19717,6 +19717,7 @@
       "credentialSwitchDeferred": "Model provider switched — it takes effect after the current session finishes.",
       "effortRuntimeDirty": "Reasoning effort is still updating. Wait a moment, then send again.",
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
+      "clearNotDelivered": "Conversation wasn’t cleared. Run /clear again.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
       "credentialSwitchKeptSettings": "The switch didn’t complete. The session will keep using its previous settings.",

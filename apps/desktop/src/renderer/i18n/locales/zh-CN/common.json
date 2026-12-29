@@ -19594,6 +19594,7 @@
       "credentialSwitchDeferred": "模型来源已切换，将在当前任务结束后生效。",
       "effortRuntimeDirty": "推理强度还在更新，稍等一下再发送",
       "steerNotSent": "未发送，暂时无法插话，草稿已保留",
+      "clearNotDelivered": "没有清空，请重新执行。",
       "credentialSwitchApplied": "模型来源切换已生效。",
       "credentialSwitchFailed": "模型来源切换失败，请重新选择。",
       "credentialSwitchKeptSettings": "本次切换未完成，任务会继续使用原来的设置。",
