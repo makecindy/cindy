@@ -67,6 +67,7 @@ export class GnomeClipboardClient {
   private session: Session | null = null;
   private sequence = 0;
   private stopGeneration = 0;
+  private lastWriteTransfers = 0;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly runtime: GnomeClipboardRuntime = defaultRuntime) {}
@@ -79,7 +80,10 @@ export class GnomeClipboardClient {
   private retire(session: Session, graceful = false): void {
     if (session.closed) return;
     session.closed = true;
-    if (this.session === session) this.session = null;
+    if (this.session === session) {
+      this.session = null;
+      this.lastWriteTransfers = 0;
+    }
     if (session.idle) clearTimeout(session.idle);
     if (session.pending) {
       const pending = session.pending;
@@ -297,6 +301,33 @@ export class GnomeClipboardClient {
     );
     check();
     if (reply.ok !== true) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    this.lastWriteTransfers =
+      typeof reply.transfers === 'number' &&
+      Number.isSafeInteger(reply.transfers) &&
+      reply.transfers >= 0
+        ? reply.transfers
+        : 0;
+  }
+
+  async waitTransfer(timeoutMs: number, current: () => boolean): Promise<boolean> {
+    const check = () => {
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+    };
+    const bounded = Math.max(0, Math.min(5000, Math.trunc(timeoutMs)));
+    const reply = await this.request(
+      { op: 'waitTransfer', after: this.lastWriteTransfers, timeoutMs: bounded },
+      bounded + 4000,
+      check,
+    );
+    check();
+    if (
+      typeof reply.transfers === 'number' &&
+      Number.isSafeInteger(reply.transfers) &&
+      reply.transfers >= 0
+    ) {
+      this.lastWriteTransfers = reply.transfers;
+    }
+    return reply.transferred === true;
   }
 }
 
@@ -352,6 +383,14 @@ export function writeGnomeClipboard(
 ): Promise<void> {
   if (!gnomeClipboardReady()) return Promise.reject(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
   return client.write(content, current);
+}
+
+export function waitGnomeClipboardTransfer(
+  timeoutMs: number,
+  current: () => boolean,
+): Promise<boolean> {
+  if (!gnomeClipboardReady()) return Promise.reject(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
+  return client.waitTransfer(timeoutMs, current);
 }
 
 export function stopGnomeClipboard(): void {

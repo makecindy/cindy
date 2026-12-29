@@ -10,9 +10,13 @@ const h = vi.hoisted(() => ({
   clear: vi.fn(),
   write: vi.fn(),
   version: vi.fn(),
+  waitGnomeTransfer: vi.fn(),
 }));
 vi.mock('../linuxX11Clipboard', () => ({ isX11Clipboard: () => h.x11 }));
-vi.mock('../linuxGnomeClipboard', () => ({ gnomeClipboardReady: () => h.gnome }));
+vi.mock('../linuxGnomeClipboard', () => ({
+  gnomeClipboardReady: () => h.gnome,
+  waitGnomeClipboardTransfer: h.waitGnomeTransfer,
+}));
 vi.mock('electron', () => ({
   clipboard: { has: h.has },
   nativeImage: { createEmpty: () => ({ isEmpty: () => true }) },
@@ -48,6 +52,7 @@ beforeEach(() => {
   h.clear.mockReset().mockResolvedValue('cleared');
   h.content = { text: 'hello', html: '<b>hello</b>' };
   h.version.mockReset().mockResolvedValue('version');
+  h.waitGnomeTransfer.mockReset().mockResolvedValue(true);
   h.write.mockReset().mockImplementation(async (value) => {
     h.content = value;
   });
@@ -114,24 +119,74 @@ it('does not inject paste after revocation while native writing completes', asyn
   expect(input).toHaveBeenCalledExactlyOnceWith([{ kind: 'release' }]);
 });
 
-it.each(['x11', 'gnome'] as const)(
-  'uses Shift+Insert paste shortcut on %s for terminals and browsers, but never while syncing',
-  async (backend) => {
-    h.x11 = backend === 'x11';
-    h.gnome = backend === 'gnome';
-    const input = vi.fn().mockResolvedValue(true);
-    await transferDesktopClipboardContent('paste', { text: '中文 😀' }, () => true, input);
-    expect(input.mock.calls.at(-1)?.[0]).toEqual([
-      { kind: 'release' },
-      { kind: 'key', code: 'ShiftLeft', down: true },
-      { kind: 'key', code: 'Insert', down: true },
-      { kind: 'key', code: 'Insert', down: false },
-      { kind: 'key', code: 'ShiftLeft', down: false },
-    ]);
-    input.mockClear();
-    await transferDesktopClipboardContent('paste', { text: '同步' }, () => true, input, {
-      sync: true,
-    });
-    expect(input).not.toHaveBeenCalled();
-  },
-);
+it('uses Shift+Insert and writes selection on X11 manual paste, but never while syncing', async () => {
+  h.x11 = true;
+  const input = vi.fn().mockResolvedValue(true);
+  await transferDesktopClipboardContent('paste', { text: '中文 😀' }, () => true, input);
+  expect(h.write).toHaveBeenCalledWith(
+    { text: '中文 😀' },
+    expect.any(Function),
+    { includeSelection: true },
+  );
+  expect(input.mock.calls.at(-1)?.[0]).toEqual([
+    { kind: 'release' },
+    { kind: 'key', code: 'ShiftLeft', down: true },
+    { kind: 'key', code: 'Insert', down: true },
+    { kind: 'key', code: 'Insert', down: false },
+    { kind: 'key', code: 'ShiftLeft', down: false },
+  ]);
+  input.mockClear();
+  h.write.mockClear();
+  await transferDesktopClipboardContent('paste', { text: '同步' }, () => true, input, {
+    sync: true,
+  });
+  expect(h.write).toHaveBeenCalledWith({ text: '同步' }, expect.any(Function));
+  expect(input).not.toHaveBeenCalled();
+});
+
+it('tries Ctrl+Shift+Insert before Shift+Insert on GNOME paste, fails when unread, and skips keys on sync', async () => {
+  h.gnome = true;
+  const input = vi.fn().mockResolvedValue(true);
+  h.waitGnomeTransfer.mockResolvedValueOnce(true);
+  await transferDesktopClipboardContent('paste', { text: '中文 😀' }, () => true, input);
+  expect(input).toHaveBeenCalledTimes(2);
+  expect(input.mock.calls[1]?.[0]).toEqual([
+    { kind: 'release' },
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ShiftLeft', down: true },
+    { kind: 'key', code: 'Insert', down: true },
+    { kind: 'key', code: 'Insert', down: false },
+    { kind: 'key', code: 'ShiftLeft', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+  ]);
+  expect(h.waitGnomeTransfer).toHaveBeenCalledExactlyOnceWith(300, expect.any(Function));
+
+  input.mockClear();
+  h.waitGnomeTransfer.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await transferDesktopClipboardContent('paste', { text: '文本框' }, () => true, input);
+  expect(input).toHaveBeenCalledTimes(3);
+  expect(input.mock.calls[2]?.[0]).toEqual([
+    { kind: 'release' },
+    { kind: 'key', code: 'ShiftLeft', down: true },
+    { kind: 'key', code: 'Insert', down: true },
+    { kind: 'key', code: 'Insert', down: false },
+    { kind: 'key', code: 'ShiftLeft', down: false },
+  ]);
+  expect(h.waitGnomeTransfer).toHaveBeenNthCalledWith(1, 300, expect.any(Function));
+  expect(h.waitGnomeTransfer).toHaveBeenNthCalledWith(2, 1500, expect.any(Function));
+
+  input.mockClear();
+  h.waitGnomeTransfer.mockReset().mockResolvedValue(false);
+  await expect(
+    transferDesktopClipboardContent('paste', { text: '无人读取' }, () => true, input),
+  ).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+  expect(input).toHaveBeenCalledTimes(3);
+
+  input.mockClear();
+  h.waitGnomeTransfer.mockReset();
+  await transferDesktopClipboardContent('paste', { text: '同步' }, () => true, input, {
+    sync: true,
+  });
+  expect(input).not.toHaveBeenCalled();
+  expect(h.waitGnomeTransfer).not.toHaveBeenCalled();
+});

@@ -189,7 +189,8 @@ static void gnome_on_transfer(GDBusConnection *connection, const gchar *sender,
                  g_variant_new("(ub)", serial, ok), NULL);
   if (reply)
     g_variant_unref(reply);
-  gnome_transfers++;
+  if (ok)
+    gnome_transfers++;
 }
 static void gnome_pump(int milliseconds) {
   gint64 until = g_get_monotonic_time() + (gint64)milliseconds * 1000;
@@ -300,11 +301,22 @@ static void gnome_save_clipboard(void) {
       return;
   }
 }
-/* Mutter types only keysyms present in the active layout, so other text
- * (Chinese, emoji) is pasted: save the user's clipboard (up to 16 types and
- * 8 MiB, in memory only), offer the text, press Shift+Insert (Ctrl+V would be
- * literal input in terminals), then offer the saved contents again. Mutter's
- * clipboard manager keeps them after this session ends. */
+static bool gnome_send_paste_keys(bool with_ctrl) {
+  bool ctrl_down =
+      with_ctrl && gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 29, TRUE));
+  if (with_ctrl && !ctrl_down)
+    return false;
+  bool shift_down = gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 42, TRUE));
+  bool insert_down =
+      shift_down && gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 110, TRUE));
+  bool insert_up =
+      !insert_down || gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 110, FALSE));
+  bool shift_up =
+      !shift_down || gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 42, FALSE));
+  bool ctrl_up =
+      !ctrl_down || gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 29, FALSE));
+  return shift_down && insert_down && insert_up && shift_up && ctrl_up;
+}
 static bool gnome_paste(const char *text) {
   if (!gnome_clipboard) {
     GVariantBuilder options;
@@ -312,38 +324,39 @@ static bool gnome_paste(const char *text) {
     if (!gnome_notify("EnableClipboard", g_variant_new("(a{sv})", &options)))
       return false;
     gnome_clipboard = true;
-    gnome_pump(100); /* the current owner's offer arrives as a signal */
+    gnome_pump(100);
   }
-  /* Our own restored offer already holds the user's clipboard. */
   gnome_save_clipboard();
   if (stopping)
     return false;
+  unsigned owner_gen = gnome_owner_generation;
   gnome_text_offer = text;
   gnome_text_size = strlen(text);
   bool ok = gnome_offer(gnome_text_types, G_N_ELEMENTS(gnome_text_types));
-  /* Serve any eager clipboard-manager read before counting the paste. */
   gnome_pump(30);
   unsigned before = gnome_transfers;
-  ok = ok && gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 42, TRUE)) &&
-       gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 110, TRUE)) &&
-       gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 110, FALSE)) &&
-       gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 42, FALSE));
-  /* Wait for the focused application's read, then a short grace for others. */
-  for (int waited = 0; ok && gnome_transfers == before && waited < 1500;
-       waited += 10)
-    gnome_pump(10);
-  if (ok)
+  for (int pass = 0; pass < 2 && ok && gnome_transfers == before &&
+                     gnome_owner_generation == owner_gen && !stopping;
+       pass++) {
+    ok = gnome_send_paste_keys(pass == 0);
+    for (int waited = 0; ok && gnome_transfers == before &&
+                         gnome_owner_generation == owner_gen &&
+                         waited < (pass ? 1500 : 300) && !stopping;
+         waited += 10)
+      gnome_pump(10);
+  }
+  bool transferred = ok && gnome_transfers != before;
+  if (transferred)
     gnome_pump(150);
   gnome_text_offer = NULL;
-  /* Restore even when stopping, so the user's clipboard is never left behind.
-   * A copy made during the paste dropped the saved contents and wins. */
+  bool restored = true;
   if (gnome_saved_count) {
     const char *types[GNOME_SAVED_TYPES];
     for (int i = 0; i < gnome_saved_count; i++)
       types[i] = gnome_saved[i].type;
-    ok = gnome_offer(types, (size_t)gnome_saved_count) && ok;
+    restored = gnome_offer(types, (size_t)gnome_saved_count);
   }
-  return ok;
+  return transferred && restored;
 }
 static bool gnome_valid_connector(const char *name) {
   size_t n = strlen(name);

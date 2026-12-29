@@ -191,6 +191,7 @@ class GnomeClipboardSession:
         self.epoch = str(secrets.randbelow(900_000_000_000) + 100_000_000_000)
         self.generation = 1
         self.owner_events = 0
+        self.transfers = 0
         self.active_writes = {}
 
     def version_token(self):
@@ -271,6 +272,8 @@ class GnomeClipboardSession:
                     finished.append((serial, fd, False))
         for serial, fd, ok in finished:
             self.active_writes.pop(serial, None)
+            if ok:
+                self.transfers += 1
             try:
                 os.close(fd)
             except OSError:
@@ -448,7 +451,38 @@ class GnomeClipboardSession:
         self.assert_unlocked()
         if not self.session_is_owner:
             raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
-        return {"ok": True, "version": self.version_token()}
+        return {
+            "ok": True,
+            "version": self.version_token(),
+            "transfers": self.transfers,
+        }
+
+    def handle_wait_transfer(self, after, timeout_ms):
+        if (
+            isinstance(after, bool)
+            or not isinstance(after, int)
+            or after < 0
+            or isinstance(timeout_ms, bool)
+            or not isinstance(timeout_ms, int)
+            or timeout_ms < 0
+            or timeout_ms > 5000
+        ):
+            raise ClipboardError("DESKTOP_CLIPBOARD_UNAVAILABLE")
+        self.assert_unlocked()
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        while not self.closed and self.session_is_owner and self.transfers <= after:
+            self.backend.pump_events()
+            self.step_writes()
+            if self.transfers > after:
+                break
+            left = deadline - time.monotonic()
+            if left <= 0 and not self.active_writes:
+                break
+            self.pump(min(left, 0.01) if left > 0 else 0.01)
+        self.assert_unlocked()
+        if self.transfers <= after and not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        return {"transferred": self.transfers > after, "transfers": self.transfers}
 
     def handle_clear(self, version):
         self.assert_unlocked()
@@ -474,6 +508,10 @@ class GnomeClipboardSession:
                 result = self.handle_read()
             elif op == "write":
                 result = self.handle_write(payload.get("content"))
+            elif op == "waitTransfer":
+                result = self.handle_wait_transfer(
+                    payload.get("after"), payload.get("timeoutMs")
+                )
             elif op == "clear":
                 result = self.handle_clear(payload.get("version"))
             else:

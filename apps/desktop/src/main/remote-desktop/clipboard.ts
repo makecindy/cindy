@@ -24,7 +24,7 @@ import {
 
 import { clearLinuxClipboard } from './linuxClipboard';
 import { isX11Clipboard } from './linuxX11Clipboard';
-import { gnomeClipboardReady } from './linuxGnomeClipboard';
+import { gnomeClipboardReady, waitGnomeClipboardTransfer } from './linuxGnomeClipboard';
 import {
   CLIPBOARD_IMAGE_BYTES as IMAGE_BYTES,
   CLIPBOARD_IMAGE_PIXELS as IMAGE_PIXELS,
@@ -127,15 +127,15 @@ export async function transferDesktopClipboard(
       };
     });
   try {
-    if (supportsLinuxClipboard()) await writeLinuxClipboard({ text }, isCurrent);
+    if (supportsLinuxClipboard())
+      await writeLinuxClipboard({ text }, isCurrent, { includeSelection: true });
     else clipboard.writeText(text);
     const writtenText = supportsLinuxClipboard()
       ? (await readLinuxClipboardSnapshot()).content.text
       : clipboard.readText();
     check();
     if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
-    const delivered = input(clipboardPasteShortcut());
-    checkInputAck(await (ended ? Promise.race([delivered, ended]) : delivered), check);
+    await pasteClipboardShortcut(input, check, isCurrent, ended);
     if (ended) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
@@ -162,7 +162,11 @@ export function clearTransientPaste(): void {
 function clearPastedText(text: string): void {
   try {
     if (supportsLinuxClipboard() && !isX11Clipboard()) stopLinuxClipboardWriter();
-    else if (clipboard.readText() === text) clipboard.clear();
+    else {
+      if (clipboard.readText() === text) clipboard.clear();
+      if (isX11Clipboard() && clipboard.readText('selection') === text)
+        clipboard.clear('selection');
+    }
   } catch {
   }
 }
@@ -260,7 +264,8 @@ export async function transferDesktopClipboardContent(
   check();
   if (options?.version && version !== options.version) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
   if (supportsLinuxClipboard()) {
-    await writeLinuxClipboard(value, isCurrent);
+    if (options?.sync) await writeLinuxClipboard(value, isCurrent);
+    else await writeLinuxClipboard(value, isCurrent, { includeSelection: true });
     const actual = (await readLinuxClipboardSnapshot()).content;
     check();
     if (
@@ -317,11 +322,51 @@ export async function transferDesktopClipboardContent(
       return { version };
     }
   }
-  checkInputAck(await input(clipboardPasteShortcut()), check);
+  await pasteClipboardShortcut(input, check, isCurrent);
 }
 
-function clipboardPasteShortcut(): DesktopInput[] {
+async function pasteClipboardShortcut(
+  input: (events: DesktopInput[]) => void | Promise<boolean>,
+  check: () => void,
+  isCurrent: () => boolean,
+  ended?: Promise<void>,
+): Promise<void> {
+  const send = async (events: DesktopInput[]) => {
+    const delivered = input(events);
+    checkInputAck(await (ended ? Promise.race([delivered, ended]) : delivered), check);
+  };
+  if (!gnomeClipboardReady()) {
+    await send(clipboardPasteShortcut(false));
+    return;
+  }
+  for (const [withCtrl, timeoutMs] of [
+    [true, 300],
+    [false, 1500],
+  ] as const) {
+    await send(clipboardPasteShortcut(withCtrl));
+    const wait = waitGnomeClipboardTransfer(timeoutMs, isCurrent);
+    if (ended) wait.catch(() => {});
+    const transferred = await (ended ? Promise.race([wait, ended]) : wait);
+    check();
+    if (transferred === true) return;
+    if (transferred === undefined) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+  }
+  throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+}
+
+function clipboardPasteShortcut(withCtrl = false): DesktopInput[] {
   const shiftInsert = isX11Clipboard() || gnomeClipboardReady();
+  if (shiftInsert && withCtrl) {
+    return [
+      { kind: 'release' },
+      { kind: 'key', code: 'ControlLeft', down: true },
+      { kind: 'key', code: 'ShiftLeft', down: true },
+      { kind: 'key', code: 'Insert', down: true },
+      { kind: 'key', code: 'Insert', down: false },
+      { kind: 'key', code: 'ShiftLeft', down: false },
+      { kind: 'key', code: 'ControlLeft', down: false },
+    ];
+  }
   const modifier = shiftInsert
     ? 'ShiftLeft'
     : process.platform === 'darwin'
