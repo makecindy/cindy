@@ -7,7 +7,7 @@ import {
   type TurnContinuationCancellationReason,
   type TurnContinuationState,
 } from '../base-agent.js';
-import type { UserMessage } from '../../types/common.js';
+import { matchEngineKind, type UserMessage } from '../../types/common.js';
 import { ERROR_DRAIN_COMPLETE, isTerminalAgentErrorEvent, type AgentEvent, type InteractionResolver } from '../../types/events.js';
 import { SNAPSHOT_TASK_ACTIONS } from './snapshot-checkout-text.js';
 
@@ -40,7 +40,12 @@ export function withProjectCheckout(
 ): AgentSessionHandle {
   const snapshot = query.snapshot;
   if (!snapshot) return initial;
-  const supportsExternalReadCheckout = initial.agentKind === 'claude-code' || initial.agentKind === 'codex';
+  const supportsExternalReadCheckout = matchEngineKind(initial.agentKind, {
+    'claude-code': () => true,
+    codex: () => true,
+    pi: () => false,
+    acp: () => false,
+  });
   const note = 'The project is pinned to Git commit ' + snapshot.commit +
     '. Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
     'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
