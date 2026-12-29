@@ -486,13 +486,23 @@ describe("bundled OpenCLI recipes", () => {
     expect(duplicateOnPageOnly.outcome.ok).toBe(false);
     if (!duplicateOnPageOnly.outcome.ok) expect(String(duplicateOnPageOnly.outcome.error)).toContain('card_match_not_unique');
 
-    const fewerCardsOnPage = await runDeleteScenario(
+    const incompleteTitleOnly = await runDeleteScenario(
       [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }, { aweme_id: '1003', desc: '丙' }],
-      [{ id: '1003', title: '丙' }, { id: '1001', title: '甲' }],
+      [{ id: '9999', title: '甲' }, { id: '1002', title: '乙' }],
       '1001',
     );
-    expect(fewerCardsOnPage.clickedCards).toEqual(['1001']);
-    expect(fewerCardsOnPage.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+    expect(incompleteTitleOnly.clickedCards).toEqual([]);
+    expect(incompleteTitleOnly.fallbackPosted).toBe(false);
+    expect(incompleteTitleOnly.outcome.ok).toBe(false);
+    if (!incompleteTitleOnly.outcome.ok) expect(String(incompleteTitleOnly.outcome.error)).toContain('card_list_incomplete');
+
+    const incompleteWithWorkId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }, { aweme_id: '1003', desc: '丙' }],
+      [{ id: '1003', title: '丙' }, { id: '1001', title: '甲', href: 'https://www.douyin.com/video/1001' }],
+      '1001',
+    );
+    expect(incompleteWithWorkId.clickedCards).toEqual(['1001']);
+    expect(incompleteWithWorkId.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
 
     const outsideDataItemId = await runDeleteScenario(
       [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],

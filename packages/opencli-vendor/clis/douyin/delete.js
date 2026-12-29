@@ -245,7 +245,6 @@ async function deleteViaCreatorManage(page, workId) {
         .find((element) => /^全部作品$/.test(normalize(textOf(element))));
       allTab?.click();
       await sleep(1000);
-      let prevCardCount = -1;
       let lastFailure = null;
       for (let attempt = 0; attempt < 20; attempt += 1) {
         const cards = visibleWorkCards();
@@ -269,15 +268,16 @@ async function deleteViaCreatorManage(page, workId) {
                 return { ok: false, reason: 'card_match_not_unique', matchBy: 'title', matchCount: titleMatches.length, aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title, cardCount: cards.length };
               }
               if (titleMatches.length === 1) {
-                if (cards.length >= target.listCount || cards.length === prevCardCount) {
+                if (cards.length >= target.listCount) {
                   matchedCard = titleMatches[0].card;
+                } else {
+                  lastFailure = { ok: false, reason: 'card_list_incomplete', aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title, cardCount: cards.length, listCount: target.listCount };
                 }
               } else {
                 lastFailure = { ok: false, reason: 'card_not_found', aweme_id: target.item.aweme_id, item_id: target.item.item_id, title: target.title, cardCount: cards.length, listCount: target.listCount };
               }
             }
           }
-          prevCardCount = cards.length;
           if (matchedCard) {
             const card = matchedCard;
             const deleteButton = Array.from(card.querySelectorAll('button,[role="button"],span,div'))
