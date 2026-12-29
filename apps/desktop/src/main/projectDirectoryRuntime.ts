@@ -23,10 +23,12 @@ import { createLogger } from './logger.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 type LocalTurnWrites = { activeDirs: string[]; projectDirs: Set<string> };
+type DroppedLegacyWriteDiagnostic = { dir: string; code: string };
 const log = createLogger('project-directories');
 const inheritedStartOwners = new WeakMap<Readonly<CreateSessionOptions>, number>();
 const inheritedSessions = new WeakMap<Session, LocalTurnWrites | null>();
 const reportedSkippedBySession = new WeakMap<Session, string>();
+const reportedDroppedLegacyWritesBySession = new WeakMap<Session, string>();
 
 function maskDirectoryPath(dir: string): string {
   const sep = dir.includes('\\') ? '\\' : '/';
@@ -45,6 +47,22 @@ function summarizeSkippedDirectories(skipped: readonly SkippedProjectDirectory[]
     access: item.access,
     code: item.code,
   }));
+}
+
+function controlledLegacyWriteErrorCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(code)) return code;
+  }
+  return 'UNKNOWN';
+}
+
+function droppedLegacyWritesSignature(dropped: readonly DroppedLegacyWriteDiagnostic[]): string {
+  return dropped.map((item) => `${item.code}:${item.dir}`).join('\0');
+}
+
+function summarizeDroppedLegacyWriteCodes(dropped: readonly DroppedLegacyWriteDiagnostic[]): string[] {
+  return [...new Set(dropped.map((item) => item.code))].sort();
 }
 
 export function createTaskWritableDirsUpdater(session: Session) {
@@ -137,6 +155,7 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
     ? [...new Set([...read, ...skippedReadPaths])]
     : read;
   const projectWrites = new Set(projectDefaults.filter(item => item.access === 'write').map(item => item.path));
+  const droppedLegacyWriteErrors: DroppedLegacyWriteDiagnostic[] = [];
   const localLegacyWrite = !row.remoteHostId && skippedReadPaths.length
     ? (
         await Promise.all(
@@ -144,7 +163,10 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
             try {
               await fs.realpath(libraryRootFromSlot(dir));
               return dir;
-            } catch {
+            } catch (error) {
+              const code = controlledLegacyWriteErrorCode(error);
+              if (code !== 'ENOENT' && code !== 'ENOTDIR')
+                droppedLegacyWriteErrors.push({ dir, code });
               return null;
             }
           }),
@@ -177,7 +199,16 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
     )
       throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   };
-  return { row, read, write, projectDefaults, skippedProjectDefaults, projectWrites, assertCurrent };
+  return {
+    row,
+    read,
+    write,
+    projectDefaults,
+    skippedProjectDefaults,
+    droppedLegacyWriteErrors,
+    projectWrites,
+    assertCurrent,
+  };
 }
 
 export async function prepareClaudeWorkerProjectDirectories(sessionId: string, start: CreateSessionOptions) {
@@ -194,6 +225,13 @@ export async function prepareClaudeWorkerProjectDirectories(sessionId: string, s
       remote: false,
       skippedCount: grants.skippedProjectDefaults.length,
       skipped: summarizeSkippedDirectories(grants.skippedProjectDefaults),
+    });
+  }
+  if (grants?.droppedLegacyWriteErrors.length) {
+    log.warn('Dropping unresolvable legacy writable directories for session startup', {
+      sessionId,
+      droppedCount: grants.droppedLegacyWriteErrors.length,
+      codes: summarizeDroppedLegacyWriteCodes(grants.droppedLegacyWriteErrors),
     });
   }
   if (
@@ -218,7 +256,16 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
     || grants.row.workingDir !== session.workDir))
     throwIpcError('PRECONDITION_FAILED', 'Project session changed');
   if (!grants) return;
-  const { row, read, write, projectDefaults, skippedProjectDefaults, projectWrites, assertCurrent } = grants;
+  const {
+    row,
+    read,
+    write,
+    projectDefaults,
+    skippedProjectDefaults,
+    droppedLegacyWriteErrors,
+    projectWrites,
+    assertCurrent,
+  } = grants;
   assertCurrent();
   if (skippedProjectDefaults.length > 0) {
     const signature = skippedDirectoriesSignature(skippedProjectDefaults);
@@ -235,6 +282,21 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
     log.info('Previously missing project directories restored for session turn', {
       sessionId: session.id,
       remote: Boolean(row.remoteHostId),
+    });
+  }
+  if (droppedLegacyWriteErrors.length > 0) {
+    const signature = droppedLegacyWritesSignature(droppedLegacyWriteErrors);
+    if (reportedDroppedLegacyWritesBySession.get(session) !== signature) {
+      reportedDroppedLegacyWritesBySession.set(session, signature);
+      log.warn('Dropping unresolvable legacy writable directories for session turn', {
+        sessionId: session.id,
+        droppedCount: droppedLegacyWriteErrors.length,
+        codes: summarizeDroppedLegacyWriteCodes(droppedLegacyWriteErrors),
+      });
+    }
+  } else if (reportedDroppedLegacyWritesBySession.delete(session)) {
+    log.info('Previously unresolvable legacy writable directories recovered for session turn', {
+      sessionId: session.id,
     });
   }
   const runtime = directoryGrantsForRuntime(read);

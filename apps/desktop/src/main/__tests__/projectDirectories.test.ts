@@ -1,3 +1,4 @@
+import { promises as fsPromises } from 'node:fs';
 import { mkdtemp, realpath, mkdir, rm, symlink, readFile, writeFile, rename } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -914,6 +915,10 @@ it('drops dangling legacy writable aliases when a read-only project default is s
   try {
     await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
     expect(observed).toEqual({ read: [], write: [unrelatedWritable] });
+    expect(h.warn).not.toHaveBeenCalledWith(
+      'Dropping unresolvable legacy writable directories for session turn',
+      expect.anything(),
+    );
 
     const start: CreateSessionOptions = {
       ...workerStart(),
@@ -925,6 +930,96 @@ it('drops dangling legacy writable aliases when a read-only project default is s
   } finally {
     await rm(writableAlias, { recursive: true, force: true });
     await rm(readonlyDir, { recursive: true, force: true });
+    await rm(unrelatedWritable, { recursive: true, force: true });
+  }
+});
+
+it('logs a sanitized throttled diagnostic when a legacy writable root fails realpath with a non-missing error', async () => {
+  const readonlyDir = await mkdtemp(path.join(h.root, 'readonly-diag-'));
+  const inaccessibleWritable = await mkdtemp(path.join(h.root, 'inaccessible-writable-'));
+  const unrelatedWritable = await mkdtemp(path.join(h.root, 'unrelated-diag-writable-'));
+  h.row = {
+    ...h.row,
+    extraDirs: '[]',
+    writableDirs: JSON.stringify([inaccessibleWritable, unrelatedWritable]),
+  };
+  await setProjectDirectories(`local:${main}`, [{ path: readonlyDir, access: 'read' }], () => {});
+  await rm(readonlyDir, { recursive: true, force: true });
+
+  const observed = { read: [] as string[], write: [] as string[] };
+  const session = {
+    id: 'legacy-write-diagnostic',
+    capabilities,
+    setExtraDirs: async (dirs: string[]) => {
+      observed.read = dirs;
+    },
+    setWritableDirs: async (dirs: string[]) => {
+      observed.write = dirs;
+    },
+  } as unknown as Session;
+
+  const originalRealpath = fsPromises.realpath.bind(fsPromises);
+  let failCode: string | null = 'EACCES';
+  const spy = vi.spyOn(fsPromises, 'realpath').mockImplementation((async (
+    target: Parameters<typeof fsPromises.realpath>[0],
+    options?: Parameters<typeof fsPromises.realpath>[1],
+  ) => {
+    if (failCode && String(target) === inaccessibleWritable) {
+      throw Object.assign(new Error('sensitive error text for /secret/raw/path'), { code: failCode });
+    }
+    return originalRealpath(target, options as undefined);
+  }) as typeof fsPromises.realpath);
+
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [], write: [unrelatedWritable] });
+    const dropWarnings = h.warn.mock.calls.filter(
+      ([msg]) => msg === 'Dropping unresolvable legacy writable directories for session turn',
+    );
+    expect(dropWarnings).toHaveLength(1);
+    expect(dropWarnings[0]?.[1]).toEqual({
+      sessionId: 'legacy-write-diagnostic',
+      droppedCount: 1,
+      codes: ['EACCES'],
+    });
+    expect(JSON.stringify(dropWarnings[0])).not.toContain(inaccessibleWritable);
+    expect(JSON.stringify(dropWarnings[0])).not.toContain('sensitive error text');
+
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(
+      h.warn.mock.calls.filter(
+        ([msg]) => msg === 'Dropping unresolvable legacy writable directories for session turn',
+      ),
+    ).toHaveLength(1);
+
+    failCode = 'EIO';
+    const start: CreateSessionOptions = {
+      ...workerStart(),
+      extraDirs: [],
+      writableDirs: [inaccessibleWritable, unrelatedWritable],
+    };
+    await expect(prepareClaudeWorkerProjectDirectories('worker', start)).resolves.toBeUndefined();
+    expect(start.writableDirs).toEqual([unrelatedWritable]);
+    expect(h.warn).toHaveBeenCalledWith(
+      'Dropping unresolvable legacy writable directories for session startup',
+      {
+        sessionId: 'worker',
+        droppedCount: 1,
+        codes: ['EIO'],
+      },
+    );
+
+    failCode = null;
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [], write: [inaccessibleWritable, unrelatedWritable] });
+    expect(h.info).toHaveBeenCalledWith(
+      'Previously unresolvable legacy writable directories recovered for session turn',
+      { sessionId: 'legacy-write-diagnostic' },
+    );
+  } finally {
+    spy.mockRestore();
+    await rm(readonlyDir, { recursive: true, force: true });
+    await rm(inaccessibleWritable, { recursive: true, force: true });
     await rm(unrelatedWritable, { recursive: true, force: true });
   }
 });
