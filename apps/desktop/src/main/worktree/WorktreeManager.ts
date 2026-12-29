@@ -99,6 +99,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   getManagedWorktreeBasePath,
   isManagedWorktreeDirectoryName,
+  isRecoveredProjectReservation,
   MANAGED_WORKTREE_DIR_NAME,
   recoveredProjectKey,
 } from '../../shared/managedWorktreePaths';
@@ -1972,7 +1973,8 @@ async function createWorktreeInner(
         sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch,
         sourceBranch: reservation?.sourceBranch ?? (resolveOriginAlias ? checkoutSource : sourceBranch),
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
-        ...(options?.recoverMissing ? { recoveryKey: recoveredProjectKey(generation) } : {}),
+        ...(options?.recoverMissing || isRecoveredProjectReservation(reservation ?? null)
+          ? { recoveryKey: recoveredProjectKey(generation) } : {}),
         ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
       };
       if (deferCheckout) {

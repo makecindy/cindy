@@ -8,7 +8,7 @@ import type { ProjectBinding } from './recoveredProjectCore.js';
 import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
-import { getManagedWorktreeBasePath, isRecoveredProjectReservation } from '../../shared/managedWorktreePaths.js';
+import { getManagedWorktreeBasePath, isRecoveredProjectReservation, recoveredProjectKey } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
 import { checkReservation } from './checkoutReservationCore.js';
@@ -93,11 +93,24 @@ export async function prepareProjectCheckout(
 ): Promise<void> {
   if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
   const meta = getForRead(id);
-  if (!meta?.pendingCommit) return;
+  if (!meta) return;
+  const supportsProjectQuery = !opts.agentDeviceId && !opts.deviceHosted && !opts.botRuntimeProfile &&
+    !opts.reviewMode && !opts.readOnlyTools && !opts.vendorOptions?.orcaRole &&
+    ['codex', 'claude-code', 'pi'].includes(opts.agentKind);
+  if (!meta.pendingCommit) {
+    if (supportsProjectQuery && opts.agentKind === 'pi' && opts.resumeSessionId &&
+        meta.generation && meta.recoveryKey === recoveredProjectKey(meta.generation) &&
+        !meta.quarantinePath && !meta.backgroundCheckoutPending && !meta.pendingSessionTransfer &&
+        meta.sessionId === id && workingDirEquals(meta.path, opts.workingDir) &&
+        meta.ownerStamp?.dataOwnerId && meta.ownerStamp.dataOwnerId === captureOwnerStamp().dataOwnerId &&
+        !isAppSessionBoundaryPending() && !isSharedGuestTurnActive(id)) {
+      opts.restoreWorktreeTools = true;
+    }
+    return;
+  }
   const commit = meta.pendingCommit;
   const { guard, activate } = await prepareReservation(id, meta, () => opts.workingDir, assertWritable, onCheckout);
-  if (opts.agentDeviceId || opts.deviceHosted || opts.botRuntimeProfile || opts.reviewMode || opts.readOnlyTools ||
-      opts.vendorOptions?.orcaRole || !['codex', 'claude-code', 'pi'].includes(opts.agentKind)) {
+  if (!supportsProjectQuery) {
     await activate(new AbortController().signal);
     return;
   }

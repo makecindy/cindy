@@ -172,6 +172,47 @@ it('only reuses a legacy managed path for the bound local owner', async () => {
   expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'HEAD'));
 }, 30_000);
 
+it('restores Pi editing tools on a resumed local session only after manual recovery checkout', async () => {
+  const { id, repo } = await initProject();
+  const workingDir = path.join(repo, '.cindy-worktrees', 'manual-pi');
+  const row = { status: 'active', workingDir, projectDir: repo, worktreePath: workingDir };
+  const open = async (changes: Partial<CreateSessionOptions> = {}) => {
+    const opts = { workingDir, agentKind: 'pi', resumeSessionId: 'pi-history', ...changes } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    return opts;
+  };
+  expect(await reserveRecoveredProject(id, workingDir, 'pi', async () => row, guard)).toBe(true);
+  const readOnly = await open();
+  expect(readOnly.readOnlyTools).toBe(true);
+  expect(readOnly.restoreWorktreeTools).toBeUndefined();
+  const generation = recoveredProjectGeneration(id);
+  expect(await checkoutRecoveredProject(id, generation, async () => row, guard)).toEqual({ ok: true });
+  for (const session of [await open(), await open()]) {
+    expect(session.restoreWorktreeTools).toBe(true);
+    expect(session.readOnlyTools).toBeUndefined();
+    expect(session.imProjectQuery).toBeUndefined();
+  }
+  for (const change of [
+    { workingDir: path.join(repo, '.cindy-worktrees', 'other') }, { remoteHostId: 'ssh' },
+    { agentDeviceId: 'device' }, { readOnlyTools: true }, { reviewMode: true }, { agentKind: 'codex' },
+    { resumeSessionId: undefined },
+  ] as const) {
+    expect((await open(change)).restoreWorktreeTools).toBeUndefined();
+  }
+  const release = markSharedGuestSteer({ id, instanceId: 'guest-turn' });
+  try {
+    expect((await open()).restoreWorktreeTools).toBeUndefined();
+  } finally { release(); }
+}, 30_000);
+
+it('keeps ordinary Pi tool selection when resuming an unrelated worktree', async () => {
+  const { id, meta, snapshot } = await reserve();
+  await snapshot.activate(new AbortController().signal);
+  const opts = { workingDir: meta.path, agentKind: 'pi', resumeSessionId: 'pi-history' } as CreateSessionOptions;
+  await prepareProjectCheckout(id, opts, guard);
+  expect(opts.restoreWorktreeTools).toBeUndefined();
+}, 30_000);
+
 it.each(['manual', 'automatic'] as const)('recovers a removed task in read-only mode before %s checkout', async mode => {
   const { id, repo } = await initProject();
   const created = await createWorktree({
