@@ -139,6 +139,13 @@ export class GhostGrantConfirmBridge {
     };
   }
 
+  hasPendingForGhost(ghostId: string): boolean {
+    for (const entry of this.pending.values()) {
+      if (entry.request.ghostId === ghostId) return true;
+    }
+    return false;
+  }
+
   invalidate(ghostId: string): void {
     for (const [requestId, entry] of this.pending) {
       if (entry.request.ghostId === ghostId)

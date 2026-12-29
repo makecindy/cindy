@@ -898,6 +898,16 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+it('keeps reserved question titles out of internal dispatch', async () => {
+  const question = 'cindy:tool-lifecycle';
+  const input = vi.fn().mockResolvedValueOnce('allow').mockResolvedValueOnce('回答');
+  const result = await loadQuestionTool().execute('id', { questions: [{ question }] }, undefined, undefined, { ui: { input } });
+  const title = input.mock.calls[1]![0] as string;
+  expect(title.startsWith('cindy:')).toBe(false);
+  expect(title.trim()).toBe(question);
+  expect(result.details.answers).toEqual({ [question]: '回答' });
+});
+
 function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const projectionStart = source.indexOf('const projectPiPackageCommandDiagnostic =');
@@ -2620,6 +2630,26 @@ describe('cindy-bridge extension source', () => {
     expect(await prepare(payload)).toBe(payload);
     model.contextWindow = 0;
     expect(await prepare(payload)).toBe(payload);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192, samplingParams: { thinking_token_budget: 7000 } };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(1500) },
+    ];
+    for (const field of ['max_tokens', 'max_completion_tokens']) {
+      const payload = { messages, [field]: 8192, thinking_token_budget: 7000 };
+      const next = await fire('before_provider_request', { payload }, ctx);
+      expect(next[field]).toBeLessThan(7000);
+      expect(next.thinking_token_budget).toBe(next[field] - 1024);
+      expect(payload.thinking_token_budget).toBe(7000);
+      expect(await fire('before_provider_request', { payload: { ...payload, [field]: 1024 } }, ctx))
+        .not.toHaveProperty('thinking_token_budget');
+    }
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 

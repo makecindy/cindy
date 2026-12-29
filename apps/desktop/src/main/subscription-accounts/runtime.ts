@@ -16,7 +16,7 @@ import { getCodexHome } from '../maker-host/codex-home-path.js';
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
-import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
+import { type AgentSessionHandle, type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
 import type { AgentKind } from '@cindy/model-providers';
 import { readAccountBeforeSend } from './remotePreflight.js';
 import { matchScopedWindowForModel, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
@@ -47,6 +47,7 @@ import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_LOCAL_PROVISIONAL_MS
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
 import { readProviderInsufficientQuotaResetAt } from '../../shared/usageLimitRecovery.js';
 import { hasExplicitPaymentRequiredText, readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
+import { isPiSubscriptionModelId } from '@cindy/maker-shared/subscription-selection';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
@@ -3733,6 +3734,12 @@ export async function readRemoteSubscriptionAccountHandoff(
   return remote;
 }
 
+function handoffAgentKind(agentKind: string): AgentKind | undefined {
+  if (agentKind === 'cc' || agentKind === 'claude-code') return 'claude-code';
+  if (agentKind === 'codex' || agentKind === 'pi') return agentKind;
+  return undefined;
+}
+
 export async function needsSubscriptionAccountHandoff(
   sessionId: string,
   row: RemoteTaskAccountRow,
@@ -3761,17 +3768,30 @@ export async function needsSubscriptionAccountHandoff(
   const binding = readAccountBinding(`task:${sessionId}`, provider)
     ?? readAccountBinding(`native:${row.sdkSessionId}`, provider);
   if (!binding && provider === 'openai' && !legacyCodexDefault(provider)) return false;
+  const agent = handoffAgentKind(row.agentKind);
+  const apiKeyAgent = provider === 'openai' && (agent === 'codex' || agent === 'pi') ? agent : undefined;
+  const acquireCandidate = (providerId: string) => apiKeyAgent
+    ? acquireSubscriptionAccount(providerId, row.model ?? undefined, [], false, {
+      includeApiKeys: true, agent: apiKeyAgent, resuming: false,
+    })
+    : acquireSubscriptionAccount(providerId, row.model ?? undefined, [], false, {
+      ...(agent ? { agent } : {}), resuming: false,
+    });
   if (binding && local && local.providerId !== (binding.via ?? provider)
     && accountProviderId(provider, binding.accountId) !== local.providerId) {
-    const candidate = await acquireSubscriptionAccount(local.providerId, row.model ?? undefined, [], false, { resuming: false });
+    const candidate = await acquireCandidate(local.providerId);
     candidate?.release();
     return true;
   }
   const id = binding?.accountId ?? 'default';
-  if (!id || !pool.accounts.some(a => a.id === id && a.paused)) return false;
+  const pausedBound = !!id && (pool.accounts.some(a => a.id === id && a.paused)
+    || (!!apiKeyAgent && apiKeyPoolMember(id)?.paused === true));
+  if (!pausedBound) return false;
   const owner = accountProviderId(provider, id);
-  if ((pool.disconnected && owner === provider) || providerAccounts(provider, pool.accounts, owner).length < 2) return false;
-  const candidate = await acquireSubscriptionAccount(owner, row.model ?? undefined, [], false, { resuming: false });
+  const memberCount = providerAccounts(provider, pool.accounts, owner).length
+    + (apiKeyAgent ? apiKeyPoolMembers(owner).length : 0);
+  if ((pool.disconnected && owner === provider) || memberCount < 2) return false;
+  const candidate = await acquireCandidate(owner);
   candidate?.release();
   return true;
 }
@@ -3788,7 +3808,7 @@ export interface SubscriptionAccountLease {
   pinned: boolean;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
   observeSuccess?(model?: string): void;
-  changeModel(model: string, apply: () => Promise<void>): Promise<void>;
+  changeModel(model: string, apply: () => Promise<void>, handle?: Pick<AgentSessionHandle, 'id' | 'model'>): Promise<void>;
   bind(keys: string[], beforeWrite?: () => void): Promise<void>;
   reserveForTask(taskId: string): void;
   running(active: boolean): void;
@@ -4049,10 +4069,11 @@ export async function acquireSubscriptionAccount(
       );
       const cooling = !control && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
         ? accountCooling(state, provider, a.id, model) : undefined;
-      const baseAdmissible = !loggingIn && info?.auth.authenticated === true
+      const accountReady = !loggingIn && info?.auth.authenticated === true
         && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
-        && (!createdImage || (info.codexImageAuth === true && !info.unavailable))
-        && (!needsModelMembership || codexAccountSupportsModel(state, a.id, model))
+        && (!createdImage || (info.codexImageAuth === true && !info.unavailable));
+      const missingModel = accountReady && needsModelMembership && !codexAccountSupportsModel(state, a.id, model);
+      const baseAdmissible = accountReady && !missingModel
         && (control || !imported || legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : model, {
           remote: options.remote === true, ownComputer: options.ownComputer === true,
           newRoute: (!binding || rebind) && !options.resuming,
@@ -4077,6 +4098,7 @@ export async function acquireSubscriptionAccount(
         cooling,
         planQuotaCooling,
         belowReserve,
+        missingModel,
         isApiKey: false,
         paused: control ? false : a.paused,
         key: a.id,
@@ -4166,6 +4188,17 @@ export async function acquireSubscriptionAccount(
       const reserveCandidates = member ? [member] : members.filter(a => !a.paused && !grouped.exclude.has(a.id));
       if (!control && reserveCandidates.some(a => 'belowReserve' in a && a.belowReserve)) {
         throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+      }
+      if (needsModelMembership && options.agent === 'pi' && options.resuming === false && !options.dryRun
+        && isPiSubscriptionModelId(model)
+        && reserveCandidates.length && reserveCandidates.every(a => {
+          if (!('missingModel' in a) || !a.missingModel || a.paused || a.unavailable) return false;
+          const catalog = state.codexModels.get(a.id);
+          const info = state.cache.get(keyOf(provider, a.id));
+          return info && catalog?.confirmedAt !== undefined && catalog.models.length > 0
+            && sameCodexModelAccount(catalog, info);
+        })) {
+        throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
       }
       if (provider === 'openai' && agent === 'codex' && !control && !options.remote && !options.dryRun && !options.capability) {
         const candidates = pinned ? members.filter(a => a.id === pinned)
@@ -4388,6 +4421,21 @@ export async function acquireSubscriptionAccount(
       }
     }
   };
+  const revalidateLiveCodexAccount = async (accountKey: string) => {
+    const assertBindingCurrent = () => {
+      assertDispatchable();
+      if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
+        const binding = readAccountBinding(key, provider);
+        return binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId;
+      })) throw codexAccountReadRetryIdentityChanged();
+    };
+    assertBindingCurrent();
+    const credentialCurrent = await readRetryCredentialGuard(selected, accountKey);
+    return () => {
+      assertBindingCurrent();
+      assertRetryCredential(accountKey, credentialCurrent);
+    };
+  };
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
@@ -4420,21 +4468,9 @@ export async function acquireSubscriptionAccount(
           || identity.accountKey !== liveCodexAccountKey || !keys.includes(identity.nativeKey)) {
           throw codexAccountReadRetryIdentityChanged();
         }
-        const assertBindingCurrent = () => {
-          assertDispatchable();
-          if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
-            const binding = readAccountBinding(key, provider);
-            return binding?.accountId !== selected || (binding.via ?? provider) !== identity.providerId;
-          })) throw codexAccountReadRetryIdentityChanged();
-        };
-        assertBindingCurrent();
-        const credentialCurrent = await readRetryCredentialGuard(selected, identity.accountKey);
-        const assertDispatchableRetry = () => {
-          assertBindingCurrent();
-          assertRetryCredential(identity.accountKey, credentialCurrent);
-        };
-        assertDispatchableRetry();
-        return assertDispatchableRetry;
+        const assertLive = await revalidateLiveCodexAccount(identity.accountKey);
+        assertLive();
+        return assertLive;
       },
     } : {}),
     accountId: selected,
@@ -4575,18 +4611,43 @@ export async function acquireSubscriptionAccount(
           }
         : {}),
     } }),
-    changeModel: async (nextModel, apply) => {
+    changeModel: async (nextModel, apply, handle) => {
+      let assertReapplication: (() => void) | undefined;
       if (provider === 'openai' && !api && !control && !readLegacyCodexProviderId(selected)) {
         await snapshot(state, provider, selected);
         await refreshSubscriptionPoolCodexModels(false, undefined, new Set([selected]));
-        if (!codexAccountSupportsModel(state, selected, nextModel))
-          throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+        if (!codexAccountSupportsModel(state, selected, nextModel)) {
+          const catalog = state.codexModels.get(selected);
+          const localResume = agent === 'codex' && !options.remote && options.resuming && ref.providerId === 'openai';
+          if (!localResume || !catalog?.unreachable || catalog.confirmedAt !== undefined)
+            throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+          const sameLiveModel = () => currentModel === nextModel && handle?.model === nextModel
+            && keys.includes(`native:${handle.id}`);
+          if (!liveCodexAccountKey || binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId
+            || !keys.some(id => id.startsWith('task:')) || !sameLiveModel())
+            throw new CodexAccountReadDeferred(undefined);
+          const assertLive = await revalidateLiveCodexAccount(liveCodexAccountKey);
+          assertReapplication = () => {
+            assertLive();
+            if (catalog.accountKey !== liveCodexAccountKey || state.invalidated.has(key)
+              || accountProviderId(provider, selected) !== ref.providerId) throw codexAccountReadRetryIdentityChanged();
+            if (!sameLiveModel() || (state.codexModels.get(selected) !== catalog && !codexAccountSupportsModel(state, selected, nextModel)))
+              throw new CodexAccountReadDeferred(undefined);
+            const cooling = accountCooling(state, provider, selected, nextModel);
+            const usage = providerGroupMemberUsageState(state.cache.get(key)?.usage ?? {}, nextModel, Date.now(), 'codex');
+            if (cooling?.modelLimited || usage.limited)
+              throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset');
+            if (cooling) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+          };
+          assertReapplication();
+        }
       }
       assertCurrent(nextModel, true);
       const previous = currentModel;
       currentModel = nextModel;
       try {
         await apply();
+        assertReapplication?.();
       } catch (error) {
         currentModel = previous;
         throw error;
@@ -4911,6 +4972,7 @@ export async function runSubscriptionAccountCommand(
       if (abort.signal.aborted) throw new Error('login_cancelled');
       const legacy = accountId === 'default' && legacyCodexDefault(provider);
       const renewClaude = provider === 'anthropic' && command.action === 'login';
+      const renewCodex = provider === 'openai' && command.action === 'login' && isFileBackedCodexCredentialStore(directory);
       const currentAuth =
         (adding && accountId === 'default') || (provider === 'openai' && !legacy) || renewClaude
           ? await (legacy
@@ -4962,6 +5024,7 @@ export async function runSubscriptionAccountCommand(
           await loginLegacyCodexAccount(abort.signal);
         else if (renewClaude)
           await loginNativeAccount(provider, directory, abort.signal, { renew: true, expectedEmail });
+        else if (renewCodex) await loginNativeAccount(provider, directory, abort.signal, { renew: true });
         else await loginNativeAccount(provider, directory, abort.signal);
       }
       assertOwner(state);

@@ -1118,11 +1118,14 @@ type UnwrappedCommand = {
   wrapperUnresolved: boolean;
   writes: WrapperWriteTarget[];
   writesUnresolved: boolean;
+  wrapperExpands: boolean;
 };
 
 type WrapperWriteTarget = { target: string; cwd?: string; cwdUnknown: boolean };
 
 const MAX_WRAPPER_UNWRAP_DEPTH = 16;
+
+const EXPANDABLE_TEXT = /[$`*?[{]/;
 
 function resolveCwdTarget(
   target: string | undefined,
@@ -1157,17 +1160,23 @@ function unwrapCommand(
     cwd = next.cwd;
     cwdUnknown = next.cwdUnknown;
   };
+  let wrapperExpands = false;
+  const skipWrapperTokens = (count: number): void => {
+    wrapperExpands ||= toks.slice(0, count).some((token) => EXPANDABLE_TEXT.test(token));
+    toks = toks.slice(count);
+  };
   let depth = 0;
   for (; depth < MAX_WRAPPER_UNWRAP_DEPTH && toks.length > 0; depth++) {
     let assignEnd = 0;
     while (assignEnd < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[assignEnd])) assignEnd++;
-    if (assignEnd > 0) toks = toks.slice(assignEnd);
+    if (depth === 0) toks = toks.slice(assignEnd);
+    else skipWrapperTokens(assignEnd);
     if (toks.length === 0) break;
     const head = executableName(toks[0]);
     if (!COMMAND_WRAPPERS.has(head)) break;
     const ownWrites = wrapperWrites(head, toks.slice(1));
     for (const target of ownWrites.targets) writes.push({ target, cwd, cwdUnknown });
-    writesUnresolved ||= ownWrites.unresolved;
+    writesUnresolved ||= ownWrites.unresolved || !isSystemProgram(toks[0]);
     if (head === 'env') {
       let i = 1;
       let bail = false;
@@ -1190,7 +1199,7 @@ function unwrapCommand(
         if (t.startsWith('-')) { bail = true; break; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
       if (bail) break;
     } else if (head === 'command') {
       let i = 1;
@@ -1207,7 +1216,7 @@ function unwrapCommand(
         if (t.startsWith('-')) { bail = true; break; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
       if (bail) break;
       if (inspectsCommand) {
         toks = [];
@@ -1225,7 +1234,7 @@ function unwrapCommand(
         if (t.startsWith('-')) { bail = true; break; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
       if (bail) break;
     } else if (head === 'timeout' || head === 'time' || head === 'nice' || head === 'ionice' || head === 'chrt' || head === 'stdbuf') {
       let i = 1;
@@ -1238,7 +1247,7 @@ function unwrapCommand(
         if (t.startsWith('-') || /^\d*\.?\d+[smhd]?$/.test(t)) { i++; continue; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
     } else if (head === 'watch') {
       let i = 1;
       while (i < toks.length) {
@@ -1248,7 +1257,7 @@ function unwrapCommand(
         if (t.startsWith('-')) { i++; continue; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
       if (toks.length === 1 && /\s/.test(toks[0])) toks = tokenize(toks[0]);
     } else if (head === 'flock') {
       let i = 1;
@@ -1263,7 +1272,7 @@ function unwrapCommand(
         if (!consumedLockfile) { consumedLockfile = true; i++; continue; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
       if ((shellForm || toks.length === 1) && toks.length >= 1 && /\s/.test(toks[0])) toks = tokenize(toks[0]);
     } else if (head === 'taskset') {
       if (toks.slice(1).some((t) => /^--pid$/.test(t) || /^-[a-z]*p[a-z]*$/i.test(t))) break;
@@ -1278,7 +1287,7 @@ function unwrapCommand(
         break;
       }
       if (!cpuListGiven && i < toks.length) i++;
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
     } else if (head === 'prlimit') {
       if (toks.slice(1).some((t) => /^(?:-p|--pid)$/.test(t) || /^--pid=/.test(t))) break;
       let i = 1;
@@ -1286,7 +1295,7 @@ function unwrapCommand(
         if (/^(?:-o|--output)$/.test(toks[i])) { i += 2; continue; }
         i++;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
     } else if (head === 'setarch') {
       let i = 1;
       let archConsumed = false;
@@ -1300,7 +1309,7 @@ function unwrapCommand(
         }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
     } else if (head === 'unshare' || head === 'nsenter' || head === 'setpriv') {
       const valued = head === 'unshare'
         ? /^(?:--setuid|--setgid|--propagation|--map-user|--map-group|--wd|--root|-S|-G|-w|-R)$/
@@ -1325,7 +1334,7 @@ function unwrapCommand(
         }
         i++;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
       if (rootChanged) { cwd = undefined; cwdUnknown = true; }
     } else if (head === 'script') {
       let i = 1;
@@ -1349,10 +1358,11 @@ function unwrapCommand(
       }
       if (commandString !== undefined) {
         if (!commandString) break;
+        skipWrapperTokens(i);
         toks = tokenize(commandString);
       } else {
         if (i >= toks.length) break;
-        toks = toks.slice(i);
+        skipWrapperTokens(i);
       }
     } else if (head === 'sg') {
       let i = 1;
@@ -1366,7 +1376,7 @@ function unwrapCommand(
         if (!groupConsumed) { groupConsumed = true; i++; continue; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
       if (toks.length === 0) break;
       if ((shellForm || toks.length === 1) && /\s/.test(toks[0])) toks = tokenize(toks[0]);
     } else if (head === 'arch' || head === 'caffeinate') {
@@ -1382,7 +1392,7 @@ function unwrapCommand(
         i++;
       }
       if (i >= toks.length) break;
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
     } else if (head === 'setsid' || head === 'unbuffer') {
       let i = 1;
       while (i < toks.length) {
@@ -1390,14 +1400,14 @@ function unwrapCommand(
         if (toks[i].startsWith('-')) { i++; continue; }
         break;
       }
-      toks = toks.slice(i);
+      skipWrapperTokens(i);
     } else {
-      toks = toks.slice(1);
+      skipWrapperTokens(1);
     }
   }
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
-  return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved };
+  return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved, wrapperExpands };
 }
 
 function assignsReviewedVariable(rawTokens: readonly string[], commandTokens: readonly string[]): boolean {
@@ -1418,6 +1428,15 @@ function baseName(p: string): string {
 
 function executableName(token: string): string {
   return baseName(token).toLowerCase().replace(/\.exe$/, '');
+}
+
+const SYSTEM_BIN_PATH = /^\/(?:usr\/s?bin|s?bin)\//;
+const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
+
+function isSystemProgram(token: string, systemPath = SYSTEM_BIN_PATH): boolean {
+  const program = token.replace(/\\/g, '');
+  if (executableName(program) !== executableName(token)) return false;
+  return !program.includes('/') || (systemPath.test(program) && !program.split('/').includes('..'));
 }
 
 type ShellSeparator = 'and' | 'or' | 'pipe' | 'sequence' | 'background' | 'end';
@@ -3831,7 +3850,7 @@ function classifyShellSegment(
     || (executableName(tokens[0] ?? '') === 'printenv' && !printenvHasVariable);
   if (dumpsFullEnvironment) return 'prompt-each-time';
   if (tokens.length === 0) return 'prompt';
-  if (assignsReviewedVariable(rawTokens, tokens)) return 'prompt';
+  if (unwrapped.wrapperExpands || assignsReviewedVariable(rawTokens, tokens)) return 'prompt';
   if (unwrapped.writesUnresolved
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
@@ -3839,21 +3858,7 @@ function classifyShellSegment(
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
-  const cmd0Raw = tokens[0].replace(/\\/g, '');
-  if (executableName(cmd0Raw) !== bin) return 'prompt';
-  const cmd0 = cmd0Raw.startsWith('/')
-    ? '/' +
-      cmd0Raw
-        .split('/')
-        .slice(1)
-        .reduce<string[]>((parts, seg) => {
-          if (seg === '..') parts.pop();
-          else if (seg !== '' && seg !== '.') parts.push(seg);
-          return parts;
-        }, [])
-        .join('/')
-    : cmd0Raw;
-  if (cmd0.includes('/') && !/^\/(?:usr\/s?bin|s?bin)\//.test(cmd0)) return 'prompt';
+  if (!isSystemProgram(tokens[0])) return 'prompt';
   if (bin === 'git') {
     if (wrapperChangedCwd) return 'prompt';
     return classifyGit(tokens, deQuoted, workspaceRoots, opts);
@@ -5593,8 +5598,6 @@ function isReadOnlyAttachmentInspection(
   return false;
 }
 
-const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
-
 function isReadOnlyShellReading(
   command: string,
   workspaceRoots: string[],
@@ -5669,23 +5672,7 @@ function isReadOnlyShellReading(
     }
     const bin = executableName(tokens[0]!);
     if (bin === 'printenv' && !tokens.slice(1).some((t) => !t.startsWith('-') && t !== '--')) return false;
-    const cmd0Raw = tokens[0]!.replace(/\\/g, '');
-    if (executableName(cmd0Raw) !== bin) return false;
-    const cmd0 = cmd0Raw.startsWith('/')
-      ? '/' +
-        cmd0Raw
-          .split('/')
-          .slice(1)
-          .reduce<string[]>((parts, part) => {
-            if (part === '..') parts.pop();
-            else if (part !== '' && part !== '.') parts.push(part);
-            return parts;
-          }, [])
-          .join('/')
-      : cmd0Raw;
-    if (cmd0.includes('/') && !TRUSTED_SYSTEM_BIN_PATH.test(cmd0)) {
-      return false;
-    }
+    if (!isSystemProgram(tokens[0]!, TRUSTED_SYSTEM_BIN_PATH)) return false;
 
     const deQuoted = stripExpansions(cleanedSegment.replace(/['"\\]/g, ''));
     const segmentOpts: ReadOnlyShellInspectionOptions = {
@@ -5766,6 +5753,7 @@ function classifyShellReading(
       trackedCwd = next.cwd;
       trackedCwdUnknown = next.cwdUnknown;
       if ((segBin === 'cd' || segBin === 'pushd')
+        && isSystemProgram(segTokens[0] ?? '')
         && !next.cwdUnknown && next.cwd
         && isInsideWorkspace(next.cwd, workspaceRoots, aliasFirmlinks)
         && !segmentHasSideEffectRedirectOrSubstitution(seg)) {
@@ -6288,6 +6276,7 @@ function checkSingleCatastrophicTarget(
   opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
 ): CatastrophicDeleteMatch | null {
   let candidate = toForwardSlashes(candidateInput);
+  if (candidate.includes('*')) candidate = trimTrailingSlashes(candidate);
   if (/^\/(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {
     candidate = '/';
   } else if (/^[A-Za-z]:\/(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {

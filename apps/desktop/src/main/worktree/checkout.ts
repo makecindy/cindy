@@ -362,7 +362,6 @@ export function createCheckoutService(
     const gitDir = verifiedGitDir ?? await git(repo, 'rev-parse', '--absolute-git-dir');
     for (const marker of [
       'MERGE_HEAD',
-      'REBASE_HEAD',
       'CHERRY_PICK_HEAD',
       'REVERT_HEAD',
       'rebase-apply',

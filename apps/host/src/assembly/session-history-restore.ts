@@ -1,5 +1,6 @@
 import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admission.js';
 import { runRewindAtHead } from '../agent/rewind-command.js';
+import { writeNativeRewindPoint } from '../agent/m10/nativeRewindPoint.js';
 import { bindHistoryRoot, digestHistoryBytes } from '../../../desktop/src/main/turn-change-set/workspaceHistoryWriteCore.js';
 import { applyTurnChangeSetAction } from '../../../desktop/src/main/turn-change-set/store.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -51,8 +52,12 @@ export function bindSessionHistoryRestore(profile: string, lease: DomainAdmissio
         authority: { ...request.authority, assertWriter },
         effects: { ...request.effects, historyState: ({ anchor, clear, requireLatestUser }) =>
           withDatabase(database => readRewindHistoryState(database, { ...anchor, clear, requireLatestUser })),
-        async commit(args, beforeCommit) {
-          return withDatabase(database => tx(database, { name: 'rewind.commit', args }, beforeCommit) as string[]);
+        async commit({ nativeRewindPoint, ...args }, beforeCommit) {
+          return withDatabase(database => database.transaction(() => {
+            const ids = tx(database, { name: 'rewind.commit', args }, beforeCommit) as string[];
+            if (nativeRewindPoint) writeNativeRewindPoint(database, args.targetMessageId!, nativeRewindPoint);
+            return ids;
+          }).immediate());
         } },
       }, drain);
     },

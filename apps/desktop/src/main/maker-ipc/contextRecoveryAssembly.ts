@@ -260,7 +260,7 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         model: row.model ?? undefined,
         providerId: row.providerId,
         effort: (row.effort ?? undefined) as CreateOpts['effort'],
-        fastMode: pluginEngine ? false : (row.fastMode ?? false),
+        fastMode: row.fastMode ?? false,
         permissionMode: (row.permissionMode ?? 'ask') as CreateOpts['permissionMode'],
         planMode: !!row.planModeEnabled,
         title: row.title ?? undefined,

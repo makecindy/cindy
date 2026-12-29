@@ -7,7 +7,7 @@ import { capToolResultTextForPersist } from '../../shared/toolResultPersistCap.j
 import { getDbClient } from '../localDb/client/current.js';
 import { broadcastMessageRow, createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
-import { messageToCamel } from '../localDb/mapper.js';
+import { projectContentForRecoveryOverwriteCheck } from '../localDb/mapper.js';
 import { messages } from '../localDb/schema.js';
 import { remoteAgentEventMapper } from '../remote-agent/controller/eventMap.js';
 import type { RecoveredRemoteEvent, RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery.js';
@@ -153,7 +153,7 @@ export async function persistRemoteReadMessages(input: {
       const remoteReadCursor = agentMeta?.remoteReadCursor as Partial<RemoteReadCursor> | undefined;
       const cursor = typeof remoteReadCursor?.runId === 'string' && typeof remoteReadCursor.offset === 'number'
         ? { runId: remoteReadCursor.runId, offset: remoteReadCursor.offset, projectionIndex: remoteReadCursor.projectionIndex } : undefined;
-      return { clientId: row.clientId, content: messageToCamel(row).content, remoteReadCursor: cursor,
+      return { clientId: row.clientId, content: projectContentForRecoveryOverwriteCheck(row), remoteReadCursor: cursor,
         toolResultIsError: typeof agentMeta?.toolResultIsError === 'boolean' ? agentMeta.toolResultIsError : undefined };
     },
     async writeMessage(message, existing, cursor, toolResultIsError) {
