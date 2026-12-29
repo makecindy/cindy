@@ -1393,6 +1393,64 @@ describe('sessionActiveTurn', () => {
     ]);
   });
 
+  it('projects the same blocking turn onto authorized remote pages, batches and details after restart', async () => {
+    const { projectRemoteSessionResult, setRemoteBotSessionLookup } = await import('../../device-link/remoteBotSessionBoundary.js');
+    const { sharedTaskGuestPeer, providerShareGuestPeer } = await import('@cindy/device-link');
+    const { getHostInterruptedTurnStartedAt } = await import('../sessionInterruptionBoot.js');
+    const dir = mkdtempSync(join(tmpdir(), 'interrupted-questions-'));
+    onTestFinished(() => {
+      setRemoteBotSessionLookup(null);
+      rawDb?.close();
+      rawDb = null;
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const file = join(dir, 'restart.db');
+    const initial = createTestDbClient(file);
+    const startedAt = Date.now() - 10_000;
+    const ids = ['asking', 'pending', 'async', 'answered', 'withdrawn', 'rewound', 'hidden'];
+    for (const id of ids) {
+      await seedSession(initial, id, { startedAt });
+      await initial.exec(
+        'INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, id, 'private-' + id, 'ask_user', JSON.stringify({
+          status: id === 'answered' ? 'answered' : id === 'pending' ? 'pending' : 'cancelled',
+          delivery: id === 'async' ? 'async' : undefined,
+          withdrawalReason: id === 'withdrawn' ? 'withdrawn' : undefined,
+        }), startedAt + 1, id === 'rewound' ? startedAt + 2 : null],
+      );
+    }
+    clearCurrentDbClient(initial);
+    rawDb?.close();
+    const client = createTestDbClient(file, true);
+    setRemoteBotSessionLookup(async id => id === 'hidden' ? 'hidden' : 'ordinary');
+    const rows = ids.map(id => {
+      const state = { status: 'active', activeTurnStartedAt: startedAt, lastTurnEndedAt: null };
+      return { id, ...state, interruptedTurnStartedAt: getHostInterruptedTurnStartedAt('desktop', state, id) };
+    });
+    const expected = rows.slice(0, -1).map((row, i) => ({ ...row, interruptedAwaitingAnswerAt: i < 2 ? startedAt : null }));
+    const read = vi.spyOn(client, 'query');
+    const page = { sessions: rows, nextCursor: { id: 'rewound', updatedAt: 123 } };
+    expect(await projectRemoteSessionResult('local-db:sessions:list', page, 'phone')).toEqual({ ...page, sessions: expected });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[1]?.[0]).not.toContain('hidden');
+    expect(await projectRemoteSessionResult('local-db:sessions:list', rows, 'phone')).toEqual(expected);
+    expect(await projectRemoteSessionResult('local-db:sessions:get-many', rows, 'phone')).toEqual(expected);
+    const detail = (peer: string) => projectRemoteSessionResult('local-db:sessions:get', rows[0], peer);
+    expect(await detail('phone')).toEqual(expected[0]);
+    read.mockClear();
+    for (const peer of [sharedTaskGuestPeer('task', 'member', 'phone'), providerShareGuestPeer('share', 'member', 'phone')]) {
+      expect(await detail(peer)).toEqual(rows[0]);
+    }
+    expect(read).not.toHaveBeenCalled();
+    await client.exec('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?', [startedAt + 5, 'asking']);
+    expect(await detail('phone')).toEqual({ ...rows[0], interruptedAwaitingAnswerAt: null });
+    setRemoteBotSessionLookup(async () => {
+      setCurrentDbClient(client, 'different-owner');
+      return 'ordinary';
+    });
+    await expect(detail('phone')).rejects.toThrow('Session owner changed');
+  });
+
   it('offers interrupted companion tasks for resume but keeps hidden lanes and red dots out', async () => {
     const { listInterruptedAwaitingAnswer, listInterruptedResumeCandidateRows } =
       await import('../interruptedResumeCandidates.js');

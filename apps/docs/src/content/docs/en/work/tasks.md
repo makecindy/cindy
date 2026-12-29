@@ -93,6 +93,8 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
+  - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
+  - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -173,6 +175,16 @@ When you archive a remote Worker, it keeps its team slot until Cindy can confirm
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
+### Set up dependencies automatically
+
+A new separate copy never copies or shares `node_modules` from the main directory. If the project root has a `package.json` and a pnpm, npm, Yarn or Bun lockfile, Cindy can install dependencies in the background. Your task doesn’t wait for it.
+
+Before the first setup for a project, a card above the input shows the command and the project’s install scripts. Nothing runs until you select **Allow and set up**. Select **Not this time** to skip it. Your approval is stored only on this computer, under the current account. Later copies are set up automatically while the command, lockfile, package manager configuration, install scripts and files those scripts call directly stay the same. If any of them change, Cindy asks again. Other files that those files load aren’t checked.
+
+You can select **Cancel** during setup. If setup fails or is canceled, the copy stays, your task can continue, and you can select **Retry**. Automations and tasks started from a phone or chat only use an existing approval. Without one, they continue without installing.
+
+Cindy doesn’t guess when a project has lockfiles for several package managers and `packageManager` in `package.json` doesn’t name one. Copies that use a sparse checkout profile aren’t set up automatically either.
+
 ## Request changes from Review
 
 In a writable desktop task, open **Review** in the right sidebar and expand a file. Click a line number to add a comment. To quote a selection, select code within one side of a diff hunk, then click a line number in the selection. Use the old file for deletions and the new file for additions.
@@ -195,7 +207,9 @@ Select a model beside the message box and send your next message. If the engine 
 
 On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Cindy can’t confirm that the context fits the target model. The notice identifies the current and target models when their names are available. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task. A buddy’s main conversation is a long-lived shared session, so starting a new task is not a workaround; open buddy settings and choose **Restart buddy** to rebuild the context (conversation history and pending messages are kept, and the failed pending model switch is cleared), then choose an available model or one with a smaller context window and send again.
 
-If sending fails after you switch remote models across devices, check the queue notice. If the remote catalog is out of date, wait for it to refresh before retrying. If Cindy can’t check the catalog or verify the target model’s context window, tap **Change Model** on your phone or click **Select a model and provider** on desktop. Select the previous model or one with a verified context window. If the message is still queued, tap **Retry Send** on your phone or click **Retry** on desktop. Retrying without changing models repeats the same selection.
+When you choose a model on your phone or desktop for an existing remote Claude Code session, the picker shows both Cindy versions if the session host and the computer providing the model are online and report different versions. When browsing models from multiple computers, check the model or favorite row for version differences. If the remote catalog is out of date or Cindy can’t verify the context window, the picker marks the window as unverified. You can still select the model, but the switch may fail when you send a message. A version difference alone does not mean the switch will fail.
+
+If sending fails after you switch remote models across devices, check the queue notice. For context window errors, mobile and desktop also show any known version difference. If the remote catalog is out of date, wait for it to refresh before retrying. If Cindy can’t check the catalog or verify the target model’s context window, tap **Change Model** on your phone or click **Select a model and provider** on desktop. Select the previous model or one with a verified context window. If the message is still queued, tap **Retry Send** on your phone or click **Retry** on desktop. Retrying without changing models repeats the same selection.
 
 If a model reaches its usage limit on your phone, the notice may show an automatic retry time. Wait until then or tap **Cancel Auto-Retry** to stop this retry. Tap the heading to see error details, retry manually, or open diagnostics.
 
