@@ -8927,7 +8927,9 @@ export function RunningStatusBar({
           ? t('chat.backgroundActivity.bashWorkStatus', { count: backgroundBashWorkCount })
           : t('chat.backgroundActivity.bashServiceStatus', { count: backgroundBashOnlyCount })
         : backgroundPluginEngine
-          ? t('chat.backgroundActivity.pluginEngineStatus')
+          ? agentKind === 'acp' && resolveRunningIndicatorPhase({ status }) === 'background'
+            ? localizeAgentStatus(status, t)
+            : t('chat.backgroundActivity.pluginEngineStatus')
           : t('chat.backgroundActivity.status')
       : localizeAgentStatus(status, t));
   const backgroundServiceOnly =

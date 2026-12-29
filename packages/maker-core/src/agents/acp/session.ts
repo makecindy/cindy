@@ -70,6 +70,7 @@ import {
   type AutoReviewUserIntent,
 } from '../shared/auto-review-decision.js';
 import { libraryNativeReadContext } from '../shared/library-native-read.js';
+import { isLongRunningPluginEngineTool } from '../claude-code/background-command-kind.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -1241,6 +1242,7 @@ export class AcpSession {
   private readonly now: () => number;
   private readonly openToolQuietCapMs: number;
   private lastBackgroundAt = 0;
+  private backgroundWaitingToolStatus: string | null = null;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
   private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2421,7 +2423,7 @@ export class AcpSession {
           updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
         );
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
-        this.emit(translatedEvents);
+        this.emit(translatedEvents, { toolUpdate: updatedToolCallId !== undefined, replay });
         if (this.turn) {
           let awaitingStatusChanged = false;
           if (this.turn.awaitingOpenTools) {
@@ -2525,6 +2527,19 @@ export class AcpSession {
     return formatAcpAwaitingOpenToolsStatus(
       this.translator.openTools().filter((tool) => !turn.inheritedToolIds?.has(tool.toolCallId)),
     );
+  }
+
+  private publishBackgroundWaitingTools(clearForegroundWait = false): void {
+    const status = formatAcpAwaitingOpenToolsStatus(
+      this.translator.openTools().filter((tool) => !isLongRunningPluginEngineTool(tool.rawInput)),
+    );
+    if (status === this.backgroundWaitingToolStatus && !clearForegroundWait) return;
+    this.backgroundWaitingToolStatus = status;
+    this.queue.push({
+      type: 'status',
+      turnScope: 'background',
+      data: { status: status ?? 'Done', isRunning: false },
+    });
   }
 
   private clearAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
@@ -2810,6 +2825,7 @@ export class AcpSession {
     this.clearOpenToolCap();
     turn.inheritedToolIds = new Set(this.translator.openTools().map((tool) => tool.toolCallId));
     this.turn = turn;
+    this.backgroundWaitingToolStatus = null;
     this.resetTurnChangeCaptureState();
     this.backgroundPermission = null;
     this.usage = { ...this.usage, tokenUsage: 0 };
@@ -3024,7 +3040,10 @@ export class AcpSession {
       this.queue.push(event);
     }
     this.pump();
-    if (!this.turn) this.armOpenToolCap();
+    if (!this.turn) {
+      this.publishBackgroundWaitingTools(turn.awaitingOpenTools);
+      this.armOpenToolCap();
+    }
   }
 
   private armOpenToolCap(): void {
@@ -3119,8 +3138,7 @@ export class AcpSession {
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
   }
 
-  private emit(events: readonly AgentEvent[]): void {
-    if (events.length === 0) return;
+  private emit(events: readonly AgentEvent[], { toolUpdate = false, replay = false } = {}): void {
     const background = this.turn === null;
     for (const event of events) {
       const outgoing = background ? { ...event, turnScope: 'background' as const } : event;
@@ -3128,6 +3146,10 @@ export class AcpSession {
       this.queue.push(outgoing);
     }
     if (!background) return;
+    if (!replay && (toolUpdate || events.some((event) => event.type === 'tool_use' || event.type === 'tool_result'))) {
+      this.publishBackgroundWaitingTools();
+    }
+    if (events.length === 0) return;
     this.lastBackgroundAt = this.now();
     this.armOpenToolCap();
   }
