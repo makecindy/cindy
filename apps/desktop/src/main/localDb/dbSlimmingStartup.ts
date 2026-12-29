@@ -54,6 +54,102 @@ export type PendingDbSlimmingStartupOutcome =
       originalDatabaseReady: boolean;
     };
 
+const MAX_CAUSE_DEPTH = 8;
+const MAX_CAUSE_CODES = 5;
+const ALLOWED_CAUSE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'EPIPE',
+  'ERR_IPC_CHANNEL_CLOSED',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ECANCELED',
+  'ENOENT',
+  'EACCES',
+  'EPERM',
+  'EBUSY',
+  'EIO',
+  'ENOMEM',
+  'EMFILE',
+  'ENFILE',
+  'ETIMEDOUT',
+  'EINVAL',
+  'ESRCH',
+  'EBADF',
+  'EAGAIN',
+  'EWOULDBLOCK',
+  'ESPIPE',
+  'ENOSPC',
+  'EROFS',
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_CORRUPT',
+  'SQLITE_IOERR',
+  'SQLITE_FULL',
+  'SQLITE_CANTOPEN',
+  'SQLITE_READONLY',
+  'SQLITE_NOMEM',
+  'SQLITE_MISUSE',
+  'SQLITE_ABORT',
+  'SQLITE_INTERRUPT',
+]);
+
+function readWhitelistedCode(value: unknown): string | undefined {
+  return typeof value === 'string' && ALLOWED_CAUSE_ERROR_CODES.has(value) ? value : undefined;
+}
+
+function readSafeCauseCode(error: unknown): string {
+  const codes: string[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown;
+  try {
+    current = error && typeof error === 'object' ? (error as { cause?: unknown }).cause : undefined;
+  } catch {
+    return 'UNKNOWN';
+  }
+  for (
+    let depth = 0;
+    depth < MAX_CAUSE_DEPTH && codes.length < MAX_CAUSE_CODES && current !== null && typeof current === 'object';
+    depth += 1
+  ) {
+    if (seen.has(current)) break;
+    seen.add(current);
+    let code: string | undefined;
+    try {
+      code = readWhitelistedCode((current as { code?: unknown }).code);
+    } catch {
+    }
+    if (code && !codes.includes(code)) codes.push(code);
+    if (codes.length < MAX_CAUSE_CODES) {
+      let errno: string | undefined;
+      try {
+        errno = readWhitelistedCode((current as { errno?: unknown }).errno);
+      } catch {
+      }
+      if (errno && !codes.includes(errno)) codes.push(errno);
+    }
+    try {
+      current = (current as { cause?: unknown }).cause;
+    } catch {
+      break;
+    }
+  }
+  return codes.length > 0 ? codes.join(' <- ') : 'UNKNOWN';
+}
+
+function readSafeErrorCategory(error: unknown): string {
+  if (error instanceof DbSlimmingWorkerStartupError) return 'worker-startup-failed';
+  if (error instanceof DbSlimmingWorkerPreReplacementError) return 'worker-pre-replacement-failed';
+  return 'unknown';
+}
+
+function readSafeCommandStage(error: unknown): 'start' | 'commit' | undefined {
+  try {
+    const command = error && typeof error === 'object' ? (error as { command?: unknown }).command : undefined;
+    return command === 'start' || command === 'commit' ? command : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runPendingDbSlimmingAtStartup(
   options: RunPendingDbSlimmingAtStartupOptions,
 ): Promise<PendingDbSlimmingStartupOutcome> {
@@ -210,10 +306,17 @@ export async function runPendingDbSlimmingAtStartup(
           throw new Error('database slimming request marker could not be cleared');
         }
       }
-      options.log.error('database cleanup process failed before replacement', {
-        requestId: durable.id,
-        error: error.message,
-      });
+      try {
+        const command = readSafeCommandStage(error);
+        const causeCode = readSafeCauseCode(error);
+        options.log.error('database cleanup process failed before replacement', {
+          requestId: durable.id,
+          error: readSafeErrorCategory(error),
+          ...(command ? { command } : {}),
+          causeCode,
+        });
+      } catch {
+      }
       return { handled: true, result, originalDatabaseReady: true };
     }
     return { handled: true, ...maintenance };

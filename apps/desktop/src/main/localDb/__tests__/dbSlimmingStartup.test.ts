@@ -445,6 +445,289 @@ describe('runPendingDbSlimmingAtStartup', () => {
     expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('original database');
   });
 
+  it.each(['start', 'commit'] as const)(
+    'logs whitelisted cause code and command stage once without paths when dispatching %s fails',
+    async (stage) => {
+      const pending = request();
+      writeDbSlimmingRequest(tmpDir, pending);
+      fs.writeFileSync(dbFilePath, 'original database');
+      vi.spyOn(sqliteVecLoader, 'resolveSqliteVecExtPath').mockReturnValue(path.join(tmpDir, 'vec0'));
+      if (stage === 'commit') {
+        vi.spyOn(os, 'homedir').mockImplementation(() => {
+          throw new Error('home unavailable');
+        });
+      }
+      const stageLog = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+      const child = Object.assign(new EventEmitter(), {
+        postMessage: vi.fn((message: { type: string }) => {
+          if (message.type === stage) {
+            throw Object.assign(
+              new Error(`IPC pipe closed for ${dbFilePath} in ${tmpDir}`),
+              { code: 'EPIPE' },
+            );
+          }
+        }),
+        kill: vi.fn(() => true),
+      });
+
+      const outcome = await runPendingDbSlimmingAtStartup({
+        userDataDir: tmpDir,
+        dbFilePath,
+        ownerId: pending.ownerId,
+        leaseKind: 'writer',
+        loadVectorExtension: () => false,
+        log: stageLog,
+        runMaintenance: async (options) => {
+          const result = runDbSlimmingMaintenanceInWorker(options, () => child);
+          try {
+            child.emit('message', { type: 'ready' });
+            if (stage === 'commit') child.emit('message', { type: 'commit-ready' });
+          } finally {
+            child.emit('exit', 1);
+            void result.catch(() => undefined);
+          }
+          return result;
+        },
+      });
+
+      expect(outcome).toMatchObject({
+        handled: true,
+        originalDatabaseReady: true,
+        result: { status: 'failed', reason: 'cleanup-failed' },
+      });
+      expect(stageLog.error).toHaveBeenCalledTimes(1);
+      expect(stageLog.error).toHaveBeenCalledWith('database cleanup process failed before replacement', {
+        requestId: pending.id,
+        error: stage === 'start' ? 'worker-startup-failed' : 'worker-pre-replacement-failed',
+        command: stage,
+        causeCode: 'EPIPE',
+      });
+      expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+      expect(readDbSlimmingResult(tmpDir)).toMatchObject({ id: pending.id, status: 'failed', reason: 'cleanup-failed' });
+      expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('original database');
+      const serialized = JSON.stringify(stageLog.error.mock.calls);
+      expect(serialized).not.toContain(dbFilePath);
+      expect(serialized).not.toContain(tmpDir);
+      expect(serialized).not.toContain('IPC pipe closed');
+    },
+  );
+
+  it.each<readonly [string, () => unknown]>([
+    ['forward-slash path', () => `EPIPE ${dbFilePath}`],
+    ['backslash path', () => `EPIPE ${dbFilePath.replaceAll('/', '\\')}`],
+    ['case-variant path', () => dbFilePath.toUpperCase()],
+    ['sqlite prefix with account', () => 'SQLITE_alice@example.com'],
+    ['account string', () => 'alice@example.com'],
+    ['object code', () => ({ account: 'alice@example.com', path: dbFilePath })],
+  ])(
+    'records UNKNOWN for non-whitelisted cause code (%s)',
+    async (_label, makeBadCode) => {
+      const pending = request();
+      writeDbSlimmingRequest(tmpDir, pending);
+      fs.writeFileSync(dbFilePath, 'original database');
+      vi.spyOn(sqliteVecLoader, 'resolveSqliteVecExtPath').mockReturnValue(path.join(tmpDir, 'vec0'));
+      const stageLog = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+      const child = Object.assign(new EventEmitter(), {
+        postMessage: vi.fn((message: { type: string }) => {
+          if (message.type === 'start') {
+            throw Object.assign(new Error(`raw ${dbFilePath}`), { code: makeBadCode() });
+          }
+        }),
+        kill: vi.fn(() => true),
+      });
+
+      const outcome = await runPendingDbSlimmingAtStartup({
+        userDataDir: tmpDir,
+        dbFilePath,
+        ownerId: pending.ownerId,
+        leaseKind: 'writer',
+        loadVectorExtension: () => false,
+        log: stageLog,
+        runMaintenance: async (options) => {
+          const result = runDbSlimmingMaintenanceInWorker(options, () => child);
+          try {
+            child.emit('message', { type: 'ready' });
+          } finally {
+            child.emit('exit', 1);
+            void result.catch(() => undefined);
+          }
+          return result;
+        },
+      });
+
+      expect(outcome).toMatchObject({
+        handled: true,
+        originalDatabaseReady: true,
+        result: { status: 'failed', reason: 'cleanup-failed' },
+      });
+      expect(stageLog.error).toHaveBeenCalledTimes(1);
+      expect(stageLog.error).toHaveBeenCalledWith('database cleanup process failed before replacement', {
+        requestId: pending.id,
+        error: 'worker-startup-failed',
+        command: 'start',
+        causeCode: 'UNKNOWN',
+      });
+      const serialized = JSON.stringify(stageLog.error.mock.calls);
+      expect(serialized).not.toContain('cindy-owner.db');
+      expect(serialized).not.toContain('alice@example.com');
+    },
+  );
+
+  it('omits command and records UNKNOWN when error has no cause, and finds inner whitelisted code past unknown or throwing outer fields', async () => {
+    const pending = request();
+    writeDbSlimmingRequest(tmpDir, pending);
+    const noCauseLog = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+
+    const noCauseOutcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      log: noCauseLog,
+      runMaintenance: async () => {
+        throw new DbSlimmingWorkerPreReplacementError(`raw message ${dbFilePath}`);
+      },
+    });
+
+    expect(noCauseOutcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed' },
+    });
+    expect(noCauseLog.error).toHaveBeenCalledTimes(1);
+    expect(noCauseLog.error).toHaveBeenCalledWith('database cleanup process failed before replacement', {
+      requestId: pending.id,
+      error: 'worker-pre-replacement-failed',
+      causeCode: 'UNKNOWN',
+    });
+    expect(JSON.stringify(noCauseLog.error.mock.calls)).not.toContain(dbFilePath);
+
+    writeDbSlimmingRequest(tmpDir, pending);
+    const nestedLog = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+    const innerCause = Object.assign(new Error(`inner ${dbFilePath}`), { code: 'EPIPE' });
+    const outerCause = Object.assign(new Error('outer'), { code: 'SQLITE_alice', cause: innerCause });
+    Object.defineProperty(outerCause, 'errno', {
+      get() {
+        throw new Error(`secret ${tmpDir}`);
+      },
+    });
+
+    const nestedOutcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      log: nestedLog,
+      runMaintenance: async () => {
+        throw new DbSlimmingWorkerStartupError('raw outer message', {
+          cause: outerCause,
+          command: 'start',
+        });
+      },
+    });
+
+    expect(nestedOutcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed' },
+    });
+    expect(nestedLog.error).toHaveBeenCalledTimes(1);
+    expect(nestedLog.error).toHaveBeenCalledWith('database cleanup process failed before replacement', {
+      requestId: pending.id,
+      error: 'worker-startup-failed',
+      command: 'start',
+      causeCode: 'EPIPE',
+    });
+  });
+
+  it('preserves startup outcome and cleanup when cause getters or logger throw or cause chain cycles', async () => {
+    const pending = request();
+    writeDbSlimmingRequest(tmpDir, pending);
+    fs.writeFileSync(dbFilePath, 'original database');
+    const throwingLog = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
+    const hostileCause = {};
+    Object.defineProperty(hostileCause, 'code', {
+      get() {
+        throw new Error(`secret ${dbFilePath}`);
+      },
+    });
+    Object.defineProperty(hostileCause, 'cause', {
+      get() {
+        throw new Error(`secret ${tmpDir}`);
+      },
+    });
+    const throwingErr = new DbSlimmingWorkerPreReplacementError(
+      'database cleanup process stopped before replacement',
+      { command: 'commit' },
+    );
+    Object.defineProperty(throwingErr, 'cause', {
+      get() {
+        return hostileCause;
+      },
+    });
+
+    const throwingOutcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      log: throwingLog,
+      runMaintenance: async () => {
+        throw throwingErr;
+      },
+    });
+
+    expect(throwingOutcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed' },
+    });
+    expect(throwingLog.error).toHaveBeenCalledTimes(1);
+    expect(throwingLog.error).toHaveBeenCalledWith('database cleanup process failed before replacement', {
+      requestId: pending.id,
+      error: 'worker-pre-replacement-failed',
+      command: 'commit',
+      causeCode: 'UNKNOWN',
+    });
+
+    writeDbSlimmingRequest(tmpDir, pending);
+    const cycleA: { cause?: unknown; code?: string } = { code: 'EIO' };
+    const cycleB: { cause?: unknown; code?: string } = { code: 'EPIPE', cause: cycleA };
+    cycleA.cause = cycleB;
+    const brokenLogger = {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(() => {
+        throw new Error('logger sink failed');
+      }),
+    };
+
+    const brokenLogOutcome = await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      log: brokenLogger,
+      runMaintenance: async () => {
+        throw new DbSlimmingWorkerStartupError('raw', { cause: cycleA, command: 'start' });
+      },
+    });
+
+    expect(brokenLogOutcome).toMatchObject({
+      handled: true,
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'cleanup-failed' },
+    });
+    expect(brokenLogger.error).toHaveBeenCalledTimes(1);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(readDbSlimmingResult(tmpDir)).toMatchObject({ id: pending.id, status: 'failed', reason: 'cleanup-failed' });
+    expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('original database');
+  });
+
   it('continues startup after a utility process failure before replacement', async () => {
     const pending = request();
     writeDbSlimmingRequest(tmpDir, pending);

@@ -42,10 +42,19 @@ interface DbSlimmingUtilityProcessLike {
   kill(): boolean;
 }
 
+export type DbSlimmingWorkerCommandStage = 'start' | 'commit';
+
+export interface DbSlimmingWorkerErrorOptions extends ErrorOptions {
+  command?: DbSlimmingWorkerCommandStage;
+}
+
 export class DbSlimmingWorkerStartupError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  readonly command?: DbSlimmingWorkerCommandStage;
+
+  constructor(message: string, options?: DbSlimmingWorkerErrorOptions) {
     super(message, options);
     this.name = 'DbSlimmingWorkerStartupError';
+    if (options?.command) this.command = options.command;
   }
 }
 
@@ -57,9 +66,12 @@ export class DbSlimmingCancelledError extends Error {
 }
 
 export class DbSlimmingWorkerPreReplacementError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  readonly command?: DbSlimmingWorkerCommandStage;
+
+  constructor(message: string, options?: DbSlimmingWorkerErrorOptions) {
     super(message, options);
     this.name = 'DbSlimmingWorkerPreReplacementError';
+    if (options?.command) this.command = options.command;
   }
 }
 
@@ -254,6 +266,7 @@ export function runDbSlimmingMaintenanceInWorker(
     let terminationRequested = false;
     let commitSent = false;
     let timeoutError: Error | null = null;
+    let failedCommand: DbSlimmingWorkerCommandStage | undefined;
     let cancellable = canCancelDbSlimmingMaintenance(options.dbFilePath, options.request);
     let lastProgress = 0;
     let lastPhase: string | null = null;
@@ -294,6 +307,7 @@ export function runDbSlimmingMaintenanceInWorker(
           reject(
             new DbSlimmingWorkerStartupError('database cleanup process failed before ready', {
               cause: error,
+              ...(failedCommand ? { command: failedCommand } : {}),
             }),
           );
           return;
@@ -302,7 +316,10 @@ export function runDbSlimmingMaintenanceInWorker(
           reject(
             new DbSlimmingWorkerPreReplacementError(
               'database cleanup process stopped before replacement',
-              { cause: error },
+              {
+                cause: error,
+                ...(failedCommand ? { command: failedCommand } : {}),
+              },
             ),
           );
           return;
@@ -348,6 +365,9 @@ export function runDbSlimmingMaintenanceInWorker(
         child.postMessage(command);
         return true;
       } catch (error) {
+        if (!settled && !terminationRequested && (command.type === 'start' || command.type === 'commit')) {
+          failedCommand = command.type;
+        }
         requestTermination(error instanceof Error ? error : new Error(String(error), { cause: error }));
         return false;
       }
