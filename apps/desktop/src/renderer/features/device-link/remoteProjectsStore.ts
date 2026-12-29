@@ -20,7 +20,6 @@ import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
 import type { RecentWorkdirRow } from './remoteRecentWorkdirs';
-import { sessionsStore } from '@/lib/sessionsStore';
 import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
 import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
@@ -960,7 +959,9 @@ export function capturePreviewDeletion(session?: Pick<Session, 'id' | 'deviceLin
     candidate?.row.deviceLinkDeviceId === deviceId && candidate.message.clientId === preview.message.clientId &&
     candidate.editAfterFailure === preview.editAfterFailure && !candidate.dispatching && !candidate.handedOff;
   const discard = async () => {
-    if (!remove || !await remove(() => matches(standaloneCreation(session)))) return false;
+    if (!remove) return false;
+    const { sessionsStore } = await import('@/lib/sessionsStore');
+    if (!await remove(() => matches(standaloneCreation(session)))) return false;
     if (!matches(creationPreviews.get(id))) return false;
     const stillStandalone = !!standaloneCreation(session);
     creationPreviews.delete(id);

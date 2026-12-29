@@ -10,6 +10,7 @@ import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessi
 import { resumePersistedRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
 import { capturePreviewDeletion, remoteProjectsStore, subscribeRemoteSessionRemoval } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
+import { sessionsStore } from '@/lib/sessionsStore';
 import {
   hasPersistedRemoteOutboxSession, hydrateDesktopRemoteOutbox, notifyRemoteOutboxReconnect,
   recordPendingRemoteCreation, registerDesktopRemoteOutboxHandlers, resetDesktopRemoteOutboxForTest,
@@ -200,6 +201,27 @@ it('leaves real rows on other devices alone and never treats them as a failed pr
   expect(remoteProjectsStore.getDeviceSessions('other')).toHaveLength(1);
   expect(remoteProjectsStore.getSessionDeviceId(sessionId)).toBe('other');
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it('keeps the local history entry when a matching local task appears during discard', async () => {
+  const { accept, session } = await openDelete();
+  const findLocal = vi.spyOn(sessionsStore, 'findById').mockReturnValue(null);
+  const forget = vi.fn();
+  const unsubscribe = subscribeRemoteSessionRemoval(forget);
+  remove.mockImplementationOnce(async () => {
+    records = [];
+    findLocal.mockReturnValue({ ...session, deviceLinkDeviceId: undefined });
+    return true;
+  });
+  try {
+    await accept();
+    expect(remoteProjectsStore.getCreationPreview(sessionId)).toBeUndefined();
+    expect(findLocal).toHaveBeenCalledWith(sessionId);
+    expect(forget).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+    findLocal.mockRestore();
+  }
 });
 
 it('bulk delete preflights and writes only the real task in a mixed selection', async () => {
