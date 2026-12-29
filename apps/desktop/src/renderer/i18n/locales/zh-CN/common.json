@@ -17592,7 +17592,7 @@
         "remoteOffline": "「{{device}}」已离线，请上线后重试。",
         "remoteControlOff": "「{{device}}」未开放远程控制。",
         "remoteMainTaskUnavailable": "目标伙伴的主任务暂不可用。请在「{{device}}」上打开「{{target}}」后重试。",
-        "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+        "remoteModelUnavailable": "请在「{{device}}」打开「模型供应商 → 智能路由 → 伙伴的模型」，选择一个可用的默认模型，再重试复制。",
         "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
         "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
         "partialRemoteCreate": "已在「{{device}}」创建「{{createdName}}」，但写入配置失败。确认下方选项后可继续更新该伙伴。"
@@ -27710,7 +27710,7 @@
     },
     "requirements": {
       "platform": "支持 Windows x64、macOS x64/arm64、Linux x64/arm64，在对应系统上构建。",
-      "git": "需要可运行的 Git 2.x 或更新版本，不需要 GitHub 账号。",
+      "git": "需要可运行的 Git 2.36 或更新版本，版本过低时请先升级 Git；不需要 GitHub 账号。",
       "gitLfs": "需要 Git LFS，用于获取源码中的大文件。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；推荐 10.33.2。检查时禁止自动下载。",

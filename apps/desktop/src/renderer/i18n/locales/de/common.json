@@ -17708,7 +17708,7 @@
         "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
         "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
         "remoteMainTaskUnavailable": "Die Hauptaufgabe des ausgewählten Freundes ist nicht verfügbar. Öffne {{target}} auf {{device}} und versuche es erneut.",
-        "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
+        "remoteModelUnavailable": "Öffne auf „{{device}}“ den Pfad „Anbieter → Smartes Routing → Freund-Modelle“. Wähle dort ein verfügbares Standardmodell und versuche erneut, den Freund zu kopieren.",
         "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
         "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
         "partialRemoteCreate": "„{{createdName}}“ wurde auf „{{device}}“ erstellt, aber die Einstellungen konnten nicht angewendet werden. Bestätige unten, um die Aktualisierung erneut zu versuchen."
@@ -27898,7 +27898,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 und Linux x64/arm64 werden unterstützt. Baue auf dem entsprechenden Betriebssystem.",
-      "git": "Erfordert ein funktionierendes Git 2.x oder neuer. Ein GitHub-Konto ist nicht nötig.",
+      "git": "Erfordert ein funktionierendes Git 2.36 oder neuer (ältere Git-Version aktualisieren). Ein GitHub-Konto ist nicht nötig.",
       "gitLfs": "Erfordert Git LFS, um große Dateien im Quellcode abzurufen.",
       "node": "Erfordert Node.js ≥ 22.12.",
       "pnpm": "Erfordert pnpm ≥ 10.7 und < 11; 10.33.2 wird empfohlen. Automatische Downloads sind für diese Prüfung deaktiviert.",

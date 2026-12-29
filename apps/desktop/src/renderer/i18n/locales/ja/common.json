@@ -17592,7 +17592,7 @@
         "remoteOffline": "{{device}} はオフラインです。オンラインにしてから再試行してください。",
         "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
         "remoteMainTaskUnavailable": "コピー先の仲間のメインタスクを利用できません。{{device}} で「{{target}}」を開いてから、もう一度お試しください。",
-        "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
+        "remoteModelUnavailable": "「{{device}}」で「プロバイダー → スマートルーティング → 仲間のモデル」を開きます。利用可能な既定のモデルを選んでから、もう一度仲間をコピーしてください。",
         "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
         "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",
         "partialRemoteCreate": "「{{device}}」に「{{createdName}}」を作成しましたが、設定の適用に失敗しました。下で確定して更新を再試行してください。"
@@ -27707,7 +27707,7 @@
     },
     "requirements": {
       "platform": "Windows x64、macOS x64/arm64、Linux x64/arm64 に対応しています。対応する OS 上でビルドします。",
-      "git": "動作する Git 2.x 以降が必要です。GitHub アカウントは不要です。",
+      "git": "動作する Git 2.36 以降が必要です（古い場合は Git を更新してください）。GitHub アカウントは不要です。",
       "gitLfs": "ソースの大容量ファイル取得には Git LFS が必要です。",
       "node": "Node.js ≥ 22.12 が必要です。",
       "pnpm": "pnpm ≥ 10.7 かつ < 11 が必要です。推奨は 10.33.2 です。チェック中の自動ダウンロードは無効です。",

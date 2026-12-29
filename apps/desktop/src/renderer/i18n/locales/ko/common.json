@@ -17592,7 +17592,7 @@
         "remoteOffline": "{{device}}이(가) 오프라인입니다. 온라인 상태에서 다시 시도하세요.",
         "remoteControlOff": "{{device}}에서 원격 제어가 꺼져 있습니다.",
         "remoteMainTaskUnavailable": "대상 동반자의 기본 작업을 사용할 수 없습니다. {{device}}에서 {{target}}을 열고 다시 시도하세요.",
-        "remoteModelUnavailable": "{{device}}에서 사용 가능한 기본 모델을 설정한 뒤 다시 시도하세요.",
+        "remoteModelUnavailable": "‘{{device}}’에서 ‘제공자 → 스마트 라우팅 → 동반자 모델’을 여세요. 사용 가능한 기본 모델을 선택한 뒤 동반자 복사를 다시 시도하세요.",
         "cindyBlocked": "기본 Cindy 정체성은 다른 컴퓨터로 복사할 수 없습니다.",
         "failed": "“{{name}}” 설정을 {{device}}(으)로 복사하지 못했습니다. 다시 시도하세요.",
         "partialRemoteCreate": "「{{device}}」에 「{{createdName}}」을(를) 만들었지만 설정 적용에 실패했습니다. 아래에서 확인한 뒤 업데이트를 다시 시도하세요."
@@ -27707,7 +27707,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64, Linux x64/arm64를 지원합니다. 해당 OS에서 빌드하세요.",
-      "git": "실행 가능한 Git 2.x 이상이 필요합니다. GitHub 계정은 필요하지 않습니다.",
+      "git": "실행 가능한 Git 2.36 이상이 필요합니다(버전이 낮으면 Git을 업데이트하세요). GitHub 계정은 필요하지 않습니다.",
       "gitLfs": "소스의 대용량 파일을 가져오려면 Git LFS가 필요합니다.",
       "node": "Node.js ≥ 22.12가 필요합니다.",
       "pnpm": "pnpm ≥ 10.7 및 < 11이 필요하며 10.33.2를 권장합니다. 검사 중 자동 다운로드는 비활성화됩니다.",

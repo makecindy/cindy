@@ -17592,7 +17592,7 @@
         "remoteOffline": "「{{device}}」已離線，請上線後重試。",
         "remoteControlOff": "「{{device}}」未開放遠端控制。",
         "remoteMainTaskUnavailable": "目標夥伴的主任務暫時無法使用。請在「{{device}}」上開啟「{{target}}」後再試。",
-        "remoteModelUnavailable": "請先在「{{device}}」設定可用的夥伴預設模型，再重試。",
+        "remoteModelUnavailable": "請在「{{device}}」開啟「模型供應商 → 智慧路由 → 夥伴的模型」，選擇可用的預設模型，再重試複製。",
         "cindyBlocked": "不能跨裝置複製預設 Cindy 身分。",
         "failed": "未能將「{{name}}」的設定複製到「{{device}}」，請重試。",
         "partialRemoteCreate": "已在「{{device}}」建立「{{createdName}}」，但寫入設定失敗。確認下方選項後可繼續更新該夥伴。"
@@ -27707,7 +27707,7 @@
     },
     "requirements": {
       "platform": "支援 Windows x64、macOS x64/arm64、Linux x64/arm64，在對應系統上建置。",
-      "git": "需要可執行的 Git 2.x 或更新版本，不需要 GitHub 帳號。",
+      "git": "需要可執行的 Git 2.36 或更新版本，版本過低時請先升級 Git；不需要 GitHub 帳號。",
       "gitLfs": "需要 Git LFS，以取得原始碼中的大型檔案。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；建議 10.33.2。檢查時禁止自動下載。",
