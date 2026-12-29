@@ -62,9 +62,14 @@ function openAccount(t: TestContext, root: string, id: string, rows: Record<stri
   return { insert, db, signIn() { configureHostOwner({ userDataDir: root, ownerId: id }); setCurrentDbClient(db, id); } };
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, linkedProfile = false) {
   const root = fs.mkdtempSync(path.join(base, 'case-'));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
+  if (linkedProfile) {
+    fs.mkdirSync(path.dirname(profile));
+    fs.mkdirSync(path.join(root, 'original'));
+    fs.symlinkSync(path.join(root, 'original'), profile, 'junction');
+  }
   const dirs = { repo: path.join(root, 'repo'), other: path.join(root, 'other'), companion: path.join(root, 'team', 'companion'),
     plain: path.join(root, 'plain'), chat: ownerScopedPath(profile, 'A', 'dialogues', '2026-12-27', 'chat'), ssh: path.join(home, '.ssh') };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
@@ -237,6 +242,21 @@ test('only the exact device attachment in visible local history can be read and 
   fs.renameSync(drafts, drafts + '-original');
   fs.symlinkSync(w.plain, drafts, 'junction');
   fs.writeFileSync(file.path, 'redirected');
+  await assert.rejects(read(), denied);
+});
+
+test('a sent file follows a startup-approved profile link but not a replacement target', async t => {
+  const w = await setup(t, true);
+  const { phone } = await routed(t, w);
+  const { file, text, content, sourceDevice } = await stageText(t);
+  w.a.insert('messages', { session_id: 'task', role: 'user', content, agent_meta: JSON.stringify({ sourceDevice }), created_at: 3 });
+  await clearHostComposerDraftForLifecycle('task', 'sent');
+  const read = () => phone({ url: byPath(file.path), prepareOnly: true });
+  assert.equal(inline(await read()), text);
+  fs.unlinkSync(w.profile);
+  fs.symlinkSync(w.plain, w.profile, 'junction');
+  fs.mkdirSync(path.dirname(file.path), { recursive: true });
+  fs.writeFileSync(file.path, 'different profile');
   await assert.rejects(read(), denied);
 });
 

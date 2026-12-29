@@ -18,6 +18,7 @@ import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js'
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
 import { createReservedMediaResolver, RESERVED_VIDEO_MIME_BY_EXT, reservedVideoHosts } from '../../../desktop/src/main/reservedMediaUrlCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { resolveApprovedUserDataRoot } from '../../../desktop/src/main/utils/approvedUserDataRoot.js';
 import { isSerializedUserContentEnvelope } from '../../../desktop/src/shared/messageContentShape.js';
 import { hostBlobStore } from '../media-store.js';
 import { sensitivePaths } from './deviceFileBrowserCore.js';
@@ -141,14 +142,12 @@ function sentFromDevice(row: { content: string; agentMeta: string | null }, requ
   }
 }
 
-async function assertSentDraftFile(file: string, requested: string, owner: string) {
+async function assertSentDraftFile(file: string, requested: string) {
   const caller = getDeviceLinkInvokeContext();
   if (caller?.sharedTask || isScopedPeer(caller?.controllerDeviceId) || isScopedPeer(agentNetMediaDestination())) refuse();
   const name = path.basename(requested);
   if (!STAGED_FILE.test(name) || isAppSessionBoundaryPending()) refuse();
   await forOwner(async ({ drizzle }) => {
-    const profile = await realpath(getUserDataDir());
-    if (file !== ownerScopedPath(profile, owner, 'chat-attachments', 'drafts', name)) refuse();
     const rows = await drizzle.select({ content: messages.content, agentMeta: messages.agentMeta })
       .from(messages).innerJoin(sessions, eq(messages.sessionId, sessions.id))
       .where(and(eq(messages.role, 'user'), isNotNull(messages.agentMeta), isNull(messages.rewindAt), isNull(sessions.remoteHostId),
@@ -157,7 +156,11 @@ async function assertSentDraftFile(file: string, requested: string, owner: strin
         sql`instr(${messages.content}, ${JSON.stringify(requested)}) > 0`)).all();
     if (!rows.some(row => sentFromDevice(row, requested))) refuse();
     const [target, entry] = await Promise.all([realpath(requested), lstat(file)]);
-    if (target !== file || !entry.isFile() || entry.nlink !== 1 || isAppSessionBoundaryPending()) refuse();
+    const directory = path.dirname(requested);
+    const root = resolveApprovedUserDataRoot(directory);
+    if (root.status === 'missing' || root.status === 'invalidated') refuse();
+    const expected = path.join(root.status === 'approved' ? root.physicalPath : directory, name);
+    if (file !== expected || target !== file || !entry.isFile() || entry.nlink !== 1 || isAppSessionBoundaryPending()) refuse();
   });
 }
 
@@ -165,7 +168,7 @@ async function assertLocalMediaPath(file: string, requested: string) {
   if (OWN_SHARE?.test(file) || (await sensitivePaths()).some(entry => inside(entry, file))) refuse();
   const owner = getActiveAppSession().dataOwnerId;
   if (owner && path.dirname(requested) === ownerScopedPath(getUserDataDir(), owner, 'chat-attachments', 'drafts'))
-    return assertSentDraftFile(file, requested, owner);
+    return assertSentDraftFile(file, requested);
   const [blobs, cache, profiles] = await Promise.all([real(hostBlobStore.getBlobsRoot()), real(images.getCacheRoot()), resolveKnownProfileDirs()]);
   if (below(blobs, file)) {
     const { absPath } = await resolveBlob(`cindy-media://blobs/${path.basename(file)}`);
