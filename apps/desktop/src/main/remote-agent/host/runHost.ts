@@ -2157,7 +2157,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
-      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) {
+        if (workspaceSegments !== LEGACY_WORKSPACE_SEGMENTS || kind !== 'claude-code') continue;
+        if (file.name !== 'CLAUDE.md' && file.name !== 'CLAUDE.local.md') continue;
+      }
       if (!inside(dir, mirrorRoot)) continue;
       const data = projectBytes(Buffer.from(file.data, 'base64'), '../'.repeat(file.up) + file.name);
       await writeNew(path.join(dir, file.name), instructionBytes(data, dir));
