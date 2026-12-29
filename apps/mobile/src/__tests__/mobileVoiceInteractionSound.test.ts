@@ -822,4 +822,274 @@ describe('mobileVoiceInteractionSound', () => {
       AsyncStorage.multiGet = originalMultiGet;
     }
   });
+
+  it('logs sanitized stage/errorCode diagnostics on scope index read failure and corruption, throttles repeats, resets on recovery, and stays silent on normal clear/cancel', async () => {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const records: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => {
+      records.push({ level, scope, args });
+    });
+
+    const keyA = `${soundStoragePrefix}.scope.acct-secret-1`;
+    const seededIndex = JSON.stringify(['acct-existing-secret']);
+    try {
+      storage.set(soundScopeIndex, seededIndex);
+      store.__resetMobileVoiceInteractionSoundCacheForTests();
+      store.setMobileVoiceInteractionSoundAccountScope('acct-secret-1');
+      beforeStorageRead = async (key) => {
+        if (key === soundScopeIndex) {
+          throw Object.assign(new Error('raw-secret-exception-detail'), { code: 'EIO' });
+        }
+      };
+
+      await store.setMobileVoiceInteractionSound('host-1', false);
+      expect(store.readCachedMobileVoiceInteractionSound('host-1')).toBe(false);
+      expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(false);
+      expect(storage.get(soundScopeIndex)).toBe(seededIndex);
+      expect(storage.has(keyA)).toBe(false);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toEqual({
+        level: 'warn',
+        scope: 'voice',
+        args: [
+          'interaction sound persist skipped',
+          {
+            operation: 'mobile_voice_interaction_sound_save',
+            stage: 'read_failed',
+            errorCode: 'EIO',
+          },
+        ],
+      });
+      const readLogText = JSON.stringify(records[0]);
+      expect(readLogText).not.toContain('raw-secret-exception-detail');
+      expect(readLogText).not.toContain('acct-secret-1');
+      expect(readLogText).not.toContain('acct-existing-secret');
+
+      await store.setMobileVoiceInteractionSound('host-2', false);
+      await store.setMobileVoiceInteractionSound('host-3', false);
+      expect(records).toHaveLength(1);
+
+      beforeStorageRead = undefined;
+      await store.setMobileVoiceInteractionSound('host-4', false);
+      expect(JSON.parse(storage.get(keyA) ?? 'null')).toEqual({ 'host-4': false });
+      expect(records).toHaveLength(1);
+
+      beforeStorageRead = async (key) => {
+        if (key === soundScopeIndex) {
+          throw Object.assign(new Error('second-raw-detail'), { code: 'EIO' });
+        }
+      };
+      await store.setMobileVoiceInteractionSound('host-5', false);
+      expect(records).toHaveLength(2);
+      expect(records[1]?.args[1]).toEqual({
+        operation: 'mobile_voice_interaction_sound_save',
+        stage: 'read_failed',
+        errorCode: 'EIO',
+      });
+      beforeStorageRead = undefined;
+
+      storage.clear();
+      const corruptRaw = '{corrupt-index-payload-secret';
+      storage.set(soundScopeIndex, corruptRaw);
+      store.__resetMobileVoiceInteractionSoundCacheForTests();
+      store.setMobileVoiceInteractionSoundAccountScope('acct-secret-2');
+      records.length = 0;
+
+      await store.setMobileVoiceInteractionSound('host-1', false);
+      expect(store.readCachedMobileVoiceInteractionSound('host-1')).toBe(false);
+      expect(store.resolveMobileVoiceInteractionSound('host-1')).toBe(false);
+      expect(storage.get(soundScopeIndex)).toBe(corruptRaw);
+      expect(storage.has(`${soundStoragePrefix}.scope.acct-secret-2`)).toBe(false);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toEqual({
+        level: 'warn',
+        scope: 'voice',
+        args: [
+          'interaction sound persist skipped',
+          {
+            operation: 'mobile_voice_interaction_sound_save',
+            stage: 'index_corrupt',
+            errorCode: 'INVALID_JSON',
+          },
+        ],
+      });
+      const corruptLogText = JSON.stringify(records[0]);
+      expect(corruptLogText).not.toContain(corruptRaw);
+      expect(corruptLogText).not.toContain('acct-secret-2');
+
+      records.length = 0;
+      await store.clearAllMobileVoiceInteractionSounds();
+      expect(records).toHaveLength(0);
+
+      storage.clear();
+      storage.set(soundScopeIndex, corruptRaw);
+      store.__resetMobileVoiceInteractionSoundCacheForTests();
+      store.setMobileVoiceInteractionSoundAccountScope('acct-secret-3');
+      const delayed = delayStorageRead(soundScopeIndex);
+      const cancelledWrite = store.setMobileVoiceInteractionSound('host-1', false);
+      await delayed.started;
+      const clearing = store.clearAllMobileVoiceInteractionSounds();
+      delayed.release();
+      await Promise.all([cancelledWrite, clearing]);
+      expect(records).toHaveLength(0);
+    } finally {
+      beforeStorageRead = undefined;
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  async function startFailingIndexSession(scope: string) {
+    const store = await import('@/session/mobileVoiceInteractionSoundStore');
+    const debug = await import('@/debug/mobileDebugLog');
+    const records: Array<Record<string, unknown>> = [];
+    debug.setMobileDebugSink((_level, _scope, args) => {
+      records.push(args[1] as Record<string, unknown>);
+    });
+    storage.clear();
+    store.__resetMobileVoiceInteractionSoundCacheForTests();
+    store.setMobileVoiceInteractionSoundAccountScope(scope);
+    return { store, debug, records };
+  }
+
+  const logged = (stage: string, errorCode: string) => ({
+    operation: 'mobile_voice_interaction_sound_save',
+    stage,
+    errorCode,
+  });
+
+  it('records only allow-listed error codes and UNKNOWN for anything else', async () => {
+    const { store, debug, records } = await startFailingIndexSession('ACCT_SECRET_123');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const thrown: unknown[] = [
+      { code: 'ACCT_SECRET_123' },
+      { code: 'A'.repeat(4096) },
+      { code: { account: 'ACCT_SECRET_123' } },
+      new Error('raw-detail'),
+      null,
+      { code: 'ENOSPC' },
+    ];
+    try {
+      for (const [index, failure] of thrown.entries()) {
+        clock.mockReturnValue(1_000_000 + index * 30_000);
+        multiGetOverride = async () => { throw failure; };
+        await store.setMobileVoiceInteractionSound('host-1', false);
+      }
+      expect(records).toEqual([
+        ...Array.from({ length: 5 }, () => logged('read_failed', 'UNKNOWN')),
+        logged('read_failed', 'ENOSPC'),
+      ]);
+    } finally {
+      multiGetOverride = undefined;
+      clock.mockRestore();
+      debug.setMobileDebugSink(undefined);
+    }
+  });
+
+  it('throttles each stage independently of the error code until the window ends or the index reads again', async () => {
+    const { store, debug, records } = await startFailingIndexSession('throttle');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+    const failRead = (code: string) => { multiGetOverride = async () => { throw { code }; }; };
+    const corrupt = () => { multiGetOverride = async () => [[soundScopeIndex, '{broken']]; };
+    const save = () => store.setMobileVoiceInteractionSound('host-1', false);
+    try {
+      for (let turn = 0; turn < 10; turn += 1) {
+        if (turn % 2 === 0) failRead(turn % 4 === 0 ? 'EIO' : 'ENOENT');
+        else corrupt();
+        await save();
+      }
+      expect(records).toEqual([logged('read_failed', 'EIO'), logged('index_corrupt', 'INVALID_JSON')]);
+
+      records.length = 0;
+      clock.mockReturnValue(129_999);
+      failRead('EACCES');
+      await save();
+      expect(records).toEqual([]);
+      clock.mockReturnValue(130_000);
+      await save();
+      expect(records).toEqual([logged('read_failed', 'EACCES')]);
+
+      records.length = 0;
+      multiGetOverride = async () => [[soundScopeIndex, null]];
+      await save();
+      failRead('EIO');
+      await save();
+      expect(records).toEqual([logged('read_failed', 'EIO')]);
+
+      records.length = 0;
+      multiGetOverride = undefined;
+      storage.set(soundScopeIndex, '[]');
+      await store.clearAllMobileVoiceInteractionSounds();
+      failRead('EIO');
+      await save();
+      expect(records).toEqual([logged('read_failed', 'EIO')]);
+    } finally {
+      multiGetOverride = undefined;
+      clock.mockRestore();
+      debug.setMobileDebugSink(undefined);
+    }
+  });
+
+  it.each([
+    ['an error whose code getter throws', () => { multiGetOverride = async () => { throw { get code(): string { throw new Error('raw-getter'); } }; }; }],
+    ['a multiGet accessor that throws', () => { multiGetOverride = undefined; }],
+    ['a logger that throws', () => { multiGetOverride = async () => { throw { code: 'EIO' }; }; }],
+  ])('keeps save and clear outcomes unchanged with %s', async (name, arrange) => {
+    const { store, debug, records } = await startFailingIndexSession('outcome');
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const originalMultiGet = AsyncStorage.multiGet;
+    const scopeKey = `${soundStoragePrefix}.scope.outcome`;
+    const logger = name === 'a logger that throws'
+      ? vi.spyOn(debug, 'mobileDebugLog').mockImplementation(() => { throw new Error('logger failed'); })
+      : null;
+    try {
+      storage.set(soundScopeIndex, '{broken-index');
+      arrange();
+      if (name === 'a multiGet accessor that throws') {
+        Object.defineProperty(AsyncStorage, 'multiGet', {
+          configurable: true,
+          get() { throw new Error('accessor failed'); },
+        });
+      }
+      await expect(store.setMobileVoiceInteractionSound('host-1', false)).resolves.toBeUndefined();
+      expect(store.readCachedMobileVoiceInteractionSound('host-1')).toBe(false);
+      expect(storage.has(scopeKey)).toBe(false);
+      if (logger) expect(logger).toHaveBeenCalled();
+
+      storage.set(scopeKey, JSON.stringify({ 'host-1': false }));
+      records.length = 0;
+      logger?.mockClear();
+      await expect(store.clearAllMobileVoiceInteractionSounds()).resolves.toBeUndefined();
+      expect(records).toEqual([]);
+      if (logger) expect(logger).not.toHaveBeenCalled();
+      expect(storage.has(scopeKey)).toBe(false);
+      expect(storage.get(soundScopeIndex)).toBe('{broken-index');
+    } finally {
+      logger?.mockRestore();
+      Object.defineProperty(AsyncStorage, 'multiGet', {
+        configurable: true,
+        writable: true,
+        value: originalMultiGet,
+      });
+      multiGetOverride = undefined;
+      debug.setMobileDebugSink(undefined);
+    }
+  });
+
+  it('still clears the readable scopes of a partly invalid index and keeps that index', async () => {
+    const { store, debug, records } = await startFailingIndexSession('partly-invalid');
+    const staleKey = `${soundStoragePrefix}.scope.old`;
+    storage.set(soundScopeIndex, '["old",1]');
+    storage.set(staleKey, '{}');
+    try {
+      await store.setMobileVoiceInteractionSound('host-1', false);
+      expect(records).toEqual([logged('index_corrupt', 'INVALID_INDEX_ENTRY')]);
+      await store.clearAllMobileVoiceInteractionSounds();
+      expect(records).toHaveLength(1);
+      expect(storage.has(staleKey)).toBe(false);
+      expect(storage.get(soundScopeIndex)).toBe('["old",1]');
+    } finally {
+      debug.setMobileDebugSink(undefined);
+    }
+  });
 });

@@ -1,8 +1,21 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileVoiceInteractionSound.v1';
 const STORAGE_SCOPES_KEY = `${STORAGE_KEY_PREFIX}.scopes`;
+const SCOPE_INDEX_SKIP_OPERATION = 'mobile_voice_interaction_sound_save';
+const SCOPE_INDEX_SKIP_LOG_THROTTLE_MS = 30_000;
+const KNOWN_STORAGE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'EACCES', 'EBUSY', 'EIO', 'ENOENT', 'ENOMEM', 'ENOSPC', 'EPERM', 'EROFS',
+]);
+
+type ScopeIndexFailureStage = 'read_failed' | 'index_corrupt';
+type ScopeIndexReadResult =
+  | { scopes: string[]; readable: true }
+  | { scopes: string[]; readable: false; stage: ScopeIndexFailureStage; errorCode: string };
+
+const lastScopeIndexSkipLogAtMs = new Map<ScopeIndexFailureStage, number>();
 
 let accountScope = '';
 const knownScopes = new Set<string>(['']);
@@ -202,6 +215,7 @@ export function __resetMobileVoiceInteractionSoundCacheForTests(): void {
   pendingWritesByScope.clear();
   persistQueue = Promise.resolve();
   pendingClear = null;
+  resetScopeIndexWriteSkipDiagnostic();
 }
 
 function parseStoredMap(raw: string): Record<string, boolean> {
@@ -231,37 +245,82 @@ async function readStoredMap(storageKey: string): Promise<Record<string, boolean
   }
 }
 
-async function readScopeIndex(): Promise<{ scopes: string[]; readable: boolean }> {
+function readKnownErrorCode(error: unknown): string {
+  try {
+    const code = (error as { code?: unknown } | null | undefined)?.code;
+    return typeof code === 'string' && KNOWN_STORAGE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
+}
+
+function recordScopeIndexWriteSkip(stage: ScopeIndexFailureStage, errorCode: string): void {
+  try {
+    const now = Date.now();
+    const last = lastScopeIndexSkipLogAtMs.get(stage);
+    if (last !== undefined && now >= last && now - last < SCOPE_INDEX_SKIP_LOG_THROTTLE_MS) return;
+    lastScopeIndexSkipLogAtMs.set(stage, now);
+    mobileDebugLog('warn', 'voice', 'interaction sound persist skipped', {
+      operation: SCOPE_INDEX_SKIP_OPERATION,
+      stage,
+      errorCode,
+    });
+  } catch {
+  }
+}
+
+function resetScopeIndexWriteSkipDiagnostic(): void {
+  lastScopeIndexSkipLogAtMs.clear();
+}
+
+async function readScopeIndex(): Promise<ScopeIndexReadResult> {
   try {
     if (typeof AsyncStorage.multiGet !== 'function') {
-      return { scopes: [], readable: false };
+      return { scopes: [], readable: false, stage: 'read_failed', errorCode: 'MULTI_GET_UNAVAILABLE' };
     }
     const entries: unknown = await AsyncStorage.multiGet([STORAGE_SCOPES_KEY]);
     if (!Array.isArray(entries) || entries.length !== 1) {
-      return { scopes: [], readable: false };
+      return { scopes: [], readable: false, stage: 'read_failed', errorCode: 'STORAGE_ENTRY_INVALID' };
     }
     const entry: unknown = entries[0];
     if (!Array.isArray(entry) || entry.length !== 2 || entry[0] !== STORAGE_SCOPES_KEY) {
-      return { scopes: [], readable: false };
+      return { scopes: [], readable: false, stage: 'read_failed', errorCode: 'STORAGE_ENTRY_INVALID' };
     }
     const raw: unknown = entry[1];
-    if (raw === null) return { scopes: [], readable: true };
-    if (typeof raw !== 'string') return { scopes: [], readable: false };
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return { scopes: [], readable: false };
+    if (raw === null) {
+      resetScopeIndexWriteSkipDiagnostic();
+      return { scopes: [], readable: true };
+    }
+    if (typeof raw !== 'string') {
+      return { scopes: [], readable: false, stage: 'read_failed', errorCode: 'STORAGE_ENTRY_INVALID' };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw) as unknown;
+    } catch {
+      return { scopes: [], readable: false, stage: 'index_corrupt', errorCode: 'INVALID_JSON' };
+    }
+    if (!Array.isArray(parsed)) {
+      return { scopes: [], readable: false, stage: 'index_corrupt', errorCode: 'INVALID_INDEX_FORMAT' };
+    }
     const scopes = parsed.filter((item): item is string => typeof item === 'string');
-    return {
-      scopes,
-      readable: scopes.length === parsed.length,
-    };
-  } catch {
-    return { scopes: [], readable: false };
+    if (scopes.length !== parsed.length) {
+      return { scopes, readable: false, stage: 'index_corrupt', errorCode: 'INVALID_INDEX_ENTRY' };
+    }
+    resetScopeIndexWriteSkipDiagnostic();
+    return { scopes, readable: true };
+  } catch (error) {
+    return { scopes: [], readable: false, stage: 'read_failed', errorCode: readKnownErrorCode(error) };
   }
 }
 
 async function addScopeToIndex(scope: string, shouldContinue: () => boolean): Promise<boolean> {
   const index = await readScopeIndex();
-  if (!index.readable || !shouldContinue()) return false;
+  if (!shouldContinue()) return false;
+  if (!index.readable) {
+    recordScopeIndexWriteSkip(index.stage, index.errorCode);
+    return false;
+  }
   if (index.scopes.includes(scope)) return true;
   await AsyncStorage.setItem(STORAGE_SCOPES_KEY, JSON.stringify([...index.scopes, scope]));
   return true;
