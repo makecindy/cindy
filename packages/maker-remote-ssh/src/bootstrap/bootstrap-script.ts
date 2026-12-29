@@ -123,6 +123,143 @@ export const CHECK_EXISTING_CODEX_SH = String.raw`if [ -e "$SENTINEL" ] || [ -L 
   exit 11
 fi`;
 
+export const CODEX_INSTALL_LOCK_SH = String.raw`INSTALL_LOCK="$INSTALL_DIR/.codex-install-lock"
+INSTALL_GUARD="$INSTALL_DIR/.codex-install-guard"
+KERNEL_LOCK_TOOL=
+codex_lock_guard() {
+  [ ! -L "$INSTALL_GUARD" ] && { [ -f "$INSTALL_GUARD" ] || [ ! -e "$INSTALL_GUARD" ]; } || return 1
+  exec 9>>"$INSTALL_GUARD" || return 1
+  # Only contention is busy. A filesystem that cannot lock relies on the owner record.
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9 2>/dev/null
+    case $? in 0) KERNEL_LOCK_TOOL=flock ;; 1) return 1 ;; esac
+  elif command -v lockf >/dev/null 2>&1; then
+    lockf -s -t 0 9 2>/dev/null
+    case $? in 0) KERNEL_LOCK_TOOL=lockf ;; 75) return 1 ;; esac
+  fi
+  return 0
+}
+codex_process_id() {
+  local STAT= BOOT=
+  if [ -r /proc/self/stat ]; then
+    { IFS= read -r STAT < "/proc/$1/stat" && IFS= read -r BOOT < /proc/sys/kernel/random/boot_id; } 2>/dev/null || return 1
+    set -- ${'$'}{STAT##*) }
+    case "$BOOT" in *[0-9A-Za-z]*) ;; *) return 1 ;; esac
+    case "${'$'}{20:-}" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s-%s' "$BOOT" "${'$'}{20}"
+  else
+    STAT="$(LC_ALL=C TZ=UTC0 ps -p "$1" -o lstart= 2>/dev/null)" || return 1
+    STAT="${'$'}{STAT//[!0-9A-Za-z]/_}"
+    case "$STAT" in *[0-9A-Za-z]*) ;; *) return 1 ;; esac
+    printf '%s' "$STAT"
+  fi
+}
+codex_process_pgid() {
+  local STAT= PGID=
+  if [ -r /proc/self/stat ]; then
+    IFS= read -r STAT < "/proc/$1/stat" 2>/dev/null || return 1
+    set -- ${'$'}{STAT##*) }
+    PGID="${'$'}{3:-}"
+  else
+    PGID="$(LC_ALL=C ps -p "$1" -o pgid= 2>/dev/null)" || return 1
+    PGID="${'$'}{PGID//[!0-9]/}"
+  fi
+  case "$PGID" in ''|*[!0-9]*|0) return 1 ;; esac
+  printf '%s' "$PGID"
+}
+codex_boot_changed() {
+  local BOOT=
+  [ -r /proc/sys/kernel/random/boot_id ] || return 1
+  IFS= read -r BOOT < /proc/sys/kernel/random/boot_id 2>/dev/null || return 1
+  case "$BOOT" in *[0-9A-Za-z]*) ;; *) return 1 ;; esac
+  case "$1" in
+    ????????-????-????-????-????????????-[0-9]*)
+      case "${'$'}{1##*-}" in ''|*[!0-9]*) return 1 ;; esac
+      [ "${'$'}{1%-*}" != "$BOOT" ]
+      ;;
+    *) return 1 ;;
+  esac
+}
+codex_target_absent() {
+  local ERR=
+  if ERR="$(LC_ALL=C kill -0 -- "$1" 2>&1)"; then
+    return 1
+  fi
+  case "$ERR" in
+    *"No such process"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+codex_lock_held() {
+  local RECORD MODE= HOST= PID= ID= EXTRA= CUR_ID= FOUND=
+  [ ! -L "$INSTALL_LOCK" ] && [ -d "$INSTALL_LOCK" ] || return 0
+  for RECORD in "$INSTALL_LOCK"/*; do
+    [ -e "$RECORD" ] || [ -L "$RECORD" ] || continue
+    FOUND=1
+    [ ! -L "$RECORD" ] || return 0
+    case "${'$'}{RECORD##*/}" in owner@*) ;; *) return 0 ;; esac
+    IFS=@ read -r _ MODE HOST PID ID EXTRA <<< "${'$'}{RECORD##*/}"
+    [ -z "${'$'}{EXTRA:-}" ] || return 0
+    case "$MODE" in
+      flock|lockf)
+        # Reclaim a kernel-guarded record only after holding the same guard lock.
+        [ "$KERNEL_LOCK_TOOL" = "$MODE" ] || return 0
+        ;;
+      pgrp)
+        [ "$HOST" = "$(uname -n)" ] && [ -n "$ID" ] || return 0
+        case "$PID" in ''|*[!0-9]*|0) return 0 ;; esac
+        if codex_boot_changed "$ID"; then
+          :
+        elif CUR_ID="$(codex_process_id "$PID")"; then
+          # Non-empty differing start id proves reuse; POSIX kernels never reuse a live PGID.
+          case "$CUR_ID" in *[0-9A-Za-z]*) ;; *) return 0 ;; esac
+          [ "$CUR_ID" != "$ID" ] || return 0
+        else
+          # Distinguish confirmed ESRCH (both parent and its process group) from query failures.
+          { [ ! -r /proc/self/stat ] || [ ! -e "/proc/$PID" ]; } &&
+            codex_target_absent "$PID" &&
+            codex_target_absent "-$PID" || return 0
+        fi
+        ;;
+      pid)
+        # Shared process group without a kernel lock cannot prove orphaned writers exited.
+        [ "$HOST" = "$(uname -n)" ] && [ -n "$ID" ] && codex_boot_changed "$ID" || return 0
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+    # Remove only proven-dead names; another caller may already have written a live one.
+    [ -z "${'$'}{1:-}" ] || rm -f "$RECORD"
+  done
+  # An empty marker comes from an earlier installer, which records no owner.
+  [ -n "$FOUND" ] || [ -n "$(find "$INSTALL_LOCK" -maxdepth 0 -mmin +30 2>/dev/null)" ] || return 0
+  return 1
+}
+codex_lock_acquire() {
+  local MODE=pid SELF_ID= MY_PGID=
+  codex_lock_guard || return 1
+  if ! mkdir "$INSTALL_LOCK" 2>/dev/null; then
+    codex_lock_held reclaim && return 1
+  fi
+  if [ -n "$KERNEL_LOCK_TOOL" ]; then
+    MODE="$KERNEL_LOCK_TOOL"
+    SELF_ID=kernel
+  else
+    SELF_ID="$(codex_process_id $$)" || SELF_ID=
+    MY_PGID="$(codex_process_pgid $$)" || MY_PGID=
+    if [ -n "$SELF_ID" ] && [ "$MY_PGID" = "$$" ]; then
+      MODE=pgrp
+    fi
+  fi
+  CODEX_LOCK_OWNER="$INSTALL_LOCK/owner@$MODE@$(uname -n)@$$@$SELF_ID"
+  : > "$CODEX_LOCK_OWNER" || { rmdir "$INSTALL_LOCK" 2>/dev/null; return 1; }
+  trap 'rm -f "$CODEX_LOCK_OWNER"; rmdir "$INSTALL_LOCK" 2>/dev/null || true' EXIT
+  # Without a kernel lock two callers can reclaim at once; only a sole record wins.
+  set -- "$INSTALL_LOCK"/*
+  [ "$#" -eq 1 ] && [ "$1" = "$CODEX_LOCK_OWNER" ]
+}`;
+
 export const BOOTSTRAP_SH = String.raw`#!/usr/bin/env bash
 set -u
 set -o pipefail
@@ -180,12 +317,11 @@ ${VERIFY_CODEX_LAYOUT_SH}
 if [ "$AGENT_KIND" = "codex" ] && [ "$MISSING_CODEX_ONLY" = "1" ]; then
   ${CHECK_EXISTING_CODEX_SH}
   mkdir -p "$INSTALL_DIR" || { emit "ERROR cannot prepare install directory"; exit 4; }
-  INSTALL_LOCK="$INSTALL_DIR/.codex-install-lock"
-  if ! mkdir "$INSTALL_LOCK" 2>/dev/null; then
+  ${CODEX_INSTALL_LOCK_SH}
+  if ! codex_lock_acquire; then
     emit "CODEX_INSTALL_BUSY"
     exit 12
   fi
-  trap 'rmdir "$INSTALL_LOCK" 2>/dev/null || true' EXIT
   # Another installer may have completed while this caller acquired the lock.
   ${CHECK_EXISTING_CODEX_SH}
 else

@@ -5,6 +5,7 @@ import piLatest from '../../../../tools/pi/latest.json';
 import {
   BOOTSTRAP_SH,
   CHECK_EXISTING_CODEX_SH,
+  CODEX_INSTALL_LOCK_SH,
   SELECT_DOWNLOADER_SH,
   BUNDLED_NODE_VERSION,
   NODE_DIST_BASE_URL_DEFAULT,
@@ -223,10 +224,12 @@ export PATH="$NODE_DIR/bin:$PATH"
 ${VERIFY_CODEX_LAYOUT_SH}
 if [ "$AGENT_KIND" = "codex" ] && [ "$MISSING_CODEX_ONLY" = "1" ]; then
   emit() { printf '%s\n' "$*"; }
-  if [ -e "$INSTALL_DIR/.codex-install-lock" ] || [ -L "$INSTALL_DIR/.codex-install-lock" ]; then
+  ${CODEX_INSTALL_LOCK_SH}
+  if [ -L "$INSTALL_GUARD" ] || { { [ -e "$INSTALL_LOCK" ] || [ -L "$INSTALL_LOCK" ]; } && { ! codex_lock_guard || codex_lock_held; }; }; then
     emit "CODEX_INSTALL_BUSY"
     exit 12
   fi
+  exec 9>&- 2>/dev/null || true
   ${CHECK_EXISTING_CODEX_SH}
   emit "NOT_INSTALLED"
   exit 0
