@@ -72,7 +72,7 @@ function makeRecord(
   };
 }
 
-function makeMockHarness(initial: DurableOutboxRecord) {
+function makeMockHarness(initial: DurableOutboxRecord, isCurrent = () => true) {
   let stored: DurableOutboxRecord = initial;
   const sessionStore = {
     getSessions: vi.fn<() => RemoteSession[]>(() => []),
@@ -188,7 +188,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
 
   const handlers = createMobileOutboxCreationHandlers({
     ownerAccountKey: 'official:user-1',
-    isCurrent: () => true,
+    isCurrent,
     canRun: () => true,
     hidden: () => false,
     getRecords: () => [stored],
@@ -264,6 +264,38 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(atomic).toHaveBeenCalledTimes(shouldTry ? 1 : 0);
     if (!shouldTry) expect(harness.updateRecord).not.toHaveBeenCalled();
   });
+
+  it.each(['account switch', 'cancellation'] as const)(
+    'does not restore an accepted task after %s during worktree cleanup',
+    async (change) => {
+      const record = makeRecord({
+        worktree: {
+          workingDir: '/repo/app', recoveryKey: 'recovery-key-1234567890', worktreeAccountId: 'official:user-1',
+        },
+      });
+      let current = true;
+      const harness = makeMockHarness(record, () => current);
+      Object.assign(harness.host, {
+        createSessionAndEnqueue: async () => ({
+          status: 'accepted', sessionId: 'sess-1',
+          session: { id: 'sess-1', status: 'active', workingDir: '/repo/app' },
+        }),
+      });
+      harness.forgetPrecreatedWorktree.mockImplementationOnce(async () => {
+        if (change === 'account switch') current = false;
+        else harness.stored = { ...harness.stored, cancelRequested: true };
+        return undefined;
+      });
+
+      const result = await harness.handlers.createSessionAndEnqueue(record,
+        { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+
+      expect(harness.forgetPrecreatedWorktree).toHaveBeenCalledOnce();
+      expect(harness.sessionStore.upsertDeviceSession).not.toHaveBeenCalled();
+      expect(harness.sessionStore.applySessionPatch).not.toHaveBeenCalled();
+      expect(result.kind).toBe('paused');
+    },
+  );
 
   describe('accepted task times', () => {
     const optimisticAt = '2026-01-01T00:00:00.000Z';

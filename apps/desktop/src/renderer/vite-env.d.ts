@@ -4658,6 +4658,15 @@ interface ElectronAPI {
   };
   engineRoot: {
     source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
+    managedCli?(
+      kind: 'claude-code' | 'codex',
+      action: 'get' | 'uninstall' | 'install',
+    ): Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }>;
     get(): Promise<string>;
     choose(): Promise<string>;
     reset(): Promise<string>;
@@ -5716,6 +5725,8 @@ interface ElectronAPI {
     discardFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     stageHunk: (
       params: import('@/lib/gitReview.types').ReviewHunkOperationRequest,
@@ -5737,6 +5748,8 @@ interface ElectronAPI {
     discardAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      expectedRepoRoot?: string | null;
+      ignoreWhitespace?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
@@ -6582,6 +6595,7 @@ interface ElectronAPI {
       dropped: string[];
       kept: number;
       pinnedTabIds: string[];
+      controlledTabIds?: string[];
     }>;
     /** 工具栏截图按钮:main 端 capturePage 后写入系统剪贴板。失败抛 IPC error。 */
     captureScreenshot: (input: { tabId: string }) => Promise<{ ok: true }>;
@@ -6613,6 +6627,9 @@ interface ElectronAPI {
     /** main → renderer:资源看门狗事件(evict-request / kill-notice / cpu-alert)。 */
     onResourceEvent: (
       cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserBridgeResourceEvent) => void,
+    ) => () => void;
+    onAutomationFeedback: (
+      cb: (event: import('../shared/rsbBrowserBridge').RsbBrowserAutomationFeedbackEvent) => void,
     ) => () => void;
   };
 

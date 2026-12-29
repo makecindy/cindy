@@ -655,6 +655,7 @@ import {
   type RenameSessionsConfirmInteractionSnapshot,
 } from '../session-title-rename/index.js';
 import {
+  clearEmbeddedBrowserMarksForSession,
   clearUserBrowserMarksForSession,
   getBrowserAvailability,
   openBrowserForLogin,
@@ -1921,8 +1922,10 @@ import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
+  sanitizeLocalDraftModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { registerActiveModelGroupBindingReader } from '../model-groups/startBridge.js';
 import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
@@ -9838,9 +9841,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (p.modelGroup === null) {
         modelGroup = null;
       } else {
-        const valid = sanitizeLocalCustomModelGroupSelection(p.modelGroup);
+        const valid = sanitizeLocalDraftModelGroupSelection(p.modelGroup);
         if (!valid) {
-          throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local custom route selection');
+          throwIpcError('INVALID_PARAMS', 'modelGroup must be null or a local route selection');
         }
         modelGroup = valid;
       }
@@ -9896,6 +9899,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(p.effort !== undefined ? { effort: p.effort } : {}),
         ...(p.fast !== undefined ? { fast: p.fast } : {}),
         ...(deviceId ? { deviceId } : {}),
+        ...(hasModelGroup ? { modelGroup } : {}),
         ...(hasPermissionMode ? { permissionMode } : {}),
       });
       return;
@@ -14674,6 +14678,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   sessionTurnActivityTracker.setSessionTurnChangeListener((sessionId) => leaseReporter.notify(sessionId));
   sessionTurnActivityTracker.addSessionTurnObserver((sessionId) => {
     if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return;
+    clearEmbeddedBrowserMarksForSession(sessionId);
     const settle = setTimeout(() => {
       if (!sessionTurnActivityTracker.isSessionInTurn(sessionId)) clearUserBrowserMarksForSession(sessionId);
     }, 1500);
@@ -22484,6 +22489,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(pick.route.agentDeviceId ? { agentDeviceId: pick.route.agentDeviceId } : {}),
         },
         commit: pick.commit,
+        bind: (sessionId: string) => {
+          bindModelGroupSession(
+            sessionId,
+            { type: 'route', id: groupId },
+            modelGroupCandidateKey(pick.route),
+          );
+        },
         reportSwitch: async (sessionId, from) => {
           if (!from.providerId || !from.model) return;
           const configuredRoute = findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId });
@@ -22907,6 +22919,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     return null;
   }
+
+  registerActiveModelGroupBindingReader(activeModelGroupBinding);
 
   const recoveryModelGroupBinding = createRecoveryModelGroupBindingReader({
     readActive: activeModelGroupBinding,

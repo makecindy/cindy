@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "更新あり",
       "harnessCheck": "更新を確認",
       "harnessCheckedAt": "最終確認：{{time}}",
+      "harnessUninstallButton": "{{name}} をアンインストール",
+      "harnessCleanupResidualButton": "残存ファイルを削除",
+      "harnessUninstallTitle": "{{name}} をアンインストール",
+      "harnessUninstallDescription": "Cindy がこのコンピューターで管理している {{name}} CLI ファイルを削除し、{{name}} を使用中のローカルタスクを停止して、自動バックグラウンドダウンロードをオフにします。いつでもここから再インストールできます。",
+      "harnessUninstallConfirm": "アンインストール",
+      "harnessUninstalling": "アンインストール中…",
+      "harnessUninstalledToast": "{{name}} をアンインストールし、自動ダウンロードをオフにしました",
+      "harnessUninstallPartialToast": "{{name}} の自動ダウンロードはオフにしましたが、一部のファイルが使用中です。Cindy を再起動してから再度アンインストールしてください。",
+      "harnessUninstallFailed": "{{name}} をアンインストールできませんでした。後でもう一度お試しください。",
+      "harnessUninstalledFootnote": "このコンピューターからアンインストール済みです。自動ダウンロードはオフです。",
+      "harnessEnvDisabledFootnote": "環境変数で無効化されています。自動ダウンロードはオフです。",
+      "harnessInstallButton": "{{name}} をインストール",
+      "harnessInstalling": "インストール中…",
+      "harnessInstalledToast": "{{name}} をインストールしました",
+      "harnessInstallFailed": "{{name}} をインストールできませんでした。ネットワークを確認して再試行してください。",
+      "harnessUninstalledError": "このコンピューターからアンインストールされています。使用する場合は「設定 → 情報」から再インストールしてください。",
       "logsDirLabel": "ログディレクトリ",
       "openLogsDir": "開く",
       "openLogsDirTooltip": "システムのファイルマネージャーでログディレクトリを開く",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "検出中…",
         "notReady": "まだ準備ができていません",
-        "unknown": "不明"
+        "unknown": "不明",
+        "uninstalled": "アンインストール済み"
       },
       "storage": {
         "dialogueDirectoryTitle": "チャットワークスペース",
@@ -14231,6 +14248,7 @@
     "browser": {
       "newTab": "新しいタブ",
       "audible": "音声を再生中",
+      "agentControlling": "エージェントがこのタブを操作中",
       "urlPlaceholder": "URL を入力または検索",
       "goBack": "戻る",
       "goForward": "進む",
@@ -15138,7 +15156,6 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
-      "silentTasks": "サイレントタスク",
       "channelSessions": "メッセージのタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
@@ -15393,6 +15410,7 @@
       "actionFailed": "操作が完了しませんでした。しばらくしてから再試行してください。",
       "deleteFailed": "削除は完了しませんでした。",
       "localCopyDeleted": "このコンピューター上の仲間のコピーのみを削除しました。",
+      "importedAutomationsNotRestored": "元のアプリにある次の自動化タスクは復元されませんでした：{{names}}。",
       "restart": "仲間を再起動",
       "restartDescription": "現在の実行を停止して再開の準備をします。会話履歴、メモリ、ファイルは保持されます。",
       "restarting": "再起動中…",
@@ -17592,7 +17610,7 @@
         "remoteOffline": "{{device}} はオフラインです。オンラインにしてから再試行してください。",
         "remoteControlOff": "{{device}} ではリモート操作が許可されていません。",
         "remoteMainTaskUnavailable": "コピー先の仲間のメインタスクを利用できません。{{device}} で「{{target}}」を開いてから、もう一度お試しください。",
-        "remoteModelUnavailable": "{{device}} で利用可能な既定モデルを設定してから再試行してください。",
+        "remoteModelUnavailable": "「{{device}}」で「プロバイダー → スマートルーティング → 仲間のモデル」を開きます。利用可能な既定のモデルを選んでから、もう一度仲間をコピーしてください。",
         "cindyBlocked": "既定の Cindy アイデンティティは別のパソコンへコピーできません。",
         "failed": "「{{name}}」の設定を {{device}} にコピーできませんでした。再試行してください。",
         "partialRemoteCreate": "「{{device}}」に「{{createdName}}」を作成しましたが、設定の適用に失敗しました。下で確定して更新を再試行してください。"
@@ -27707,7 +27725,7 @@
     },
     "requirements": {
       "platform": "Windows x64、macOS x64/arm64、Linux x64/arm64 に対応しています。対応する OS 上でビルドします。",
-      "git": "動作する Git 2.x 以降が必要です。GitHub アカウントは不要です。",
+      "git": "動作する Git 2.36 以降が必要です（古い場合は Git を更新してください）。GitHub アカウントは不要です。",
       "gitLfs": "ソースの大容量ファイル取得には Git LFS が必要です。",
       "node": "Node.js ≥ 22.12 が必要です。",
       "pnpm": "pnpm ≥ 10.7 かつ < 11 が必要です。推奨は 10.33.2 です。チェック中の自動ダウンロードは無効です。",
@@ -29800,7 +29818,7 @@
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",
-    "routesDescription": "複数のソースをひとつの選択肢にまとめます。スマートモデルは指定した複数のモデルをまとめ、ルートがその中から 1 つを選びます。スマートプロバイダーは同じプロバイダーの複数のアカウントやコンピューターを 1 つにまとめ、いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます。同じブランドのプロバイダーは自動でまとめられます。",
+    "routesDescription": "スマートモデルは指定したモデルから 1 つを選びます。スマートプロバイダーは同じプロバイダーのアカウントやコンピューターを自動でまとめます。モデルは自分で選び、ルートが接続先を選びます。時間帯でモデルを切り替えるには、スマートモデルのルートを 2 つ作り、通常のルートの「例外」で「特定の時間帯」を選びます。",
     "sourceCount_one": "ソース {{count}} 件",
     "sourceCount_other": "ソース {{count}} 件",
     "strategy": {

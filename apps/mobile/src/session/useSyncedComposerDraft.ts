@@ -1067,7 +1067,7 @@ export function useSyncedComposerDraft(
       scope.textEdit.observedRevision = Math.max(scope.textEdit.observedRevision, replay.record.revision);
     }
     if (presentHere && !supersededHandoff) {
-      clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey);
+      clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey, confirmedClearRevision);
     } else {
       const record = replay?.record;
       writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
