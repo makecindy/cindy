@@ -1980,6 +1980,13 @@ test('keeps pending Harmony remote Workers reachable while their Lead is unavail
   receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
   await until(() => !hasWorker());
 
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'lead-b', phase: 'completed', attention: false, turnInboxPolicy: 'silent' } }, 'b');
+  await until(() => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'lead-b')?.running === false);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'running', attention: false } }, 'a');
+  await until(() => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'lead-b')?.running === true);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'completed', attention: false } }, 'a');
+  await until(() => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'lead-b')?.running === false);
+
   const cachedA = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
   assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
 });
@@ -8826,6 +8833,18 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   assert.deepEqual(ids('inbox-working'), ['bound-unhandled', 'bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
+
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'orca-lead', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  const afterSilentLead = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
+  assert.deepEqual(afterSilentLead.find(s => s.key === 'inbox-working').rows.map(r => r.id), ['bound-unhandled', 'bound-handled']);
+
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'orca-worker-follow', phase: 'running', attention: false });
+  const whileWorkerRuns = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
+  assert.deepEqual(whileWorkerRuns.find(s => s.key === 'inbox-working').rows.map(r => r.id), ['bound-unhandled', 'bound-handled', 'orca-lead']);
+
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'orca-worker-follow', phase: 'completed', attention: false });
+  const afterWorkerStops = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
+  assert.deepEqual(afterWorkerStops.find(s => s.key === 'inbox-working').rows.map(r => r.id), ['bound-unhandled', 'bound-handled']);
 });
 
 test('an open group survives its computer reconnecting and leaves only when a fresh list drops it', async t => {

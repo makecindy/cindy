@@ -1431,3 +1431,79 @@ it.each(['outside inbox mode', 'with a registry row', 'for a local task'] as con
     }
   },
 );
+
+it('keeps a silenced Orca Lead visible in working while another remote or cross-device Worker is still running', () => {
+  const lead = {
+    id: 'silent-orca-lead',
+    title: 'Silent Orca Lead',
+    status: 'active',
+    orcaRole: 'lead',
+    userSendAt: '2026-12-25T08:00:00.000Z',
+    lastActivityAt: '2026-12-25T08:00:00.000Z',
+    inboxHandledAt: null,
+    lastTurnInboxPolicy: 'silent' as const,
+    deviceLinkDeviceId: 'lead-mac',
+    deviceLinkConnectionStatus: 'connected',
+  } as Session;
+  const crossWorker = {
+    id: 'cross-exec-worker',
+    title: 'Remote Worker',
+    status: 'active',
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-mac',
+      leadDeviceName: 'Lead Mac',
+      leadSessionId: 'silent-orca-lead',
+      leadTitle: 'Silent Orca Lead',
+      workerLabel: 'tester',
+    },
+  } as Session;
+  remoteProjectsStore.setDeviceSessions('lead-mac', 'Lead Mac', [lead]);
+  remoteProjectsStore.setDeviceSessions('exec-win', 'Exec Win', [crossWorker]);
+  applyRemoteSessionActivity('lead-mac', {
+    sessionId: 'silent-orca-lead',
+    phase: 'completed',
+    attention: false,
+    turnInboxPolicy: 'silent',
+  });
+  applyRemoteSessionActivity('exec-win', {
+    sessionId: 'cross-exec-worker',
+    phase: 'running',
+    attention: false,
+  });
+
+  const empty = new Set<string>();
+  const view = render(
+    <TaskInbox
+      sessions={[lead]}
+      priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+      runningSessionIds={empty}
+      attachedSessionIds={empty}
+      notifications={empty}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />,
+  );
+  const rowIds = (section: string) =>
+    Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+    ).map((node) => node.textContent);
+
+  expect(rowIds('working')).toEqual(['silent-orca-lead']);
+  expect(rowIds('inbox')).toEqual([]);
+
+  act(() => {
+    applyRemoteSessionActivity('exec-win', {
+      sessionId: 'cross-exec-worker',
+      phase: 'completed',
+      attention: false,
+    });
+  });
+  expect(rowIds('working')).toEqual([]);
+  expect(rowIds('inbox')).toEqual([]);
+  view.unmount();
+  remoteProjectsStore.removeDevice('lead-mac');
+  remoteProjectsStore.removeDevice('exec-win');
+});
