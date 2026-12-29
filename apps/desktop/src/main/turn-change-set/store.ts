@@ -1,9 +1,9 @@
 import { bindHistoryRoot, digestHistoryBytes } from './workspaceHistoryWriteCore.js';
 import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore.js';
 import {
-  gitApplyCeilingDirectories,
   probeCwdRelativeToGitRoot,
   rebaseGitDiffBlockToSubdirectory,
+  resolveGitApplyCeilingDirectories,
 } from './codexTurnDiffRebaseCore.js';
 import { createId } from '@paralleldrive/cuid2';
 import { applyPatch, createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
@@ -265,6 +265,9 @@ function filterSensitiveDiffBlocks(
   return safeBlocks.join('');
 }
 
+const UNSAFE_GIT_CEILING_MESSAGE =
+  'Cannot safely isolate Git repository discovery for this workspace path.';
+
 function isLegacyCodexSubdirectoryRecord(provider: TurnChangeProvider, cwd: string): boolean {
   if (provider !== 'codex') return false;
   const probe = probeCwdRelativeToGitRoot(cwd);
@@ -277,6 +280,9 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
     || value.unifiedDiff.length === 0
     || value.files.length === 0
   ) {
+    return false;
+  }
+  if (!resolveGitApplyCeilingDirectories(value.cwd).ok) {
     return false;
   }
   if (value.pathBase !== 'cwd' && isLegacyCodexSubdirectoryRecord(value.provider, value.cwd)) {
@@ -520,6 +526,9 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
     );
 
     entries = await Promise.all(entries.map(async (entry) => {
+      if (entry.isReversible && !resolveGitApplyCeilingDirectories(entry.cwd).ok) {
+        return { ...entry, isReversible: false };
+      }
       const needsLegacySubdirCheck = entry.isReversible
         && !cwdPathBaseIds.has(entry.id)
         && isLegacyCodexSubdirectoryRecord(entry.provider, entry.cwd);
@@ -1380,8 +1389,11 @@ function directionalPatch(
 }
 
 function gitApplyExtraEnv(cwd: string): Record<string, string> | undefined {
-  const ceiling = gitApplyCeilingDirectories(cwd);
-  return ceiling ? { GIT_CEILING_DIRECTORIES: ceiling } : undefined;
+  const ceiling = resolveGitApplyCeilingDirectories(cwd);
+  if (!ceiling.ok) {
+    throw new TurnChangeSetActionError('unsupported', UNSAFE_GIT_CEILING_MESSAGE);
+  }
+  return ceiling.value ? { GIT_CEILING_DIRECTORIES: ceiling.value } : undefined;
 }
 
 async function canApplyRecordedPatch(
@@ -1389,12 +1401,13 @@ async function canApplyRecordedPatch(
   revert: boolean,
 ): Promise<boolean> {
   const directed = directionalPatch(value, revert);
+  const extraEnv = gitApplyExtraEnv(value.cwd);
   try {
     await runGit(patchApplyArgs(directed.useReverseFlag, true), {
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
-      extraEnv: gitApplyExtraEnv(value.cwd),
+      extraEnv,
       settleAfterExit: true,
     });
     return true;
@@ -1420,12 +1433,13 @@ async function applyRecordedPatch(
   revert: boolean,
 ): Promise<void> {
   const directed = directionalPatch(value, revert);
+  const extraEnv = gitApplyExtraEnv(value.cwd);
   try {
     await runGit(patchApplyArgs(directed.useReverseFlag, false), {
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
-      extraEnv: gitApplyExtraEnv(value.cwd),
+      extraEnv,
       settleAfterExit: true,
     });
   } catch (error) {
@@ -1492,7 +1506,9 @@ export function applyTurnChangeSetAction(
           if (!isReversiblePatch(value)) {
             throw new TurnChangeSetActionError(
               'unsupported',
-              'This turn was not captured as a reversible text patch.',
+              resolveGitApplyCeilingDirectories(value.cwd).ok
+                ? 'This turn was not captured as a reversible text patch.'
+                : UNSAFE_GIT_CEILING_MESSAGE,
             );
           }
           assertTurnChangeSetWorkspace(value, workingDir);

@@ -24,9 +24,9 @@ vi.mock('../../logger.js', async (importOriginal) => {
 
 import {
   findCwdRelativeToGitRoot,
-  gitApplyCeilingDirectories,
   probeCwdRelativeToGitRoot,
   resetCodexTurnDiffRebaseDiagnosticsForTest,
+  resolveGitApplyCeilingDirectories,
 } from '../codexTurnDiffRebaseCore';
 
 function errnoError(code: string): NodeJS.ErrnoException {
@@ -53,12 +53,15 @@ describe('codexTurnDiffRebaseCore diagnostics', () => {
     const missingDir = path.join(root, 'does-not-exist', 'nested');
     expect(probeCwdRelativeToGitRoot(missingDir)).toEqual({ relative: null, failed: false });
     expect(findCwdRelativeToGitRoot(missingDir)).toBeNull();
-    expect(gitApplyCeilingDirectories(missingDir)).toBe(path.dirname(path.resolve(missingDir)));
+    expect(resolveGitApplyCeilingDirectories(missingDir)).toEqual({
+      ok: true,
+      value: path.dirname(path.resolve(missingDir)),
+    });
     expect(mocks.warn).not.toHaveBeenCalled();
   });
 
   it.each(['EACCES', 'EIO', 'ELOOP'] as const)(
-    'logs a single throttled diagnostic with controlled code %s on unexpected realpath failure while falling back',
+    'logs a single throttled diagnostic with controlled code %s on unexpected realpath failure and refuses unsafe ceiling',
     async (code) => {
       const repo = path.join(root, `repo-${code}`);
       const subdir = path.join(repo, 'packages', 'app');
@@ -81,7 +84,10 @@ describe('codexTurnDiffRebaseCore diagnostics', () => {
 
       expect(probeCwdRelativeToGitRoot(subdir, fsOps)).toEqual({ relative: 'packages/app', failed: true });
       expect(findCwdRelativeToGitRoot(subdir, fsOps)).toBe('packages/app');
-      expect(gitApplyCeilingDirectories(subdir, fsOps)).toBe(path.dirname(path.resolve(subdir)));
+      expect(resolveGitApplyCeilingDirectories(subdir, fsOps)).toEqual({
+        ok: false,
+        reason: 'realpath-failed',
+      });
 
       expect(mocks.warn).toHaveBeenCalledTimes(1);
       expect(mocks.warn).toHaveBeenCalledWith(
@@ -94,6 +100,39 @@ describe('codexTurnDiffRebaseCore diagnostics', () => {
       );
     },
   );
+
+  it('refuses ceiling construction when lexical or physical parent contains path.delimiter', () => {
+    const delimiterParent = path.join(root, `repo${path.delimiter}x`);
+    const delimiterSubdir = path.join(delimiterParent, 'app');
+    const resolvedDelimiterSubdir = path.resolve(delimiterSubdir);
+    expect(
+      resolveGitApplyCeilingDirectories(delimiterSubdir, {
+        realpathSyncNative: () => resolvedDelimiterSubdir,
+      }),
+    ).toEqual({ ok: false, reason: 'delimiter-in-parent' });
+
+    const safeAlias = path.join(root, 'alias');
+    expect(
+      resolveGitApplyCeilingDirectories(safeAlias, {
+        realpathSyncNative: () => resolvedDelimiterSubdir,
+      }),
+    ).toEqual({ ok: false, reason: 'delimiter-in-parent' });
+
+    expect(
+      resolveGitApplyCeilingDirectories(delimiterSubdir, {
+        realpathSyncNative: () => path.resolve(safeAlias),
+      }),
+    ).toEqual({ ok: false, reason: 'delimiter-in-parent' });
+
+    const fsRoot = path.parse(path.resolve(root)).root;
+    expect(
+      resolveGitApplyCeilingDirectories(fsRoot, {
+        realpathSyncNative: () => fsRoot,
+      }),
+    ).toEqual({ ok: true, value: undefined });
+
+    expect(resolveGitApplyCeilingDirectories('')).toEqual({ ok: false, reason: 'invalid-cwd' });
+  });
 
   it('logs a throttled diagnostic and marks probe failed when inspecting .git hits an unexpected error', async () => {
     const repo = path.join(root, 'broken-git-marker');

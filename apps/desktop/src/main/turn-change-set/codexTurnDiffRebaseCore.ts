@@ -131,20 +131,30 @@ export function findCwdRelativeToGitRoot(
   return probeCwdRelativeToGitRoot(cwd, fsOps).relative;
 }
 
-export function gitApplyCeilingDirectories(
+export type GitApplyCeilingResult =
+  | { ok: true; value: string | undefined }
+  | { ok: false; reason: 'invalid-cwd' | 'realpath-failed' | 'delimiter-in-parent' };
+
+export function resolveGitApplyCeilingDirectories(
   cwd: string,
   fsOps?: CodexTurnDiffPathFs,
-): string | undefined {
-  if (!cwd) return undefined;
+): GitApplyCeilingResult {
+  if (!cwd) return { ok: false, reason: 'invalid-cwd' };
   const lexical = path.resolve(cwd);
-  const physical = resolveRealPathBestEffort(cwd, fsOps).path;
-  const ceilings: string[] = [];
-  for (const dir of [physical, lexical]) {
-    const parent = path.dirname(dir);
-    if (parent === dir || parent.includes(path.delimiter) || ceilings.includes(parent)) continue;
-    ceilings.push(parent);
+  const resolved = resolveRealPathBestEffort(cwd, fsOps);
+  if (resolved.errorCode !== null) {
+    return { ok: false, reason: 'realpath-failed' };
   }
-  return ceilings.length > 0 ? ceilings.join(path.delimiter) : undefined;
+  const ceilings: string[] = [];
+  for (const dir of [resolved.path, lexical]) {
+    const parent = path.dirname(dir);
+    if (parent === dir) continue;
+    if (parent.includes(path.delimiter)) {
+      return { ok: false, reason: 'delimiter-in-parent' };
+    }
+    if (!ceilings.includes(parent)) ceilings.push(parent);
+  }
+  return { ok: true, value: ceilings.length > 0 ? ceilings.join(path.delimiter) : undefined };
 }
 
 function stripSubdirectoryPrefix(gitPath: string, cwdRelativeToGitRoot: string): string | null {

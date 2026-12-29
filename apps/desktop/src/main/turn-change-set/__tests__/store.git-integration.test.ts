@@ -2858,4 +2858,123 @@ cat
       parseDiffSpy.mockRestore();
     }
   });
+
+  it('refuses undo when the workspace parent path contains the GIT_CEILING_DIRECTORIES delimiter', async () => {
+    const repo = path.join(root, `repo${path.delimiter}x`);
+    const subdir = path.join(repo, 'app');
+    const unrelatedTarget = path.join(subdir, 'a.txt');
+    const nestedTarget = path.join(subdir, 'app', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(nestedTarget), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(unrelatedTarget, 'new\n', 'utf8');
+    await fs.writeFile(nestedTarget, 'old\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(nestedTarget, 'new\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-delimiter-parent', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-delimiter-parent', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      provider: 'codex',
+      state: 'complete',
+      files: [expect.objectContaining({ path: 'app/a.txt' })],
+    });
+    await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo')).rejects.toMatchObject({
+      name: 'TurnChangeSetActionError',
+      kind: 'unsupported',
+      message: 'Cannot safely isolate Git repository discovery for this workspace path.',
+    });
+    expect(await fs.readFile(unrelatedTarget, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(nestedTarget, 'utf8')).toBe('new\n');
+    expect(summary?.isReversible).toBe(false);
+
+    const indexPath = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1', 'index.json');
+    const rawIndex = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
+      entries: Array<Record<string, unknown>>;
+    };
+    rawIndex.entries[0] = { ...rawIndex.entries[0], isReversible: true };
+    await fs.writeFile(indexPath, `${JSON.stringify(rawIndex)}\n`, 'utf8');
+
+    const [reloaded] = await listTurnChangeSets('session-1');
+    expect(reloaded?.isReversible).toBe(false);
+    await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo')).rejects.toMatchObject({
+      name: 'TurnChangeSetActionError',
+      kind: 'unsupported',
+      message: 'Cannot safely isolate Git repository discovery for this workspace path.',
+    });
+    expect(await fs.readFile(unrelatedTarget, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(nestedTarget, 'utf8')).toBe('new\n');
+  });
+
+  it('refuses git apply before spawning git when ceiling resolution fails during undo', async () => {
+    const repo = path.join(root, 'repo-ceiling-fail-at-apply');
+    const subdir = path.join(repo, 'app');
+    const unrelatedTarget = path.join(subdir, 'a.txt');
+    const nestedTarget = path.join(subdir, 'app', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(nestedTarget), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(unrelatedTarget, 'new\n', 'utf8');
+    await fs.writeFile(nestedTarget, 'old\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(nestedTarget, 'new\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-ceiling-apply-fail', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-ceiling-apply-fail', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary?.isReversible).toBe(true);
+
+    const realResolve = codexTurnDiffRebaseCore.resolveGitApplyCeilingDirectories;
+    let calls = 0;
+    const ceilingSpy = vi.spyOn(codexTurnDiffRebaseCore, 'resolveGitApplyCeilingDirectories')
+      .mockImplementation((targetCwd, fsOps) => {
+        calls += 1;
+        if (calls >= 3) {
+          return { ok: false, reason: 'realpath-failed' };
+        }
+        return realResolve(targetCwd, fsOps);
+      });
+    try {
+      await expect(applyTurnChangeSetAction('session-1', summary!.id, 'undo')).rejects.toMatchObject({
+        name: 'TurnChangeSetActionError',
+        kind: 'unsupported',
+        message: 'Cannot safely isolate Git repository discovery for this workspace path.',
+      });
+    } finally {
+      ceilingSpy.mockRestore();
+    }
+
+    expect(calls).toBe(3);
+    expect(await fs.readFile(unrelatedTarget, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(nestedTarget, 'utf8')).toBe('new\n');
+  });
 });
