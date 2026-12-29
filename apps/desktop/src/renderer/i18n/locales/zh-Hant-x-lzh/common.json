@@ -6710,6 +6710,7 @@
       "autoReviewBillingHint": "Cindy 應用程式之自動覆核，先用內建審核之模型，後用輔佐模型：先付費之 Cindy AI 審核模型，次可用之內建 OpenAI 訂閱審核模型。故僅易輔佐模型，不能免審核耗君之 Cindy AI 餘額。自擬輔佐之鏈，須待此等內建候選皆不可用，方一試。引擎自有之原生覆核，與此應用自動覆核非一事。",
       "autoReviewDisableCindyHint": "若全不用 Cindy AI，可於模型供方停用 Cindy AI 供方，並於自擬中擇他方之模型。停用供方為全域之舉：其模型無處可用，不獨審核與輔佐功能，自動之薦亦不可用。縱如此，可用之 OpenAI 訂閱審核模型，仍先於君自擬之備而試。",
       "compatibilityHint": "此列相容之文字模型。唯生圖之來源及未支援之協定（含 Google 原生協定）不列。欲用 Gemini 文字模型，可添採用 OpenAI Chat 之 Google Gemini API 連線。",
+      "remoteModelsHint": "他人分享予君之模型，及君他機之模型，亦可擇。輔佐之文，送供模型之機處之；其機須在線，且 Cindy 已更新至支援此能之版。自動審核、語音潤色，不用此等模型。",
       "claudeSubscriptionHint": "Claude 訂閱供內建 Claude Code 引擎之用。欲於此用 Claude 模型，請擇已設 API 金鑰之相容供方。API 用量與訂閱分計。",
       "signInHint": "登門 Cindy 後方可用自薦；未登門時，請於自擬中擇已設之他供方模型。",
       "chooseAgent": "擇 Agent",
