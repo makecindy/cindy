@@ -300,6 +300,9 @@
     },
     "src/pipeline/template.ts": {
       "upstreamSha256": "d40d5c10552395ddf8763fa938566cb40488100e13da3602acee6751e287b28b"
+    },
+    "clis/twitter/reply-dm.js": {
+      "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
     }
   },
   "files": {
@@ -1372,7 +1375,7 @@
     "clis/twitter/post.js": "2e3e0a2c572d622e52ea0b380118b86cb9a0cc67ddc5da3dfd6bb9a300e0a8f8",
     "clis/twitter/profile.js": "a92e986946b35c58c8b7bc0b43ab991709eaf668034abc7f98a040d4712f6f49",
     "clis/twitter/quote.js": "0d4a034d0a6413b9097df752ca1b4edee1cbc66f4030811ba4a72e5a1da2bdf7",
-    "clis/twitter/reply-dm.js": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302",
+    "clis/twitter/reply-dm.js": "d158d22359492069b4d5300f886d36a1e87290a665d684aadf35f95e09f75997",
     "clis/twitter/reply.js": "fde66524f411fe431cb0582cd7fdec7aa9b8bdd972393760017e5018c403bb3d",
     "clis/twitter/retweet.js": "ba2b5924d3a847e2865c1ba5b3ba1e90b7e30561e5b6d6531ad4bb1ce9f68042",
     "clis/twitter/search.js": "4934ccd483c965cb6849b2cf8f97785dc2d6a564beb231919ebc7973f4b78193",

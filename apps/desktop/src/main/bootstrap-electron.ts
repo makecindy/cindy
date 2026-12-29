@@ -40,7 +40,7 @@ import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostCom
 import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLinkPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
-import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, hostLocalAgentControls, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
@@ -374,7 +374,13 @@ import {
 } from './updateRelaunchSafety';
 import {
   cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
+  hasResidualManagedCliFiles,
+  installManagedCli,
+  isManagedCliDisabled,
+  isManagedCliEnvDisabled,
   prepare as binaryPrepare,
+  setManagedCliDisabled,
+  uninstallManagedCli,
 } from './agent-binaries';
 import { fetchManifest, getCachedManifest } from './manifestService.js';
 import { RendererBootGuard } from './renderer-boot-guard';
@@ -1122,6 +1128,8 @@ import {
   finalizeCodexAfterAuthModeChange,
   readCodexRuntimeRoute,
   broadcastClaudeAuthStateChanged,
+  broadcastCodexAuthStateChanged,
+  stopLocalManagedCliRuntime,
   refreshSelectableModelsAndBroadcast,
   broadcastXaiAuthStateChanged,
   refreshProviderAccessAfterAuthChange,
@@ -1237,6 +1245,7 @@ import {
   startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
+  resetAgentPrewarmerForOwnerBoundary,
   collectAgentInputQueueScanTexts,
   flushPluginTaskLifecycle,
   createAutomationUserTurnGitBaselineHooks,
@@ -1435,12 +1444,23 @@ import {
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
-import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
+import { clearBinaryVersionCache, registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
+import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
+import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
+import {
+  openInitialEngineRootDialog,
+  showInitialEngineChoicePrompt,
+  showInitialEngineChoiceWarning,
+} from './agent-binaries/initialEngineChoiceDialog.desktop.js';
 import { localEngine, localEngineErrorCode, windowsSource } from './agent-binaries/windows-local.js';
-import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
+import {
+  abortBinaryBackgroundUpdate,
+  startBinaryBackgroundUpdates,
+  stopBinaryBackgroundUpdates,
+} from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
@@ -2186,6 +2206,12 @@ function installHostClientMode(): boolean {
   const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
     readOwner: () => { const state = authManager.getAuthState(); return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration }; },
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
+    createWindowTask: async (event, body) => {
+      const entry = findHostIpcEntry('local-db:sessions:create:v2');
+      const document = capturePickerDocument?.(event.sender, event);
+      if (!entry || !document) throwIpcError('PRECONDITION_FAILED', 'Task creation requires an active window');
+      return invokeWithWorktreeProgress(event, entry, [body], document);
+    },
     assertTrusted: assertTrustedAppRendererEvent,
     readOwnerStamp: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     relaunchActivity: relaunchActivityPolicy,
@@ -2295,6 +2321,17 @@ function installHostClientMode(): boolean {
     boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
   const worktreeCreates = new Map<string, { sender: Electron.WebContents; signal: AbortSignal; count: number }>();
+  const invokeWithWorktreeProgress = async (event: Electron.IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[],
+    document: { id: string; signal: AbortSignal }) => {
+    const waiting = worktreeCreates.get(document.id) ?? { sender: event.sender, signal: document.signal, count: 0 };
+    waiting.count++;
+    worktreeCreates.set(document.id, waiting);
+    try {
+      return await ipcProxy.invoke(entry, args, document);
+    } finally {
+      if (--waiting.count === 0) worktreeCreates.delete(document.id);
+    }
+  };
   let hostAppearanceConnectionId = 0;
   const hostThemeSelection = createHostThemeSelectionController();
   const hostWindowZoom = createHostWindowZoomController();
@@ -2852,16 +2889,7 @@ function installHostClientMode(): boolean {
           authorize: selection => ipcProxy.invoke(entry, [selection], document),
         });
       }
-      if (entry.channel === 'worktree:create') {
-        const waiting = worktreeCreates.get(document.id) ?? { sender: event.sender, signal: document.signal, count: 0 };
-        waiting.count++;
-        worktreeCreates.set(document.id, waiting);
-        try {
-          return await ipcProxy.invoke(entry, args, document);
-        } finally {
-          if (--waiting.count === 0) worktreeCreates.delete(document.id);
-        }
-      }
+      if (entry.channel === 'worktree:create') return invokeWithWorktreeProgress(event, entry, args, document);
       const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
         || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
         || entry.channel === 'skillhub:install';
@@ -4362,6 +4390,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     clearWorkingDirectoryRecoveryForOwnerBoundary();
     disposeRemoteStartupRecoveriesForOwnerBoundary();
     stopOrcaRemoteWorkersForOwnerBoundary();
+    resetAgentPrewarmerForOwnerBoundary();
     const releaseEndedSuppression = beginSessionTurnEndedSuppression();
     try {
       try {
@@ -4628,6 +4657,10 @@ const sidebarTabWindowsController = new SidebarTabWindowsController({
 registerSidebarTabWindowIpc({
   controller: sidebarTabWindowsController,
   getMainWindow: () => mainWindowRef,
+  isGroupSidebar: sender => {
+    const session = rsbWindowController.getContext()?.sessionId;
+    return !!session?.startsWith('bot-group:') && rsbWindowController.getHandoffWindowForSession(session)?.webContents === sender;
+  },
 });
 setRightSidebarTabsChangeBroadcaster((sessionId, senderWebContentsId) => {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -7890,14 +7923,18 @@ const registerIpcHandlers = () => {
     if (!status.loggedIn) resetProviderModelAutoRefreshCooldowns('anthropic');
     syncAnthropicModelsWithClaudeLogin(status);
   }, { includeDisplayNameChanges: false });
-  if (!isNativeProviderAuthRevoked('anthropic')) void readClaudeCliLoginStatus();
+  if (!isNativeProviderAuthRevoked('anthropic') && !isManagedCliDisabled('claude-code')) {
+    void readClaudeCliLoginStatus();
+  }
   startLegacyClaudeConfigMigration();
   app.once('will-quit', () => {
     cancelClaudeCliLogin();
     void closeCliProxyBridge();
   });
   ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_STATUS, async () => {
-    if (isNativeProviderAuthBound('anthropic')) await readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
+    if (isNativeProviderAuthBound('anthropic') && !isManagedCliDisabled('claude-code')) {
+      await readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
+    }
     return { authorized: hasClaudeNativeLogin() };
   });
   const nativeOAuth = createNativeOAuthCommands({
@@ -9007,15 +9044,29 @@ const registerIpcHandlers = () => {
 
   };
 
-  const chooseEngineRoot = () => dialog.showOpenDialogSync({
-    title: t('settings.about.storage.engineRoot'),
-    properties: ['openDirectory', 'createDirectory'],
-  })?.[0];
+  const resolveEngineDialogParent = (sender?: Electron.WebContents): BrowserWindow | null => {
+    const owner = sender ? BrowserWindow.fromWebContents(sender) : null;
+    if (owner && !owner.isDestroyed()) return owner;
+    return mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
+  };
+
+  const chooseEngineRoot = async (parentWindow?: BrowserWindow | null) => {
+    if (isQuitting) return undefined;
+    const chosen = await openInitialEngineRootDialog(
+      t('settings.about.storage.engineRoot'),
+      parentWindow ?? resolveEngineDialogParent(),
+    );
+    if (isQuitting) return undefined;
+    return chosen;
+  };
 
   if (!hostClientMode) {
     if (process.platform === 'win32') {
       ipcMain.handle('engine-root:source', async (event, kind, action) => {
         assertTrustedAppRendererEvent(event);
+        if (action === 'choose' && isManagedCliKind(kind) && isManagedCliDisabled(kind)) {
+          throwIpcError('PRECONDITION_FAILED', 'managed cli is uninstalled');
+        }
         try {
           return await windowsSource(kind, action);
         } catch (error) {
@@ -9029,11 +9080,15 @@ const registerIpcHandlers = () => {
       });
     }
     for (const action of ['get', 'choose', 'reset'] as const) {
-      ipcMain.handle('engine-root:' + action, (event) => {
+      ipcMain.handle('engine-root:' + action, async (event) => {
         assertTrustedAppRendererEvent(event);
         try {
-          const directory = action === 'choose' ? chooseEngineRoot() : action === 'reset' ? '' : undefined;
-          if (directory !== undefined) saveEngineRoot(directory);
+          const directory = action === 'choose'
+            ? await chooseEngineRoot(resolveEngineDialogParent(event.sender))
+            : action === 'reset'
+              ? ''
+              : undefined;
+          if (directory !== undefined && !isQuitting) saveEngineRoot(directory);
           return configuredEngineRoot();
         } catch {
           console.warn('Managed engine directory request failed', action);
@@ -9041,6 +9096,78 @@ const registerIpcHandlers = () => {
         }
       });
     }
+    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }>>();
+    ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+        throwIpcError('INVALID_PARAMS', 'kind and action required');
+      }
+      if (action === 'get') {
+        const disabled = isManagedCliDisabled(kind);
+        return {
+          disabled,
+          lockedByEnv: isManagedCliEnvDisabled(kind),
+          hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
+        };
+      }
+      const existing = managedCliInFlight.get(kind);
+      if (existing) {
+        throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
+      }
+      const task = (async () => {
+        if (action === 'uninstall') {
+          setManagedCliDisabled(kind, true);
+          await abortBinaryBackgroundUpdate(kind);
+          await stopLocalManagedCliRuntime(kind);
+          clearBinaryVersionCache();
+          const result = await uninstallManagedCli(kind);
+          const cleanupIncomplete = result.failures.length > 0;
+          if (cleanupIncomplete) {
+            console.warn('Managed CLI uninstall incomplete', {
+              kind,
+              failedCount: result.failures.length,
+              reasons: result.failures.map(({ targetKind, stage, code }) => ({ targetKind, stage, code })),
+            });
+          }
+          await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
+          noteModelAccessAgentBinariesReady();
+          return {
+            disabled: true,
+            lockedByEnv: isManagedCliEnvDisabled(kind),
+            cleanupIncomplete,
+            hasResidualFiles: cleanupIncomplete || hasResidualManagedCliFiles(kind),
+          };
+        }
+        if (isManagedCliEnvDisabled(kind)) {
+          throwIpcError('PRECONDITION_FAILED', 'engine disabled by environment');
+        }
+        const prepared = await installManagedCli(kind, AbortSignal.timeout(180_000));
+        if (!prepared.ready) {
+          console.warn('Managed CLI install failed', { kind, error: prepared.error ?? 'unknown' });
+          throwIpcError('INTERNAL', 'managed cli install failed');
+        }
+        clearBinaryVersionCache();
+        await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
+        noteModelAccessAgentBinariesReady();
+        return {
+          disabled: false,
+          lockedByEnv: false,
+          cleanupIncomplete: false,
+          hasResidualFiles: false,
+        };
+      })().finally(() => {
+        if (managedCliInFlight.get(kind) === task) {
+          managedCliInFlight.delete(kind);
+        }
+      });
+      managedCliInFlight.set(kind, task);
+      return task;
+    });
   }
 
   const engineStartup = createDesktopEngineStartup({
@@ -9052,6 +9179,7 @@ const registerIpcHandlers = () => {
     hasCachedManifest: () => getCachedManifest() !== null,
     fetchManifest,
     prepare: binaryPrepare,
+    isEngineDisabled: isManagedCliDisabled,
     cleanupObsoleteVersions: cleanupObsoleteAgentBinaryVersions,
     isClaudeAuthRevoked: () => isNativeProviderAuthRevoked('anthropic'),
     refreshClaudeLoginStatus: readClaudeCliLoginStatus,
@@ -9079,46 +9207,42 @@ const registerIpcHandlers = () => {
   retryPiRuntimeAfterNetworkRecovery = engineStartup.retryPi;
   disposePiRuntimeRecovery = engineStartup.dispose;
   onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
+  const initialEngineChoice = createInitialEngineChoiceRunner({
+    isQuitting: () => isQuitting,
+    needsChoice: () => !hostClientMode && app.isPackaged && !isCindyPersonalRuntime()
+      && !(isManagedCliDisabled('claude-code') && isManagedCliDisabled('codex'))
+      && needsInitialEngineChoice(),
+    isWindows: process.platform === 'win32',
+    userDataPath: () => app.getPath('userData'),
+    translate: t,
+    showPrompt: (options) => showInitialEngineChoicePrompt(options, resolveEngineDialogParent()),
+    showWarning: (message) => showInitialEngineChoiceWarning(message, resolveEngineDialogParent()),
+    chooseEngineRoot: () => chooseEngineRoot(resolveEngineDialogParent()),
+    chooseWindowsLocalEngine: (kind) => windowsSource(kind, 'choose', true),
+    onWindowsLocalEngineError: (kind, error) => {
+      console.warn('Initial local engine selection failed', {
+        kind,
+        code: localEngineErrorCode(error),
+      });
+    },
+    selectInitialEngineRoot,
+    syncEngineRootProcessMarkers,
+    onEngineRootError: () => {
+      console.warn('Initial managed engine directory unavailable');
+    },
+  });
   ipcMain.handle('check-environment', async (event) => {
-    if (!hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice()) {
-      const localChoices = process.platform === 'win32'
-        ? ['Claude Code', 'Codex'].map(name => name + ' — ' + t('settings.about.storage.localEngine'))
-        : [];
-      const selected = new Map<string, string>();
-      while (true) {
-        const choice = dialog.showMessageBoxSync({
-          message: t('settings.about.storage.engineRoot'),
-          detail: [app.getPath('userData'), ...selected.values()].join('\n'),
-          buttons: [t('settings.about.storage.projectsRootDefault'), t('settings.about.storage.taskExportDirectoryChoose'), ...localChoices],
-          defaultId: 0, cancelId: 0,
-        });
-        if (choice >= 2 && localChoices.length) {
-          assertTrustedAppRendererEvent(event);
-          const kind = choice === 2 ? 'claude-code' : 'codex';
-          try {
-            const source = await windowsSource(kind, 'choose', true);
-            if (source.path) selected.set(kind, source.path);
-          } catch (error) {
-            console.warn('Initial local engine selection failed', {
-              kind,
-              code: localEngineErrorCode(error),
-            });
-            dialog.showMessageBoxSync({ type: 'warning', message: t('settings.about.storage.localEngineError') });
-          }
-          continue;
-        }
-        const directory = choice === 1 ? chooseEngineRoot() : '';
-        if (directory === undefined) continue;
-        try {
-          selectInitialEngineRoot(directory);
-          syncEngineRootProcessMarkers();
-          break;
-        } catch {
-          console.warn('Initial managed engine directory unavailable');
-          dialog.showMessageBoxSync({ type: 'warning', message: t('settings.about.storage.engineRootError') });
-          if (!directory) break;
-        }
-      }
+    const shouldContinue = await initialEngineChoice.ensure(() => assertTrustedAppRendererEvent(event));
+    if (!shouldContinue || isQuitting) {
+      const skipped = { status: 'skipped' as const };
+      return {
+        claudeCode: skipped,
+        codex: skipped,
+        pi: skipped,
+        ripgrep: skipped,
+        allPassed: false,
+        platform: process.platform as 'darwin' | 'win32' | 'linux',
+      };
     }
     return engineStartup.checkEnvironment();
   });
@@ -12314,7 +12438,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }, hostClientMode);
   initLogUploadService();
   initStructuredDiagnosticsService();
-  initCrashDiagnosisService();
+  initCrashDiagnosisService(hostClientMode);
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {
     void warmStaleProcessProvenance().catch(() => {});
@@ -12327,7 +12451,7 @@ async function initializeReadyDesktop(): Promise<void> {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef });
+  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);

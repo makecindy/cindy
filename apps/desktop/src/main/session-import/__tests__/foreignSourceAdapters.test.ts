@@ -769,7 +769,7 @@ describe('foreign source adapters', () => {
     }
   });
 
-  it('Antigravity reads transcripts and sets preferredPluginEngine to antigravity', async () => {
+  it('Antigravity reads transcripts and continues them in the matching plugin engine', async () => {
     const agyRoot = path.join(home, 'agy-home');
     const prev = process.env.ANTIGRAVITY_HOME;
     process.env.ANTIGRAVITY_HOME = agyRoot;
@@ -785,7 +785,9 @@ describe('foreign source adapters', () => {
       db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)').run('conv-sub', 'Subagent run', JSON.stringify([`file://${project()}`]), 1, 'conv-1', 1700000001000, 1700000002000);
       db.close();
 
-      expect(antigravityAdapter.preferredPluginEngine).toBe('antigravity');
+      const engine = { ghostId: 'cindy-antigravity-acp', harnessId: 'agy', providerId: 'acp-plugin:cindy-antigravity-acp:agy', name: 'Antigravity' };
+      expect(antigravityAdapter.preferredPluginEngine!(engine)).toBe(true);
+      expect(antigravityAdapter.preferredPluginEngine!({ ghostId: 'other', harnessId: 'x', providerId: 'acp-plugin:other:x', name: 'Other' })).toBe(false);
       const { listed, messages } = await readAll(antigravityAdapter);
       expect(listed.internalCount).toBe(1);
       expect(listed.sessions.map((s) => [s.sourceSessionId, s.title, path.resolve(s.cwd!)])).toEqual([['conv-1', 'Refactor Auth Flow', project()]]);

@@ -95,9 +95,11 @@ describe('source mapping', () => {
     expect.soft(poolsAt(firstDeadline - 1)).toMatchObject([{ status: 'cached', remaining: 83, limit: 100, expires_at: expiresAt }]);
     expect.soft(poolsAt(firstDeadline)).toMatchObject([{ status: 'expired', remaining: null }]);
     expect.soft(infoAt(firstDeadline - 1)).toMatchObject({ status: 'available',
-      balances: [{ currency: 'credits', remaining: 83, total: 100, resetsAt: firstDeadline }],
+      balances: [{ currency: 'credits', remaining: 83, total: 100, resetsAt }],
     });
-    expect.soft(infoAt(firstDeadline)).toEqual({ status: 'stale', updatedAt: NOW, windows: [] });
+    expect.soft(infoAt(firstDeadline)).toEqual({
+      status: firstDeadline === expiresAt ? 'unavailable' : 'stale', updatedAt: NOW, windows: [],
+    });
     const reading = projectProviderAccountUsage([source], source.providerId, firstDeadline - 1);
     expect(reading).toMatchObject({ status: 'available', accounts: [{ status: 'available',
       windows: [{ usedPercent: 17, resetsAtMs: resetsAt, expiresAtMs: expiresAt, allowance: { unit: 'credits', remaining: 83, total: 100 } }],

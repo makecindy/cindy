@@ -97,7 +97,8 @@ describe('provider-info cache projection', () => {
     const balance = { currency: 'credits', remaining: 0, total: 5, resetsAt: now / 1000 + 60, expiresAt: now };
     const later = { currency: 'premiumRequests', remaining: 2, total: null, resetsAt: now / 1000 + 30 };
     const facts = { balances: [balance, later] };
-    expect(quota(facts, now - 1)?.balances).toHaveLength(2);
+    expect(quota(facts, now - 1)?.balances).toMatchObject([{ resetsAt: now + 60_000 }, { resetsAt: now + 30_000 }]);
+    expect(quota({ balances: [{ ...balance, resetsAt: null }] }, now - 1)?.balances).toMatchObject([{ resetsAt: null }]);
     expect(quota(facts, now)).toMatchObject({ status: 'available', windows: [],
       balances: [{ currency: later.currency, remaining: 2, total: null, resetsAt: now + 30_000 }] });
     expect(quota(facts, now + 30_000)).toEqual({ status: 'stale', updatedAt: now - 30_000, windows: [] });

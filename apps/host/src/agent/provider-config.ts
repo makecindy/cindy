@@ -31,7 +31,11 @@ import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-lo
 import { setActiveCatalog, setCustomProviders, setCustomProviderConfigs, setSubscriptionPoolProviders, setLocalCatalogOverrides, getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { publishSubscriptionPoolProviders } from '../../../desktop/src/main/maker-host/subscriptionPoolCatalog.js';
 import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
-import { providerAccounts, readCreatedSubscriptionProvidersIfReadable } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import {
+  providerAccounts,
+  readCreatedSubscriptionProvidersIfReadable,
+  readSubscriptionAccountPoolViewFields,
+} from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
@@ -362,6 +366,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       if (!readOnly()) await claudeAccounts.warm();
       const service = createProviderService({
         getCatalog: getActiveCatalog,
+        projectProvider: provider => {
+          const poolFields = readSubscriptionAccountPoolViewFields(provider.id);
+          return poolFields ? { ...provider, ...poolFields } : provider;
+        },
         getProviderConnectionIcons: readProviderConnectionIcons,
         getProviderPresentation: readProviderPresentation,
         getModelAccess: readModelDisableOverrides,

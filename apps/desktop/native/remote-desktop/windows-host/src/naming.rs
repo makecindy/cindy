@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use crate::consent::Consent;
 use crate::win::*;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -60,7 +61,7 @@ pub struct Installation {
     pub install: PathBuf,
     pub id: String,
     pub staged: PathBuf,
-    pub development: bool,
+    pub consent: Consent,
 }
 
 impl Installation {
@@ -73,11 +74,11 @@ impl Installation {
             staged: staged_dir(&program_files, &id),
             install: install.to_owned(),
             id,
-            development: false,
+            consent: Consent::Session,
         })
     }
     pub fn for_development(mut self) -> Self {
-        self.development = true;
+        self.consent = Consent::Development;
         self
     }
     pub fn service(&self) -> String {
@@ -102,7 +103,7 @@ pub struct StagedCopy {
 #[derive(Clone)]
 pub struct InstallRecord {
     pub path: PathBuf,
-    pub development: bool,
+    pub consent: Consent,
 }
 
 impl StagedCopy {
@@ -134,11 +135,7 @@ impl StagedCopy {
             std::fs::read_to_string(self.dir.join(INSTALL_RECORD)).stage(Step::StageRecord)?;
         let mut lines = record.lines();
         let install = PathBuf::from(lines.next().unwrap_or_default().trim());
-        let development = match lines.next().map(str::trim) {
-            None | Some("") => false,
-            Some("development") => true,
-            Some(_) => return refuse(Step::StageRecord),
-        };
+        let consent = Consent::parse(lines.next()).ok_or(Failure::new(Step::StageRecord, 0))?;
         if lines.next().is_some() {
             return refuse(Step::StageRecord);
         }
@@ -147,7 +144,7 @@ impl StagedCopy {
         }
         Ok(InstallRecord {
             path: install,
-            development,
+            consent,
         })
     }
 }

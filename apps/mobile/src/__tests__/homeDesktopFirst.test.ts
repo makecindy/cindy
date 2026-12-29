@@ -814,7 +814,8 @@ describe('mobile home desktop-first surface', () => {
   it('keeps presence global while reconnecting only the visible Home sync scope', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
-    expect(source).toContain('void loadHome({ visible: false });');
+    expect(source).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(source).toContain('void loadHome(request);');
     expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId,\s*homeDeviceDirectoryScopeKey\)/);
     expect(source).toContain('await syncInFlightRef.current;');
     expect(source).toMatch(/startBoundedStartupRead\(\s*loadDeviceIdentityCache\(\)/);
@@ -897,7 +898,8 @@ describe('mobile home desktop-first surface', () => {
     expect(silentSync).toContain('!deviceIdentityCacheReady');
     expect(silentSync).toContain('!homeListCacheHydrated');
     expect(silentSync).toContain('!homeViewPreferencesHydrated');
-    expect(silentSync).toContain('void loadHome({ visible: false });');
+    expect(silentSync).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(silentSync).toContain('void loadHome(request);');
     expect(silentSync).toContain('useFocusEffect(');
     expect(silentSync).toContain('startSilentHomeSync();');
     expect(silentSync).toContain("AppState.addEventListener('change'");

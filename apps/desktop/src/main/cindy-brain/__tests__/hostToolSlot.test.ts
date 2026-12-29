@@ -1661,6 +1661,37 @@ describe('provider-info host tool', () => {
     handlePluginHostToolRequest('dashboard', { type: 'host-tool-request', server: 'provider-info', tool: 'inspect', args },
       () => true, f.ports);
 
+  it.each([60_000, 0, -1])('keeps Qianfan expiry separate from resets with %i ms left', async remainingMs => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const f = fixture();
+      f.ghost.manifest.agent!.hostTools = ['usage'];
+      const now = Date.now();
+      const providerId = 'qianfan-personal';
+      f.ports.providerInfo = async () => ({
+        connected: true, topology: 'local', accessKind: 'subscription', billingMode: 'subscription',
+        source: {
+          kind: 'subscription', family: 'qianfan-personal', id: providerId, providerId,
+          logoSvg: '', brand: '', account: null, plan: null, credits: null, creditsUnlimited: false,
+          prepaidUsd: null, updatedAtMs: now - 1000,
+          windows: [{ kind: 'period', label: 'plan_cycle', windowMinutes: 0, usedPercent: 25,
+            resetsAtMs: null, expiresAtMs: now + remainingMs,
+            allowance: { unit: 'credits', remaining: 75, total: 100 } }],
+        },
+      });
+      const response = (await call(f, { providerId, agentKind: 'codex' })).content[0];
+      const { quota } = JSON.parse(response.type === 'text' ? response.text : '{}');
+      expect(quota).toEqual({
+        updatedAt: now - 1000, windows: [],
+        ...(remainingMs > 0 ? { status: 'available', balances: [
+          { currency: 'credits', remaining: 75, total: 100, resetsAt: null },
+        ] } : { status: 'unavailable' }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('requires approved usage before resolving any route', async () => {
     const f = fixture();
     f.ports.providerInfo = vi.fn();
