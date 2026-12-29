@@ -655,7 +655,7 @@ describe('local non-Pi model switch confirmation window', () => {
     );
   });
 
-  it('keeps protecting remote tasks whose target window is unknown', async () => {
+  it('keeps protecting remote tasks whose target window is unknown and explains why', async () => {
     const h = setup({
       providers: [],
       used: 240_000,
@@ -664,6 +664,15 @@ describe('local non-Pi model switch confirmation window', () => {
     await expect(
       h.guard('custom-model', undefined, 'custom-source'),
     ).resolves.toBe(false);
+    expect(h.toast.error).toHaveBeenCalledWith('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', { duration: 5000 });
+  });
+
+  it('explains why final window confirmation is rejected when usage is unknown', async () => {
+    const h = setup({ providers: [provider([verifiedSmall])], used: 100_000 });
+    await expect(
+      h.guard('small-model', undefined, 'custom-source', 200_000, undefined, true, true),
+    ).resolves.toBe(false);
+    expect(h.toast.error).toHaveBeenCalledWith('ipcError.MODEL_CONTEXT_USAGE_UNKNOWN', { duration: 5000 });
   });
 
   it('resolves the catalog current window for SSH Claude Code tasks before runtime usage reports a window, while still blocking overflow', async () => {

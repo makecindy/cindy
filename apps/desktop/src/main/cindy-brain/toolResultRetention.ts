@@ -2,7 +2,6 @@ import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, re
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { localCallInput } from '../../shared/pluginCallMessage.js';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 
@@ -523,7 +522,7 @@ export function withRetainedToolResults(
   return {
     enabled: (sessionId, phase) => base.enabled(sessionId, phase),
     run: async (sessionId, event, signal) => {
-      if (event.phase !== 'result' || localCallInput(event.toolName,event.input)) return base.run(sessionId, event, signal);
+      if (event.phase !== 'result') return base.run(sessionId, event, signal);
       if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
       const rootDir = resolveRoot();
       const ownerId = readOwnerId();

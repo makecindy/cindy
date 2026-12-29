@@ -160,23 +160,8 @@ describe('short tool output followed by a status label', () => {
   const label = (ids: string[], summary: string, scope: 'turn' | 'background' = 'turn') =>
     onToolResultEvent(SESSION, { summary, toolUseIds: ids }, null, scope);
 
-  it.each([
-    ['main', 'main'],
-    ['', 'Exit 0'],
-    [' \n', 'Exit 0'],
-  ])('keeps unresolved output %j live while protecting the stored result', async (output, expected) => {
-    expect(full('unknown', output)).toBeNull();
-    expect(label(['unknown'], 'Exit 0')).toMatchObject({ content: expected });
-    await drainPersistQueue();
-    expect(createdToolResults()).toEqual([expect.objectContaining({
-      content: '[Cindy:plugin-call:v1]',
-    })]);
-    expect(updateMessageContent).not.toHaveBeenCalled();
-  });
-
   it('keeps output and status when the result arrives before its call is known', async () => {
     expect(full('early', 'main')).toBeNull();
-    use('early');
     expect(label(['early'], 'Exit 0')).toMatchObject({ content: 'main', toolResultIsError: false });
     await drainPersistQueue();
     expect(createdToolResults()).toEqual([expect.objectContaining({
@@ -188,7 +173,6 @@ describe('short tool output followed by a status label', () => {
 
   it.each(['', ' \n'])('shows the label when early output is %j', async (output) => {
     full('early', output);
-    use('early');
     expect(label(['early'], 'Exit 0')).toMatchObject({ content: 'Exit 0' });
     await drainPersistQueue();
     expect(createdToolResults()).toEqual([expect.objectContaining({ content: 'Exit 0' })]);

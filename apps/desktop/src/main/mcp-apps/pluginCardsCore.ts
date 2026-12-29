@@ -43,7 +43,6 @@ async function publishPluginAppResult(
   result: unknown,
   attachmentHashes: readonly string[] = [],
   handoffFiles: readonly GhostHandoffFile[] = [],
-  volatile = false,
 ): Promise<void> {
   const declared = ghost.manifest.tools?.find((tool) => tool.name === name);
   if (!declared || !getPluginToolUi(ghost.manifest)?.tools[name]?.resourceUri) return;
@@ -85,7 +84,7 @@ async function publishPluginAppResult(
     tool,
     arguments: args,
   };
-  const clientId = `mcp-app:${volatile ? 'live:' : ''}${randomUUID()}`;
+  const clientId = `mcp-app:${randomUUID()}`;
   await host.updateResult(sessionId, clientId, record, owner);
   config.plugin.assertCurrent(sessionId);
   await host.updateResult(

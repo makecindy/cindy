@@ -128,6 +128,7 @@ describe('card click lifecycle', () => {
   it('keeps a slow click locked with its processing text, then reports it unconfirmed instead of reverting', async () => {
     const { tracker, dispatcher, sendToGhost, changes, lastClickId } = setup();
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
+    expect(tracker.hasPendingForGhost('github')).toBe(true);
     expect(lastClickId()).toMatch(/^click\d{6}$/);
     expect(tracker.view('call')).toMatchObject({ actionId: 'pr:publish', label: 'Publishing…', phase: 'pending' });
 
@@ -138,6 +139,7 @@ describe('card click lifecycle', () => {
 
     vi.advanceTimersByTime(37_000);
     expect(tracker.view('call')?.phase).toBe('unconfirmed');
+    expect(tracker.hasPendingForGhost('github')).toBe(false);
     expect(changes.map(c => c.pending?.phase ?? null)).toEqual(['pending', 'slow', 'unconfirmed']);
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
   });
@@ -475,6 +477,20 @@ describe('buttons that need the task workspace', () => {
       await vi.waitFor(() => expect(tracker.view('call')?.phase).toBe('rejected'));
       expect(sendToGhost).not.toHaveBeenCalled();
     }
+  });
+
+  it('does not forward a click to a new plugin revision approved during restore', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    let revision = 'original';
+    const { tracker, dispatcher, sendToGhost } = setup(PLAY, {
+      ...restoring(() => ready.promise),
+      getGhost: id => ({ ...ghost(id), approval: { state: 'approved', revision } }),
+    });
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+    revision = 'replacement';
+    ready.resolve(true);
+    await vi.waitFor(() => expect(tracker.view('call')?.phase).toBe('rejected'));
+    expect(sendToGhost).not.toHaveBeenCalled();
   });
 
   it('switches from restoring text back to the button’s own processing text once the workspace is back', async () => {

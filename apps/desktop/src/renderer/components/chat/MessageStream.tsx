@@ -21,6 +21,7 @@ import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
 export { botProcessItems, simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { placeBotTaskCardsAfterIntroduction } from '@cindy/maker-shared/botCollaboration';
 import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 
 import {
@@ -66,6 +67,7 @@ import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
   groupWorkRuns,
+  isAssistantAnswerCandidate,
   isCompletedAssistantMessage,
   messageTs,
   renderItemStartMs,
@@ -92,6 +94,7 @@ import {
   getLatestMessageTodoState,
   isAgentPlanToolName,
   isPlanUserBoundary,
+  isSteerUserRow,
   isSubagentInternalMessage,
 } from '@cindy/maker-shared/message-render';
 import {
@@ -915,6 +918,30 @@ export function collectTurnFinalAssistantClientIds(messages: readonly ChatMessag
   return out;
 }
 
+function collectProgressIds(items: readonly RenderItem[], running: boolean): Set<string> {
+  const ids = new Set<string>();
+  let activeTurn = running;
+  let hasFollowingWork = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.type === 'message' && item.message.role === 'user' && !isSteerUserRow(item.message)) {
+      if (item.pending || isContinuationMessage(item.message)) continue;
+      activeTurn = false;
+      hasFollowingWork = false;
+    } else if (activeTurn && (item.type === 'work_group' || item.type === 'tool_segment' || item.type === 'agent_task')) {
+      hasFollowingWork = true;
+    } else if (isAssistantAnswerCandidate(item)) {
+      const msg = item.message;
+      if (hasFollowingWork && !isCompletedAssistantMessage(msg) && !msg.explicitDelivery &&
+        msg.assistantPhase !== 'final_answer' && !msg.images?.length && !msg.files?.length && !msg.botStarterOptions?.length) {
+        ids.add(msg.clientId);
+      }
+      hasFollowingWork = true;
+    }
+  }
+  return ids;
+}
+
 function deferredWorkContainsClientId(
   item: Extract<RenderItem, { type: 'work_group' }>,
   clientId: string,
@@ -1516,7 +1543,7 @@ function createVisibleMessagesProjection() {
 
 function isRenderTurnBoundary(message: ChatMessage): boolean {
   if (message.role === 'user') {
-    return message.delivery !== 'steer' && !message.isSyntheticTrigger;
+    return message.delivery !== 'steer' && !isContinuationMessage(message);
   }
   return (
     message.role === 'assistant' &&
@@ -3755,6 +3782,10 @@ export function MessageStream({
     botTailReplyIds,
   ]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
+  const progressIds = useMemo(
+    () => simplifiedBotConversation ? EMPTY_STRING_SET : collectProgressIds(renderMetadataItems, isSessionStreaming),
+    [renderMetadataItems, isSessionStreaming, simplifiedBotConversation],
+  );
   const { onGeneratedFilesVisibilityChange } = useBotGeneratedFileDeliveries(
     renderMetadataItems,
     sessionFileValue,
@@ -4079,6 +4110,7 @@ export function MessageStream({
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
+  const turnTopAnchoredWhileCollapsedRef = useRef(false);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
   if (latestTurnReplyKey && (hasTerminalError || latestTurnReplyKey === initialSavedScrollRef.current?.bottomReplyKey)) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
@@ -5885,6 +5917,7 @@ export function MessageStream({
       if (typeof turnTopAnchoredTargetKeyRef !== 'undefined') {
         turnTopAnchoredTargetKeyRef.current = resolvedAnchorKey;
       }
+      turnTopAnchoredWhileCollapsedRef.current = el.clientWidth === 0;
       const generation = beginProgrammaticScroll();
       suppressScrollbarActivation(el);
       el.scrollTop = pinned.scrollTop;
@@ -6314,6 +6347,10 @@ export function MessageStream({
       return false;
     }
     const el = scrollRef.current;
+    if (el && el.clientWidth > 0 && turnTopAnchoredWhileCollapsedRef.current) {
+      pinToBottom(true);
+      return true;
+    }
     const span = latestTurnReplySpanRef.current;
     if (!el || !itemsRef.current || !span?.questionKey) return false;
     if (turnTopAnchoredTargetKeyRef.current !== span.questionKey) return false;
@@ -7914,6 +7951,9 @@ export function MessageStream({
                           assistantsWithFollowingUserBoundary,
                         )}
                         assistantIsTurnFinal={turnFinalAssistantClientIds.has(msg.clientId)}
+                        progressDisclosure={!shareSelectionActive && progressIds.has(msg.clientId)
+                          ? (pendingFocusRequestKey && focusMessageClientId === msg.clientId ? 'reveal' : 'available')
+                          : undefined}
                         userTurnUsageDetails={userTurnUsageDetailsByAssistantId.get(msg.clientId)}
                         isFirstUserMessage={msg.clientId === firstUserMessageClientId}
                         isLastUserMessage={msg.clientId === lastUserMessageClientId}
@@ -8129,6 +8169,7 @@ export const MessageItem = memo(function MessageItem({
   sessionRunning,
   assistantForkBlocked,
   assistantIsTurnFinal,
+  progressDisclosure,
   userTurnUsageDetails,
   isFirstUserMessage,
   isLastUserMessage,
@@ -8168,6 +8209,7 @@ export const MessageItem = memo(function MessageItem({
   sessionRunning?: boolean;
   assistantForkBlocked?: boolean;
   assistantIsTurnFinal?: boolean;
+  progressDisclosure?: 'available' | 'reveal';
   userTurnUsageDetails?: TurnUsageDetails;
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
@@ -8330,6 +8372,7 @@ export const MessageItem = memo(function MessageItem({
             forkBlocked={assistantForkBlocked}
             cloudOnly={isCloudOnly}
             sessionRunning={sessionRunning}
+            progressDisclosure={progressDisclosure}
             showActionBar={Boolean(assistantIsTurnFinal) && !assistantForkBlocked}
             turnMoney={message.turnMoney}
             turnCostUsd={message.turnCostUsd}
@@ -8399,6 +8442,7 @@ export const MessageItem = memo(function MessageItem({
           usageResetAt={message.errorUsageResetAt}
           providers={errorProviderDirectory}
           reconnectHandoff={message.reconnectHandoff}
+          modelGroupRecoveryStop={message.modelGroupRecoveryStop}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
           actionRequired={message.actionRequired}

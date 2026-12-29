@@ -1,7 +1,5 @@
 import { unwrapCindyCallToolEnvelope } from '@cindy/maker-shared/cindy-call-tool';
 
-export const PRIVATE_PLUGIN_RESULT = '[Cindy:plugin-call:v1]';
-
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -30,13 +28,8 @@ export function localCallInput(tool: unknown, raw: unknown, mcp?: unknown) {
   const identifier = (v: unknown) =>
     typeof v === 'string' && /^[A-Za-z0-9_./:@-]{1,128}$/.test(v) ? v : undefined;
   return {
-    pluginCallVersion: 1,
     ghost_id: identifier(input.ghost_id),
     tool: identifier(input.tool),
     namespace: input.namespace === null ? null : identifier(input.namespace),
   };
-}
-
-export function isPrivateCall(value: unknown) {
-  return object(value).pluginCallVersion === 1;
 }

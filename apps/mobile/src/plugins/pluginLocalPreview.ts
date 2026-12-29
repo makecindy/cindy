@@ -13,6 +13,7 @@ interface PreviewOptions {
   onFailure?(filename: string, entry: boolean): void;
   onPoster?(uri: string): void;
   waitForPoster?: boolean;
+  keepTrying?: boolean;
 }
 
 export async function preparePluginLocalPreview(
@@ -23,11 +24,13 @@ export async function preparePluginLocalPreview(
   const transfer = createPreviewTransfer(read, options);
   const packageBytes = Number(remote.searchParams.get('cindyBytes'));
   const announced = Number.isSafeInteger(packageBytes) && packageBytes > 0 ? packageBytes : 0;
-  const measure = createTransferProgressMeter();
+  const measure = createTransferProgressMeter(10_000);
   let received = 0;
   let transferred = 0;
   let cached = 0;
   let expected = 0;
+  let requested = 0;
+  let active = 0;
   let lastProgress = -Infinity;
   let pending: ReturnType<typeof setTimeout> | undefined;
   const cancelPending = () => {
@@ -40,7 +43,8 @@ export async function preparePluginLocalPreview(
     lastProgress = Date.now();
     const loaded = received + cached;
     const { bytesPerSecond } = measure(transferred, 0);
-    options?.onProgress?.({ name: '', loaded, total: announced && Math.max(announced, expected, loaded), bytesPerSecond });
+    options?.onProgress?.({ name: '', loaded, total: announced && Math.max(announced, expected, loaded), bytesPerSecond,
+      download: { received: transferred, total: requested, active } });
   };
   signal.addEventListener('abort', cancelPending, { once: true });
   const progress = (part: PreviewBytes) => {
@@ -48,6 +52,7 @@ export async function preparePluginLocalPreview(
     transferred += part.transferred ?? 0;
     cached += part.cached ?? 0;
     expected += part.expected ?? 0;
+    requested += part.size ?? 0;
     if (signal.aborted) return;
     const wait = 150 - (Date.now() - lastProgress);
     if (wait <= 0) publish();
@@ -63,7 +68,12 @@ export async function preparePluginLocalPreview(
     async load({ relative, filename, dir, origin, requestSignal }) {
       const url = pluginPreviewQueryTarget(relative, remote.origin) ??
         (relative === entry ? remote.href : new URL('/' + relative.split('/').map(encodeURIComponent).join('/'), remote.origin).href);
-      const { mime, bytes, route } = await transfer(url, requestSignal, progress);
+      active += 1;
+      progress({});
+      const { mime, bytes, route } = await transfer(url, requestSignal, progress).finally(() => {
+        active -= 1;
+        progress({});
+      });
       const destination = new File(dir, filename);
       destination.create();
       if (/^(text\/|application\/(javascript|json))/.test(mime)) {
@@ -78,9 +88,10 @@ export async function preparePluginLocalPreview(
   const poster = remote.searchParams.get('cindyView') === 'immersive' && remote.searchParams.get('cindyPoster');
   if (options?.onPoster && poster && /^[a-z0-9_-]+\.(?:webp|png|jpe?g)$/i.test(poster)) {
     const posterController = new AbortController();
+    signal.addEventListener('abort', () => posterController.abort(), { once: true });
     const close = preview.close;
     preview.close = () => { posterController.abort(); return close(); };
-    const loading = transfer(new URL(poster, remote).href, posterController.signal, progress, 300 * 1024).then(({ bytes, mime }) => {
+    const loading = transfer(new URL(poster, remote).href, posterController.signal, progress, 300 * 1024, false).then(({ bytes, mime }) => {
       if (signal.aborted || posterController.signal.aborted || !/^image\/(?:jpeg|png|webp)$/.test(mime)) return;
       let binary = '';
       for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode(...bytes.subarray(i, i + 4096));

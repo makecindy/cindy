@@ -17,6 +17,7 @@ import type { AppServerConfig } from './connection.js';
 import type { createMessage } from '../localDb/ipc/messages.js';
 
 export interface McpAppsServicePorts {
+  onPluginInteraction?(id: string): void;
   retentionV2?: McpAppsHostDeps['retentionV2'];
   paused?: McpAppsHostDeps['paused'];
   currentOwner(): CurrentDbClientSnapshot | undefined;
@@ -33,7 +34,7 @@ export interface McpAppsServicePorts {
   send: McpAppsHostDeps['sendMessage'];
   pluginFiles?: McpAppsHostDeps['pluginFiles'];
   downloadFile?: McpAppsHostDeps['downloadFile'];
-  composerDrag?: boolean;
+  composerDrag?: boolean | ((caller: string) => boolean);
   localPluginEnvironment: McpAppsHostDeps['localPluginEnvironment'];
   composerCaller?: McpAppsHostDeps['composerCaller'];
   hasComposerAttachment?: McpAppsHostDeps['hasComposerAttachment'];
@@ -43,7 +44,6 @@ export interface McpAppsServicePorts {
 
 export function createMcpAppsService(ports: McpAppsServicePorts) {
   const { currentOwner, readAppServer, getMcpAppRevisionKey, request, review, allowPendingPage, send } = ports;
-  const liveCards = new WeakMap<CurrentDbClientSnapshot,Map<string, Parameters<McpAppsHost['updateResult']>[2]>>();
   const assertSession = async (sessionId: string) => {
     const owner = currentOwner();
     if (!owner) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
@@ -189,10 +189,12 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
     }
   };
   const host = new McpAppsHost({
+    onPluginInteraction: ports.onPluginInteraction,
     retentionV2: ports.retentionV2,
     paused: ports.paused,
     downloadFile: ports.downloadFile,
-    composerDrag: ports.composerDrag ? async sessionId => !(await assertSession(sessionId)).session.remoteHostId : undefined,
+    composerDrag: ports.composerDrag ? async (sessionId, caller) => (ports.composerDrag === true || (ports.composerDrag as (caller: string) => boolean)(caller)) &&
+      !(await assertSession(sessionId)).session.remoteHostId : undefined,
     localPluginEnvironment: caller => ports.localPluginEnvironment(caller),
     composerCaller: ports.composerCaller,
     hasComposerAttachment: ports.hasComposerAttachment,
@@ -204,7 +206,6 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
     viewState: (captured, sessionId, clientId, record) => {
       const owner = currentOwner();
       if (!owner || owner !== captured) throw new Error('MCP_APP_OWNER_CHANGED');
-      if (clientId.startsWith('mcp-app:live:')) return undefined;
       const pluginInstance = readAppServer(record.serverId)?.plugin?.instance ?? null;
       return createViewStateStorage(owner.client, {
         sessionId, clientId, serverId: record.serverId, serverRevision: record.serverRevision,
@@ -236,8 +237,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         .limit(1);
       if (currentOwner() !== owner || !row) throw new Error('MCP_APP_CARD_UNAVAILABLE');
       const meta = row.meta ? JSON.parse(row.meta) : null;
-      const record = clientId.startsWith('mcp-app:live:') ? liveCards.get(owner)?.get(clientId)
-        : parseMcpAppRecord(row.content ? JSON.parse(row.content) : null);
+      const record = parseMcpAppRecord(row.content ? JSON.parse(row.content) : null);
       if (!record || meta?.mcpApp !== true) throw new Error('MCP_APP_CARD_UNAVAILABLE');
       const plugin = readAppServer(record.serverId)?.plugin;
       if (plugin && session.remoteHostId) throw new Error('MCP_PLUGIN_UNAVAILABLE');
@@ -252,31 +252,6 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
         .limit(1);
       assertMcpAppSessionOwner(currentOwner(), owner);
-      if (clientId.startsWith('mcp-app:live:')) {
-        const cache = liveCards.get(owner) ?? new Map<string,typeof record>();
-        const existing = cache.get(clientId);
-        if (row ? row.rewindAt || row.role !== 'assistant' || (session.clearedAt && row.createdAt <= session.clearedAt) ||
-          !existing || existing.serverRevision !== record.serverRevision : record.result !== undefined || record.cancelled !== undefined)
-          throw new Error('MCP_APP_CARD_UNAVAILABLE');
-        const plugin = readAppServer(record.serverId)?.plugin;
-        if (!plugin || session.remoteHostId) throw new Error('MCP_PLUGIN_UNAVAILABLE');
-        plugin.assertCurrent(sessionId);
-        if (!row) {
-          await ports.writeMessage(owner,sessionId,{clientId,role:'assistant',content:{},agentMeta:{mcpApp:true}},
-            {beforePublish:async () => {
-              const latest = await assertSession(sessionId);
-              if (latest.owner !== owner || latest.session.clearedAt !== session.clearedAt) throw new Error('MCP_APP_CARD_UNAVAILABLE');
-            }});
-        }
-        const [saved] = await owner.client.drizzle.select().from(messages)
-          .where(and(eq(messages.sessionId,sessionId),eq(messages.clientId,clientId),isNull(messages.rewindAt))).limit(1);
-        if (!saved || currentOwner() !== owner) throw new Error('MCP_APP_CARD_UNAVAILABLE');
-        plugin.assertCurrent(sessionId);
-        cache.set(clientId,record);
-        liveCards.set(owner,cache);
-        ports.publishMessage(owner,sessionId,messageToCamel({...saved,content:JSON.stringify({mcpApp:record})}));
-        return;
-      }
       if (row) {
         if (row.rewindAt || (session.clearedAt && row.createdAt <= session.clearedAt))
           throw new Error('MCP_APP_CARD_UNAVAILABLE');

@@ -119,6 +119,23 @@ function createUsageDb(): Database.Database {
       command_call_count INTEGER NOT NULL DEFAULT 0,
       command_failure_count INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      agent_kind TEXT NOT NULL,
+      sdk_session_id TEXT,
+      remote_host_id TEXT,
+      agent_device_id TEXT
+    );
+    CREATE TABLE messages (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      tool_use_id TEXT,
+      agent_kind TEXT,
+      agent_meta TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
   return db;
 }
@@ -135,7 +152,7 @@ function insertUsageExposure(
   rawFilePath: string,
   options: { analyzerVersion?: string; seenAt?: number; sourceMtimeMs?: number } = {},
 ): void {
-  const analyzerVersion = options.analyzerVersion ?? '6';
+  const analyzerVersion = options.analyzerVersion ?? '7';
   db.prepare(`
     INSERT INTO skill_usage_sources (
       raw_file_path, analyzer_version, agent_kind, session_id, sdk_session_id,
@@ -205,7 +222,7 @@ describe('discoverTranscriptSources', () => {
     insertUsageExposure(db, firstPath, { sourceMtimeMs: 100 });
     insertUsageExposure(db, secondPath, { sourceMtimeMs: 200 });
     db.prepare(
-      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '6')",
+      "INSERT INTO migration_meta (key, value) VALUES ('skill_usage_analyzer_version', '7')",
     ).run();
 
     const query = vi.fn(async (sql: string, params: unknown[] = []) => (
@@ -492,8 +509,8 @@ describe('discoverTranscriptSources', () => {
       const activeVersion = db.prepare(`
         SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'
       `).pluck().get();
-      expect(row).toEqual({ analyzerVersion: '6', skillName: 'word-doc' });
-      expect(activeVersion).toBe('6');
+      expect(row).toEqual({ analyzerVersion: '7', skillName: 'word-doc' });
+      expect(activeVersion).toBe('7');
     } finally {
       db.close();
     }
@@ -641,7 +658,7 @@ describe('discoverTranscriptSources', () => {
       nowMs,
     );
     const db = createUsageDb();
-    insertUsageExposure(db, rawFilePath, { analyzerVersion: '6', sourceMtimeMs: 1 });
+    insertUsageExposure(db, rawFilePath, { analyzerVersion: '7', sourceMtimeMs: 1 });
 
     try {
       await refreshLocalSkillUsageAnalytics(db, {
@@ -710,7 +727,7 @@ describe('discoverTranscriptSources', () => {
       seenAt: nowMs - dayMs,
     });
     insertUsageExposure(db, path.join(codexHome, 'sessions', 'partial-current.jsonl'), {
-      analyzerVersion: '6',
+      analyzerVersion: '7',
       seenAt: nowMs,
     });
 
@@ -722,6 +739,7 @@ describe('discoverTranscriptSources', () => {
         platform: 'win32',
         env: { CODEX_HOME: codexHome },
         nowMs,
+        statSource: async () => null,
       });
 
       const activeVersion = db.prepare(`
@@ -778,7 +796,7 @@ describe('discoverTranscriptSources', () => {
       `).pluck().get();
       expect(readCallCount).toBe(3);
       expect(row.count).toBe(0);
-      expect(activeVersion).toBe('6');
+      expect(activeVersion).toBe('7');
     } finally {
       db.close();
     }

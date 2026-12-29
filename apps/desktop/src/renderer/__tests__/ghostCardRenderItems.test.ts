@@ -186,18 +186,7 @@ describe('ghost_card · settled 配对', () => {
     expect(messages.find(message => message.toolUseId === 'normal')).toMatchObject({
       toolName: '读取项目状态', mcpToolName: 'mcp:cindy:example', toolInput: {},
     });
-    const originalResults = new Map<string, string>();
-    for (const event of events) {
-      if (event.type !== 'tool_result_full') continue;
-      const data = event.data as { toolUseId: string; fullText: string };
-      originalResults.set(data.toolUseId, data.fullText);
-    }
-    const protectedResults = messages.filter(row => row.role === 'tool_result' && originalResults.has(row.toolUseId ?? ''));
-    expect(protectedResults.map(row => row.content)).toEqual(['[Cindy:plugin-call:v1]', '[Cindy:plugin-call:v1]']);
-    const legacy = messages.map(row => protectedResults.includes(row)
-      ? { ...row, content: originalResults.get(row.toolUseId!)! }
-      : row);
-    const items = itemsOf(legacy, snapshot({ 'receipt-first': readyEntry('first'), 'native-second': readyEntry('second') }));
+    const items = itemsOf(messages, snapshot({ 'receipt-first': readyEntry('first'), 'native-second': readyEntry('second') }));
     expect(items.filter(item => item.type === 'ghost_card').map(item => [item.callId, item.toolCall.toolUseId])).toEqual([
       ['receipt-first', 'first'], ['native-second', 'second'],
     ]);

@@ -154,7 +154,7 @@ describe('tool_result persistence cap', () => {
     expect(persisted.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)).toBe(true);
   });
 
-  it('protects orphan flush of a buffered full text whose summary never arrived', async () => {
+  it('caps orphan flush of a buffered full text whose summary never arrived', async () => {
     const fullText = 'e'.repeat(TOOL_RESULT_PERSIST_CONTENT_LIMIT + 500);
     expect(onToolResultFullEvent(SESSION, { toolUseId: 'unknown-tu', fullText }, null)).toBeNull();
     flushOrphanToolResults(SESSION, null);
@@ -162,8 +162,7 @@ describe('tool_result persistence cap', () => {
 
     const persisted = createdToolResultBodies()[0]?.content as string;
     expect(persisted.length).toBeLessThanOrEqual(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
-    expect(persisted).toBe('[Cindy:plugin-call:v1]');
-    expect(commitMessageMediaRefs).not.toHaveBeenCalled();
+    expect(persisted.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)).toBe(true);
   });
 
   it('deduplicates repeated oversized >64KB tool_result_full via hash without redundant UPDATEs', async () => {
@@ -319,9 +318,18 @@ describe('tool_result persistence cap', () => {
       expect(ccFull?.content).toBe(authoritativeMail);
       await flushWrites();
       const storedCc = createdToolResultBodies().at(-1)?.content as string;
-      expect(storedCc).toBe('[Cindy:plugin-call:v1]');
-      expect(commitMessageMediaRefs).not.toHaveBeenCalled();
-      expect(JSON.stringify(createdToolResultBodies())).not.toContain(blob);
+      expect(JSON.parse(storedCc)).toMatchObject({
+        ok: true,
+        truncated: true,
+        xdt_card_id: 'card-cc-persisted',
+        xdt_card_turn_end: true,
+        xdt_media_produced: [blob],
+      });
+      expect(commitMessageMediaRefs).toHaveBeenCalledWith({
+        sessionId: SESSION,
+        role: 'tool_result',
+        content: authoritativeMail,
+      });
 
       const authoritativeCodex = JSON.stringify({
         ok: true,
@@ -375,20 +383,4 @@ describe('tool_result persistence cap', () => {
       __resetHostMcpPresentationReceiptsForTesting();
     }
   });
-});
-
-it('isolates local plugin input and shared summaries from independently attributable output', async () => {
-  onToolUseEvent(SESSION,{toolUseId:'other',toolName:'Bash',input:{}},null);
-  onToolUseEvent(SESSION,{toolUseId:'target',toolName:'mcp__cindy__call_tool',
-    input:{name:'ghost_call',args:{ghost_id:'art',tool:'draw',args:{prompt:'PRIVATE_ARGS'}}}},null);
-  const live = onToolResultEvent(SESSION,{toolUseIds:['other','target'],summary:'PRIVATE_SUMMARY'},null);
-  expect(live?.content).toBe('PRIVATE_SUMMARY');
-  const full = onToolResultFullEvent(SESSION,{toolUseId:'target',fullText:'PRIVATE_RESULT'},null);
-  expect(full?.content).toBe('PRIVATE_RESULT');
-  onToolUseEvent(SESSION,{toolUseId:'remote',toolName:'mcp__cindy__ghost_call',input:{device:'elsewhere'}},null);
-  onToolResultFullEvent(SESSION,{toolUseId:'remote',fullText:'remote-control'},null);
-  await flushWrites();
-  expect(JSON.stringify(vi.mocked(createMessage).mock.calls)).not.toContain('PRIVATE_');
-  expect(JSON.stringify(vi.mocked(updateMessageContent).mock.calls)).not.toContain('PRIVATE_');
-  expect(createdToolResultBodies().map(row=>row.content)).toEqual(['[Cindy:plugin-call:v1]','remote-control']);
 });

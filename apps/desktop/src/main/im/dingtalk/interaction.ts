@@ -141,7 +141,7 @@ function parseInteractionReply(
       return { kind: 'plan_review', behavior: 'allow' };
     }
     if (is(['拒绝', '取消', 'deny', 'no', 'n'], words.deny)) {
-      return { kind: 'plan_review', behavior: 'deny', reason: 'dingtalk_user_denied' };
+      return { kind: 'plan_review', behavior: 'deny', reason: 'dingtalk_user_denied', dismissed: true };
     }
     return null;
   }

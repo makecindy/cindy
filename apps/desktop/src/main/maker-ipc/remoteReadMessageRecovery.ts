@@ -1,4 +1,3 @@
-import { localCallInput, PRIVATE_PLUGIN_RESULT, isPrivateCall } from '../../shared/pluginCallMessage.js';
 import { createHash } from 'node:crypto';
 import type { AgentKind } from '@cindy/maker-core';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
@@ -8,7 +7,7 @@ import { capToolResultTextForPersist } from '../../shared/toolResultPersistCap.j
 import { getDbClient } from '../localDb/client/current.js';
 import { broadcastMessageRow, createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
-import { messageToCamel } from '../localDb/mapper.js';
+import { projectContentForRecoveryOverwriteCheck } from '../localDb/mapper.js';
 import { messages } from '../localDb/schema.js';
 import { remoteAgentEventMapper } from '../remote-agent/controller/eventMap.js';
 import type { RecoveredRemoteEvent, RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery.js';
@@ -46,7 +45,6 @@ async function replayRemoteReadMessages(
   agentKind: AgentKind | 'acp',
 ): Promise<RemoteRunReadCheckpoint> {
   const mapEvent = agentKind === 'acp' ? undefined : remoteAgentEventMapper(agentKind);
-  const protectedIds = new Map<string,boolean>();
   const hasOutputByClientId = new Map<string, boolean>();
   let assistant = checkpoint.assistant;
   for (const { offset, projectionIndex, event: wireEvent } of events) {
@@ -87,13 +85,10 @@ async function replayRemoteReadMessages(
       const toolUseId = typeof data.toolUseId === 'string' && data.toolUseId ? data.toolUseId : undefined;
       const clientId = recoveredClientId(checkpoint.runId, 'tool_use', toolUseId ?? eventIdentity);
       const existing = await ports.findMessage({ role: 'tool_use', clientId, nativeId: toolUseId });
-      const safe = localCallInput(data.toolName,data.input,data.mcpToolName);
-      if (toolUseId) protectedIds.set(toolUseId,!!safe);
-      if (safe && existing && !isPrivateCall((existing.content as {input?:unknown})?.input)) continue;
       if (!existing || data.acpInputPatch === true) await ports.writeMessage({
-        role: 'tool_use', clientId: existing?.clientId ?? clientId, toolUseId, agentMeta:safe ? undefined : agentMeta,
+        role: 'tool_use', clientId: existing?.clientId ?? clientId, toolUseId, agentMeta,
         content: { toolUseId: toolUseId ?? '', toolName: data.toolName,
-          input: safe ?? redactToolInputForUntrustedBoundary(data.toolName, data.input) },
+          input: redactToolInputForUntrustedBoundary(data.toolName, data.input) },
       }, existing);
     } else if (event.type === 'tool_result' || event.type === 'tool_result_full') {
       const full = event.type === 'tool_result_full';
@@ -107,16 +102,7 @@ async function replayRemoteReadMessages(
       const result = full && data.isError === true && !cleanRaw.includes('<tool_use_error>')
         ? `<tool_use_error>${cleanRaw}</tool_use_error>`
         : cleanRaw;
-      const ids = Array.isArray(data.toolUseIds) ? data.toolUseIds : [toolUseId];
-      for (const id of ids) {
-        if (typeof id !== 'string' || protectedIds.has(id)) continue;
-        const use = await ports.findMessage({role:'tool_use',nativeId:id,clientId:recoveredClientId(checkpoint.runId,'tool_use',id)});
-        const input = use?.content as {toolName?:string;input?:unknown};
-        if (input?.toolName) protectedIds.set(id,isPrivateCall(input.input) || !!localCallInput(input.toolName,input.input));
-      }
-      const protect = !ids.length || ids.some(id => protectedIds.get(id) !== false);
-      if (existing && (protect || existing.content === PRIVATE_PLUGIN_RESULT)) continue;
-      const content = protect ? PRIVATE_PLUGIN_RESULT : capToolResultTextForPersist(result);
+      const content = capToolResultTextForPersist(result);
       const persistId = existing?.clientId ?? clientId;
       const isError = full && typeof data.isError === 'boolean' ? data.isError : undefined;
       if (full) hasOutputByClientId.set(persistId, /\S/.test(cleanRaw));
@@ -125,7 +111,7 @@ async function replayRemoteReadMessages(
         && typeof existing?.content === 'string' && /\S/.test(existing.content);
       if (!existing || full || (!keepsOutput && typeof existing.content === 'string' && content.length > existing.content.length)) {
         await ports.writeMessage({ role: 'tool_result', clientId: persistId, toolUseId, content,
-          agentMeta: isError === undefined ? (protect ? undefined : agentMeta) : { ...(protect ? {} : agentMeta), toolResultIsError: isError } as AgentMeta }, existing, undefined,
+          agentMeta: isError === undefined ? agentMeta : { ...agentMeta, toolResultIsError: isError } as AgentMeta }, existing, undefined,
         isError ?? (full && content !== existing?.content ? null : undefined));
       }
     }
@@ -167,7 +153,7 @@ export async function persistRemoteReadMessages(input: {
       const remoteReadCursor = agentMeta?.remoteReadCursor as Partial<RemoteReadCursor> | undefined;
       const cursor = typeof remoteReadCursor?.runId === 'string' && typeof remoteReadCursor.offset === 'number'
         ? { runId: remoteReadCursor.runId, offset: remoteReadCursor.offset, projectionIndex: remoteReadCursor.projectionIndex } : undefined;
-      return { clientId: row.clientId, content: messageToCamel(row).content, remoteReadCursor: cursor,
+      return { clientId: row.clientId, content: projectContentForRecoveryOverwriteCheck(row), remoteReadCursor: cursor,
         toolResultIsError: typeof agentMeta?.toolResultIsError === 'boolean' ? agentMeta.toolResultIsError : undefined };
     },
     async writeMessage(message, existing, cursor, toolResultIsError) {

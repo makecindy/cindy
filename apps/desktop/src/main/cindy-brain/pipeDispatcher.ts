@@ -15,6 +15,7 @@ import { extractSafeTransportErrorCode, type SafeTransportErrorCode } from '../u
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import { normalizeGhostModelImages } from './ghostModelImages.js';
+import type { PluginCallPurpose, PluginUsageSource } from '@cindy/plugin-protocol';
 import type { PluginUsageOutcome } from '../../shared/pluginUsage.js';
 
 export interface GhostCallUsageObserver {
@@ -29,7 +30,8 @@ export interface PipeDispatcherDeps {
   spawn(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }>;
   sendToGhost(ghostId: string, payload: GhostPipeToolCall, tracked?:boolean): boolean | Promise<boolean>;
   ownerScope?: GhostOwnerScope;
-  prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string): GhostCallUsageObserver | null;
+  prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string,
+    purpose?: PluginCallPurpose, origin?: PluginUsageSource, marketOnly?: boolean): GhostCallUsageObserver | null;
   onActivity?(ghostId: string): void;
   timeoutMs?: number;
   setTimeoutFn?: typeof setTimeout;
@@ -127,6 +129,7 @@ export class GhostPipeDispatcher {
   }
 
   private readonly pending = new Map<string, PendingCall>();
+  private readonly waitingForStartup = new Set<{ ghostId: string }>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
 
   constructor(private readonly deps: PipeDispatcherDeps) {}
@@ -136,6 +139,9 @@ export class GhostPipeDispatcher {
   }
 
   hasPendingCallsFor(ghostId: string): boolean {
+    for (const call of this.waitingForStartup) {
+      if (call.ghostId === ghostId) return true;
+    }
     for (const entry of this.pending.values()) {
       if (entry.ghostId === ghostId) return true;
     }
@@ -218,6 +224,9 @@ export class GhostPipeDispatcher {
     sessionId?: string;
     isCurrent?: () => boolean;
     recordUsage?: false;
+    usagePurpose?: PluginCallPurpose;
+    usageSource?: PluginUsageSource;
+    marketOnly?: boolean;
     onProgress?: (progress: GhostToolProgress) => void;
     mailReaderOpened?: true;
   }): Promise<GhostToolCallResult> {
@@ -261,12 +270,18 @@ export class GhostPipeDispatcher {
         delivery.check();
       }
       if (this.deps.runtimeStateOf(storagePart) !== 'running') {
-        const startup = this.deps.spawn(ghost);
-        const spawned = delivery ? await Promise.race([startup, delivery.stopped]) : await startup;
-        if (!spawned) return cancelled;
-        if (!spawned.ok) {
-          if (delivery && (await delivery.update('delivery_failed')).status === 'delivery_stopped') return cancelled;
-          return {ok:false,errorCode:'GHOST_CRASHED',message:delivery ? 'Plugin startup failed' : '插件启动失败:'+spawned.reason};
+        const call = { ghostId: storagePart };
+        this.waitingForStartup.add(call);
+        try {
+          const startup = this.deps.spawn(ghost);
+          const spawned = delivery ? await Promise.race([startup, delivery.stopped]) : await startup;
+          if (!spawned) return cancelled;
+          if (!spawned.ok) {
+            if (delivery && (await delivery.update('delivery_failed')).status === 'delivery_stopped') return cancelled;
+            return {ok:false,errorCode:'GHOST_CRASHED',message:delivery ? 'Plugin startup failed' : '插件启动失败:'+spawned.reason};
+          }
+        } finally {
+          this.waitingForStartup.delete(call);
         }
       }
       if (!current()) {
@@ -329,7 +344,8 @@ export class GhostPipeDispatcher {
         onProgress: request.onProgress,
       };
       if (request.recordUsage !== false) {
-        this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId); });
+        this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId,
+          request.usagePurpose, request.usageSource, ...(request.marketOnly ? [true] as const : [])); });
       }
       this.pending.set(callId, entry);
       this.deps.onActivity?.(storagePart);

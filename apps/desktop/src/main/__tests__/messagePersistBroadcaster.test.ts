@@ -27,6 +27,7 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
+import { readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
 import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
 import { mapServerMessages } from '../../renderer/lib/makerChatStore';
@@ -2331,7 +2332,6 @@ describe('agent_kind enqueue snapshot', () => {
 
 describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)', () => {
   it('摘要先建,全文覆盖更新;返回内容与落库内容同源', async () => {
-    onToolUseEvent(SESSION, {toolUseId:'tu_42',toolName:'Bash',input:{}}, null);
     const r1 = onToolResultEvent(SESSION, { summary: SUMMARY, toolUseIds: ['tu_42'] }, null);
     expect(r1).toEqual({ persistId: expect.any(String), content: SUMMARY });
 
@@ -2372,7 +2372,6 @@ describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)
 
   it('剥离 tool_result 摘要和全文中的 NUL 后再落库，保留换行、制表符和 ANSI', async () => {
     vi.clearAllMocks();
-    onToolUseEvent(SESSION, {toolUseId:'tu_nul',toolName:'Bash',input:{}}, null);
     const r1 = onToolResultEvent(SESSION, { summary: 'summary\u0000\u0000text', toolUseIds: ['tu_nul'] }, null);
     expect(r1).toEqual({ persistId: expect.any(String), content: 'summarytext' });
 
@@ -2743,7 +2742,7 @@ describe('background tool_result persistence', () => {
 });
 
 describe('tool_result 顺序:先 tool_result_full(全文)后 tool_result(摘要)', () => {
-  it('全文先 buffer，缺失来源时仅实时返回全文', async () => {
+  it('全文先 buffer(无显示),摘要到达时建消息并用全文', async () => {
     const r1 = onToolResultFullEvent(SESSION, { toolUseId: 'tu_99', fullText: FULL }, null);
     expect(r1).toBeNull();
     await flushWrites();
@@ -2755,7 +2754,7 @@ describe('tool_result 顺序:先 tool_result_full(全文)后 tool_result(摘要)
     await flushWrites();
     expect(createMessage).toHaveBeenCalledWith(
       SESSION,
-      expect.objectContaining({ role: 'tool_result', content: '[Cindy:plugin-call:v1]', clientId: r2!.persistId }),
+      expect.objectContaining({ role: 'tool_result', content: FULL, clientId: r2!.persistId }),
       broadcastGuard(),
     );
   });
@@ -3016,7 +3015,7 @@ describe('synthetic tool events:本地合成事件也返回 renderer 展示所�
 });
 
 describe('done orphan:残留 buffer 在 turn 末 flush', () => {
-  it('未归因的 orphan tool_result 只保存占位', async () => {
+  it('buffer 的全文在 flushOrphanToolResults 落成 orphan tool_result', async () => {
     const r = onToolResultFullEvent(SESSION, { toolUseId: 'tu_orphan', fullText: FULL }, null);
     expect(r).toBeNull();
     await flushWrites();
@@ -3026,7 +3025,7 @@ describe('done orphan:残留 buffer 在 turn 末 flush', () => {
     await flushWrites();
     expect(createMessage).toHaveBeenCalledWith(
       SESSION,
-      expect.objectContaining({ role: 'tool_result', content: '[Cindy:plugin-call:v1]', toolUseId: 'tu_orphan' }),
+      expect.objectContaining({ role: 'tool_result', content: FULL, toolUseId: 'tu_orphan' }),
       broadcastGuard(),
     );
   });
@@ -3572,7 +3571,7 @@ describe('event timestamp persistence', () => {
       expect.objectContaining({
         clientId: result?.persistId,
         role: 'tool_result',
-        content: '[Cindy:plugin-call:v1]',
+        content: FULL,
         createdAt: fullAt,
       }),
       broadcastGuard(),
@@ -4644,6 +4643,83 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(body.content).toEqual({ ...expected, occurredAtMs: expect.any(Number) });
   });
 
+  function historyError(row: { clientId: string; content: unknown }): Message {
+    return {
+      id: row.clientId, sessionId: SESSION, clientId: row.clientId, role: 'error', content: row.content,
+      toolUseId: null, agentMeta: null, createdAt: '2026-12-21T08:00:00.000Z',
+    };
+  }
+
+  it.each([false, true])('persists a recovery budget stop on the original ACP error (deferred %s)', async deferred => {
+    const data = { message: 'ACP session/prompt failed (-32603): Internal error', reason: 'acp-request-failed' };
+    const event = { type: 'error' as const, data };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const owner = { clientId: 'u', generation: 1 };
+    if (deferred) book.stashSuppressedError(SESSION, data, null, owner);
+    recordRecoveryStop(signals, { stop: 'recovery-budget-exhausted', budget: 'episode' });
+    if (deferred) book.surfaceSuppressedError(SESSION, { deferredOwner: owner });
+    else onTurnErrorEvent(SESSION, data);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    const modelGroupRecoveryStop = { stop: 'recovery-budget-exhausted', budget: 'episode' };
+    expect(row).toMatchObject({ role: 'error', content: { message: data.message, reason: data.reason, modelGroupRecoveryStop } });
+    expect(mapServerMessages([historyError(row)])[0]).toMatchObject({ content: data.message, modelGroupRecoveryStop });
+  });
+
+  it('keeps a recovery budget stop when the same terminal event is read again before persistence', async () => {
+    const event = { type: 'error' as const, data: { message: 'Temporary upstream failure' } };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const stop = { stop: 'recovery-budget-exhausted', budget: 'consecutive' } as const;
+    recordRecoveryStop(signals, stop);
+    readTerminalTurnErrorSignals(event, event);
+    onTurnErrorEvent(SESSION, event.data);
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls[0][1].content).toMatchObject({ modelGroupRecoveryStop: stop });
+  });
+
+  it('keeps model-group stop details bounded and ignores unrecognized history data', async () => {
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const data = { message: 'limit', reason: 'acp-usage-limit', providerId: 'acp-plugin:one:one', usageResetAt: 12345 };
+    book.beginAttempt(SESSION, 2);
+    book.stashSuppressedError(SESSION, data, 2);
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [
+      { modelName: '/private/user/file', reason: 'limited', sourceName: 'private account' },
+      { modelName: 'Model 2', reason: 'retryLimit', raw: 'private message' },
+      { modelName: 'qwen3:32b', reason: 'failed' },
+      { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+      { modelName: 'https://example.com/private', reason: 'off' },
+      { modelName: 'C:/private/file', reason: 'off' },
+    ] } as const;
+    expect(book.finalizeSuppressedError(SESSION, 1, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(false);
+    expect(book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(true);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    expect(row.content).toEqual({ ...data, occurredAtMs: expect.any(Number), modelGroupRecoveryStop: {
+      stop: 'candidates-exhausted', candidates: [
+        { modelName: '', reason: 'limited' }, { modelName: 'Model 2', reason: 'retryLimit' },
+        { modelName: 'qwen3:32b', reason: 'failed' }, { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+        { modelName: '', reason: 'off' }, { modelName: '', reason: 'off' },
+      ],
+    } });
+    const history = [row, { ...row, content: 'legacy' }, { ...row, content: {
+      message: 'legacy', modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [{ reason: 'unknown' }] },
+    } }];
+    const mapped = mapServerMessages(history.map(historyError));
+    expect(mapped[0].modelGroupRecoveryStop).toEqual(expect.objectContaining({
+      stop: 'candidates-exhausted', candidates: expect.arrayContaining(modelGroupRecoveryStop.candidates.slice(2, 4)),
+    }));
+    expect(mapped.slice(1).map(item => item.modelGroupRecoveryStop)).toEqual([undefined, undefined]);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });
@@ -4958,6 +5034,51 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     it('没有错误文案时不取行', () => {
       expect(captureDeferredTurnError(SESSION, { reason: 'turn-failed' })).toBeNull();
       expect(captureDeferredTurnError(SESSION, null)).toBeNull();
+    });
+
+    it('whenTurnErrorPersisted waits for persistDeferredTurnError write to finish before resolving', async () => {
+      let releaseWrite: (() => void) | undefined;
+      vi.mocked(createMessage).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseWrite = () =>
+              resolve({
+                id: 'deferred-err-db-id',
+                sessionId: SESSION,
+                clientId: 'deferred-err',
+                role: 'error',
+                content: { message: 'provider switch failed' },
+                createdAt: new Date().toISOString(),
+              } as never);
+          }),
+      );
+
+      const row = captureDeferredTurnError(
+        SESSION,
+        { message: 'provider switch failed', reason: 'usage_limit' },
+        null,
+      )!;
+      const persistId = persistDeferredTurnError(SESSION, row);
+      let resolved = false;
+      const waitPromise = whenTurnErrorPersisted(SESSION, persistId).then(() => {
+        resolved = true;
+      });
+
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(resolved).toBe(false);
+      } finally {
+        releaseWrite?.();
+        await flushWrites();
+      }
+      await waitPromise;
+      expect(resolved).toBe(true);
+      expect(createMessage).toHaveBeenCalledWith(
+        SESSION,
+        expect.objectContaining({ clientId: persistId, role: 'error' }),
+        expect.anything(),
+      );
     });
   });
 

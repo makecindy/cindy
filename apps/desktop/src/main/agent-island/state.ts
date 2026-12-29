@@ -925,6 +925,10 @@ export function applyAgentIslandEvent(
   return true;
 }
 
+export function canResolveOnAgentIsland(request: Extract<InteractionRequest, { kind: 'permission' }>): boolean {
+  return request.toolName !== 'cindy.group.avatar';
+}
+
 export function applyAgentIslandInteractionRequest(
   state: AgentIslandState,
   meta: AgentIslandSessionMeta,
@@ -948,7 +952,8 @@ export function applyAgentIslandInteractionRequest(
   const activateRequest = request.kind !== 'permission' || session.permissionRequestId === null;
   if (request.kind === 'permission') {
     const canAllowForSession = hasSessionScopedPermissionSuggestion(request.suggestions);
-    session.pendingPermissionCanAllowForSession.set(request.requestId, canAllowForSession);
+    if (canResolveOnAgentIsland(request)) session.pendingPermissionCanAllowForSession.set(request.requestId, canAllowForSession);
+    else session.pendingPermissionCanAllowForSession.delete(request.requestId);
     const sessionScope = canAllowForSession
       ? state.describeSessionScope(request.suggestions?.filter(isSessionScopedPermissionSuggestion) ?? []) : null;
     if (sessionScope) session.pendingPermissionSessionScopes.set(request.requestId, sessionScope);
@@ -3149,7 +3154,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     workingPhase: session.running && session.phase === 'running' ? session.workingPhase : undefined,
     agentKind: session.agentKind,
     interactionKind: session.interactionKind,
-    permissionAction: session.permissionRequestId
+    permissionAction: session.permissionRequestId && isPermissionApprovalSession(session)
       ? {
           requestId: session.permissionRequestId,
           canAllowForSession: session.permissionCanAllowForSession,
@@ -3387,7 +3392,8 @@ function isVisibleInteractionSuppressed(
 }
 
 function isPermissionApprovalSession(session: AgentIslandSessionState): boolean {
-  return session.interactionKind === 'permission' && session.permissionRequestId !== null;
+  return session.interactionKind === 'permission' && session.permissionRequestId !== null
+    && session.pendingPermissionCanAllowForSession.has(session.permissionRequestId);
 }
 
 function compareSessionsForDisplay(
