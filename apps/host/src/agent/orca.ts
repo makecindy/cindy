@@ -700,7 +700,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
         ...(sourceMessageClientId ? { senderMessageClientId: sourceMessageClientId } : {}),
         source: 'worker', senderLabel: 'Worker', autoBridge: true,
         meta: { source: 'maker-ipc/auto-bridge', context: `worker_auto_bridge/${id}/${workerId}` } });
-      if (result.ok) return { accepted: true };
+      if (result.ok) {
+        return {
+          accepted: true,
+          ...(result.mode === 'queued' && result.clientId ? { queuedMessageId: result.clientId } : {}),
+          ...(result.mode !== 'queued' ? { delivered: true as const } : {}),
+        };
+      }
       if (result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'DELIVERY_UNKNOWN')
         return { accepted: false, deliveryUnknown: true as const };
       return { accepted: false, ...(result.reportRejected ? { reportRejected: true as const } : {}) };

@@ -5689,3 +5689,109 @@ test('Host preserves settled and delivery_unknown report settlements across rest
     }
   });
 });
+
+test('Host sendAutoBridgeToLead propagates queuedMessageId and delivered receipts for withdrawal standing and merge tracking', async () => {
+  await withPeerCollabFlag(true, async () => {
+    const h = await openRealHostOrcaEnv();
+    try {
+      const teamId = 'team-habw';
+      const leadSid = 'lead-habw';
+      const workerId = 'wh-abw';
+      const workerSid = 'sh-abw';
+      const identity = { workerId, workerSessionId: workerSid, leadSessionId: leadSid };
+      seedTeam(h.rawDb, teamId, leadSid, [{ workerId, sessionId: workerSid, label: 'AutoBridgeWorker' }]);
+
+      const d0 = await h.team.sendToWorker({ callerLeadSessionId: leadSid, targetSessionId: workerSid, message: 'Host task 0' });
+      assert.equal(d0.ok, true);
+      await settleUntil(() => (h.deliveredTurns.get(workerSid)?.length ?? 0) === 1, 'task 0 arrived');
+      const id0 = h.deliveredTurns.get(workerSid).at(-1).clientId;
+      const r0 = await h.explicitReportToLead({
+        workerSessionId: workerSid,
+        workerId,
+        leadSessionId: leadSid,
+        message: 'HOST_R0_MAKES_LEAD_BUSY',
+        assignmentId: id0,
+      });
+      assert.equal(r0.ok, true);
+      await settleUntil(() => h.maker.getSession(leadSid)?.isTurnRunning() === true, 'Lead running live turn');
+      await h.finishTurn(workerSid, 'Done 0');
+
+      const d1 = await h.team.sendToWorker({ callerLeadSessionId: leadSid, targetSessionId: workerSid, message: 'Host task 1' });
+      assert.equal(d1.ok, true);
+      await settleUntil(() => (h.deliveredTurns.get(workerSid)?.length ?? 0) === 2, 'task 1 arrived');
+      const id1 = h.deliveredTurns.get(workerSid).at(-1).clientId;
+      const r1 = await h.explicitReportToLead({
+        workerSessionId: workerSid,
+        workerId,
+        leadSessionId: leadSid,
+        message: 'HOST_R1_OLDER_QUEUED',
+        assignmentId: id1,
+      });
+      assert.equal(r1.ok, true);
+      assert.equal(r1.mode, 'queued');
+      const olderQueuedId = r1.clientId;
+      assert.ok(olderQueuedId);
+      await h.finishTurn(workerSid, 'Done 1');
+
+      const d2 = await h.team.sendToWorker({ callerLeadSessionId: leadSid, targetSessionId: workerSid, message: 'Host task 2 auto-bridged' });
+      assert.equal(d2.ok, true);
+      await settleUntil(() => (h.deliveredTurns.get(workerSid)?.length ?? 0) === 3, 'task 2 arrived');
+      const id2 = h.deliveredTurns.get(workerSid).at(-1).clientId;
+      await h.finishTurn(workerSid, 'HOST_R2_AUTO_BRIDGED_QUEUED');
+
+      await settleUntil(async () => (await h.orca.workerReportQueue.list(identity)).reports.length === 2, 'Lead queue has older explicit + queued auto-bridge report');
+      const listed = await h.orca.workerReportQueue.list(identity);
+      assert.equal(listed.reports.length, 2);
+      const autoQueued = listed.reports.find((item) => item.queuedMessageId !== olderQueuedId);
+      assert.ok(autoQueued?.queuedMessageId);
+      assert.equal(autoQueued.content.includes('HOST_R2_AUTO_BRIDGED_QUEUED'), true);
+
+      assert.equal(h.team.getWorkerPendingLeadAssignments(workerSid).find((a) => a.assignmentId === id2)?.status, 'settled');
+      assert.equal(h.team.workerReportWithdrawalStanding(workerSid, autoQueued.queuedMessageId), 'last');
+      assert.equal(h.team.workerReportWithdrawalStanding(workerSid, olderQueuedId), 'last');
+
+      const cancelAuto = await h.orca.workerReportQueue.cancel({
+        ...identity,
+        queuedMessageId: autoQueued.queuedMessageId,
+      });
+      assert.equal(cancelAuto.ok, false);
+      assert.equal(cancelAuto.errorCode, 'LAST_REPORT');
+
+      const merged = await h.orca.workerReportQueue.merge({
+        ...identity,
+        queuedMessageIds: [olderQueuedId, autoQueued.queuedMessageId],
+        message: 'HOST_MERGED_R1_AND_AUTO_R2',
+      });
+      assert.equal(merged.ok, true);
+      assert.equal(h.team.workerReportWithdrawalStanding(workerSid, merged.queuedMessageId), 'last');
+      const cancelMerged = await h.orca.workerReportQueue.cancel({
+        ...identity,
+        queuedMessageId: merged.queuedMessageId,
+      });
+      assert.equal(cancelMerged.ok, false);
+      assert.equal(cancelMerged.errorCode, 'LAST_REPORT');
+
+      await h.finishTurn(leadSid, 'Ack R0');
+      await settleUntil(
+        () => (h.deliveredTurns.get(leadSid) ?? []).some((t) => t.text.includes('HOST_MERGED_R1_AND_AUTO_R2')),
+        'Lead drained merged report',
+      );
+      await h.finishTurn(leadSid, 'Ack merged');
+
+      const d3 = await h.team.sendToWorker({ callerLeadSessionId: leadSid, targetSessionId: workerSid, message: 'Host task 3 direct auto-bridge' });
+      assert.equal(d3.ok, true);
+      await settleUntil(() => (h.deliveredTurns.get(workerSid)?.length ?? 0) === 4, 'task 3 arrived');
+      const id3 = h.deliveredTurns.get(workerSid).at(-1).clientId;
+      await h.finishTurn(workerSid, 'HOST_R3_AUTO_BRIDGED_DIRECT');
+      await settleUntil(
+        () => (h.deliveredTurns.get(leadSid) ?? []).some((t) => t.text.includes('HOST_R3_AUTO_BRIDGED_DIRECT')),
+        'Lead received direct auto-bridge report',
+      );
+      assert.equal(h.team.getWorkerPendingLeadAssignments(workerSid).find((a) => a.assignmentId === id3)?.status, 'settled');
+      assert.equal(h.team.hasPendingWorkerReport(workerSid), false);
+      assert.deepEqual((await h.orca.workerReportQueue.list(identity)).reports, []);
+    } finally {
+      await h.closeWithoutDelete();
+    }
+  });
+});
