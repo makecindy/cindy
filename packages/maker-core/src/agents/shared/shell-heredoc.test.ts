@@ -205,14 +205,69 @@ describe('shell heredoc command splitting', () => {
   });
 
   it('still inspects heredoc bodies fed into a shell executor', () => {
-    expect(findCatastrophicDeleteTarget("sh <<'EOF'\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' })?.reason)
-      .toBe('home-dir');
-    expect(findCatastrophicDeleteTarget("sh <<'EOF'\nr\\m -rf ~\nEOF", roots, { homeDir, platform: 'linux' })?.reason)
-      .toBe('home-dir');
-    expect(findCatastrophicDeleteTarget("cat <<'EOF' | bash\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' })?.reason)
-      .toBe('home-dir');
+    for (const command of [
+      "sh <<'EOF'\nrm -rf ~\nEOF",
+      "sh <<'EOF'\nr\\m -rf ~\nEOF",
+      "cat <<'EOF' | bash\nrm -rf ~\nEOF",
+      "cat <<'EOF' |& bash\nrm -rf ~\nEOF",
+      "{ cat <<'EOF'; } | bash\nrm -rf ~\nEOF",
+      "{ cat <<'EOF' | bash; }\nrm -rf ~\nEOF",
+      "s'h' <<'EOF'\nrm -rf ~\nEOF",
+      "<<EOF sh\nrm -rf ~\nEOF",
+      "<<'EOF' /bin/sh\nrm -rf ~\nEOF",
+      "timeout 1 sh <<EOF\nrm -rf ~\nEOF",
+      "timeout --signal=KILL 5 bash <<'EOF'\nrm -rf ~\nEOF",
+      "nice -n 10 env -u FOO sh <<'EOF'\nrm -rf ~\nEOF",
+      "cat <<EOF |\nrm -rf ~\nEOF\nbash",
+      "cat <<'EOF' | # continued pipeline\nrm -rf ~\nEOF\nbash",
+      "cat <<'EOF' |&\nrm -rf ~\nEOF\nbash",
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
     expect(shellCommandReadsCredentials("bash <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
     expect(shellCommandReadsCredentials("bash <<'EOF'\nc\\at .env\nEOF", roots)).toBe(true);
+    expect(shellCommandReadsCredentials("<<EOF sh\ncat .env\nEOF", roots)).toBe(true);
+    expect(shellCommandReadsCredentials("timeout 1 sh <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
+    expect(shellCommandReadsCredentials("cat <<'EOF' |\ncat .env\nEOF\nbash", roots)).toBe(true);
+    expect(findCatastrophicDeleteTarget("timeout 1 cat <<'EOF' > a.md\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+    expect(findCatastrophicDeleteTarget("<<'EOF' cat > a.md\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+  });
+
+  it('handles dollar-quoted delimiters and backslash-continued unquoted delimiters conservatively', () => {
+    for (const command of [
+      "cat <<$'EOF'\nbody\nEOF\nrm -rf ~\n$EOF",
+      "cat <<$'EOF'\nit's\nEOF\nrm -rf ~\n$EOF",
+      "cat <<$'EOF'\nit's\nEOF\nr\\m -rf ~\n$EOF",
+      "cat <<$\"EOF\"\nbody\nEOF\nrm -rf ~\n$EOF",
+      'cat <<EOF\nbody\nE\\\nOF\nrm -rf ~\nEOF',
+      'cat <<EOF\nbody\nE\\\nOF\nr\\m -rf ~\nEOF',
+      'cat <<-EOF\nbody\n\tE\\\nOF\nrm -rf ~\nEOF',
+      'cat <<EOF\nfoo \\\nEOF\nrm -rf ~\nEOF',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+
+    for (const command of [
+      "cat <<$'EOF'\nbody\nEOF\ncat .env\n$EOF",
+      'cat <<EOF\nbody\nE\\\nOF\ncat .env\nEOF',
+      "cat <<$'EOF'\nhello\nEOF",
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots), command).toBe(true);
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+
+    expect(findCatastrophicDeleteTarget("cat <<'EOF' > a.md\nE\\\nOF\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\nE\\\\\nOF\nrm -rf ~\nEOF', roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\nhello \\\nworld\nEOF\nrm -rf ~', roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
   });
 
   it('handles CRLF line endings and requires exact delimiter line match', () => {

@@ -87,11 +87,21 @@ function posixReading(command: string, drivePaths: boolean): string {
       out += '\n';
       let bodyCursor = index + 1;
       for (const hd of pendingHeredocs) {
-        const consumed = consumeHeredocLines(command, bodyCursor, hd.delimiter, hd.stripTabs);
-        if (consumed.terminated && pipelineInvokesShellExecutor(headerLine, hd.lineOffset)) {
+        if (hd.unresolved) {
+          out += command.slice(bodyCursor).split('\n').map((line) => posixReading(line, drivePaths)).join('\n');
+          bodyCursor = command.length;
+          break;
+        }
+        const consumed = consumeHeredocLines(command, bodyCursor, hd.delimiter, hd.stripTabs, hd.quoted);
+        if (!consumed.terminated) {
+          out += command.slice(bodyCursor).split('\n').map((line) => posixReading(line, drivePaths)).join('\n');
+          bodyCursor = command.length;
+          break;
+        }
+        if (pipelineInvokesShellExecutor(headerLine, hd.lineOffset)) {
           out += posixReading(consumed.body, drivePaths);
           out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
-        } else if (consumed.terminated && !hd.quoted) {
+        } else if (!hd.quoted) {
           out += rewriteUnquotedHeredocSubstitutions(consumed.body, (sub) => posixReading(sub, drivePaths));
           out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
         } else {
