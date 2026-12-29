@@ -16,7 +16,10 @@ import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConse
 import { ShortcutReservationError } from '../app-shortcuts/ShortcutReservationError.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
-import type { SetupPreviewSkill, SetupSkillWrite } from './setupLocalSkillPortsCore.js';
+import {
+  setupSkillIdentityMatches,
+  type SetupPreviewSkill, type SetupSkillIdentity, type SetupSkillWrite,
+} from './setupLocalSkillPortsCore.js';
 import { reconcileSetupSelection } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
@@ -57,7 +60,7 @@ export interface SetupApplyDeps {
   setPluginEnabled(ghost: InstalledGhostRef, enabled: boolean): Promise<void>;
   windowPrompt: GhostInstallConsentPrompt;
   installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
-  setSkillEnabled(absolutePath: string, enabled: boolean, scope?: SetupSkillWrite): Promise<void>;
+  setSkillEnabled(absolutePath: string, enabled: boolean, scope?: SetupSkillWrite, expected?: SetupSkillIdentity): Promise<void>;
   findSkill(name: string, wanted?: SetupPreviewSkill): Promise<{
     absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
   } | null>;
@@ -103,7 +106,7 @@ export async function applySetupPlan(
   deps: SetupApplyDeps,
 ): Promise<{ results: SetupMigrationResult[]; checklist: SetupMigrationChecklistItem[]; handledKeys: string[] }> {
   const { plan, snapshot } = input;
-  const { keys, results, targets, resumedSettings } = await reconcileSetupSelection(input, deps);
+  const { keys, results, targets, resumedSettings, superseded } = await reconcileSetupSelection(input, deps);
   const handled = results.filter(item => isRendererOwnedKey(item.key)).map(item => item.key);
   const plugins = plan.plugins.filter((item) => keys.has(item.key) && item.state === 'ready');
   const skills = plan.skills.filter(
@@ -235,10 +238,19 @@ export async function applySetupPlan(
             await execution?.check();
             deps.assertCurrent();
             if (local) {
+              const expected = (superseded.has(item.key)
+                ? { version: item.version, catalogScope: item.catalogScope } : undefined);
+              if (expected && !setupSkillIdentityMatches({
+                version: local.version ?? null, catalogScope: local.catalogScope ?? null,
+              }, expected)) {
+                throw createIpcError('PRECONDITION_FAILED', 'Skill content changed during migration');
+              }
               if (local.enabled === item.enabledOnSource) return 'skipped';
               if (execution) {
-                await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource,
-                  write => execution.effect(item.key, write, targets.get(item.key)));
+                const write = (run: (writer: SetupWriter) => Promise<void>) =>
+                  execution.effect(item.key, run, targets.get(item.key));
+                if (expected) await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, write, expected);
+                else await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, write);
               } else {
                 await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
               }

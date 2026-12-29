@@ -12,7 +12,7 @@ import { createSetupMigrationService } from '../../../desktop/src/main/setup-mig
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
   setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
-  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  setupSkillEnabledSetter, setupSkillIdentityLookup, setupSkillLookup, setupTransferClient,
   type SetupPreviewSkill, type TargetSkillFact,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -111,6 +111,7 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
     setEnabled: sources.setSkillEnabled,
     changed: sources.changed,
+    identify: setupSkillIdentityLookup(sources.scanSkills),
   });
   return (ports, source) => {
     const transfer = sources.transfer?.(source, ports.admission) ?? null;

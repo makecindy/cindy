@@ -14,7 +14,8 @@ export type SetupWriter = {
   recordWritten(names: readonly string[]): void;
 };
 export type SetupRecordedWrites = { settled: boolean; has(name: string): boolean };
-export type SetupReadBack = (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean | 'resume'>;
+export type SetupReadBack = (recorded: SetupRecordedWrites | null, superseded?: boolean) =>
+  boolean | Promise<boolean | 'resume' | 'superseded'>;
 
 export type SetupStep = 'ssh-key' | 'transfer';
 const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
@@ -23,7 +24,7 @@ export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
   importedAwaitingDisable(key: string): boolean;
-  reconcile(key: string, target: string, readBack: SetupReadBack): Promise<boolean>;
+  reconcile(key: string, target: string, readBack: SetupReadBack, supersededTarget?: string): Promise<boolean | 'superseded'>;
   resume(key: string, absent: () => Promise<boolean>): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
   step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
@@ -369,11 +370,23 @@ export async function captureSetupExecution(root: () => string, current: () => v
           publish();
           return true;
         },
-        async reconcile(key, target, readBack) {
+        async reconcile(key, target, readBack, supersededTarget) {
           const pending = new Set([...matches(key), ...unconfirmedSteps(key)]);
           if (!pending.size) return false;
           const expected = digest(target);
-          if ([...pending].some(entry => entry.target !== undefined && entry.target !== expected)) blocked();
+          const previous = supersededTarget === undefined ? null : digest(supersededTarget);
+          const settled = (entry: Receipt['effects'][number]) =>
+            history.some(old => old.settled && old.effects.includes(entry) && entry.result === 'returned');
+          const stale = [...pending].filter(entry => entry.target !== undefined && entry.target !== expected);
+          if (stale.length) {
+            if (previous === null) blocked();
+            if ([...pending].some(entry => entry.target !== previous || !settled(entry))) blocked();
+            await execution.check();
+            if (await readBack(null, true) !== 'superseded') blocked();
+            for (const old of history) old.effects = old.effects.filter(entry => !pending.has(entry));
+            publish();
+            return 'superseded';
+          }
           await execution.check();
           const recorded = [...pending].every(entry => entry.result !== 'pending' && entry.written)
             ? new Set([...pending].flatMap(entry => entry.written!)) : null;
