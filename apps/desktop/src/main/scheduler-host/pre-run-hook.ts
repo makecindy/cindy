@@ -291,21 +291,39 @@ async function resolveHookNodeAvailability(
   env: NodeJS.ProcessEnv,
   options?: { cwd?: string; timeoutMs?: number; prGate?: boolean; fallbackDirs?: readonly string[] },
 ): Promise<{ found: boolean; version?: string }> {
-  const resolved = await resolveHookNodeEnv(env, {
-    prGate: options?.prGate,
-    fallbackDirs: options?.fallbackDirs,
+  const timeoutMs = options?.timeoutMs === undefined
+    ? HOOK_NODE_PROBE_TIMEOUT_MS
+    : Math.max(0, options.timeoutMs);
+  if (timeoutMs <= 0) return { found: false };
+  const deadline = Date.now() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs);
+    timer.unref?.();
   });
-  const version = await probeHookNodeVersion(resolved.env, {
-    cwd: options?.cwd,
-    timeoutMs: options?.timeoutMs,
-  });
-  return { found: Boolean(version), version };
+  try {
+    const version = await Promise.race([
+      (async () => {
+        const resolved = await resolveHookNodeEnv(env, {
+          prGate: options?.prGate,
+          fallbackDirs: options?.fallbackDirs,
+        });
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return undefined;
+        return probeHookNodeVersion(resolved.env, { cwd: options?.cwd, timeoutMs: remaining });
+      })(),
+      expired,
+    ]);
+    return { found: Boolean(version), version };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export async function assertPreRunHookNodeAvailable(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
-  options?: { cwd?: string; fallbackDirs?: readonly string[] },
+  options?: { cwd?: string; fallbackDirs?: readonly string[]; timeoutMs?: number },
 ): Promise<void> {
   if (!hookCommandNeedsNode(command)) return;
   const prGate = isCwdIndependentPrGateCommand(command, env);
@@ -313,6 +331,7 @@ export async function assertPreRunHookNodeAvailable(
     prGate,
     cwd: options?.cwd,
     fallbackDirs: options?.fallbackDirs,
+    timeoutMs: options?.timeoutMs,
   });
   if (!found) throw hookNodeRequiredError(HOOK_NODE_MISSING_MESSAGE);
   const [major] = parseSemverTuple(version ?? '');
@@ -329,7 +348,9 @@ export async function stabilizeScheduleHookCommand(
   pluginSkillProjection?: PluginSkillProjectionRemapTarget,
 ): Promise<string> {
   await assertPreRunHookCommandSyntax(input.command);
-  await assertPreRunHookNodeAvailable(input.command);
+  await assertPreRunHookNodeAvailable(input.command, undefined, {
+    cwd: input.workingDir?.trim() ? input.workingDir : os.homedir(),
+  });
   return stabilizeHookCommand(input.command, input.workingDir, undefined, undefined, pluginSkillProjection);
 }
 

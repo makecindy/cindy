@@ -7,11 +7,12 @@
  */
 
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-const spawnCalls = vi.hoisted(() => ({ commands: [] as string[] }));
+const spawnCalls = vi.hoisted(() => ({ commands: [] as string[], cwds: [] as Array<string | undefined> }));
 const spawnOverride = vi.hoisted(() => ({
   fn: null as null | ((...args: Parameters<typeof import('node:child_process').spawn>) => ReturnType<typeof import('node:child_process').spawn>),
 }));
@@ -21,9 +22,23 @@ vi.mock('node:child_process', async (importOriginal) => {
     ...actual,
     spawn: ((...args: Parameters<typeof actual.spawn>) => {
       spawnCalls.commands.push(String(args[0]));
+      spawnCalls.cwds.push((args[1] as { cwd?: string } | undefined)?.cwd);
       if (spawnOverride.fn) return spawnOverride.fn(...args);
       return actual.spawn(...args);
     }) as typeof actual.spawn,
+  };
+});
+const hangStatUnder = vi.hoisted(() => ({ prefix: null as string | null }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    stat: ((...args: Parameters<typeof actual.stat>) => {
+      if (hangStatUnder.prefix && String(args[0]).startsWith(hangStatUnder.prefix)) {
+        return new Promise<never>(() => {});
+      }
+      return actual.stat(...args);
+    }) as typeof actual.stat,
   };
 });
 
@@ -197,6 +212,41 @@ describe('pre-run hook node dependency', () => {
       expect(create).not.toHaveBeenCalled();
     } finally {
       spawnOverride.fn = null;
+    }
+  });
+
+  it('probes node in the schedule working directory like the runtime does', async () => {
+    stubNodeProbe('v22.15.0');
+    try {
+      spawnCalls.commands.length = 0;
+      spawnCalls.cwds.length = 0;
+      await stabilizeScheduleHookCommand({ command: PR_GATE_COMMAND, workingDir: '/tmp/schedule-work-dir' });
+      const probe = spawnCalls.commands.indexOf('node --version');
+      expect(probe).toBeGreaterThanOrEqual(0);
+      expect(spawnCalls.cwds[probe]).toBe('/tmp/schedule-work-dir');
+
+      spawnCalls.commands.length = 0;
+      spawnCalls.cwds.length = 0;
+      await stabilizeScheduleHookCommand({ command: PR_GATE_COMMAND });
+      const fallbackProbe = spawnCalls.commands.indexOf('node --version');
+      expect(fallbackProbe).toBeGreaterThanOrEqual(0);
+      expect(spawnCalls.cwds[fallbackProbe]).toBe(os.homedir());
+    } finally {
+      spawnOverride.fn = null;
+    }
+  });
+
+  it('bounds node path resolution within the same preflight budget as the version probe', async () => {
+    hangStatUnder.prefix = '/__slow_share__';
+    try {
+      const startedAt = Date.now();
+      await expect(assertPreRunHookNodeAvailable(PR_GATE_COMMAND, {
+        PATH: `/__slow_share__/bin${path.delimiter}${path.dirname(process.execPath)}`,
+        HOME: process.env.HOME,
+      }, { timeoutMs: 60 })).rejects.toMatchObject({ message: HOOK_NODE_MISSING_MESSAGE });
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+    } finally {
+      hangStatUnder.prefix = null;
     }
   });
 });
