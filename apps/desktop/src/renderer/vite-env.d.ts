@@ -6339,6 +6339,8 @@ interface ElectronAPI {
       status: (requestId?: string) => Promise<import('../shared/sessionImport').ImportJobView | null>;
       cancel: (requestId: string) => Promise<boolean>;
       relocate: (sessionId: string, workingDir: string) => Promise<{ ok: true }>;
+      listOriginal: (request: { providerId: string; cwd?: string }) => Promise<import('../shared/sessionImport').OriginalSessionList>;
+      openOriginal: (request: { providerId: string; id: string }) => Promise<import('../shared/sessionImport').OriginalSessionOpening>;
       onProgress: (cb: (view: import('../shared/sessionImport').ImportJobView) => void) => () => void;
     };
     sessionShare: {

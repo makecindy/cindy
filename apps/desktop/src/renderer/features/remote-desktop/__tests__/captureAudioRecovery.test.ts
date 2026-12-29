@@ -305,8 +305,8 @@ function nativeSound() {
 }
 
 it.each([
-  [undefined, 60, 'balanced', 60, 20_000_000, 'motion'],
-  ['auto', 60, 'balanced', 60, 20_000_000, 'motion'],
+  [undefined, 60, 'balanced', 60, 20_000_000, 'detail'],
+  ['auto', 60, 'balanced', 60, 20_000_000, 'detail'],
   ['saver', 60, 'maintain-framerate', 60, 2_000_000, 'motion'],
   ['saver', 30, 'maintain-framerate', 30, 2_000_000, 'motion'],
   ['hd', 60, 'maintain-resolution', 60, 20_000_000, 'text'],
