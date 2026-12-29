@@ -68,7 +68,7 @@ function insideCanonicalRoot(root: string, file: string) {
 }
 
 async function captureLinkedWorkspace(root: string, teammateId: string) {
-  if (!(await fs.lstat(root)).isSymbolicLink()) return;
+  if (!(await fs.lstat(root, { bigint: true })).isSymbolicLink()) return;
   const home = path.dirname(root);
   const owner = path.dirname(path.dirname(home));
   const segment = teammateFolderName(teammateId);
