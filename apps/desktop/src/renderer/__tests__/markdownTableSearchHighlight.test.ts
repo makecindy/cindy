@@ -236,7 +236,12 @@ describe('search only matches text the user can see', () => {
   });
 
   it('highlights visible pipes and text after them without showing the table escapes', ({ onTestFinished }) => {
-    const source = '| left\\|right | Note |\n| --- | --- |\n| **X\\|Y** and `one\\|two` | path\\\\\\|end |';
+    const source = [
+      '| left\\|right | Note |',
+      '| --- | --- |',
+      '| **X\\|Y** and `one\\|two` | path\\\\\\|end |',
+      '| **A\\\\\\|B** and `c\\\\\\|d` | dir\\\\\\\\\\|end |',
+    ].join('\n');
     const view = mountView(source);
     onTestFinished(() => view.destroy());
     const doc = view.state.doc;
@@ -245,12 +250,21 @@ describe('search only matches text the user can see', () => {
     expect(view.dom.querySelector('th')?.textContent).toBe('left|right');
     expect(cells[0].querySelector('strong')?.textContent).toBe('X|Y');
     expect(cells[0].querySelector('code')?.textContent).toBe('one|two');
-    expect(cells[1].textContent).toBe('path\\\\|end');
-    expect(visibleMatches('\\', doc)).toHaveLength(2);
+    expect(cells[1].textContent).toBe('path\\|end');
+    expect(cells[2].querySelector('strong')?.textContent).toBe('A\\|B');
+    expect(cells[2].querySelector('code')?.textContent).toBe('c\\|d');
+    expect(cells[3].textContent).toBe('dir\\\\|end');
+    expect(visibleMatches('\\', doc)).toHaveLength(5);
+    dispatchRanges(view, visibleMatches('\\|', doc));
+    expect(marks()).toEqual(['\\|', '\\|', '\\|', '\\|']);
+    dispatchRanges(view, visibleMatches('\\\\|', doc));
+    expect(marks()).toEqual(['\\\\|']);
     dispatchRanges(view, visibleMatches('|', doc));
-    expect(marks()).toEqual(['|', '|', '|', '|']);
+    expect(marks()).toEqual(['|', '|', '|', '|', '|', '|', '|']);
     dispatchRanges(view, visibleMatches('two', doc));
     expect(marks()).toEqual(['two']);
+    dispatchRanges(view, visibleMatches('end', doc));
+    expect(marks()).toEqual(['end', 'end']);
     expect(view.state.doc.toString()).toBe(source);
   });
 

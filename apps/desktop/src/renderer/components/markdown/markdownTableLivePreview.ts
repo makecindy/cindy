@@ -282,17 +282,32 @@ function hasOddBackslashCount(count: number): boolean {
   return count % 2 === 1;
 }
 
-const TABLE_PIPE_ESCAPE = /\\(?=\|)/g;
+const TABLE_PIPE_ESCAPE_RUN = /\\+(?=\|)/g;
+const TABLE_PIPE_WITH_BACKSLASHES = /(\\*)(\|)/g;
+
+function tablePipeVisibleBackslashCount(backslashes: number): number {
+  return Math.floor((backslashes - 1) / 2);
+}
 
 function tableCellEditingText(source: string): string {
-  return source.replace(TABLE_PIPE_ESCAPE, '');
+  return source.replace(TABLE_PIPE_ESCAPE_RUN, (backslashes) =>
+    backslashes.slice(0, tablePipeVisibleBackslashCount(backslashes.length)),
+  );
+}
+
+function tableCellSourceText(text: string): string {
+  return text.replace(TABLE_PIPE_WITH_BACKSLASHES, (_match, backslashes: string, pipe: string) =>
+    `${backslashes}${backslashes}\\${pipe}`,
+  );
 }
 
 function tableCellEditingOffset(source: string, offset: number): number {
   let result = offset;
-  for (const match of source.matchAll(TABLE_PIPE_ESCAPE)) {
-    if (match.index >= offset) break;
-    result--;
+  for (const match of source.matchAll(TABLE_PIPE_ESCAPE_RUN)) {
+    const hiddenFrom = match.index;
+    const hiddenTo = match.index + match[0].length - tablePipeVisibleBackslashCount(match[0].length);
+    if (hiddenFrom >= offset) break;
+    result -= Math.min(offset, hiddenTo) - hiddenFrom;
   }
   return result;
 }
@@ -304,8 +319,9 @@ function collectCellInlineMarkerRanges(
   const tokens = matchInlineMarkdownTokens(text);
   const out: Array<{ from: number; to: number }> = [];
   const base = cell.contentFrom;
-  for (const match of text.matchAll(TABLE_PIPE_ESCAPE)) {
-    out.push({ from: base + match.index, to: base + match.index + 1 });
+  for (const match of text.matchAll(TABLE_PIPE_ESCAPE_RUN)) {
+    const hiddenLength = match[0].length - tablePipeVisibleBackslashCount(match[0].length);
+    out.push({ from: base + match.index, to: base + match.index + hiddenLength });
   }
   for (const token of tokens) {
     if (token.kind === 'break') {
@@ -985,7 +1001,7 @@ class MarkdownTableWidget extends WidgetType {
         needsFullSerialize = true;
         continue;
       }
-      const insert = escapeTableCell(nextText);
+      const insert = tableCellSourceText(nextText);
       if (insert === original.text) {
         if (!isComposingTableCell(cell)) {
           restoreSavedCellText(cell, original.text);
@@ -1166,7 +1182,7 @@ function readTableModelFromDom(root: Element, base: MarkdownTableModel): Markdow
     const row = Number(cell.dataset.row);
     const column = Number(cell.dataset.column);
     if (!Number.isInteger(row) || !Number.isInteger(column)) continue;
-    const text = getCellText(cell);
+    const text = tableCellSourceText(getCellText(cell));
     if (row === 0) {
       next.header[column] = { text };
     } else if (next.rows[row - 1]) {
@@ -1372,10 +1388,8 @@ function updateTableMenuItemStates(root: HTMLElement, cell: HTMLTableCellElement
 
 function toCommittedSelection(text: string, selection: { from: number; to: number }): { from: number; to: number } {
   const leading = text.length - text.trimStart().length;
-  const committed = escapeTableCell(text).trim();
-  const toCommitted = (offset: number) => tableCellEditingOffset(
-    committed, clamp(escapeTableCell(text.slice(0, offset)).length - leading, 0, committed.length),
-  );
+  const length = text.trim().length;
+  const toCommitted = (offset: number) => clamp(offset - leading, 0, length);
   return { from: toCommitted(selection.from), to: toCommitted(selection.to) };
 }
 

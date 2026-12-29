@@ -248,4 +248,36 @@ describe('column resize safety', () => {
     cell.blur();
     expect(view.state.doc.toString()).toBe(doc.replace('alpha', 'alpha拼'));
   });
+
+  it('preserves literal backslashes before pipes across column resize, row insertion and ragged row saves', ({ onTestFinished }) => {
+    const initial = '| Name | Status | Owner |\n| --- | --- | --- |\n| a\\\\\\|b | x\\\\\\\\\\|y |';
+    const view = mountTable(initial);
+    onTestFinished(() => view.destroy());
+
+    const cells = () => view.dom.querySelectorAll<HTMLTableCellElement>('td');
+    expect(Array.from(cells(), (cell) => cell.textContent)).toEqual(['a\\|b', 'x\\\\|y', '']);
+
+    const paddedCell = cells()[2];
+    paddedCell.tabIndex = -1;
+    paddedCell.focus();
+    paddedCell.textContent = 'p\\|q';
+    paddedCell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    paddedCell.blur();
+    expect(Array.from(cells(), (cell) => cell.textContent)).toEqual(['a\\|b', 'x\\\\|y', 'p\\|q']);
+    expect(view.state.doc.toString()).toContain('a\\\\\\|b');
+    expect(view.state.doc.toString()).toContain('x\\\\\\\\\\|y');
+    expect(view.state.doc.toString()).toContain('p\\\\\\|q');
+
+    dragFirstColumn(view, 80);
+    expect(Array.from(cells(), (cell) => cell.textContent)).toEqual(['a\\|b', 'x\\\\|y', 'p\\|q']);
+    expect(view.state.doc.toString()).toContain('a\\\\\\|b');
+    expect(view.state.doc.toString()).toContain('x\\\\\\\\\\|y');
+    expect(view.state.doc.toString()).toContain('p\\\\\\|q');
+
+    view.dom.querySelector<HTMLElement>('[data-action="add-row-below"]')!.click();
+    expect(Array.from(cells(), (cell) => cell.textContent)).toEqual(['', '', '', 'a\\|b', 'x\\\\|y', 'p\\|q']);
+    expect(view.state.doc.toString()).toContain('a\\\\\\|b');
+    expect(view.state.doc.toString()).toContain('x\\\\\\\\\\|y');
+    expect(view.state.doc.toString()).toContain('p\\\\\\|q');
+  });
 });
