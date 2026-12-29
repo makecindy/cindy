@@ -63,6 +63,7 @@ import { splitDoubanTitle } from '../../../opencli-vendor/clis/douban/utils.js';
 // @ts-expect-error Pinned upstream JavaScript helpers have no declarations.
 import { requirePackageName } from '../../../opencli-vendor/clis/packagist/utils.js';
 import { render } from '../../../opencli-vendor/src/pipeline/template.js';
+import { stepSort } from '../../../opencli-vendor/src/pipeline/steps/transform.js';
 import { wrapForEval } from '../../../opencli-vendor/src/browser/utils.js';
 
 vi.mock('node:child_process', async importOriginal => ({
@@ -231,6 +232,82 @@ describe("bundled OpenCLI recipes", () => {
     expect(result).toEqual(names.map((user, index) => ({
       index: index + 1, status: 'sent', user, message: `Message sent: ${text}`,
     })));
+  });
+
+  it('sorts finite numbers numerically in pipeline sort while preserving string and mixed handling', async () => {
+    const losers = await stepSort(null, { by: 'sort_change' }, [
+      { symbol: 'A', sort_change: -0.01 },
+      { symbol: 'B', sort_change: -35.2 },
+      { symbol: 'C', sort_change: -9 },
+      { symbol: 'D', sort_change: -2.5 },
+      { symbol: 'E', sort_change: 4.2 },
+    ], {}) as Array<{ symbol: string; sort_change: number }>;
+    expect(losers.slice(0, 3).map(row => row.sort_change)).toEqual([-35.2, -9, -2.5]);
+
+    const gainers = await stepSort(null, { by: 'sort_change', order: 'desc' }, [
+      { symbol: 'A', sort_change: 12.15 },
+      { symbol: 'B', sort_change: 12.9 },
+      { symbol: 'C', sort_change: 12.3 },
+    ], {}) as Array<{ symbol: string; sort_change: number }>;
+    expect(gainers.map(row => row.sort_change)).toEqual([12.9, 12.3, 12.15]);
+
+    const strings = await stepSort(null, { by: 'label' }, [
+      { label: 'item10' },
+      { label: 'item2' },
+      { label: 'item1' },
+    ], {}) as Array<{ label: string }>;
+    expect(strings.map(row => row.label)).toEqual(['item1', 'item2', 'item10']);
+
+    const nodes = await stepSort(null, { by: 'topics', order: 'desc' }, [
+      { name: 'small', topics: 5 },
+      { name: 'large', topics: 120 },
+      { name: 'mid', topics: 42 },
+      { name: 'empty', topics: 0 },
+    ], {}) as Array<{ topics: number }>;
+    expect(nodes.map(row => row.topics)).toEqual([120, 42, 5, 0]);
+
+    const mixed = await stepSort(null, { by: 'value' }, [
+      { id: 'n1', value: -2.5 },
+      { id: 'null', value: null },
+      { id: 'undef', value: undefined },
+      { id: 'nan', value: Number.NaN },
+      { id: 'n2', value: -35.2 },
+    ], {}) as Array<{ id: string }>;
+    expect(mixed).toHaveLength(5);
+    expect(new Set(mixed.map(row => row.id))).toEqual(new Set(['n1', 'null', 'undef', 'nan', 'n2']));
+
+    const binanceFixture = [
+      { symbol: 'SMALLDROP', lastPrice: '1', priceChangePercent: '-0.01', quoteVolume: '100' },
+      { symbol: 'BIGDROP', lastPrice: '2', priceChangePercent: '-35.2', quoteVolume: '200' },
+      { symbol: 'MIDDROP', lastPrice: '3', priceChangePercent: '-9', quoteVolume: '300' },
+      { symbol: 'LOWDROP', lastPrice: '4', priceChangePercent: '-2.5', quoteVolume: '400' },
+      { symbol: 'GAIN15', lastPrice: '5', priceChangePercent: '12.15', quoteVolume: '500' },
+      { symbol: 'GAIN90', lastPrice: '6', priceChangePercent: '12.9', quoteVolume: '600' },
+      { symbol: 'GAIN30', lastPrice: '7', priceChangePercent: '12.3', quoteVolume: '700' },
+    ];
+    const v2exFixture = [
+      { name: 'small', title: 'Small', topics: 5, stars: 1 },
+      { name: 'large', title: 'Large', topics: 120, stars: 3 },
+      { name: 'mid', title: 'Mid', topics: 42, stars: 2 },
+      { name: 'empty', title: 'Empty', topics: 0, stars: 0 },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input);
+      const body = url.includes('v2ex.com') ? v2exFixture : binanceFixture;
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const binanceLosers = await executeAdapter('binance/losers', { limit: 3 }, {} as IPage) as Array<{ symbol: string }>;
+    expect(binanceLosers.map(row => row.symbol)).toEqual(['BIGDROP', 'MIDDROP', 'LOWDROP']);
+
+    const binanceGainers = await executeAdapter('binance/gainers', { limit: 3 }, {} as IPage) as Array<{ symbol: string }>;
+    expect(binanceGainers.map(row => row.symbol)).toEqual(['GAIN90', 'GAIN30', 'GAIN15']);
+
+    const v2exNodes = await executeAdapter('v2ex/nodes', { limit: 3 }, {} as IPage) as Array<{ name: string; topics: number }>;
+    expect(v2exNodes.map(row => [row.name, row.topics])).toEqual([['large', 120], ['mid', 42], ['small', 5]]);
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {

@@ -60,7 +60,9 @@ export async function stepSort(_page: IPage | null, params: unknown, data: unkno
   return [...data].sort((a, b) => {
     const left = isRecord(a) ? a[key] : undefined;
     const right = isRecord(b) ? b[key] : undefined;
-    const cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });
+    const cmp = typeof left === 'number' && typeof right === 'number' && Number.isFinite(left) && Number.isFinite(right)
+      ? (left < right ? -1 : left > right ? 1 : 0)
+      : String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });
     return reverse ? -cmp : cmp;
   });
 }
