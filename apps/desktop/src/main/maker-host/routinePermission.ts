@@ -24,7 +24,10 @@ export function effectiveRoutineLivePlanMode(
   const plan = live.stablePlanModeState;
   if (!plan) return null;
   if (plan.enabled) return true;
-  if (typeof live.getPlanMode === 'function' && live.isTurnRunning?.() !== true) {
+  if (
+    typeof live.getPlanMode === 'function' &&
+    live.isTurnRunning?.({ excludeSendReservation: true }) !== true
+  ) {
     if (live.getPlanMode() === true) return true;
   }
   return false;

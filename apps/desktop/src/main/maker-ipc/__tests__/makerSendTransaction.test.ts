@@ -9128,6 +9128,63 @@ describe('session-agent-switch handoff injection', () => {
     expect(vendor).toHaveBeenCalledOnce();
   });
 
+  it('allows scheduled vendor dispatch on a real Codex Session with Plan armed during send reservation and onDispatching', async () => {
+    const id = 'scheduled-codex-real-session-plan-armed';
+    const logger = createConsoleLogger('scheduled-codex-plan-armed');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const stopped = Promise.withResolvers<void>();
+    let handleTurnRunning = false;
+    const send = vi.fn(async () => {
+      handleTurnRunning = true;
+    });
+    const session = new Session({
+      id,
+      agentKind: 'codex',
+      workDir: process.cwd(),
+      permissionMode: 'ask',
+      turnStallMs: 0,
+      logger,
+      capabilities: agent.capabilities,
+      handle: {
+        id,
+        agentKind: 'codex',
+        model: 'test-model',
+        send,
+        steer: vi.fn(),
+        abort: vi.fn(),
+        getUsageSnapshot: vi.fn(),
+        setInteractionResolver: vi.fn(),
+        getPlanMode: () => true,
+        getExecutionPlanMode: () => false,
+        isTurnRunning: () => handleTurnRunning,
+        events: async function* () {
+          await stopped.promise;
+        },
+        close: async () => stopped.resolve(),
+      },
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    const { deps } = createDeps({
+      getSession: () => session,
+      readScheduledPermissions: vi.fn(async () => stored),
+      readAutoReviewHistory: vi.fn(async () => []),
+    });
+    try {
+      await expect(
+        createMakerSendTransaction(deps).sendToAgentAccepted(id, 'Follow up', undefined, {
+          origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+        }),
+      ).resolves.toMatchObject({ accepted: true });
+      expect(send).toHaveBeenCalledOnce();
+      expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([false, true])('restores owner intent independently of a handoff (pending=%s)', async (handoff) => {
     const { deps, session } = createDeps({
       peekPendingHandoff: vi.fn(async () => handoff ? 'assistant handoff '.repeat(500) : null),

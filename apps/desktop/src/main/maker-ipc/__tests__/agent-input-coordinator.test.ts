@@ -32598,4 +32598,23 @@ describe('session-running retry ownership', () => {
     await t.wait(10_000);
     expect(t.sent()).toEqual(outcome === 'refused' ? ['a', 'b', 'b', 'c'] : ['a', 'b', 'c']);
   });
+
+  it('reports dispatchDelivery steer for accepted same-turn steers and turn for fallback turns in queueSnapshot', async () => {
+    const sid = 'dispatch-delivery-projection';
+    const t = track(sid);
+    await t.h.coordinator.ensureQueueRestored(sid);
+    await t.enqueue('a');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('a');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
+
+    expect(await t.h.coordinator.steer(sid, makeItem('s1', 's1'))).toBe(true);
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('s1');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('steer');
+
+    await t.finish();
+    expect(await t.h.coordinator.steer(sid, makeItem('fb1', 'fb1'))).toBe(true);
+    await flush();
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchClientId).toBe('fb1');
+    expect(t.h.coordinator.getProjection(sid).queueSnapshot?.dispatchDelivery).toBe('turn');
+  });
 });

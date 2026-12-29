@@ -429,7 +429,13 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   sessionId: string;
   unsentInputs?: (UnsentInput<AgentInputQueuedMessage> & { retryBlockedByByokBinding?: true })[];
   withdrawnQueueClientIds?: string[];
-  queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
+  queueSnapshot?: {
+    host: string;
+    sequence: number;
+    dispatchClientId?: string | null;
+    dispatchDelivery?: AgentInputDelivery;
+    pendingSteerClientIds?: string[];
+  };
   turnInProgress?: boolean;
   pendingQueue: AgentInputQueuedMessage[];
   clearBoundaryMs?: number | null;

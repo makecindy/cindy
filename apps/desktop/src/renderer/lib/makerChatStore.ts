@@ -3047,6 +3047,7 @@ type SteerPlanModeIntent = {
   requestedPlanMode: boolean | undefined;
   fromQueue: boolean;
   sawSteeringMarker: boolean;
+  confirmedSameTurnSteer: boolean;
   steerSettled: boolean;
   fellBackToTurn: boolean;
 };
@@ -3072,6 +3073,7 @@ function recordSteerPlanModeIntent(
     requestedPlanMode,
     fromQueue,
     sawSteeringMarker: false,
+    confirmedSameTurnSteer: false,
     steerSettled: false,
     fellBackToTurn: false,
   };
@@ -3102,15 +3104,22 @@ function reconcileSteerFallbackPlanModesFromProjection(
   if (!intents || intents.size === 0) return null;
   const steeringIds = new Set(projection.steeringQueueClientIds);
   const dispatchClientId = projection.queueSnapshot?.dispatchClientId ?? null;
+  const dispatchDelivery = projection.queueSnapshot?.dispatchDelivery;
   const activeRecoveryItem =
     projection.recovery?.kind === 'active-turn' ? projection.recovery.item : undefined;
   let fallbackModes: Map<string, boolean | undefined> | null = null;
   for (const [clientId, intent] of intents) {
     const inSteering = steeringIds.has(clientId);
     if (inSteering) intent.sawSteeringMarker = true;
+    if (dispatchClientId === clientId && dispatchDelivery === 'steer') {
+      intent.confirmedSameTurnSteer = true;
+      continue;
+    }
+    if (intent.confirmedSameTurnSteer) continue;
     const inPendingQueueWithoutSteer = projectedIds.has(clientId) && !inSteering;
-    const dispatchedAsOwnTurn = dispatchClientId === clientId;
-    const activeTurnRecoveryMatches = activeRecoveryItem?.clientId === clientId;
+    const dispatchedAsOwnTurn = dispatchClientId === clientId && dispatchDelivery === 'turn';
+    const activeTurnRecoveryMatches =
+      !intent.sawSteeringMarker && activeRecoveryItem?.clientId === clientId;
     const fellBackNow =
       dispatchedAsOwnTurn ||
       activeTurnRecoveryMatches ||
@@ -5651,9 +5660,16 @@ function applyInputProjection(
     markRemoteOptimisticSendAccepted(projection.sessionId, queued.clientId, queued);
     cancelRemoteOptimisticSettlingRetirement(projection.sessionId, queued.clientId);
   }
+  const fallbackSteerModes = reconcileSteerFallbackPlanModesFromProjection(
+    projection,
+    projectedQueue,
+    projectedIds,
+  );
   if (
     projection.recovery?.kind === 'active-turn' &&
-    typeof projection.recovery.item.createOpts?.planMode === 'boolean'
+    typeof projection.recovery.item.createOpts?.planMode === 'boolean' &&
+    !getSteerPlanModeIntent(projection.sessionId, projection.recovery.item.clientId)
+      ?.confirmedSameTurnSteer
   ) {
     rememberSentMessagePlanMode(
       projection.sessionId,
@@ -5661,11 +5677,6 @@ function applyInputProjection(
       projection.recovery.item.createOpts.planMode,
     );
   }
-  const fallbackSteerModes = reconcileSteerFallbackPlanModesFromProjection(
-    projection,
-    projectedQueue,
-    projectedIds,
-  );
   if (optimisticRecords) {
     for (const record of optimisticRecords.values()) {
       const wasQueued = record.currentlyQueued;

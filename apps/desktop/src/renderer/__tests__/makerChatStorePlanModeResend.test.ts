@@ -1427,6 +1427,7 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
             host: 'local-host',
             sequence: 2,
             dispatchClientId: steered.clientId,
+            dispatchDelivery: 'turn',
           },
         }),
       );
@@ -1536,6 +1537,7 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
           host: 'local-host',
           sequence: 3,
           dispatchClientId: steeredItems[0]?.clientId ?? null,
+          dispatchDelivery: 'turn',
         },
       }),
     );
@@ -1611,6 +1613,7 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
             host: 'local-host',
             sequence: 4,
             dispatchClientId: steered.clientId,
+            dispatchDelivery: 'turn',
           },
         }),
       );
@@ -1631,5 +1634,124 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     const accepted = await makerChatStore.steerQueuedMessage(SESSION_ID, queuedPlanItem.clientId);
     expect(accepted).toBe(true);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+  });
+
+  it('keeps owning Plan turn mode when a genuine same-turn steer projects as activeTurn dispatchClientId with delivery steer', async () => {
+    vi.useFakeTimers();
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'initial plan turn', MODEL, EFFORT, PERM, WD);
+    const initialQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    onDbMessageCreated?.({
+      sessionId: SESSION_ID,
+      message: {
+        id: 'db-initial-plan-steer-delivery',
+        clientId: initialQueued.clientId,
+        sessionId: SESSION_ID,
+        role: 'user',
+        content: 'initial plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    const steeredItems: QueuedMessage[] = [];
+    steerMock.mockImplementationOnce(async (_sid: string, steered: QueuedMessage) => {
+      steeredItems.push(steered);
+      onInputProjection?.(
+        emptyProjection(SESSION_ID, {
+          pendingQueue: [],
+          steeringQueueClientIds: [steered.clientId],
+        }),
+      );
+      onInputProjection?.(
+        emptyProjection(SESSION_ID, {
+          pendingQueue: [],
+          steeringQueueClientIds: [],
+          queueSnapshot: {
+            host: 'local-host',
+            sequence: 2,
+            dispatchClientId: steered.clientId,
+            dispatchDelivery: 'steer',
+          },
+        }),
+      );
+      onDbMessageCreated?.({
+        sessionId: SESSION_ID,
+        message: {
+          id: 'db-genuine-plan-steer',
+          clientId: steered.clientId,
+          sessionId: SESSION_ID,
+          role: 'user',
+          content: steered.text,
+          createdAt: steered.chatMessage.createdAt ?? new Date().toISOString(),
+        },
+      });
+      return true;
+    });
+
+    const accepted = await makerChatStore.steerMessage(
+      SESSION_ID,
+      'genuine same-turn steer in plan turn',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(accepted).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    onInputProjection?.(
+      emptyProjection(SESSION_ID, {
+        pendingQueue: [],
+        steeringQueueClientIds: [],
+        queueSnapshot: {
+          host: 'local-host',
+          sequence: 3,
+          dispatchClientId: steeredItems[0].clientId,
+        },
+      }),
+    );
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    await makerChatStore.setPlanMode(SESSION_ID, true);
+    enqueueMock.mockClear();
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(retriedQueued.text).toBe('genuine same-turn steer in plan turn');
+    expect(retriedQueued.createOpts.planMode).toBe(true);
+    expect(retriedQueued.createOpts.preservePlanMode).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
   });
 });
