@@ -1064,6 +1064,8 @@ export function installRemoteAgentHost(options: {
       if (peer?.role === 'guest' && peer.memberId) {
         const authority = sessionId ? delegatedProviderShareReceiptAuthority(controller, sessionId) : null;
         if (authority?.availability && sessionId) {
+          const upstream = authority.upstream && parseProviderSharePeer(authority.upstream);
+          if (upstream && upstream.role === 'guest') usage.record(upstream.shareId, upstream.memberId, sample);
           void recordStandbyUsage({ shareId: peer.shareId, memberId: peer.memberId, guestDeviceId: peer.deviceId,
             sessionId, generation: authority.generation }, sample.samples).then(flushStandbyUsage)
             .catch(error => log.warn('standby usage persistence/upload unavailable', { error: String(error) }));
@@ -2097,6 +2099,7 @@ export function installRemoteAgentHost(options: {
       void current.abortAll(reason);
     },
     abortControllers: (match) => current.abortControllers(match),
+    abortSessions: sessions => current.abortSessions(sessions),
     revalidateModelAccess: () => current.revalidateModelAccess(),
     abortReshare: (match, reshareKey) => current.abortReshare(match, reshareKey),
     purgeControllers: purgeMemberControllers,

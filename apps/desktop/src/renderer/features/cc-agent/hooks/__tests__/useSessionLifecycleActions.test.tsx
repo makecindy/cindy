@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { transferableAbortController } from 'node:util';
 
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { createHashRouter, RouterProvider } from 'react-router-dom';
@@ -243,6 +244,7 @@ describe('explicit remote archive in the all-tasks view', () => {
       return { id, status };
     });
     const view = render(<RouterProvider router={router} />);
+    vi.stubGlobal('AbortController', transferableAbortController().constructor);
     try {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive current remote task' }));
@@ -251,6 +253,7 @@ describe('explicit remote archive in the all-tasks view', () => {
       expect(viewBeforeHostWrite).toBe('new');
       expect(screen.queryByRole('button', { name: 'Archive current remote task' })).toBeNull();
     } finally {
+      vi.unstubAllGlobals();
       view.unmount();
       router.dispose();
     }
