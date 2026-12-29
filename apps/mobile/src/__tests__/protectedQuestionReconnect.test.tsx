@@ -1293,4 +1293,119 @@ describe('protected async question reconciliation on reconnect', () => {
       expect(restored?.request.questions).toEqual([{ id: 'q1', question: 'Revised deploy question?' }]);
     },
   );
+
+  it.each(['accepted', 'rejected', 'no-receipt-empty-pending', 'legacy-undefined', 'switched-device', 'bulk-close-accepted'] as const)(
+    'applies ordinary question resolution over a cached answer from a previous computer only when positively accepted (%s)',
+    async scenario => {
+      const store = remoteSessionStore;
+      store.setDeviceSessions('desktop-old', 'Previous computer', [session]);
+      store.enterSessionMessageDetail(SESSION_ID);
+      store.setMessages(SESSION_ID, [makeAskMessage('answered', { questions, answers: { q1: 'Alpha' } })]);
+      store.setDeviceSessions('desktop-old', 'Previous computer', []);
+      store.setDeviceSessions(DEVICE_ID, 'Current computer', [session]);
+
+      if (scenario === 'bulk-close-accepted') {
+        const asyncQuestion = makeAsyncQuestion();
+        const secondQuestion = makeAsyncQuestion({
+          persistId: 'ask-row-2',
+          request: { ...asyncQuestion.request, requestId: 'ask-async-2' },
+        });
+        store.setPendingInteractions(SESSION_ID, [asyncQuestion, secondQuestion], { deviceId: DEVICE_ID });
+        await act(async () => root.render(<Harness />));
+        makerMocks.resolveInteraction
+          .mockResolvedValueOnce({ accepted: true })
+          .mockResolvedValueOnce({ accepted: true });
+        await click('interaction.queueOverview.closeAll');
+        expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+        expect(currentAnswer()).toMatchObject({ status: 'cancelled', answers: {} });
+        return;
+      }
+
+      store.setPendingInteractions(SESSION_ID, [regularQuestion()], { deviceId: DEVICE_ID });
+      await act(async () => root.render(<Harness />));
+      await click('interaction.ask.option.2');
+
+      if (scenario === 'switched-device') {
+        const deferred = Promise.withResolvers<{ accepted: boolean }>();
+        makerMocks.resolveInteraction.mockReturnValueOnce(deferred.promise);
+        await click('interaction.ask.submitButton');
+        expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Alpha' } });
+        await act(async () => {
+          store.setDeviceSessions(DEVICE_ID, 'Current computer', []);
+          store.setDeviceSessions('desktop-third', 'Third computer', [session]);
+        });
+        await act(async () => { deferred.resolve({ accepted: true }); });
+        expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Alpha' } });
+        return;
+      }
+
+      if (scenario === 'accepted') makerMocks.resolveInteraction.mockResolvedValueOnce({ accepted: true });
+      else if (scenario === 'rejected') makerMocks.resolveInteraction.mockResolvedValueOnce({ accepted: false });
+      else if (scenario === 'legacy-undefined') makerMocks.resolveInteraction.mockResolvedValueOnce(undefined);
+      else {
+        makerMocks.resolveInteraction.mockRejectedValueOnce(new Error('lost receipt'));
+        makerMocks.getPendingInteractions.mockResolvedValueOnce([]);
+      }
+
+      await click('interaction.ask.submitButton');
+      expect(makerMocks.resolveInteraction).toHaveBeenCalledTimes(1);
+      if (scenario === 'accepted') {
+        expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+        expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Beta' } });
+      } else if (scenario === 'rejected') {
+        expect(store.getVisiblePendingInteractions(SESSION_ID)).toHaveLength(1);
+        expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Alpha' } });
+      } else {
+        expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+        expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Alpha' } });
+      }
+    },
+  );
+
+  it.each(['rejected', 'error', 'error-empty-pending', 'inserted', 'desktop answer', 'new history', 'other device', 'new attempt'] as const)(
+    'keeps the card closed without confirming a phone answer on superseded (%s)',
+    async scenario => {
+      const store = remoteSessionStore;
+      store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+      const ask = regularQuestion();
+      if (scenario !== 'inserted') store.setMessages(SESSION_ID, [makeAskMessage('pending', { questions })]);
+      store.setPendingInteractions(SESSION_ID, [ask], { deviceId: DEVICE_ID });
+      const result = Promise.withResolvers<{ accepted: boolean }>();
+      makerMocks.resolveInteraction.mockReturnValueOnce(result.promise);
+      if (scenario === 'error-empty-pending') makerMocks.getPendingInteractions.mockResolvedValueOnce([]);
+      else if (scenario === 'error') makerMocks.getPendingInteractions.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => root.render(<Harness />));
+      await click('interaction.ask.option.2');
+      await click('interaction.ask.submitButton');
+      expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Beta' } });
+      await act(async () => {
+        if (scenario === 'desktop answer') pushDesktopAnswer();
+        if (scenario === 'new history') store.setMessages(SESSION_ID, [makeAskMessage('answered', { answers: { q1: 'Alpha' } })]);
+        store.applyRemotePushPayload(scenario === 'other device' ? 'other' : DEVICE_ID, 'maker:interaction-dismissed', {
+          sessionId: SESSION_ID, requestId: REQUEST_ID, reason: 'superseded', resolvedAs: 'deny',
+        });
+      });
+      if (scenario === 'new attempt') {
+        await act(async () => {
+          store.markDeviceOffline(DEVICE_ID);
+          store.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+          store.setPendingInteractions(SESSION_ID, [ask], { deviceId: DEVICE_ID });
+        });
+        makerMocks.resolveInteraction.mockResolvedValueOnce({ accepted: true });
+        await click('interaction.ask.option.1');
+        await click('interaction.ask.submitButton');
+        expect(makerMocks.resolveInteraction).toHaveBeenCalledTimes(2);
+      }
+      await act(async () => {
+        if (scenario === 'error' || scenario === 'error-empty-pending') result.reject(new Error('disconnected'));
+        else result.resolve({ accepted: scenario === 'other device' });
+      });
+      expect(store.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
+      if (scenario === 'inserted') expect(currentAnswer()).toBeUndefined();
+      else if (scenario === 'other device') expect(currentAnswer()).toMatchObject({ answers: { q1: 'Beta' } });
+      else if (scenario === 'rejected' || scenario === 'error' || scenario === 'error-empty-pending') {
+        expect(currentAnswer()).toEqual(makeAskMessage('cancelled', { questions, answers: {} }).content);
+      } else expect(currentAnswer()).toMatchObject({ status: 'answered', answers: { q1: 'Alpha' } });
+    },
+  );
 });

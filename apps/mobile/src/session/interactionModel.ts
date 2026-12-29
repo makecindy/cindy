@@ -238,7 +238,7 @@ export async function resolveInteractionResilient(
   sessionId: string,
   requestId: string,
   decision: Record<string, unknown>,
-  opts: { sleep?: (ms: number) => Promise<void>; isCurrent?: () => boolean } = {},
+  opts: { sleep?: (ms: number) => Promise<void>; isCurrent?: () => boolean; onAccepted?: () => void } = {},
 ): Promise<void> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   let lastErr: unknown;
@@ -257,6 +257,7 @@ export async function resolveInteractionResilient(
       break;
     }
     if (receipt?.accepted === false) throw new Error(i18n.t('interaction.panel.decisionNotAccepted'));
+    if (receipt?.accepted === true && opts.isCurrent?.() !== false) opts.onAccepted?.();
     return;
   }
   try {

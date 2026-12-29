@@ -739,6 +739,26 @@ function applyInteractionResolutionToMessages(
   return true;
 }
 
+interface AcceptedInteractionResolution {
+  deviceId: string;
+  item: PendingInteraction;
+  decision: Record<string, unknown>;
+}
+
+function applyAcceptedInteractionResolution(
+  sessionId: string,
+  requestId: string,
+  accepted: AcceptedInteractionResolution,
+): 'stale' | 'applied' | 'unchanged' {
+  if (!sessionStateReadAllowed(sessionId, accepted.deviceId, sessionInteractionSources)) return 'stale';
+  return applyInteractionResolutionToMessages(sessionId, requestId, {
+    item: accepted.item,
+    decision: accepted.decision,
+  })
+    ? 'applied'
+    : 'unchanged';
+}
+
 function rollbackOptimisticInteractionMessage(sessionId: string, requestId: string): boolean {
   const key = interactionResolveKey(sessionId, requestId);
   const entry = optimisticInteractionMessageRollbacks.get(key);
@@ -6543,12 +6563,15 @@ export const remoteSessionStore = {
   settleOptimisticInteractionDismiss(
     sessionId: string,
     requestId: string,
-    outcome: { kind: 'confirmed' } | { kind: 'restore'; item: PendingInteraction },
+    outcome:
+      | { kind: 'confirmed'; accepted?: AcceptedInteractionResolution }
+      | { kind: 'restore'; item: PendingInteraction },
   ): void {
     const key = interactionResolveKey(sessionId, requestId);
     const flight = inFlightInteractionResolves.get(key);
+    const rollback = optimisticInteractionMessageRollbacks.get(key);
     inFlightInteractionResolves.delete(key);
-    if (outcome.kind === 'restore' && !flight?.resolved && !optimisticInteractionMessageRollbacks.get(key)?.answeredRemotely) {
+    if (outcome.kind === 'restore' && !flight?.resolved && !rollback?.answeredRemotely) {
       const rolledBack = rollbackOptimisticInteractionMessage(sessionId, requestId);
       const before = pendingInteractions.get(sessionId);
       this.applyInteractionRequest(sessionId, flight?.question ?? outcome.item);
@@ -6556,6 +6579,15 @@ export const remoteSessionStore = {
     } else {
       optimisticInteractionMessageRollbacks.delete(key);
       confirmedInteractionDismissals.add(key);
+      if (
+        outcome.kind === 'confirmed'
+        && outcome.accepted
+        && !flight?.resolved
+        && !rollback?.answeredRemotely
+        && applyAcceptedInteractionResolution(sessionId, requestId, outcome.accepted) === 'applied'
+      ) {
+        emit();
+      }
     }
   },
 
@@ -6892,7 +6924,9 @@ export const remoteSessionStore = {
           const key = interactionResolveKey(sessionId, requestId);
           const flight = inFlightInteractionResolves.get(key);
           if (flight?.question) {
-            if (payload.reason === 'session_closed') messageChanged = revertUnconfirmedPreview(key, requestId);
+            if (payload.reason === 'session_closed' || payload.reason === 'superseded') {
+              messageChanged = revertUnconfirmedPreview(key, requestId) || messageChanged;
+            }
             flight.resolved = true;
           }
           this.confirmProtectedQuestion(sessionId, requestId);
@@ -7881,9 +7915,8 @@ export const remoteSessionStore = {
   ): void {
     const item = protectedQuestions.get(sessionId)?.find((q) => q.request.requestId === requestId);
     if (!item) return;
-    if (accepted) {
-      if (!this.isInteractionSourceCurrent(sessionId, accepted.deviceId)) return;
-      applyInteractionResolutionToMessages(sessionId, requestId, { item, decision: accepted.decision });
+    if (accepted && applyAcceptedInteractionResolution(sessionId, requestId, { ...accepted, item }) === 'stale') {
+      return;
     }
     this.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
     clearAskUserDraft(requestId);

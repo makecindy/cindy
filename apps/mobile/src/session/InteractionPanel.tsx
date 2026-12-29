@@ -272,6 +272,7 @@ function InteractionPanelContent({
         const optimistic = !isRetained;
         if (optimistic) isCurrent = remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
         try {
+          let ordinaryAccepted = false;
           if (isRetained) {
             let persistedAskRow: RemoteMessage | undefined;
             await asyncQuestionNeedsSupplement(
@@ -291,13 +292,21 @@ function InteractionPanelContent({
             remoteSessionStore.confirmProtectedQuestion(sessionId, reqId);
             if (persistedAskRow) findRemoteHistoryView(deviceId, sessionId)?.invalidate();
           } else {
-            await resolveInteractionResilient(maker, sessionId, reqId, decision, { isCurrent });
+            await resolveInteractionResilient(maker, sessionId, reqId, decision, {
+              isCurrent,
+              onAccepted: () => { ordinaryAccepted = true; },
+            });
             if (!isBatchCurrent()) break;
             if (!isCurrent()) continue;
           }
           remoteSessionStore.releaseProtectedQuestion(sessionId, reqId);
           clearAskUserDraft(reqId);
-          if (optimistic) remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'confirmed' });
+          if (optimistic) {
+            remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, {
+              kind: 'confirmed',
+              accepted: ordinaryAccepted ? { deviceId, item: entry, decision } : undefined,
+            });
+          }
         } catch (err) {
           if (!isBatchCurrent()) break;
           if (optimistic) {
@@ -748,6 +757,7 @@ function InteractionItem({
     try {
       let retainedDraftUsedSupplement = false;
       let retainedResolvedLocally = false;
+      let ordinaryResolvedLocally = false;
       let retainedPersistedAskRow: RemoteMessage | undefined;
       if (item.retainedDraft) {
         const needsSupplement = await asyncQuestionNeedsSupplement(
@@ -792,7 +802,10 @@ function InteractionItem({
           }
         }
       } else {
-        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision, { isCurrent: active });
+        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision, {
+          isCurrent: active,
+          onAccepted: () => { ordinaryResolvedLocally = true; },
+        });
         if (!active()) return;
       }
       if (item.retainedDraft) {
@@ -812,7 +825,12 @@ function InteractionItem({
         remoteSessionStore.dismissInteraction(sessionId, currentRequestId);
       }
       if (optimisticDismiss || kind === 'plugin_publish_confirm') {
-        remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
+        remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
+          kind: 'confirmed',
+          accepted: optimisticDismiss && ordinaryResolvedLocally
+            ? { deviceId, item: itemSnapshot, decision }
+            : undefined,
+        });
       } else if (options.resolvedRevision !== undefined) {
         remoteSessionStore.markInteractionRevisionResolved(
           sessionId,
