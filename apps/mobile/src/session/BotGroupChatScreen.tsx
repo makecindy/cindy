@@ -1475,6 +1475,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     replyDraftDirtyRef.current = true;
     replyToRef.current = quote;
     setReplyTo(quote);
+    composerRef.current?.syncReplyQuote?.(quote);
     if (draftScope && isMobileAuthOwnerCurrent(replyDraftOwnerRef.current)) {
       saveBotGroupReplyQuoteDraft(draftScope, quote, { immediate: true });
     }
@@ -1663,6 +1664,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       replyDraftDirtyRef.current = false;
       replyToRef.current = null;
       setReplyTo(null);
+      composerRef.current?.syncReplyQuote?.(null);
     }
   }, []);
   const send = async (input: BotGroupSendInput) => {

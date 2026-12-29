@@ -138,6 +138,7 @@ export interface BotGroupComposerHandle {
   mentionMember(botId: string): void;
   replyToAuthor(authorId: string | null): void;
   addSelectionQuote(quote: BotGroupSelectionQuote): void;
+  syncReplyQuote?(quote: BotGroupQuoteView | null): void;
 }
 
 function focusFromTimeline(input: TextInputInstance | null) {
@@ -747,6 +748,9 @@ export function BotGroupComposer({
   };
 
   useImperativeHandle(ref, () => ({
+    syncReplyQuote(quote) {
+      replyQuoteRef.current = quote;
+    },
     addSelectionQuote(quote) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
       if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {

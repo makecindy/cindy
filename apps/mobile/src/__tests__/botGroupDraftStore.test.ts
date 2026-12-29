@@ -665,4 +665,42 @@ describe('botGroupDraftStore', () => {
       vi.mocked(AsyncStorage.getItem).mockImplementation(defaultGetItem);
     }
   });
+
+  it('retries failed initial hydration during flushBotGroupDraftWrites for active subscribed scopes even without queued edits', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-flush-retries-active-listener', topicId: '' };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const defaultGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    let failRead = false;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key) => {
+      if (failRead && key.includes('g-flush-retries-active-listener')) {
+        throw new Error('transient storage read error');
+      }
+      return defaultGetItem(key);
+    });
+    const received: Array<string | undefined> = [];
+    let unsubscribe: (() => void) | undefined;
+    try {
+      saveBotGroupComposerDraft(scope, { text: '待恢复的磁盘草稿' }, { immediate: true });
+      await flushBotGroupDraftWrites();
+      resetBotGroupDraftStoreForTest();
+
+      unsubscribe = subscribeBotGroupDraft(scope, (draft) => {
+        received.push(draft?.text);
+      });
+      failRead = true;
+      await expect(readBotGroupDraft(scope)).rejects.toThrow('DRAFT_READ_FAILED');
+      expect(isBotGroupDraftHydrated(scope)).toBe(false);
+
+      failRead = false;
+      await flushBotGroupDraftWrites();
+
+      expect(isBotGroupDraftHydrated(scope)).toBe(true);
+      expect(received).toEqual(['待恢复的磁盘草稿']);
+      expect(readBotGroupDraftSync(scope)?.text).toBe('待恢复的磁盘草稿');
+    } finally {
+      unsubscribe?.();
+      warnSpy.mockRestore();
+      vi.mocked(AsyncStorage.getItem).mockImplementation(defaultGetItem);
+    }
+  });
 });

@@ -12929,7 +12929,6 @@ describe('group composer draft persistence', () => {
         text: '需要同步到主群的话题草稿',
         division: false,
         attachmentIds: [],
-        mentions: { all: false, botIds: [] },
       },
     }, { immediate: true });
     await flushBotGroupDraftWrites();
@@ -13032,5 +13031,53 @@ describe('group composer draft persistence', () => {
     }));
     expect(h.row.value).toBe('待恢复的失败草稿 A');
     expect(byId('botGroup.cancelReply')).toBeNull();
+  });
+
+  it('promotes a queued failed submission immediately when manually clearing a reply quote in an otherwise empty composer', async () => {
+    const humanMsgId = '44444444-4444-4444-8444-444444444444';
+    const hosted = group({
+      id: 'g-manual-clear-quote-promotes-a',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(humanMsgId, 1, { authorKind: 'user', authorBotId: null, authorName: '我', content: '人类消息' }),
+      ],
+    });
+    let rejectSendA!: (error: Error) => void;
+    h.chat.act = vi.fn(() => new Promise<never>((_, reject) => { rejectSendA = reject; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-manual-clear-quote-promotes-a');
+    await act(async () => {
+      h.row.onChangeText('待恢复失败提交 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-manual-clear-quote-promotes-a');
+    await openTopicMenu(humanMsgId);
+    await click(`botGroup.thread.context.${humanMsgId}.action.quote`);
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+
+    await act(async () => {
+      rejectSendA(new Error('network timeout'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+
+    await click('botGroup.cancelReply');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(byId('botGroup.cancelReply')).toBeNull();
+    expect(h.row.value).toBe('待恢复失败提交 A');
   });
 });

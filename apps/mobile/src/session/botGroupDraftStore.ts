@@ -1521,7 +1521,12 @@ function parseCacheKey(cKey: string): {
 export async function flushBotGroupDraftWrites(): Promise<void> {
   if (
     inFlightReads.size > 0
-    && (pendingComposerPatches.size > 0 || pendingReplyQuotePatches.size > 0 || pendingDraftTransforms.size > 0)
+    && (
+      pendingComposerPatches.size > 0
+      || pendingReplyQuotePatches.size > 0
+      || pendingDraftTransforms.size > 0
+      || scopeListeners.size > 0
+    )
   ) {
     await Promise.allSettled([...inFlightReads.values()]);
   }
@@ -1533,6 +1538,7 @@ export async function flushBotGroupDraftWrites(): Promise<void> {
         !pendingComposerPatches.has(cKey)
         && !pendingReplyQuotePatches.has(cKey)
         && !pendingDraftTransforms.has(cKey)
+        && !scopeListeners.has(cKey)
       ) {
         continue;
       }
