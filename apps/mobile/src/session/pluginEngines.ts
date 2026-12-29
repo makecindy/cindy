@@ -1280,7 +1280,13 @@ export function resetControlledPluginEnginesBackoff(deviceId?: string): void {
   bumpEpochMap(controlledDeviceBackoffEpoch, deviceId, controlledDeviceEpochInUse);
   controlledLocationsFailureBackoff.delete(deviceId);
   clearControlledRetry(`locations:${deviceId}`);
-  for (const key of [...controlledFailureBackoff.keys()]) {
+  const retryKeys = new Set([
+    ...controlledFailureBackoff.keys(),
+    ...[...controlledRetryTimers.keys(), ...controlledRetryAttempts.keys()]
+      .filter(key => key.startsWith('catalog:'))
+      .map(key => key.slice('catalog:'.length)),
+  ]);
+  for (const key of retryKeys) {
     try {
       const pair = JSON.parse(key) as unknown;
       if (Array.isArray(pair) && pair.length === 2 && (pair[0] === deviceId || pair[1] === deviceId)) {
