@@ -236,6 +236,7 @@ export interface MenubarUsageScopeData {
   daily: {
     money: [number, number, number];
     acpEstimate?: number;
+    acpPaid?: number;
     acpMissingPrice?: boolean;
     paid: number;
     tokens: [number, number, number, ...number[]];

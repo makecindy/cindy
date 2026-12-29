@@ -484,7 +484,7 @@ export function computePriceQuoteTurnMoney(
 export function resolveTurnCost(args: {
   rawModel: string;
   agent?: AgentKind;
-  tokens: TurnTokenDeltas;
+  tokens: TurnTokenDeltas & Pick<TurnUsageSegment, 'requestBoundaryUnknown'>;
   sdkCostDelta?: number;
   pricing: ModelPricingCatalog | null | undefined;
   context: TurnPricingContext;

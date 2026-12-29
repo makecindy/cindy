@@ -185,14 +185,18 @@ export function UsageModelTable({
                     {engineLabel(row, t)}
                   </Badge>
                 </span>
-                {row.agentKind === 'acp' && (
-                  <div className="mt-1 text-12 text-[var(--text-secondary)]">
-                    {row.estimate
-                      ? [t('usageHistory.referenceValue'), formatTurnCostMoney(row.estimate),
-                          row.acpMissingPrice && t('usageHistory.partialEstimate')].filter(Boolean).join(' ')
-                      : t('usageHistory.estimateUnavailable')}
-                  </div>
-                )}
+                {row.agentKind === 'acp' && (() => {
+                  const details = [
+                    row.actualCost && `${t('usageHistory.actualCost')} ${formatTurnCostMoney(row.actualCost)}`,
+                    row.estimate && `${t('usageHistory.referenceValue')} ${formatTurnCostMoney(row.estimate)}`,
+                    (row.actualCost || row.estimate) && row.acpMissingPrice && t('usageHistory.partialEstimate'),
+                  ].filter(Boolean);
+                  return (
+                    <div className="mt-1 text-12 text-[var(--text-secondary)]">
+                      {details.length ? details.join(' · ') : t('usageHistory.estimateUnavailable')}
+                    </div>
+                  );
+                })()}
               </td>
               <td className={TD_CLASS}>{formatCompactTokens(row.tokens)}</td>
               <ShareCell share={row.share} color={color} />

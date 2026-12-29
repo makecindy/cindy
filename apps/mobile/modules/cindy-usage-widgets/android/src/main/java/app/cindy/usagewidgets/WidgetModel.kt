@@ -94,9 +94,11 @@ class WidgetDay(json: JSONObject) {
   val models: List<Double>? = json.optJSONArray("models")?.doubles()
   val modelTokens: List<Double>? = json.optJSONArray("modelTokens")?.doubles()
   val acpEstimate = (json.opt("acpEstimate") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
+  val acpPaid = (json.opt("acpPaid") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
+  val hasAcpValue = acpEstimate != null || acpPaid != null
   val hasMissingEstimate = json.opt("acpMissingPrice") as? Boolean
-    ?: (acpEstimate == null && (tokens.getOrNull(4) ?: 0.0) > 0)
-  val total: Double get() = money.sum() + (acpEstimate ?: 0.0)
+    ?: (!hasAcpValue && (tokens.getOrNull(4) ?: 0.0) > 0)
+  val total: Double get() = money.sum() + (acpEstimate ?: 0.0) + (acpPaid ?: 0.0)
   val totalTokens: Double get() = tokens.sum()
 }
 

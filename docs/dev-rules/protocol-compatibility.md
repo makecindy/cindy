@@ -198,6 +198,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 调用方默认带上的 `fastMode: false` 不算显式选择标准速度：模型没有标准档时收敛到它提供的档位。只有直接切换速度或运行时指令明确要求标准速度时才报错。`maker:set-model` 带 `taskChoice` 且模型未变时，`false` 保留任务已有速度，因此旧手机只改思考档位不会关掉加速。跨设备启动插件引擎时 `fastMode` 可为 `ultrafast`，旧执行端忽略该值并以默认速度启动。会话准入用 `fastMode` 表示用户直接指定的速度，用 `carriedFastMode` 表示继承、已保存或自动选路带来的速度；后者以及 `configStaged` 的切换一律收敛。模型声明只有 `standard` 时覆盖此前从会话学到的加速档。远程创建协作成员时，请求可带 `fastModeCarried: true`，表示 `fastMode` 只是偏好；旧执行端忽略该标记，仍按显式速度处理。手机创建插件引擎成员时用 `carriedFast` 传递角色里保存的速度，旧宿主忽略该字段并以标准速度创建。供应商分享的访客看不到 `speeds`，执行端固定用标准速度启动，并拒绝访客切换到加速档位。
 
+## 本机 Cindy AI 模型转发
+
+`hostModelRouting` 的 `providers` 可显式包含 `xd`（省略时也按协议匹配），用于在 ACP 插件引擎中使用内置 Cindy AI 模型。由任务所在电脑（Desktop 或 Node Host）本地代理转发，不支持 SSH 工作区；其他内置供应商不因此开放。宿主按当前 Cindy AI 目录解析当次模型与协议：`anthropic-messages` 注入 `x-api-key` 与 `Authorization: Bearer`，`openai-responses`、`openai-chat`（含 `openai-completions` 映射）和 `google-generative-ai` 注入 `Authorization: Bearer`。代理沿用现有 `CINDY_HOST_MODEL_PROXY_*` 契约与撤销机制，每次请求重读当前网关 Key 与端点；账号、Key、端点或模型失效立即拒绝请求并撤销代理，上游 401 触发 Key 失效报告。ACP 回执按网关定价估算并以 `cindy-ai` 归因，不记入插件账号订阅额度。旧宿主因原有供应商白名单忽略 `xd`，插件仍按自身登录方式运行；不新增 ACP 方法、`ghost.json` 字段、通道或数据库迁移。
+
 ### 手机控制任务所在电脑时的企业 BYOK 选模
 
 手机在现有 `maker:provider:list` 的 `capabilities` 和控制链路已有的能力列表声明 `mobile-bound-byok-picker-v1`。同账号 Desktop 在该目录响应附上 `mobileBoundByok: { version: 1, routes }`。每条路线包含供应商 ID、模型 ID 和名称、带供应商后缀的 ACP 路线 ID、引擎名称、管理员开放的思考档位、默认档位、权限选项及插件是否自行管理登录。空路线列表表示已支持但当前没有可选绑定。无确认位、未知版本、旧手机、共享任务访客、供应商分享或 Node Host 沿用原目录。

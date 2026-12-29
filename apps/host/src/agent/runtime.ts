@@ -1092,6 +1092,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getOwnerScope: activeOwnerScopeKey,
     isBoundaryPending: isAppSessionBoundaryPending,
     routeDeps: {
+      canUseCindyGateway: () => Boolean(options.gateway?.endpoint && options.gateway?.credential),
+      getCindyGatewayEndpoint: () => options.gateway?.endpoint ?? '',
+      readCindyGatewayKey: () => options.gateway?.credential ?? null,
+      reportCindyGatewayKeyRejected: (key) => options.reportGatewayKeyRejected?.(key),
       isXaiSubscriptionProviderId,
       hasGrokOAuthLogin: (providerId) => options.providerConfig.grok.hasGrokOAuthLogin(providerId),
       getGrokAccessToken: (providerId) => options.providerConfig.grok.getGrokAccessToken(providerId),

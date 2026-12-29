@@ -163,16 +163,18 @@ class WidgetDayTest {
   fun readsAcpValueAndCoverageFromCurrentAndLegacySnapshots() {
     fun checkDay(
       quote: Double?, missing: Boolean?, expectedTotal: Double, expectedMissing: Boolean,
-      paid: Double = 0.0, tokens: String = "[0,0,0,0,11635]",
+      paid: Double = 0.0, actual: Double? = null, tokens: String = "[0,0,0,0,11635]",
     ) {
-      val day = JSONObject("""{"money":[0,0,$paid],"paid":$paid,"tokens":$tokens}""")
+      val totalPaid = paid + (actual ?: 0.0)
+      val day = JSONObject("""{"money":[0,0,$paid],"paid":$totalPaid,"tokens":$tokens}""")
       if (quote != null) day.put("acpEstimate", quote)
+      if (actual != null) day.put("acpPaid", actual)
       if (missing != null) day.put("acpMissingPrice", missing)
       val state = JSONObject("""{"kind":"snapshot","receivedAtMs":1,"snapshot":{"usage":{"daily":[$day]}}}""")
       val decoded = (WidgetState.parse(state) as WidgetState.Snapshot).snapshot.usage.daily.single()
       assertEquals(expectedTotal, decoded.total, 1e-12)
       assertEquals(expectedMissing, decoded.hasMissingEstimate)
-      assertEquals(paid, decoded.paid, 0.0)
+      assertEquals(totalPaid, decoded.paid, 0.0)
       assertEquals(11635.0, decoded.totalTokens, 0.0)
     }
 
@@ -183,5 +185,8 @@ class WidgetDayTest {
     checkDay(null, true, 0.0, true)
     checkDay(null, null, 0.0, true)
     checkDay(null, null, 2.0, false, paid = 2.0, tokens = "[11635,0,0]")
+    checkDay(null, false, 0.25, false, actual = 0.25)
+    checkDay(null, true, 0.25, true, actual = 0.25)
+    checkDay(null, false, 0.0, false, actual = 0.0)
   }
 }

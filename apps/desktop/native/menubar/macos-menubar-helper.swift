@@ -242,18 +242,20 @@ struct MBDaily: Decodable, Equatable {
   let paid: Double
   let tokens: [Double]
   let acpEstimate: Double?
+  let acpPaid: Double?
   let acpMissingPrice: Bool?
 
-  init(money: [Double], paid: Double, tokens: [Double], acpEstimate: Double? = nil, acpMissingPrice: Bool? = nil) {
+  init(money: [Double], paid: Double, tokens: [Double], acpEstimate: Double? = nil, acpPaid: Double? = nil, acpMissingPrice: Bool? = nil) {
     self.money = money
     self.paid = paid
     self.tokens = tokens
     self.acpEstimate = acpEstimate
+    self.acpPaid = acpPaid
     self.acpMissingPrice = acpMissingPrice
   }
 
   func usage(at index: Int, money showMoney: Bool) -> Double {
-    if showMoney && index == 4 { return acpEstimate ?? 0 }
+    if showMoney && index == 4 { return (acpEstimate ?? 0) + (acpPaid ?? 0) }
     let values = showMoney ? money : tokens
     return values.indices.contains(index) ? values[index] : 0
   }

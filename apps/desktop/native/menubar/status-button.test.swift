@@ -95,9 +95,9 @@ enum StatusButtonTests {
     print("PASS: status button updates in Light and Dark")
 
     let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))
-    let plugin = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0,0,40],"acpEstimate":4,"acpMissingPrice":true}"#.utf8))
+    let plugin = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0,0,40],"acpEstimate":4,"acpPaid":0.25,"acpMissingPrice":true}"#.utf8))
     precondition(old.usage(at: 4, money: false) == 0 && old.usage(at: 4, money: true) == 0)
-    precondition(plugin.usage(at: 4, money: false) == 40 && plugin.usage(at: 4, money: true) == 4)
+    precondition(plugin.usage(at: 4, money: false) == 40 && abs(plugin.usage(at: 4, money: true) - 4.25) < 1e-9)
     precondition(plugin.acpMissingPrice == true)
     print("PASS: legacy and plugin usage chart amounts")
 

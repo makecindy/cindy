@@ -40,6 +40,7 @@ import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { handleSessionEvent, type SessionEventDependencies } from '../sessionEventPipeline.js';
+import { recordSessionAcpTurnUsage as recordAcpTurnUsageCore } from '../sessionAcpTurnUsageCore.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../piUsageReceipts.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -169,6 +170,7 @@ vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
+  getSessionHostModel: effects.fn('getSessionHostModel'),
   setSessionProvider: vi.fn(),
   clearSessionProvider: vi.fn(),
 }));
@@ -3094,6 +3096,360 @@ describe('usage through the production event pipeline', () => {
       await h.dispose();
     }
   });
+
+  it('prices and attributes Cindy AI host-routed ACP receipts through gateway pricing', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          cacheReadPerMtok: 0.5,
+        },
+      },
+    });
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('getGatewayModelPricingForModel')).toHaveBeenCalled();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        providerId,
+        inputTokensDelta: 1000,
+        outputTokensDelta: 100,
+        attribution: expect.objectContaining({
+          provider: 'xd',
+          billingSource: 'cindy-ai',
+        }),
+        money: expect.objectContaining({
+          amount: expect.closeTo(0.0012, 10),
+          currency: 'USD',
+          kind: 'actual-cost',
+        }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('prefers gateway pricing over ACP reference prices for Cindy AI host-routed receipts', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'CNY',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 3,
+          outputPerMtok: 6,
+          cacheReadPerMtok: 1,
+        },
+      },
+    });
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usagePrice: { currency: 'USD', inputPerMtok: 999, outputPerMtok: 999, cacheReadPerMtok: 999 },
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('getGatewayModelPricingForModel')).toHaveBeenCalled();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        money: expect.objectContaining({
+          amount: expect.closeTo(0.0036, 10),
+          currency: 'CNY',
+          kind: 'actual-cost',
+        }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('books flat gateway ACP charges as actual spend and scheduler cost', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          cacheReadPerMtok: 0.5,
+        },
+      },
+    });
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('xd-acp-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      const money = expect.objectContaining({
+        amount: expect.closeTo(0.0012, 10),
+        currency: 'USD',
+        kind: 'actual-cost',
+      });
+      expect(effects.fn('recordTurnSpend')).toHaveBeenCalledExactlyOnceWith(money, expect.any(Number));
+      expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledExactlyOnceWith('task', money);
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'xd-acp-row',
+        money,
+        actualAmounts: [money],
+        requireMessage: true,
+      }));
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]).not.toHaveProperty('estimatedAmounts');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('persists the resolved provider on host-style ACP usage without plugin engine metadata', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          cacheReadPerMtok: 0.5,
+        },
+      },
+    });
+    try {
+      recordAcpTurnUsageCore(h.session, event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        providerId,
+        model: 'test-model',
+        money: expect.objectContaining({ kind: 'actual-cost', amount: expect.closeTo(0.0012, 10) }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('prices and records XD gateway usage with the model pinned by the host proxy', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getSessionHostModel').mockReturnValue('pinned-gateway-model');
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'pinned-gateway-model': {
+          providerId: 'xd',
+          modelId: 'pinned-gateway-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 12,
+          outputPerMtok: 24,
+          cacheReadPerMtok: 6,
+        },
+      },
+    });
+    try {
+      recordAcpTurnUsageCore(h.session, event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'default',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'pinned-gateway-model',
+        providerId,
+        attribution: expect.objectContaining({
+          harness: 'plugin:other',
+          provider: 'xd',
+          billingSource: 'cindy-ai',
+        }),
+        money: expect.objectContaining({
+          amount: expect.closeTo(0.0144, 10),
+          currency: 'USD',
+          kind: 'actual-cost',
+        }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('leaves XD gateway ACP charges with priority tariffs unpriced when the request tier is unknown', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          priority: { inputPerMtok: 2, outputPerMtok: 4 },
+        },
+      },
+    });
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('getGatewayModelPricingForModel')).toHaveBeenCalled();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        inputTokensDelta: 1000,
+        outputTokensDelta: 100,
+        money: null,
+      }));
+      expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
+      expect(effects.fn('recordSessionTurnSpend')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('uses the receipt timestamp when XD pricing resolves across midnight', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    let release!: (value: unknown) => void;
+    effects.fn('getGatewayModelPricingForModel').mockReturnValue(new Promise(resolve => { release = resolve; }));
+    const receiptAt = new Date(2026, 11, 31, 23, 59, 59).getTime();
+    const afterMidnight = new Date(2027, 0, 1, 0, 0, 5).getTime();
+    try {
+      vi.setSystemTime(receiptAt);
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(afterMidnight);
+      release({
+        xd: {
+          'test-model': {
+            providerId: 'xd',
+            modelId: 'test-model',
+            currency: 'USD',
+            source: 'gateway',
+            approximate: false,
+            inputPerMtok: 1,
+            outputPerMtok: 2,
+          },
+        },
+      });
+      await microtasks();
+      const money = expect.objectContaining({
+        amount: expect.closeTo(0.0012, 10),
+        currency: 'USD',
+        kind: 'actual-cost',
+      });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        recordedAt: receiptAt,
+        money,
+      }));
+      expect(effects.fn('recordTurnSpend')).toHaveBeenCalledExactlyOnceWith(money, receiptAt);
+      expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledExactlyOnceWith('task', money);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('keeps tiered Cindy AI ACP charges unpriced when request boundaries are unknown', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          inputTokenPriceBands: [
+            { minInputTokens: 0, inputPerMtok: 1, outputPerMtok: 2 },
+            { minInputTokens: 200_000, inputPerMtok: 2, outputPerMtok: 4 },
+          ],
+        },
+      },
+    });
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 300_000, outputTokens: 1000, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('getGatewayModelPricingForModel')).toHaveBeenCalled();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        inputTokensDelta: 300_000,
+        outputTokensDelta: 1000,
+        money: null,
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
 
   it.each([null, 'device-2'])('settles reported ACP tokens and distinguishes zero from missing usage (device: %s)', async (agentDeviceId) => {
     const h = harness(undefined, 'acp');

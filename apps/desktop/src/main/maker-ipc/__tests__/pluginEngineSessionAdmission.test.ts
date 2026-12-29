@@ -340,6 +340,69 @@ describe('switching an existing task onto a plugin engine', () => {
     expect(pluginEngineSelectionSpeed({ selection, stored: 'ultrafast', sameModel, explicit })).toEqual(expected);
   });
 
+  it('admits Cindy AI host-routed plugin engines only when the provider is allowlisted', () => {
+    const routedEngine: PluginEngineView = {
+      ...view({ state: 'available' }),
+      key: '_root__grok-acp:grok',
+      providerId: 'acp-plugin:_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      name: 'Grok',
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses', 'anthropic-messages'], providers: ['xd'] },
+    };
+    const target = {
+      providerId: 'acp-plugin:_root__grok-acp:grok@xd',
+      model: 'gpt-5.4',
+    };
+    expect(admitPluginEngineSwitchTarget(target, [routedEngine])).toMatchObject({
+      model: 'gpt-5.4',
+      engineName: 'Grok',
+    });
+    expect(admitDispatchedPluginEngineTarget(target, [routedEngine])).toMatchObject({
+      model: 'gpt-5.4',
+      engineName: 'Grok',
+    });
+    const xdModelOff = { disabledModels: { 'xd:gpt-5.4': true } };
+    for (const model of ['gpt-5.4', 'xd/gpt-5.4']) {
+      expect(() => admitPluginEngineSwitchTarget({ ...target, model }, [routedEngine], xdModelOff))
+        .toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+      expect(() => admitDispatchedPluginEngineTarget({ ...target, model }, [routedEngine], xdModelOff))
+        .toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+    }
+    expect(admitPluginEngineSwitchTarget({ ...target, model: 'gpt-5.5' }, [routedEngine], xdModelOff).model)
+      .toBe('gpt-5.5');
+    expect(() => admitPluginEngineSwitchTarget({ ...target, model: 'default' }, [routedEngine]))
+      .toThrow('必须指定具体模型');
+    expect(() => admitPluginEngineSwitchTarget(target, [{
+      ...routedEngine,
+      hostModelRouting: { protocols: ['openai-responses', 'anthropic-messages'], providers: ['xai'] },
+    }])).toThrow(/does not support|不支持/);
+    expect(() => admitPluginEngineSwitchTarget(target, [routedEngine], { disabledProviders: { xd: true } }))
+      .toThrow('所选模型供应商已在「设置 → 模型供应商」中停用');
+  });
+
+  it('checks XD model aliases against disabled model overrides when opening a task', () => {
+    const routedHarness: PluginHarness = {
+      ...harness({ state: 'available' }),
+      hostModelRouting: { protocols: ['openai-responses'], providers: ['xd'] },
+    };
+    const input = (model: string) => body({
+      providerId: 'acp-plugin:_ns__local__dsh-acp:dsh@xd',
+      model,
+    });
+    const access = { disabledModels: { 'xd:gpt-5.4': true } };
+    for (const model of ['gpt-5.4', 'xd/gpt-5.4']) {
+      expect(() => admitWith(input(model), [routedHarness], () => [], undefined, undefined, access))
+        .toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+    }
+    expect(admitWith(input('gpt-5.5'), [routedHarness], () => [], undefined, undefined, access).model)
+      .toBe('gpt-5.5');
+    expect(() => admitWith(input('gpt-5.4'), [routedHarness], () => [], undefined, undefined, {
+      disabledModels: { 'xd:xd/gpt-5.4': true },
+    })).toThrow('所选模型已在「设置 → 模型供应商」中关闭');
+  });
+
   it('admits host-routed plugin harness switch and dispatch targets only with concrete models', () => {
     const routedEngine: PluginEngineView = {
       ...view({ state: 'available' }),

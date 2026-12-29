@@ -1,3 +1,4 @@
+import { pluginEngineHostProviderIdFromProviderId } from '../../shared/pluginEngines.js';
 import { decodePluginUsageModel, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
 import type { UsageAttribution } from './worker/opHandlers/modelUsageTx.js';
 import type { EngineKind } from '@cindy/maker-core';
@@ -75,6 +76,7 @@ export async function incrementDailyModelUsage(
   await getDbClient().tx('usage.recordModelUsage', {
     day, agentKind: delta.agentKind, model, currency: rowCurrency,
     amount: money?.amount ?? 0, approximate: money?.approximate ?? false,
+    ...(delta.agentKind === 'acp' ? { acpMissingPrice: !money } : {}),
     inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens,
     recordedAt: ts, attribution: delta.attribution, providerId: delta.providerId, engineName: delta.engineName,
   });
@@ -109,12 +111,18 @@ export async function getModelUsageSince(sinceDayKey: string): Promise<DailyMode
   );
   return [
     ...rows.map((row) => {
-      const isEstimate = row.agentKind === 'acp' ? row.costIsApproximate : row.model.endsWith('#billing=subscription');
+      const decoded = row.agentKind === 'acp' ? decodePluginUsageModel(row.model) : { model: row.model };
+      const xdGateway = row.agentKind === 'acp' &&
+        pluginEngineHostProviderIdFromProviderId(decoded.providerId) === 'xd';
+      const isEstimate = row.agentKind === 'acp'
+        ? !xdGateway && row.costIsApproximate
+        : row.model.endsWith('#billing=subscription');
       const explicitZeroEstimate =
         isEstimate && row.costAmount === 0 && Boolean(row.costIsApproximate);
+      const explicitZeroActual = !isEstimate && row.agentKind === 'acp' && row.acpMissingPrice === false;
       const legacy = legacyUsdMoney(row.costUsd);
       const current =
-        row.costCurrency && (row.costAmount > 0 || explicitZeroEstimate)
+        row.costCurrency && (row.costAmount > 0 || explicitZeroEstimate || explicitZeroActual)
           ? normalizeRegionalMoney({
               amount: row.costAmount,
               currency: row.costCurrency,
@@ -126,10 +134,10 @@ export async function getModelUsageSince(sinceDayKey: string): Promise<DailyMode
             })
           : undefined;
       return {
-        ...(row.agentKind === 'acp' && row.acpMissingPrice !== false ? { acpMissingPrice: true } : {}),
+        ...(row.agentKind === 'acp' ? { acpMissingPrice: row.acpMissingPrice !== false } : {}),
         day: row.day,
         agentKind: row.agentKind,
-        ...(row.agentKind === 'acp' ? decodePluginUsageModel(row.model) : { model: row.model }),
+        ...decoded,
         money:
           legacy.amount > 0 && current
             ? legacy.currency === current.currency

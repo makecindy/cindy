@@ -425,14 +425,19 @@ export async function readUsageHistoryWith(
   }));
   const spendByDay = new Map(allDays.map((row) => [row.day, row.money.amount]));
 
-  const allModelRows = pricedModels.map((row) => ({
-    ...row,
-    money: toDisplayMoney(row.money),
-    acpHasEstimate: row.agentKind === 'acp' && row.money.kind === 'value-estimate',
-    acpMissingPrice:
-      row.agentKind === 'acp' &&
-      (row.acpMissingPrice === true || row.money.kind !== 'value-estimate'),
-  }));
+  const allModelRows = pricedModels.map((row) => {
+    const acpHasEstimate = row.agentKind === 'acp' && row.money.kind === 'value-estimate';
+    const acpHasActualCost = row.agentKind === 'acp' && row.money.kind === 'actual-cost' &&
+      (row.money.amount > 0 || row.acpMissingPrice === false);
+    return {
+      ...row,
+      money: toDisplayMoney(row.money),
+      acpHasEstimate,
+      acpMissingPrice: row.agentKind === 'acp' && (
+        row.acpMissingPrice === true || (!acpHasEstimate && !acpHasActualCost)
+      ),
+    };
+  });
   const modelRows = modelCutoff === null
     ? allModelRows
     : allModelRows.filter((r) => r.day >= modelCutoff);
@@ -586,7 +591,8 @@ export async function readUsageHistoryWith(
         bucket.requestCount = (bucket.requestCount ?? 0) + row.requestCount;
       }
     }
-    if (row.money.kind === 'actual-cost' && row.money.amount > 0) {
+    if (row.money.kind === 'actual-cost' &&
+      (row.money.amount > 0 || row.acpMissingPrice === false)) {
       bucket.apiMonies.push(row.money);
     }
     const isEstimateRow =
@@ -612,7 +618,7 @@ export async function readUsageHistoryWith(
         : bucket.estimateMonies.length > 0
           ? addOrZero(bucket.estimateMonies, 'value-estimate')
           : zeroEstimate();
-    const money = apiMoney.amount > 0 ? apiMoney : subscriptionEstimateMoney;
+    const money = bucket.apiMonies.length > 0 ? apiMoney : subscriptionEstimateMoney;
     return {
       ...(bucket.agentKind === 'acp'
         ? { acpHasEstimate: bucket.acpHasEstimate, acpMissingPrice: bucket.acpMissingPrice }

@@ -4,6 +4,7 @@ interface HostedBinding {
 }
 
 const bySession = new Map<string, string | null>();
+const hostModelBySession = new Map<string, string>();
 const hostedBindings = new Map<string, HostedBinding>();
 const sessionSignals = new Map<string, AbortController>();
 const MAX_REVOKED_HOSTED_SESSIONS = 512;
@@ -47,8 +48,21 @@ export function setSessionProvider(sessionId: string, providerId: string | null)
   revokedHostedModelSessions.delete(sessionId);
   abortHostedBinding(sessionId);
   const next = normalizeSessionProviderId(providerId) ?? null;
-  if (bySession.get(sessionId) !== next) abortSessionSignal(sessionId);
+  if (bySession.get(sessionId) !== next) {
+    abortSessionSignal(sessionId);
+    hostModelBySession.delete(sessionId);
+  }
   bySession.set(sessionId, next);
+}
+
+export function setSessionHostModel(sessionId: string, modelId: string): void {
+  const trimmed = modelId.trim();
+  if (trimmed) hostModelBySession.set(sessionId, trimmed);
+  else hostModelBySession.delete(sessionId);
+}
+
+export function getSessionHostModel(sessionId: string): string | null {
+  return hostModelBySession.get(sessionId) ?? null;
 }
 
 export function bindHostedSessionProvider(
@@ -71,7 +85,10 @@ export function bindHostedSessionProvider(
     setProvider(nextProviderId) {
       if (hostedBindings.get(sessionId) !== binding) return;
       const next = normalizeSessionProviderId(nextProviderId) ?? null;
-      if (bySession.get(sessionId) !== next) abortSessionSignal(sessionId);
+      if (bySession.get(sessionId) !== next) {
+        abortSessionSignal(sessionId);
+        hostModelBySession.delete(sessionId);
+      }
       bySession.set(sessionId, next);
     },
     release() {
@@ -145,6 +162,7 @@ export function clearSessionProvider(sessionId: string): void {
   abortHostedBinding(sessionId, true);
   abortSessionSignal(sessionId);
   bySession.delete(sessionId);
+  hostModelBySession.delete(sessionId);
 }
 
 export function clearAllSessionProviders(): void {
@@ -154,4 +172,5 @@ export function clearAllSessionProviders(): void {
   sessionSignals.clear();
   revokedHostedModelSessions.clear();
   bySession.clear();
+  hostModelBySession.clear();
 }

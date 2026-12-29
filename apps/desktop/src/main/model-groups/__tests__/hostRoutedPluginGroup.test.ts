@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildModelGroupRouteNote } from '../../../shared/modelGroupRouteNoteText.js';
 import type { ModelGroupRoute, ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import {
+  isSupportedHostModelProxyProvider,
   pluginEngineHostRoutedProviderId,
   resolveHostRoutedPluginProviderModel,
   type PluginEngineView,
@@ -153,6 +154,61 @@ describe('resolveHostRoutedPluginProviderModel', () => {
       },
     } as unknown as Partial<ProviderView>);
     expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), disabledModelProvider, 'deepseek-v4.1-flash')).toBeNull();
+  });
+
+  it('matches the built-in Cindy AI provider while keeping other built-in providers fail-closed', () => {
+    const makeXdProvider = (overrides: Partial<ProviderView> = {}): ProviderView => ({
+      id: 'xd',
+      name: 'Cindy AI',
+      source: 'builtin',
+      agents: ['claude-code', 'codex', 'pi'],
+      connected: true,
+      auth: { method: 'managed' },
+      access: { kind: 'managed' },
+      routing: {
+        'claude-code': { upstream: 'https://xd-gateway.invalid', authStrategy: 'gateway-key' },
+        codex: { upstream: 'https://xd-gateway.invalid/v1', authStrategy: 'gateway-key' },
+        pi: { upstream: 'https://xd-gateway.invalid', authStrategy: 'gateway-key' },
+      },
+      models: {
+        'claude-code': [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet', efforts: ['low', 'high'], contextWindow: 200_000 }],
+        codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['medium', 'high'], contextWindow: 128_000 }],
+        pi: [
+          { id: 'gemini-4-neon', name: 'Gemini 4 Neon', piApi: 'google-generative-ai', efforts: [], contextWindow: 1_000_000 },
+          { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', piApi: 'openai-completions', efforts: ['low', 'high'], contextWindow: 128_000 },
+        ],
+      },
+      ...overrides,
+    } as unknown as ProviderView);
+    const provider = makeXdProvider();
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider, 'gpt-5.4')).toMatchObject({
+      agent: 'codex',
+      agents: ['codex'],
+      wireModelId: 'gpt-5.4',
+      efforts: ['medium', 'high'],
+    });
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider, 'claude-sonnet-4-6')).toMatchObject({
+      agent: 'claude-code',
+      agents: ['claude-code'],
+      wireModelId: 'claude-sonnet-4-6',
+    });
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider, 'gemini-4-neon')).toMatchObject({
+      agent: 'pi',
+      agents: ['pi'],
+      wireModelId: 'gemini-4-neon',
+    });
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine({ hostModelRouting: { protocols: ['openai-responses', 'anthropic-messages'], providers: ['xai'] } }), provider, 'gpt-5.4')).toBeNull();
+    const openaiProvider = makeXdProvider({
+      id: 'openai',
+      name: 'OpenAI',
+      auth: { method: 'oauth', native: 'codex' },
+    });
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), openaiProvider, 'gpt-5.4')).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), makeXdProvider({ source: 'user' }), 'gpt-5.4')).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), makeXdProvider({ auth: { method: 'oauth', native: 'codex' } }), 'gpt-5.4')).toBeNull();
+    expect(isSupportedHostModelProxyProvider('xd')).toBe(false);
+    expect(isSupportedHostModelProxyProvider('xd', { source: 'builtin', auth: { method: 'managed' } })).toBe(true);
+    expect(isSupportedHostModelProxyProvider('xd', { source: 'user', auth: { method: 'managed' } })).toBe(false);
   });
 
   it('matches xAI subscription providers and strips xai prefixes', () => {
