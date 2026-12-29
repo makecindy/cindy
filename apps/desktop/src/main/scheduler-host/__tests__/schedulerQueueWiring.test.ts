@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MakerScheduleRunnerDeps } from '../runner.desktop';
 import type { StartSchedulerDeps } from '../index.desktop';
@@ -17,6 +18,11 @@ const mocks = vi.hoisted(() => ({
   storageGet: vi.fn(),
   storageUpdate: vi.fn(),
   hasSuccessfulRunSince: vi.fn(),
+  isRunSilenced: vi.fn<(runId: string) => boolean>(() => false),
+  dbQueryOne: vi.fn(),
+  dbOwner: {} as object,
+  patchSessionMetaInDb: vi.fn(),
+  isWorktreeDirty: vi.fn(async () => false),
 }));
 
 vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
@@ -27,11 +33,28 @@ vi.mock('@cindy/maker-scheduler', () => ({ Scheduler: class {
   constructor(options: SchedulerOptions) { mocks.schedulerOptions = options; }
   async start() {}
   async stop() {}
-  isRunSilenced() { return false; }
+  isRunSilenced(runId: string) { return mocks.isRunSilenced(runId); }
+  hasInflightRunForSession() { return false; }
 } }));
 vi.mock('../../localDb/dialogueWorkspace', () => ({ dialogueWorkspaceRoots: () => [] }));
 vi.mock('../../localDb/schema.js', () => ({ sessions: {} }));
-vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/client/current', () => ({
+  getDbClient: () => ({ queryOne: mocks.dbQueryOne }),
+  getCurrentDbClientSnapshot: () => mocks.dbOwner,
+}));
+vi.mock('../../localDb/ipc/sessions', () => ({
+  patchSessionMetaInDb: mocks.patchSessionMetaInDb,
+  touchUserSendInDb: vi.fn(),
+}));
+vi.mock('../../localDb/sessionRouteLock', () => ({
+  withSessionRouteLock: async (_id: string, fn: () => unknown) => fn(),
+}));
+vi.mock('../../localDb/agentInputQueueSnapshots', () => ({
+  awaitAgentInputQueueSnapshotPersistence: vi.fn(async () => undefined),
+}));
+vi.mock('../../worktree/dirty.js', () => ({
+  isWorktreeDirty: mocks.isWorktreeDirty,
+}));
 vi.mock('../../maker-ipc/scheduledModelSelection', () => ({ assertScheduledHarnessSupported: vi.fn() }));
 vi.mock('../../maker-host/bot-model-chain-settings-store.js', () => ({ readEffectiveBotModelChain: vi.fn() }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({
@@ -106,6 +129,11 @@ afterEach(async () => {
   mocks.storageGet.mockReset();
   mocks.storageUpdate.mockReset();
   mocks.hasSuccessfulRunSince.mockReset();
+  mocks.isRunSilenced.mockReset().mockReturnValue(false);
+  mocks.dbQueryOne.mockReset();
+  mocks.dbOwner = {};
+  mocks.patchSessionMetaInDb.mockReset();
+  mocks.isWorktreeDirty.mockReset().mockResolvedValue(false);
 });
 
 describe('scheduler queue wiring', () => {
@@ -488,5 +516,106 @@ describe('scheduler queue wiring', () => {
       controller.signal,
       assertCurrent,
     );
+  });
+
+  it('keeps per-round quiet scheduled tasks open while an active bound schedule exists, archives once paused or absent, and still re-archives restored bound targets', async () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          status TEXT NOT NULL,
+          updated_at INTEGER,
+          last_activity_at INTEGER,
+          user_send_at INTEGER,
+          created_at INTEGER,
+          pinned_at INTEGER,
+          snoozed_until INTEGER,
+          snoozed_at INTEGER,
+          hidden_at INTEGER,
+          source TEXT,
+          worktree_path TEXT,
+          remote_host_id TEXT,
+          agent_device_id TEXT,
+          orca_role TEXT,
+          orca_remote_lead TEXT,
+          active_turn_started_at INTEGER,
+          last_turn_ended_at INTEGER,
+          im_channel TEXT
+        );
+        CREATE TABLE schedules (
+          id TEXT PRIMARY KEY,
+          target_session_id TEXT,
+          status TEXT NOT NULL,
+          pr_trigger TEXT
+        );
+        CREATE TABLE session_goals (session_id TEXT, status TEXT);
+        CREATE TABLE shared_task_events (
+          shared_task_id TEXT, session_id TEXT, revision INTEGER,
+          kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER
+        );
+        CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+        CREATE TABLE im_bindings (target_session_id TEXT);
+        CREATE TABLE messages (session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+        CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT, completed_at INTEGER);
+        CREATE TABLE orca_workers (team_id TEXT, session_id TEXT, created_at INTEGER);
+        INSERT INTO sessions (id, status, created_at, source, worktree_path) VALUES
+          ('per-round-pr', 'active', 500, 'scheduler', '/repo/.cindy-worktrees/w-pr'),
+          ('per-round-plain', 'active', 500, 'scheduler', '/repo/.cindy-worktrees/w-plain'),
+          ('bound-restored', 'active', 500, 'desktop', '/repo/.cindy-worktrees/w-bound');
+        INSERT INTO schedules VALUES
+          ('sched-pr-follow', 'per-round-pr', 'active', '{"url":"https://github.com/makecindy/cindy/pull/1","change":"any"}'),
+          ('sched-bound', 'bound-restored', 'active', NULL);
+      `);
+      mocks.dbQueryOne.mockImplementation(async (sql: string, params: unknown[]) => db.prepare(sql).get(...params) ?? null);
+      mocks.patchSessionMetaInDb.mockImplementation(async (_id: string, _patch: unknown, options?: { beforeWrite?: () => void }) => {
+        options?.beforeWrite?.();
+      });
+      mocks.isRunSilenced.mockReturnValue(true);
+
+      await startScheduler({
+        maker: {} as StartSchedulerDeps['maker'],
+        getDb: vi.fn(), getMainWindow: () => null,
+        feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+      });
+      const runner = mocks.schedulerOptions!.runner;
+      const baseCtx = { runId: 'run-quiet', firedAt: 1000, signal: new AbortController().signal };
+
+      mocks.runnerFire.mockResolvedValueOnce({ sessionId: 'per-round-pr' });
+      await runner.fire({ id: 'sched-per-round' } as Schedule, baseCtx);
+      expect(mocks.patchSessionMetaInDb).not.toHaveBeenCalled();
+
+      db.prepare("UPDATE schedules SET status = 'paused' WHERE id = 'sched-pr-follow'").run();
+      mocks.runnerFire.mockResolvedValueOnce({ sessionId: 'per-round-pr' });
+      await runner.fire({ id: 'sched-per-round' } as Schedule, { ...baseCtx, runId: 'run-quiet-2' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'per-round-pr',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: null }),
+      );
+
+      mocks.patchSessionMetaInDb.mockClear();
+      mocks.runnerFire.mockResolvedValueOnce({ sessionId: 'per-round-plain' });
+      await runner.fire({ id: 'sched-per-round-plain' } as Schedule, { ...baseCtx, runId: 'run-quiet-3' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'per-round-plain',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: null }),
+      );
+
+      mocks.patchSessionMetaInDb.mockClear();
+      mocks.runnerFire.mockImplementationOnce(async (_schedule: Schedule, ctx: FireContext) => {
+        ctx.onTargetRestoredFromArchive?.('bound-restored', 500);
+        return { sessionId: 'bound-restored' };
+      });
+      await runner.fire({ id: 'sched-bound', targetSessionId: 'bound-restored' } as Schedule, { ...baseCtx, runId: 'run-bound' });
+      expect(mocks.patchSessionMetaInDb).toHaveBeenCalledExactlyOnceWith(
+        'bound-restored',
+        { status: 'archived' },
+        expect.objectContaining({ routeLockHeld: true, archivedAt: 500 }),
+      );
+    } finally {
+      db.close();
+    }
   });
 });

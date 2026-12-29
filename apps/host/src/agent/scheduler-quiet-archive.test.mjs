@@ -4,6 +4,8 @@ import test from 'node:test';
 import { pendingTurnEndSnapshot, trackTurnEndSnapshot } from '../../../desktop/src/main/git-snapshot/turnEndSnapshot.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { setSessionRuntimeCleanup } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.ts';
+import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.ts';
+import { shouldKeepSilentDispatchOpen } from '../../../desktop/src/main/scheduler-host/quietRunArchiveCore.ts';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.ts';
 
 function makeFakeDb({ row, used = false, onTx }) {
@@ -277,3 +279,65 @@ for (const [interrupt, trusted] of [
     }
   });
 }
+
+test('Host quiet scheduled archive keeps per-round tasks with active bound schedules open while re-archiving restored bound targets', async () => {
+  const archived = [];
+  const rows = new Map([
+    ['per-round-pr', { id: 'per-round-pr', status: 'active', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: null, automation: 1 }],
+    ['bound-restored', { id: 'bound-restored', status: 'active', pinnedAt: null, queued: 0, snoozedAt: null, worktreePath: null, automation: 1 }],
+  ]);
+  const db = {
+    async queryOne(sql, params) {
+      if (sql.includes('FROM sessions s')) return rows.get(params?.[0]) ?? null;
+      return null;
+    },
+    async tx(_name, args) {
+      archived.push({ sessionId: args.sessionId, status: args.status, archivedAt: args.archivedAt });
+      return { archivedAt: args.archivedAt ?? null };
+    },
+  };
+  setCurrentDbClient(db, 'test-owner');
+  try {
+    const basePorts = {
+      assertOwner: () => {},
+      getLiveSession: () => undefined,
+      lastUserActionAt: () => 0,
+      isBusy: () => false,
+      hasPendingInput: () => false,
+      hasInflightScheduledRun: () => false,
+      publish: () => {},
+    };
+    const targetArchive = createHostQuietRunArchive(basePorts);
+    const perRoundArchive = createHostQuietRunArchive({ ...basePorts, shouldKeepOpen: shouldKeepSilentDispatchOpen });
+    const wrapped = withQuietRunArchive({
+      fire: async (schedule, ctx) => {
+        if (schedule.targetSessionId) {
+          ctx.onTargetRestoredFromArchive?.(schedule.targetSessionId, 500);
+          return { sessionId: schedule.targetSessionId };
+        }
+        return { sessionId: 'per-round-pr' };
+      },
+    }, {
+      isRunSilenced: () => true,
+      archiveIfUntouched: (...args) => targetArchive.archiveIfUntouched(...args),
+      archivePerRoundIfUntouched: (...args) => perRoundArchive.archiveIfUntouched(...args),
+      deleteUnusedIfUntouched: (...args) => targetArchive.deleteUnusedIfUntouched(...args),
+      warn: () => {},
+    });
+
+    await wrapped.fire({ id: 'sched-per-round' }, { runId: 'r1', firedAt: 1000, signal: new AbortController().signal });
+    assert.deepEqual(archived, []);
+
+    rows.get('per-round-pr').automation = 0;
+    await wrapped.fire({ id: 'sched-per-round' }, { runId: 'r2', firedAt: 1000, signal: new AbortController().signal });
+    assert.deepEqual(archived, [{ sessionId: 'per-round-pr', status: 'archived', archivedAt: null }]);
+
+    await wrapped.fire({ id: 'sched-bound', targetSessionId: 'bound-restored' }, { runId: 'r3', firedAt: 1000, signal: new AbortController().signal });
+    assert.deepEqual(archived, [
+      { sessionId: 'per-round-pr', status: 'archived', archivedAt: null },
+      { sessionId: 'bound-restored', status: 'archived', archivedAt: 500 },
+    ]);
+  } finally {
+    clearCurrentDbClient(db);
+  }
+});

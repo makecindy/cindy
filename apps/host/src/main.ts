@@ -3690,6 +3690,7 @@ const hostScheduler = createHostScheduler({
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
     hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
     flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
+    shouldKeepOpen: shouldKeepSilentDispatchOpen,
     publish: (id, archivedAt) => eventHub.publish({
       type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
       patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
