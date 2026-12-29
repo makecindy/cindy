@@ -1108,6 +1108,11 @@ function useResolvedMarkdownTarget(
     });
   }, [remoteAbsPath, remoteOrigin, workingDir]);
 
+  const lookupHref =
+    target.kind === 'local-candidate' && target.documentHref && !isStreaming && !remoteOrigin &&
+    peekResolveLocalPathSmart(target.href, workingDir)?.status === 'none'
+      ? target.documentHref
+      : target.href;
   const resolveFromCache = useCallback((): MarkdownTarget | null => {
     if (isStreaming || target.kind !== 'local-candidate') return null;
     const candidate = target;
@@ -1124,27 +1129,26 @@ function useResolvedMarkdownTarget(
         kind: decision.kind,
       });
     }
-    const cached = peekResolveLocalPathSmart(candidate.href, workingDir);
+    const cached = peekResolveLocalPathSmart(lookupHref, workingDir);
     return cached ? resolvedLocalFromResult(candidate, cached) : null;
-  }, [isStreaming, target, workingDir, remoteOrigin, remoteAbsPath, remoteHomePath]);
+  }, [isStreaming, target, workingDir, remoteOrigin, remoteAbsPath, remoteHomePath, lookupHref]);
 
   useEffect(() => {
     if (isStreaming || target.kind !== 'local-candidate') return;
-    const candidate = target;
     let cancelled = false;
     if (remoteOrigin) {
       if (!remoteAbsPath || peekRemotePathVerdict(remoteOrigin, workingDir, remoteAbsPath)) return;
       void verifyRemotePathCached(remoteOrigin, workingDir, remoteAbsPath);
       return;
     }
-    if (peekResolveLocalPathSmart(candidate.href, workingDir)) return;
-    void resolveLocalPathSmartCached(candidate.href, workingDir).then(() => {
+    if (peekResolveLocalPathSmart(lookupHref, workingDir)) return;
+    void resolveLocalPathSmartCached(lookupHref, workingDir).then(() => {
       if (!cancelled) setCacheGen((n) => n + 1);
     });
     return () => {
       cancelled = true;
     };
-  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, resolveFromCache, cacheGen]);
+  }, [isStreaming, remoteOrigin, target, workingDir, remoteAbsPath, resolveFromCache, cacheGen, lookupHref]);
 
   const resolved = resolveFromCache();
   if (remoteOrigin && disableFileSidebar && resolved?.kind === 'resolved-local' && resolved.localKind === 'directory') {
@@ -1298,10 +1302,11 @@ function MarkdownTargetLink({
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId ?? fileCtx.sessionId);
   const fileSidebarTargetSessionId = fileCtx.disableFileSidebar ? undefined : sidebarTargetSessionId;
+  const allowDocumentFragment = !fromBarePath && !isRemoteFileOrigin(fileCtx.origin);
   const initialTarget = useMemo(() => {
-    const target = classifyMarkdownLinkTarget(href, localFileRefs);
+    const target = classifyMarkdownLinkTarget(href, localFileRefs, allowDocumentFragment);
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
-  }, [href, localFileRefs, allowPrivilegedLinks]);
+  }, [href, localFileRefs, allowPrivilegedLinks, allowDocumentFragment]);
   const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
   const openInlineTarget = async (browserTarget?: 'external') => {
     if (target.kind === 'anchor') {
@@ -1340,6 +1345,9 @@ function MarkdownTargetLink({
           };
         } else {
           result = await resolveLocalPathSmart(target.href, workingDir, { refresh: true });
+          if (result.status === 'none' && target.documentHref) {
+            result = await resolveLocalPathSmart(target.documentHref, workingDir, { refresh: true });
+          }
         }
         if (result.status === 'multiple') {
           toast.error(t('chat.markdownRenderer.duplicateFiles', { count: result.candidates.length }));
