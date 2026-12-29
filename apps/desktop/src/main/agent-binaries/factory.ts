@@ -10,7 +10,15 @@ import {
   type BinaryProvisionerConfig,
   type VendorRuntimeState,
 } from './types.js';
-import { findPreferredLocalBinary as findPreferredLocalBinaryIn } from './local-version-selection.js';
+import {
+  isBinaryVersionNotOlder,
+  isBinaryVersionProbeInconclusiveError,
+  normalizeBinaryVersion,
+} from './binary-version-probe.js';
+import {
+  findPreferredLocalBinary as findPreferredLocalBinaryIn,
+  type LocalBinarySelection,
+} from './local-version-selection.js';
 import { getVendorAsset, resolveVendorAssetUrl, type VendorAsset } from './manifest.js';
 import {
   clearPreparedBinaryDownloads,
@@ -74,6 +82,12 @@ function findLatestVerifiedBinary(
   return null;
 }
 
+function isTargetNewer(targetVersion: string, currentVersion: string): boolean {
+  const target = normalizeBinaryVersion(targetVersion);
+  const current = normalizeBinaryVersion(currentVersion);
+  return Boolean(target && current && !isBinaryVersionNotOlder(current, target));
+}
+
 async function findPreferredLocalBinary(
   installSubdir: string,
   binaryName: string,
@@ -81,7 +95,7 @@ async function findPreferredLocalBinary(
   resolveVersion:
     ((binaryPath: string, signal?: AbortSignal) => Promise<string | null>) | undefined,
   signal?: AbortSignal,
-): Promise<{ version: string; binaryPath: string } | null> {
+): Promise<LocalBinarySelection | null> {
   return findPreferredLocalBinaryIn(() => getInstallRoot(installSubdir), binaryName, manifestVersion, resolveVersion, signal);
 }
 
@@ -162,7 +176,8 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     let version: string | null = null;
     try {
       version = await config.localVersionResolver(binaryPath, signal);
-    } catch {
+    } catch (err) {
+      if (isBinaryVersionProbeInconclusiveError(err)) throw err;
     }
     if (version !== null) {
       localVersionCache.set(binaryPath, { ...identity, version });
@@ -179,7 +194,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     return config.artifact.binaryName;
   }
 
-  async function findUsableLocalBinary(signal?: AbortSignal) {
+  async function findUsableLocalBinary(signal?: AbortSignal): Promise<LocalBinarySelection | null> {
     return config.localVersionResolver
       ? findPreferredLocalBinary(
           config.installSubdir,
@@ -241,7 +256,9 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           config.installSubdir, deriveBinaryName(), asset.version,
           config.localVersionResolver ? resolveLocalVersion : undefined, opts?.signal,
         );
-        if (preferred || (!config.localVersionResolver && isInstalled(config.installSubdir, asset.version, deriveBinaryName()))) {
+        if (preferred?.inconclusive) {
+          if (!opts?.allowInconclusiveUpdate || !isTargetNewer(asset.version, preferred.version)) return false;
+        } else if (preferred || (!config.localVersionResolver && isInstalled(config.installSubdir, asset.version, deriveBinaryName()))) {
           await clearPreparedBinaryDownloads(config.vendorKey);
           return true;
         }
@@ -278,7 +295,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         if (!manifest) {
           const local = config.optionalAsset
             ? null
-            : findLatestVerifiedBinary(config.installSubdir, binaryName);
+            : await findUsableLocalBinary(opts?.signal);
           if (local) {
             emit({ status: 'ready', installedVersion: local.version, binaryPath: local.binaryPath }, onProgress);
             return { ready: true, binaryPath: local.binaryPath };
@@ -315,7 +332,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         emit({ availableVersion: asset.version }, onProgress);
 
         const usableLocal = opts?.checkForUpdates === false ? await findUsableLocalBinary(opts.signal) : null;
-        if (usableLocal && !hasPreparedBinaryDownload(config.vendorKey, asset)) {
+        if (usableLocal && (usableLocal.inconclusive || !hasPreparedBinaryDownload(config.vendorKey, asset))) {
           emit({ status: 'ready', installedVersion: usableLocal.version, binaryPath: usableLocal.binaryPath }, onProgress);
           return { ready: true, binaryPath: usableLocal.binaryPath };
         }
@@ -328,7 +345,10 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           config.localVersionResolver ? resolveLocalVersion : undefined,
           opts?.signal,
         );
-        if (preferredLocal) {
+        const preferredInconclusiveUpdate = preferredLocal?.inconclusive
+          && opts?.allowInconclusiveUpdate
+          && isTargetNewer(asset.version, preferredLocal.version);
+        if (preferredLocal && !preferredInconclusiveUpdate) {
           emit({
             status: 'ready',
             installedVersion: preferredLocal.version,
@@ -462,7 +482,9 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         const code = err instanceof DownloadError ? err.code : 'unknown';
         const localFallback = preparedUpdateFallback ?? (config.optionalAsset
           ? null
-          : findLatestVerifiedBinary(config.installSubdir, config.artifact.binaryName));
+          : opts?.preserveExistingVersions
+            ? findLatestVerifiedBinary(config.installSubdir, config.artifact.binaryName)
+            : await findUsableLocalBinary(opts?.signal));
         if (localFallback) {
           emit({
             status: 'ready',

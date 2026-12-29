@@ -7,7 +7,13 @@ import path from 'node:path';
 import { app, BrowserWindow } from 'electron';
 
 import { createBinaryProvisioner } from './factory.js';
-import { isBinaryVersionNotOlder, normalizeBinaryVersion, probeBinaryVersion } from './binary-version-probe.js';
+import {
+  isBinaryVersionNotOlder,
+  isBinaryVersionProbeInconclusiveError,
+  normalizeBinaryVersion,
+  probeBinaryVersion,
+  probeBinaryVersionOrInconclusive,
+} from './binary-version-probe.js';
 import { findDevBinary } from './dev-fallback.js';
 import { readCachedBinaryStatus } from './binaryStatus.js';
 import {
@@ -165,7 +171,7 @@ function getBase(kind: AgentBinaryKind): BinaryProvisioner {
       installSubdir: cfg.installSubdir,
       artifact: { kind: cfg.artifactKind, binaryName: cfg.binaryName },
       optionalAsset: cfg.optionalAsset,
-      localVersionResolver: cfg.preserveLocalVersion ? probeBinaryVersion : undefined,
+      localVersionResolver: cfg.preserveLocalVersion ? probeBinaryVersionOrInconclusive : undefined,
     });
     baseProvisioners.set(kind, base);
   }
@@ -299,10 +305,23 @@ export async function hotUpdate(
   if (!targetVersion) return { ready: false, applied: false, changed: false };
 
   const previousPath = getReadyBinaryPath(kind);
-  const previousVersion = previousPath
-    ? await probeBinaryVersion(previousPath, opts.signal).catch(() => null)
+  let previousVersion: string | null = null;
+  let previousInconclusive = false;
+  if (previousPath) {
+    try {
+      previousVersion = await probeBinaryVersionOrInconclusive(previousPath, opts.signal);
+    } catch (err) {
+      if (isBinaryVersionProbeInconclusiveError(err)) previousInconclusive = true;
+    }
+  }
+  const previousDirectory = previousPath ? resolveManagedVersionDir(kind, previousPath) : null;
+  const previousDirectoryVersion = previousDirectory
+    ? normalizeBinaryVersion(previousDirectory.versionDir)
     : null;
-  if (previousPath && !previousVersion) {
+  const allowInconclusiveUpdate = previousInconclusive
+    && previousDirectoryVersion !== null
+    && !isBinaryVersionNotOlder(previousDirectoryVersion, targetVersion);
+  if (previousPath && !previousVersion && !allowInconclusiveUpdate) {
     return {
       ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
       applied: false,
@@ -315,7 +334,7 @@ export async function hotUpdate(
   }
 
   const base = getBase(kind);
-  const prefetched = await base.prefetch({ manifest, signal: opts.signal });
+  const prefetched = await base.prefetch({ manifest, signal: opts.signal, allowInconclusiveUpdate });
   if (!prefetched) return { ready: false, applied: false, changed: false };
 
   const prepared = await base.prepare({
@@ -323,6 +342,7 @@ export async function hotUpdate(
     checkForUpdates: true,
     allowDownload: false,
     preserveExistingVersions: true,
+    allowInconclusiveUpdate,
     verifyBinary: async (binaryPath, signal) => {
       const version = await probeBinaryVersion(binaryPath, signal).catch(() => null);
       if (!version) return false;

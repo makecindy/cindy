@@ -1,14 +1,25 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 
-const h = vi.hoisted(() => ({ execFile: vi.fn() }));
+const h = vi.hoisted(() => ({ execFile: vi.fn(), mkdtempError: undefined as Error | undefined }));
 vi.mock('node:child_process', () => ({ execFile: h.execFile }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    mkdtemp: (prefix: string) => h.mkdtempError ? Promise.reject(h.mkdtempError) : actual.mkdtemp(prefix),
+  };
+});
+
+afterEach(() => { h.mkdtempError = undefined; });
 
 import {
+  BinaryVersionProbeInconclusiveError,
   VERSION_PROBE_TIMEOUT_MS,
   isBinaryVersionNotOlder,
   parseBinaryVersionOutput,
   probeBinaryVersion,
+  probeBinaryVersionOrInconclusive,
   readBinaryVersionOutput,
 } from '../binary-version-probe.js';
 
@@ -82,7 +93,52 @@ describe('binary version probe', () => {
     await expect(readBinaryVersionOutput('/managed/claude')).rejects.toThrow(
       `/managed/claude --version timed out after ${VERSION_PROBE_TIMEOUT_MS}ms (SIGTERM)`,
     );
+    await expect(probeBinaryVersionOrInconclusive('/managed/claude')).rejects.toBeInstanceOf(
+      BinaryVersionProbeInconclusiveError,
+    );
+    await expect(probeBinaryVersion('/managed/claude')).resolves.toBeNull();
     expect(VERSION_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(20_000);
     expect(seenTimeout).toBe(VERSION_PROBE_TIMEOUT_MS);
   });
+
+  it('returns null from probeBinaryVersionOrInconclusive on explicit spawn, non-zero exit, or unparseable output failures', async () => {
+    h.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(Object.assign(new Error('spawn ENOEXEC'), { code: 'ENOEXEC', killed: false }), '', '');
+    });
+    await expect(probeBinaryVersionOrInconclusive('/managed/claude')).resolves.toBeNull();
+
+    h.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(Object.assign(new Error('exit 1'), { code: 1, killed: false }), '', '');
+    });
+    await expect(probeBinaryVersionOrInconclusive('/managed/claude')).resolves.toBeNull();
+
+    h.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(null, 'unexpected output', '');
+    });
+    await expect(probeBinaryVersionOrInconclusive('/managed/claude')).resolves.toBeNull();
+  });
+
+  it.each(['EBUSY', 'EACCES', 'EPERM', 'ETXTBSY', 'EMFILE', 'ENOSPC'] as const)(
+    'reports %s from the version command as inconclusive',
+    async (code) => {
+      h.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        callback(Object.assign(new Error(`spawn ${code}`), { code, killed: false }), '', '');
+      });
+      await expect(probeBinaryVersionOrInconclusive('/managed/claude')).rejects.toMatchObject({
+        code: 'probe_inconclusive',
+        message: expect.stringContaining(code),
+      });
+    },
+  );
+
+  it.each(['EBUSY', 'EACCES', 'EPERM', 'ETXTBSY', 'EMFILE', 'ENOSPC'] as const)(
+    'reports %s while creating the probe home as inconclusive',
+    async (code) => {
+      h.mkdtempError = Object.assign(new Error(`mkdtemp ${code}`), { code });
+      await expect(probeBinaryVersionOrInconclusive('/managed/claude')).rejects.toMatchObject({
+        code: 'probe_inconclusive',
+        message: expect.stringContaining(code),
+      });
+    },
+  );
 });

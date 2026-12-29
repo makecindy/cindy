@@ -38,7 +38,10 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../agent-binaries/factory.js', () => ({ createBinaryProvisioner }));
 vi.mock('../agent-binaries/dev-fallback.js', () => ({ findDevBinary }));
-vi.mock('../agent-binaries/binary-version-probe.js', () => ({ probeBinaryVersion }));
+vi.mock('../agent-binaries/binary-version-probe.js', () => ({
+  probeBinaryVersion,
+  probeBinaryVersionOrInconclusive: probeBinaryVersion,
+}));
 vi.mock('../agent-binaries/startup-update.js', () => ({ consumeStartupBinaryUpdateMarker }));
 vi.mock('../agent-binaries/linux-runtime-fallback.js', () => ({
   findCachedLinuxRuntimeFallbackBinary,

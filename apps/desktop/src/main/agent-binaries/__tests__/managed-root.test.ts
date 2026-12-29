@@ -31,10 +31,14 @@ vi.mock('../../downloader/index.js', () => {
   };
   return { download, createDownloader: () => download, DownloadError: class extends Error {} };
 });
-vi.mock('../binary-version-probe.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../binary-version-probe.js')>(),
-  probeBinaryVersion: async (file: string) => fs.readFileSync(file, 'utf8'),
-}));
+vi.mock('../binary-version-probe.js', async importOriginal => {
+  const readVersion = async (file: string) => fs.readFileSync(file, 'utf8');
+  return {
+    ...await importOriginal<typeof import('../binary-version-probe.js')>(),
+    probeBinaryVersion: readVersion,
+    probeBinaryVersionOrInconclusive: readVersion,
+  };
+});
 
 afterEach(async () => {
   (await import('../managed-root.js')).selectInitialEngineRoot('');

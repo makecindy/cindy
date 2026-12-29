@@ -3,12 +3,19 @@ import path from 'node:path';
 
 import {
   isBinaryVersionNotOlder,
+  isBinaryVersionProbeInconclusiveError,
   normalizeBinaryVersion,
 } from './binary-version-probe.js';
 
 export interface VerifiedBinaryCandidate {
   directoryVersion: string;
   binaryPath: string;
+}
+
+export interface LocalBinarySelection {
+  version: string;
+  binaryPath: string;
+  inconclusive?: boolean;
 }
 
 export function listVerifiedBinaries(
@@ -45,7 +52,7 @@ export async function findPreferredLocalBinary(
   resolveVersion:
     ((binaryPath: string, signal?: AbortSignal) => Promise<string | null>) | undefined,
   signal?: AbortSignal,
-): Promise<{ version: string; binaryPath: string } | null> {
+): Promise<LocalBinarySelection | null> {
   const requiredVersion = manifestVersion === undefined ? null : normalizeBinaryVersion(manifestVersion);
   if (!resolveVersion || (manifestVersion !== undefined && !requiredVersion)) return null;
 
@@ -54,17 +61,37 @@ export async function findPreferredLocalBinary(
       try {
         const reported = await resolveVersion(candidate.binaryPath, signal);
         const version = reported ? normalizeBinaryVersion(reported) : null;
-        return version ? { version, binaryPath: candidate.binaryPath } : null;
-      } catch {
+        return version ? { version, binaryPath: candidate.binaryPath, inconclusive: false as const } : null;
+      } catch (err) {
+        if (isBinaryVersionProbeInconclusiveError(err)) {
+          return {
+            version: normalizeBinaryVersion(candidate.directoryVersion) ?? candidate.directoryVersion,
+            binaryPath: candidate.binaryPath,
+            inconclusive: true as const,
+          };
+        }
         return null;
       }
     }),
   );
-  return resolved.reduce<{ version: string; binaryPath: string } | null>((preferred, candidate) => {
-    if (!candidate || (requiredVersion !== null && !isBinaryVersionNotOlder(candidate.version, requiredVersion)))
+  const verified = resolved.reduce<{ version: string; binaryPath: string } | null>((preferred, candidate) => {
+    if (!candidate || candidate.inconclusive) return preferred;
+    if (requiredVersion !== null && !isBinaryVersionNotOlder(candidate.version, requiredVersion))
       return preferred;
     return !preferred || isBinaryVersionNotOlder(candidate.version, preferred.version)
-      ? candidate
+      ? { version: candidate.version, binaryPath: candidate.binaryPath }
       : preferred;
+  }, null);
+  if (verified) return verified;
+
+  return resolved.reduce<LocalBinarySelection | null>((preferred, candidate) => {
+    if (!candidate || !candidate.inconclusive) return preferred;
+    if (!preferred) return { version: candidate.version, binaryPath: candidate.binaryPath, inconclusive: true };
+    const candVer = normalizeBinaryVersion(candidate.version);
+    const prefVer = normalizeBinaryVersion(preferred.version);
+    const isNewer = candVer && prefVer
+      ? isBinaryVersionNotOlder(candVer, prefVer)
+      : candidate.version >= preferred.version;
+    return isNewer ? { version: candidate.version, binaryPath: candidate.binaryPath, inconclusive: true } : preferred;
   }, null);
 }

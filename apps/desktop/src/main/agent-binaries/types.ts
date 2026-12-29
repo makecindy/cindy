@@ -26,7 +26,7 @@ export interface VendorRuntimeState {
 }
 
 export interface BinaryProvisioner {
-  prefetch(opts?: { manifest?: Manifest; signal?: AbortSignal }): Promise<boolean>;
+  prefetch(opts?: { manifest?: Manifest; signal?: AbortSignal; allowInconclusiveUpdate?: boolean }): Promise<boolean>;
 
   getState(): Promise<VendorRuntimeState>;
 
@@ -37,6 +37,7 @@ export interface BinaryProvisioner {
     checkForUpdates?: boolean;
     allowDownload?: boolean;
     preserveExistingVersions?: boolean;
+    allowInconclusiveUpdate?: boolean;
     verifyBinary?: (binaryPath: string, signal?: AbortSignal) => Promise<boolean>;
     signal?: AbortSignal;
   }): Promise<{ ready: boolean; binaryPath: string; error?: string }>;

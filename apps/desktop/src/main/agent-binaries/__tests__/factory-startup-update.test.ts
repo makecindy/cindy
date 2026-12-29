@@ -33,6 +33,7 @@ vi.mock('../../downloader/index.js', () => ({
   DownloadError: class DownloadError extends Error {},
 }));
 
+import { BinaryVersionProbeInconclusiveError } from '../binary-version-probe';
 import { createBinaryProvisioner } from '../factory';
 
 const archiveBytes = gzipSync(Buffer.from('runtime'));
@@ -384,12 +385,38 @@ describe('startup binary version check policy', () => {
     expect(fs.existsSync(otherBinary)).toBe(true);
   });
 
+  it('keeps a verified runtime ready without downloading when the version probe is inconclusive', async () => {
+    const binaryPath = installLocal('1.0.0');
+    const resolveVersion = vi.fn<() => Promise<string | null>>()
+      .mockRejectedValueOnce(new BinaryVersionProbeInconclusiveError('timed out'))
+      .mockResolvedValueOnce('1.0.0');
+    const provisioner = createBinaryProvisioner({ ...config, localVersionResolver: resolveVersion });
+
+    await expect(provisioner.prepare({ checkForUpdates: true }))
+      .resolves.toEqual({ ready: true, binaryPath });
+    expect(mocks.download).not.toHaveBeenCalled();
+
+    await expect(provisioner.prepare({ checkForUpdates: false }))
+      .resolves.toEqual({ ready: true, binaryPath });
+    expect(resolveVersion).toHaveBeenCalledTimes(2);
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+
   it('repairs a verified runtime whose executable no longer passes its local probe', async () => {
     installLocal(asset.version);
     const provisioner = createBinaryProvisioner({ ...config, localVersionResolver: async () => null });
     await expect(provisioner.peekNeedsDownload({ checkForUpdates: false })).resolves.toBe(true);
     await expect(provisioner.prepare({ checkForUpdates: false })).resolves.toMatchObject({ ready: true });
     expect(mocks.download).toHaveBeenCalledOnce();
+  });
+
+  it('does not report an unusable runtime as ready when the manifest cannot be fetched', async () => {
+    installLocal('1.0.0');
+    mocks.fetchManifest.mockResolvedValue(null);
+    const provisioner = createBinaryProvisioner({ ...config, localVersionResolver: async () => null });
+    await expect(provisioner.prepare({ checkForUpdates: false }))
+      .resolves.toMatchObject({ ready: false, error: 'manifest_failed' });
+    expect(mocks.download).not.toHaveBeenCalled();
   });
 
   it('keeps the required-runtime offline fallback', async () => {

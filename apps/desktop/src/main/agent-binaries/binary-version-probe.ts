@@ -13,6 +13,26 @@ const semver = createRequire(import.meta.url)('semver') as SemverApi;
 export const VERSION_PROBE_TIMEOUT_MS = 20_000;
 const VERSION_PROBE_MAX_BUFFER = 64 * 1024;
 
+const INCONCLUSIVE_PROBE_CODES = new Set([
+  'EBUSY',
+  'EACCES',
+  'EPERM',
+  'ETXTBSY',
+  'EMFILE',
+  'ENOSPC',
+]);
+
+export class BinaryVersionProbeInconclusiveError extends Error {
+  readonly code = 'probe_inconclusive' as const;
+}
+
+export function isBinaryVersionProbeInconclusiveError(err: unknown): boolean {
+  return (
+    err instanceof BinaryVersionProbeInconclusiveError ||
+    (err instanceof Error && INCONCLUSIVE_PROBE_CODES.has(String((err as { code?: unknown }).code)))
+  );
+}
+
 export function normalizeBinaryVersion(version: string): string | null {
   return semver.valid(version.trim());
 }
@@ -50,6 +70,25 @@ export async function probeBinaryVersion(
   }
 }
 
+export async function probeBinaryVersionOrInconclusive(
+  binaryPath: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    return parseBinaryVersionOutput(await readBinaryVersionOutput(binaryPath, signal), '');
+  } catch (err) {
+    if (isBinaryVersionProbeInconclusiveError(err)) {
+      if (err instanceof BinaryVersionProbeInconclusiveError) throw err;
+      const code = (err as { code?: unknown }).code;
+      throw new BinaryVersionProbeInconclusiveError(
+        `${binaryPath} --version could not be checked${code === undefined ? '' : ` (${String(code)})`}`,
+        { cause: err },
+      );
+    }
+    return null;
+  }
+}
+
 export async function readBinaryVersionOutput(
   binaryPath: string,
   signal?: AbortSignal,
@@ -73,7 +112,7 @@ export async function readBinaryVersionOutput(
           if (error) {
             if (error.killed && !signal?.aborted) {
               reject(
-                new Error(
+                new BinaryVersionProbeInconclusiveError(
                   `${binaryPath} --version timed out after ${timeoutMs}ms (${error.signal ?? 'killed'})`,
                   { cause: error },
                 ),
