@@ -83,6 +83,7 @@ import { importTokens, replaceImportTokens } from '../instructionImports';
 import { LEGACY_WORKSPACE_SEGMENTS, newWorkspaceSegments, twinWorkspaceDir, type WorkspaceSegments } from '../workspaceNames';
 import { createWorkspaceLayoutStore } from './workspaceLayout';
 import { createExecServerStartupBatch } from './execServerStartupBatch';
+import { createGroupRelayLimits } from './groupRelayLimits.js';
 import { createGuestUsageMeter, type GuestUsageSample } from './guestUsage';
 import { hostedContextWindowBudget, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
 import {
@@ -616,6 +617,7 @@ interface Run {
   acceptsGroupSwitch?: boolean;
   localAccountSwitchOnly?: boolean;
   groupLoad?: GroupRelayLoad;
+  relayMemberKey?: string;
   groupFreshStart?: { avoid: readonly string[] };
   groupResumed?: boolean;
   localWs?: Set<string>;
@@ -864,6 +866,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const sharedImageJobs = createSharedImageJobs();
   const remoteDecisionJobs = createRemoteDecisionJobs();
   const runs = new Map<string, Run>();
+  const relayLimits = createGroupRelayLimits(now, runs, (message, meta) => deps.log?.warn(message, meta));
   const unconfirmedNativeStops = new Map<string, Pick<Run,
     'id' | 'controller' | 'hostSessionId' | 'kind' | 'resumeSessionId' | 'archiveMarker' | 'sessionId'> & {
     nativeId: string;
@@ -2740,6 +2743,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       run.unsubscribeCapabilities = handle.onCapabilitiesChange?.(() => emitState(run));
       run.stateTimer = setInterval(() => emitState(run), STATE_INTERVAL_MS);
       (run.stateTimer as { unref?: () => void }).unref?.();
+      run.relayMemberKey = undefined;
       void pumpEvents(run, handle);
       status = 'ok';
       run.switchTrace?.record('startup', 'started');
@@ -5143,15 +5147,25 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (trustOf(controller) !== 'guest' || !deps.directGuestExecution) fail('REMOTE_AGENT_INVALID', 'allocation is only for shared users');
         if (request.op === 'allocate' && !directLocked) return withDirectGuestLock(controller,
           () => handleRequest(controller, request, signal, true), { kind: 'allocate', key: JSON.stringify(request) });
-        if (request.op === 'allocate' && deps.directGuestExecution.locate
-          && !await deps.directGuestExecution.locate(controller, { op: 'direct-locate', sessionId: request.sessionId })) {
-          const record = (await loadGuestIndex()).get(guestDigest(controller));
-          if (record?.hostSessionIds.includes(hostSessionIdFor(controller, request.sessionId))
-            || [...runs.values()].some((run) => run.controller === controller && !run.relayKey
-              && run.sessionId === request.sessionId)) return null;
+        const scope = request.op === 'allocate' && deps.groupRelay ? deps.directGuestExecution.ownerScope() : undefined;
+        let result: { leaseDurationMs?: number } | null | 'history' = null;
+        try {
+          if (request.op === 'allocate' && deps.directGuestExecution.locate
+            && !await deps.directGuestExecution.locate(controller, { op: 'direct-locate', sessionId: request.sessionId })) {
+            const record = (await loadGuestIndex()).get(guestDigest(controller));
+            if (record?.hostSessionIds.includes(hostSessionIdFor(controller, request.sessionId))
+              || [...runs.values()].some((run) => run.controller === controller && !run.relayKey
+                && run.sessionId === request.sessionId)) {
+              result = 'history';
+              return null;
+            }
+          }
+          const allocation = await deps.directGuestExecution.allocate(controller, request);
+          if (allocation?.deviceId) result = allocation;
+          return allocation && { ...allocation, directStatusBatch: true };
+        } finally {
+          if (scope && request.op === 'allocate') relayLimits.allocated(scope, controller, request, result);
         }
-        const allocation = await deps.directGuestExecution.allocate(controller, request);
-        return allocation && { ...allocation, directStatusBatch: true };
       }
       case 'direct-status':
         if (trustOf(controller) !== 'guest' || !deps.directGuestExecution) fail('REMOTE_AGENT_INVALID', 'status is only for shared users');
@@ -5901,6 +5915,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           payload = { ...payload, options: { ...payload.options, providerId: resolved } };
         }
         let relayTo: GroupRelayMember | null = null;
+        let commitRelayOpen: (() => string | undefined) | undefined;
         let blockedResumeMember: GroupRelayMember | null = null;
         let avoid: string[] = [];
         let reserved: GroupRelayLoad | undefined;
@@ -5976,6 +5991,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (plan?.kind === 'member') {
               const { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount } = plan;
               relayTo = { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount };
+              if (sameAccount && !switchExclusion && !relayResume && deps.directGuestExecution) {
+                try {
+                  commitRelayOpen = relayLimits.prepare(deps.directGuestExecution.ownerScope(), controller,
+                    payload.sessionId, request.agentKind, payload.options.model);
+                } catch (error) {
+                  reserved?.release();
+                  throw error;
+                }
+              }
             }
           }
         } else if (localAccountSwitchOnly && !payload.options.resumeSessionId && payload.groupSwitchToken) {
@@ -6041,6 +6065,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const archiveMarker = controllerTrust === 'owner' && trust === 'owner' && !groupRouted && !relayTo && !blockedResumeMember
           ? marker
           : undefined;
+        let relayMemberKey: string | undefined;
         try {
           assertOpenAllowed();
           await prepareRunCapacity(controller, trust, request.runId, payload, assertOpenAllowed, onDenied, signal);
@@ -6058,6 +6083,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           assertOpenAllowed();
           assertRunCapacity(controller, trust, onDenied);
+          relayMemberKey = commitRelayOpen?.();
         } catch (error) {
           if (archiveMarker) await clearArchiveMarker(archiveMarker).catch(() => undefined);
           reserved?.release();
@@ -6067,7 +6093,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const reporting = pending && now() < pending.expires && deps.isOwnerCurrent(pending.owner) ? pending.authorization : undefined;
         if (reporting) reportingHandshakes.delete(key(controller, request.runId));
         const run: Run = {
-          archiveMarker, guestExecution,
+          archiveMarker, guestExecution, relayMemberKey,
           reportingReceipt: reporting?.receipt, authorizedUsage: reporting?.record,
           ...(!pluginEngine && trust === 'guest' && deps.groupRelay && providerId ? { groupProviderId: providerId } : {}),
           ...(groupRouted ? { groupRouted: true } : {}),

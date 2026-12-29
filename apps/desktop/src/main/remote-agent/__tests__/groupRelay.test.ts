@@ -2452,6 +2452,89 @@ describe('provider group relay for shared users', () => {
   });
 });
 
+describe('provider group guest relay admission', () => {
+  const peer = (device: string, member = 'member-a') => providerShareGuestPeer('share-a', member, device);
+  const allocation = { op: 'allocate', agentKind: 'claude-code', model: 'claude-opus', sessionId: 'allocated' };
+
+  function group() {
+    const allocate = vi.fn(async (): Promise<{ deviceId: string; generation: string } | null> =>
+      ({ deviceId: 'mini', generation: runId() }));
+    const acceptRelay = vi.fn(async () => {});
+    const env = setup({ owner: { directGuestExecution: {
+      ownerScope: () => 'account', allocate, acceptRelay, status() {}, release: async () => {}, switch: async () => ({}),
+      sessionAllowed: () => true, sessionDelegated: (_, id) => id === 'delegated',
+      usage() {}, delegate: async () => true, forget: () => true,
+    } } });
+    env.relay.plan.mockImplementation(async () => ({ kind: 'member', ...MEMBER_MINI }));
+    env.relay.noteStartFailure.mockReturnValue(false);
+    const open = (device: string, session = device) => openAsGuest(env, peer(device), openPayload(session));
+    return { env, allocate, acceptRelay, open, dispose: async () => {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(host => host.dispose()));
+    } };
+  }
+
+  it('counts racing opens across devices, releases rejected reservations and preserves direct, owner and resumed tasks', async () => {
+    const { env, acceptRelay, open, dispose } = group();
+    try {
+      await env.owner.handle(peer('healthy', 'other'), allocation);
+      const results = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => open('guest-' + i)));
+      const opened = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      expect(opened).toHaveLength(4);
+      expect(results.find(result => result.status === 'rejected')?.reason.message).toContain('[MEMBER_RELAY_LIMIT]');
+      expect(env.memberStarted.mini).toHaveLength(4);
+      const release = vi.fn();
+      env.relay.plan.mockResolvedValueOnce({ kind: 'member', ...MEMBER_MINI, load: { setRunning: vi.fn(), release } });
+      acceptRelay.mockClear();
+      await expect(open('rotated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(acceptRelay).not.toHaveBeenCalled();
+      const direct = await open('rotated', 'delegated');
+      const owner = await openAsGuest(env, OWNER_DEVICE, openPayload('owner-local'));
+      expect(env.ownerStarted).toHaveLength(2);
+      await direct.client.close('close', 'navigation');
+      await owner.client.close('close', 'navigation');
+      const other = await openAsGuest(env, peer('other', 'other'), openPayload('other-task'));
+      await other.client.close('close', 'navigation');
+      await env.owner.handle(peer('fallback'), allocation);
+      const fallback = await open('fallback', 'allocated');
+      await fallback.client.close('close', 'navigation');
+      await expect(open('fallback', 'different')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      const resumed = await openAsGuest(env, peer('fallback'), openPayload('allocated',
+        { options: { resumeSessionId: fallback.started.id } }));
+      await resumed.client.close('close', 'navigation');
+      await opened[0].client.close('close', 'navigation');
+      const connect = env.relay.connect.getMockImplementation()!;
+      env.relay.connect.mockImplementationOnce(() => { throw new Error('executor offline'); });
+      await expect(open('failed')).rejects.toThrow('executor offline');
+      env.relay.connect.mockImplementation(connect);
+      const replacement = await open('replacement');
+      env.memberStarted.mini.at(-1)!.end(new Error('stream stopped'));
+      await waitFor(replacement.isClosed);
+      const recovered = await open('recovered');
+      await recovered.client.close('close', 'navigation');
+    } finally { await dispose(); }
+  });
+
+  it('fails open without a successful allocation and while direct allocation is degraded', async () => {
+    const { env, allocate, open, dispose } = group();
+    try {
+      const first = await Promise.all(Array.from({ length: 5 }, (_, i) => open('legacy-' + i)));
+      await Promise.all(first.map(item => item.client.close('close', 'navigation')));
+      await env.owner.handle(peer('ok'), allocation);
+      await Promise.all(Array.from({ length: 4 }, (_, i) => open('guest-' + i)));
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      allocate.mockResolvedValueOnce(null);
+      await env.owner.handle(peer('unavailable', 'other'), allocation);
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      allocate.mockRejectedValueOnce(new Error('allocation unavailable'));
+      await expect(env.owner.handle(peer('unavailable'), allocation)).rejects.toThrow('allocation unavailable');
+      const degraded = await open('extra');
+      await degraded.client.close('close', 'navigation');
+    } finally { await dispose(); }
+  });
+});
+
 describe('provider group relay: starting, load and cleanup', () => {
   it.each(['caps', 'open'])('rechecks the reserved member after %s before sending any task', async phase => {
     let allowed = true;
