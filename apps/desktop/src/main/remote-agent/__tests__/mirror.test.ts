@@ -32,6 +32,7 @@ import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS, namedWorkspaceSegmen
 import { MAX_ANCESTOR_LEVELS, MAX_MANAGED_SKILLS, decodeOpenPayload } from '../wire';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
+const posixAgentPathToFileURL = (agentPath: string): string => new URL(`file://${agentPath}`).href;
 
 let root: string;
 
@@ -470,13 +471,16 @@ describe('shadowAliases', () => {
       expect(workspace.toAgentPath(path.join(homeLink, 'project'))).toBe(path.posix.join(shortHome, 'project'));
       expect(workspace.toAgentPath(home)).toBe(shortHome);
       expect(workspace.resolve(homeEntry)).toBe(homeLink);
-      expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
+      expect(mapExecServerParams({ path: posixAgentPathToFileURL(homeEntry) }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(homeLink).href });
+      expect(mapExecServerParams({ path: posixAgentPathToFileURL(path.posix.join(homeEntry, 'probe.log')) }, workspace, 'fs/readFile'))
+        .toEqual({ path: pathToFileURL(path.join(homeLink, 'probe.log')).href });
+      expect(workspace.resolve(path.posix.join(homeEntry, 'probe.log'))).toBe(path.join(homeLink, 'probe.log'));
       const projection = await workspace.prepareAgentProjection();
       expect(projection.toAgentPath(homeLink)).toBe(homeEntry);
       expect(projection.toAgentPath(home)).toBe(shortHome);
       expect(projection.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
-      expect(mapExecServerParams({ path: pathToFileURL(projection.toAgentPath(home)).href }, workspace, 'fs/remove'))
+      expect(mapExecServerParams({ path: posixAgentPathToFileURL(projection.toAgentPath(home)) }, workspace, 'fs/remove'))
         .toEqual({ path: pathToFileURL(home).href });
       expect(fs.lstatSync(homeLink).isSymbolicLink()).toBe(true);
     } finally {

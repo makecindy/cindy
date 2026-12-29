@@ -10,6 +10,7 @@ export interface ExecutorPathAlias {
   to: string;
   inbound?: true;
   exact?: true;
+  inboundPrefix?: true;
 }
 
 export interface ExecutorWorkspaceRoots {
@@ -160,7 +161,8 @@ function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): b
   if (left.length !== right.length) return false;
   return left.every((alias, index) => {
     const other = right[index];
-    return other?.from === alias.from && other.to === alias.to && other.exact === alias.exact;
+    return other?.from === alias.from && other.to === alias.to && other.exact === alias.exact
+      && other.inboundPrefix === alias.inboundPrefix;
   });
 }
 
@@ -1015,7 +1017,8 @@ export class ExecutorWorkspace {
     const seen = new Set<string>();
     this.aliases = expanded
       .filter((alias) => {
-        const key = alias.from + '\\0' + (alias.exact ? 'exact' : 'prefix') + '\\0' + path.resolve(alias.to);
+        const key = alias.from + '\\0' + (alias.exact ? 'exact' : 'prefix') + '\\0'
+          + (alias.inboundPrefix ? 'inbound-prefix' : 'inbound-exact') + '\\0' + path.resolve(alias.to);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -1103,7 +1106,7 @@ export class ExecutorWorkspace {
 
   localPathFromAgent(input: string, aliases: readonly ExecutorPathAlias[] = this.aliases): string | null {
     for (const alias of aliases) {
-      const rest = aliasRemainder(input, alias);
+      const rest = aliasRemainder(input, alias.inboundPrefix ? { ...alias, exact: undefined } : alias);
       if (rest !== null) return rest ? path.join(alias.to, ...rest.split('/')) : alias.to;
     }
     return null;

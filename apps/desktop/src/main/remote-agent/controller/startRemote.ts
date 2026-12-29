@@ -340,7 +340,7 @@ export function shadowAliases(
       }
       const canonicalTarget = realPathOrAncestor(target);
       if (realPath.resolve(target) !== realPath.resolve(canonicalTarget)) {
-        aliases.push({ from: native.join(started.mirrorRoot, `${name}-entry`), to: target, exact: true });
+        aliases.push({ from: native.join(started.mirrorRoot, `${name}-entry`), to: target, exact: true, inboundPrefix: true });
       }
       for (const key of targetKeys) dedicatedAncestorKeys.add(key);
     }
