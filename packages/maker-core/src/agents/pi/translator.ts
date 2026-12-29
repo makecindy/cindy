@@ -88,6 +88,7 @@ interface PiAssistantMessage {
   cindyCacheRecoveryHandled?: boolean;
   role: 'assistant';
   api?: string;
+  provider?: string;
   content?: Array<Record<string, unknown>>;
   usage?: PiUsage;
   duration?: number;
@@ -95,6 +96,14 @@ interface PiAssistantMessage {
   model?: string;
   stopReason?: string;
   errorMessage?: string;
+}
+
+export interface PiRequestModelLimits {
+  provider?: string;
+  model?: string;
+  contextWindow?: number;
+  workingContextWindow?: number;
+  maxOutputTokens?: number;
 }
 
 interface PiPendingAssistantError {
@@ -130,9 +139,18 @@ export interface PiTranslateContext {
   currentModel?: string;
   currentApi?: string;
   activeMessageApi?: string;
+  activeMessageProvider?: string;
+  activeMessageModel?: string;
   activeMessageHasThinking: boolean;
+  activeMessageRequestLimits?: PiRequestModelLimits;
+  pendingDispatchedRequestLimits?: PiRequestModelLimits;
   finalAssistantRequestApi?: string;
   finalAssistantRequestContextTokens?: number;
+  finalAssistantRequestLimits?: PiRequestModelLimits;
+  resolveRequestModelLimits?: (
+    provider: string | undefined,
+    model: string | undefined,
+  ) => PiRequestModelLimits | undefined;
   getPriceVariant?: () => 'standard' | 'priority';
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
   contextWindow: number;
@@ -273,9 +291,14 @@ export function createPiTranslateContext(
     turnReasoning: undefined,
     finalAssistantUsage: undefined,
     activeMessageApi: undefined,
+    activeMessageProvider: undefined,
+    activeMessageModel: undefined,
     activeMessageHasThinking: false,
+    activeMessageRequestLimits: undefined,
+    pendingDispatchedRequestLimits: undefined,
     finalAssistantRequestApi: undefined,
     finalAssistantRequestContextTokens: undefined,
+    finalAssistantRequestLimits: undefined,
     turnMainOutput: 0,
     turnMainOutputUsageComplete: true,
     unreportedEstimatedOutput: 0,
@@ -1052,14 +1075,41 @@ function requestContextTokensOf(usage: PiUsage | undefined): number | undefined 
   return (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
 }
 
+function dispatchedLimitsMatchMessage(
+  limits: PiRequestModelLimits | undefined,
+  provider: string | undefined,
+  model: string | undefined,
+): limits is PiRequestModelLimits {
+  if (!limits) return false;
+  if (limits.provider && provider && limits.provider !== provider) return false;
+  if (limits.model && model && limits.model !== model) return false;
+  return true;
+}
+
+function mergeRequestModelLimits(
+  resolved: PiRequestModelLimits | undefined,
+  dispatched: PiRequestModelLimits | undefined,
+): PiRequestModelLimits | undefined {
+  if (!resolved && !dispatched) return undefined;
+  return {
+    provider: dispatched?.provider ?? resolved?.provider,
+    model: dispatched?.model ?? resolved?.model,
+    contextWindow: dispatched?.contextWindow ?? resolved?.contextWindow,
+    workingContextWindow: dispatched?.workingContextWindow ?? resolved?.workingContextWindow,
+    maxOutputTokens: dispatched?.maxOutputTokens ?? resolved?.maxOutputTokens,
+  };
+}
+
 function isPiCompletionsContextOverflowLength(ctx: PiTranslateContext): boolean {
   if (ctx.finalAssistantRequestApi !== 'openai-completions') return false;
   const requestContextTokens = ctx.finalAssistantRequestContextTokens;
   const outputTokens = ctx.finalAssistantUsage?.outputTokens;
   if (requestContextTokens === undefined || outputTokens === undefined) return false;
-  const nativeWindow = ctx.contextWindow;
-  const workingWindow = ctx.workingContextWindow && ctx.workingContextWindow > 0
-    ? ctx.workingContextWindow
+  const limits = ctx.finalAssistantRequestLimits;
+  const nativeWindow = limits ? (limits.contextWindow ?? 0) : ctx.contextWindow;
+  const rawWorkingWindow = limits ? limits.workingContextWindow : ctx.workingContextWindow;
+  const workingWindow = rawWorkingWindow && rawWorkingWindow > 0
+    ? rawWorkingWindow
     : undefined;
   const hitNativeWindow = nativeWindow > 0 && requestContextTokens + outputTokens >= nativeWindow;
   const exceededWorkingWindow = workingWindow !== undefined && requestContextTokens >= workingWindow;
@@ -1069,10 +1119,11 @@ function isPiCompletionsContextOverflowLength(ctx: PiTranslateContext): boolean 
     Math.ceil(referenceWindow / 8),
     PI_COMPLETIONS_CONTEXT_OVERFLOW_MAX_OUTPUT_TOKENS,
   );
-  const maxOutputCap = typeof ctx.maxOutputTokens === 'number'
-    && Number.isSafeInteger(ctx.maxOutputTokens)
-    && ctx.maxOutputTokens > 0
-    ? Math.floor(ctx.maxOutputTokens / 2)
+  const rawMaxOutputTokens = limits ? limits.maxOutputTokens : ctx.maxOutputTokens;
+  const maxOutputCap = typeof rawMaxOutputTokens === 'number'
+    && Number.isSafeInteger(rawMaxOutputTokens)
+    && rawMaxOutputTokens > 0
+    ? Math.floor(rawMaxOutputTokens / 2)
     : undefined;
   const ceiling = maxOutputCap !== undefined
     ? Math.min(windowHeadroom, maxOutputCap)
@@ -1230,9 +1281,14 @@ function translatePiEventInternal(
       ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       ctx.activeMessageApi = undefined;
+      ctx.activeMessageProvider = undefined;
+      ctx.activeMessageModel = undefined;
       ctx.activeMessageHasThinking = false;
+      ctx.activeMessageRequestLimits = undefined;
+      ctx.pendingDispatchedRequestLimits = undefined;
       ctx.finalAssistantRequestApi = undefined;
       ctx.finalAssistantRequestContextTokens = undefined;
+      ctx.finalAssistantRequestLimits = undefined;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
           && ctx.pendingHostTurnStartToken === null) {
         ctx.hostAbortAfterReply = false;
@@ -1302,6 +1358,7 @@ function translatePiEventInternal(
     case 'turn_start':
       ctx.pendingModelRequest = undefined;
       ctx.pendingRequestStartedAt = undefined;
+      ctx.pendingDispatchedRequestLimits = undefined;
       ctx.replyPhase = null;
       return;
 
@@ -1312,9 +1369,24 @@ function translatePiEventInternal(
       ctx.thinkingBlocks.clear();
       ctx.streamStopTokenByIndex.clear();
       ctx.activeMessageHasThinking = false;
-      const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string } | undefined;
+      const message = event.message as { usage?: PiUsage; timestamp?: number; model?: string; api?: string; provider?: string } | undefined;
       ctx.activeMessageApi = typeof message?.api === 'string' && message.api.trim().length > 0
         ? message.api.trim()
+        : undefined;
+      ctx.activeMessageProvider = typeof message?.provider === 'string' && message.provider.trim().length > 0
+        ? message.provider.trim()
+        : undefined;
+      ctx.activeMessageModel = typeof message?.model === 'string' && message.model.trim().length > 0
+        ? message.model.trim()
+        : undefined;
+      const dispatchedAtStart = ctx.pendingDispatchedRequestLimits;
+      ctx.pendingDispatchedRequestLimits = undefined;
+      ctx.activeMessageRequestLimits = dispatchedLimitsMatchMessage(
+        dispatchedAtStart,
+        ctx.activeMessageProvider,
+        ctx.activeMessageModel,
+      )
+        ? dispatchedAtStart
         : undefined;
       if (
         (typeof message?.model === 'string' && message.model.trim().length > 0) ||
@@ -1362,14 +1434,30 @@ function translatePiEventInternal(
       const requestApi = typeof message.api === 'string' && message.api.trim().length > 0
         ? message.api.trim()
         : ctx.activeMessageApi;
+      const requestProvider = typeof message.provider === 'string' && message.provider.trim().length > 0
+        ? message.provider.trim()
+        : ctx.activeMessageProvider;
+      const requestModel = typeof message.model === 'string' && message.model.trim().length > 0
+        ? message.model.trim()
+        : ctx.activeMessageModel;
       if (requestApi) {
         ctx.currentApi = requestApi;
       }
       ctx.finalAssistantRequestApi = requestApi;
       ctx.finalAssistantRequestContextTokens = requestContextTokensOf(message.usage);
+      const pendingDispatched = ctx.activeMessageRequestLimits ?? ctx.pendingDispatchedRequestLimits;
+      ctx.pendingDispatchedRequestLimits = undefined;
+      const matchedDispatched = dispatchedLimitsMatchMessage(pendingDispatched, requestProvider, requestModel)
+        ? pendingDispatched
+        : undefined;
+      const resolvedLimits = ctx.resolveRequestModelLimits?.(requestProvider, requestModel);
+      ctx.finalAssistantRequestLimits = mergeRequestModelLimits(resolvedLimits, matchedDispatched);
       const messageHasThinking = ctx.activeMessageHasThinking || hasReportedThinkingContent(message);
       ctx.activeMessageApi = undefined;
+      ctx.activeMessageProvider = undefined;
+      ctx.activeMessageModel = undefined;
       ctx.activeMessageHasThinking = false;
+      ctx.activeMessageRequestLimits = undefined;
       const normalizedUsage = message.usage && message.usage.reasoning === 0 && messageHasThinking
         ? { ...message.usage, reasoning: undefined }
         : message.usage;

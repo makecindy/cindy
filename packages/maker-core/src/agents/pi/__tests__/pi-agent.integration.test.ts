@@ -2581,6 +2581,61 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('uses dispatched model limits when MODEL_REQUEST_CONTROL routes an openai-completions request to a larger context with a 1k output cap', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-routed-output-limit-'));
+    const selectedModel = 'selected-32k-8k';
+    const routedModel = 'routed-128k-1k';
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: 'routed-completions', name: 'Routed Completions', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_ROUTED_LIMIT_KEY',
+        models: [
+          { id: selectedModel, name: 'Selected 32K', reasoning: false, contextWindow: 32_768, maxTokens: 8_192 },
+          { id: routedModel, name: 'Routed 128K 1K', reasoning: false, contextWindow: 128_000, maxTokens: 1_024 },
+        ],
+      }],
+      env: { CINDY_PI_ROUTED_LIMIT_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'routed-output-limit', workingDir,
+        model: selectedModel, providerId: 'routed-completions', permissionMode: 'bypassPermissions',
+      });
+      const truncated = [
+        { choices: [{ index: 0, delta: { role: 'assistant', content: 'partial routed answer' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+          usage: { prompt_tokens: 32_256, completion_tokens: 1_024, total_tokens: 33_280 } },
+      ].map((chunk) => `data: ${JSON.stringify({ id: 'routed1k', object: 'chat.completion.chunk', created: 1, model: routedModel, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(truncated);
+      const eventsPromise = (async () => {
+        const collected: Array<{ type: string; data?: unknown }> = [];
+        for await (const event of handle!.events()) {
+          collected.push(event);
+          if (event.type === 'done') return collected;
+        }
+        return collected;
+      })();
+      await handle.send({ type: 'user', content: 'Write a long answer.' }, {
+        [MODEL_REQUEST_CONTROL]: async (input) => input.phase === 'select'
+          ? { route: { providerId: 'routed-completions', model: routedModel } }
+          : {},
+      });
+      const events = await eventsPromise;
+      const terminalError = events.find((event) => event.type === 'error')?.data;
+      expect(terminalError).toMatchObject({
+        reason: 'output-limit',
+        isTerminal: true,
+        outputLimit: { outputTokens: 1_024 },
+      });
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['retry', 'manual-compact', 'cancel-after-compact', 'no-history'])(
     'recovers saturated output-limit history through real Pi (%s)', { timeout: 60_000 }, async (mode) => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-saturated-retry-'));

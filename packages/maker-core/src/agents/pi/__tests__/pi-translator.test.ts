@@ -960,6 +960,93 @@ describe('pi translator', () => {
     });
   });
 
+  it('uses dispatched model limits instead of session limits for routed openai-completions requests', () => {
+    const routedOutputCapCtx = createPiTranslateContext(noopLogger);
+    routedOutputCapCtx.contextWindow = 32_768;
+    routedOutputCapCtx.maxOutputTokens = 8_192;
+    routedOutputCapCtx.resolveRequestModelLimits = (provider, model) =>
+      provider === 'routed' && model === 'large-1k-output'
+        ? { provider, model, contextWindow: 128_000, maxOutputTokens: 1_024 }
+        : undefined;
+    const routedOutputRun = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), routedOutputRun.queue, routedOutputCapCtx);
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', provider: 'routed', model: 'large-1k-output', api: 'openai-completions',
+    } }), routedOutputRun.queue, routedOutputCapCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', provider: 'routed', model: 'large-1k-output', api: 'openai-completions',
+      stopReason: 'length', content: [{ type: 'text', text: 'partial' }],
+      usage: { input: 32_256, output: 1_024, reasoning: 0 },
+    } }), routedOutputRun.queue, routedOutputCapCtx);
+    translatePiEvent(ev({ type: 'agent_settled' }), routedOutputRun.queue, routedOutputCapCtx);
+    expect(routedOutputRun.events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 1_024, reasoningTokens: 0 },
+    });
+
+    const routedOverflowCtx = createPiTranslateContext(noopLogger);
+    routedOverflowCtx.contextWindow = 128_000;
+    routedOverflowCtx.maxOutputTokens = 8_192;
+    routedOverflowCtx.resolveRequestModelLimits = (provider, model) =>
+      provider === 'routed' && model === 'small-32k'
+        ? { provider, model, contextWindow: 32_768, maxOutputTokens: 8_192 }
+        : undefined;
+    const routedOverflowRun = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), routedOverflowRun.queue, routedOverflowCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', provider: 'routed', model: 'small-32k', api: 'openai-completions',
+      stopReason: 'length', content: [],
+      usage: { input: 32_256, output: 512, reasoning: 0 },
+    } }), routedOverflowRun.queue, routedOverflowCtx);
+    translatePiEvent(ev({ type: 'agent_settled' }), routedOverflowRun.queue, routedOverflowCtx);
+    expect(routedOverflowRun.events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'context-overflow',
+      isTerminal: true,
+    });
+
+    const payloadCapCtx = createPiTranslateContext(noopLogger);
+    payloadCapCtx.contextWindow = 32_768;
+    payloadCapCtx.maxOutputTokens = 8_192;
+    const payloadCapRun = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), payloadCapRun.queue, payloadCapCtx);
+    payloadCapCtx.pendingDispatchedRequestLimits = {
+      provider: 'local', model: 'small-32k', contextWindow: 32_768, maxOutputTokens: 512,
+    };
+    translatePiEvent(ev({ type: 'message_start', message: {
+      role: 'assistant', provider: 'local', model: 'small-32k', api: 'openai-completions',
+    } }), payloadCapRun.queue, payloadCapCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', provider: 'local', model: 'small-32k', api: 'openai-completions',
+      stopReason: 'length', content: [],
+      usage: { input: 32_256, output: 512, reasoning: 0 },
+    } }), payloadCapRun.queue, payloadCapCtx);
+    translatePiEvent(ev({ type: 'agent_settled' }), payloadCapRun.queue, payloadCapCtx);
+    expect(payloadCapRun.events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 512, reasoningTokens: 0 },
+    });
+
+    const unknownRoutedCtx = createPiTranslateContext(noopLogger);
+    unknownRoutedCtx.contextWindow = 32_768;
+    unknownRoutedCtx.maxOutputTokens = 8_192;
+    unknownRoutedCtx.resolveRequestModelLimits = (provider, model) =>
+      provider === 'routed' && model === 'unknown-model'
+        ? { provider, model, contextWindow: 0, workingContextWindow: undefined, maxOutputTokens: undefined }
+        : undefined;
+    const unknownRoutedRun = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), unknownRoutedRun.queue, unknownRoutedCtx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', provider: 'routed', model: 'unknown-model', api: 'openai-completions',
+      stopReason: 'length', content: [],
+      usage: { input: 32_256, output: 512, reasoning: 0 },
+    } }), unknownRoutedRun.queue, unknownRoutedCtx);
+    translatePiEvent(ev({ type: 'agent_settled' }), unknownRoutedRun.queue, unknownRoutedCtx);
+    expect(unknownRoutedRun.events.find((event) => event.type === 'error')?.data).toMatchObject({
+      reason: 'output-limit',
+      outputLimit: { outputTokens: 512, reasoningTokens: 0 },
+    });
+  });
+
   it('omits unreported zero reasoning tokens when thinking content was emitted on output-limit', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.contextWindow = 200_000;
