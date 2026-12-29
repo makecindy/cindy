@@ -1490,6 +1490,9 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
     interruptedRemoteReadProjection: () => undefined,
     releaseInterruptedRemoteRead: () => {},
     REMOTE_RUN_ENDED_REASON,
+    logicalPoolShare: (shareId: string) => shareId,
+    poolTargetByResourceId: () => undefined,
+    providerShareHostPeer,
     ...bindings,
   };
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
