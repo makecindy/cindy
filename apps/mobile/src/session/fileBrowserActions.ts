@@ -1,4 +1,5 @@
 import {
+  composerDraftEditedAt,
   isComposerDraftResidentSync,
   readComposerDocumentDraftSync,
   readComposerDraftSync,
@@ -16,6 +17,7 @@ import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import {
   forgetObservedSyncedComposerDraft,
   isSyncedComposerDraftObserved,
+  readSyncedComposerDraftSync,
   recordPendingLocalDraftText,
 } from '@/session/syncedComposerDraftStore';
 
@@ -67,6 +69,20 @@ export function mergePathIntoComposerDraft(
   const existing = readComposerDraftSync(sessionId) ?? '';
   const token = serializeAtResource({ type: kind, relPath });
   const currentDocument = readComposerDocumentDraftSync(sessionId) ?? textComposerDocument(existing);
+  const cachedSynced = deviceId ? readSyncedComposerDraftSync(deviceId, sessionId) : undefined;
+  const matchesResidentDirtyDraft = Boolean(
+    resident
+    && cachedSynced
+    && (cachedSynced.dirtyText || cachedSynced.pendingClear)
+    && (
+      existing === cachedSynced.text
+      || (
+        composerDraftEditedAt(currentDocument) !== undefined
+        && (cachedSynced.text.length > 0 ? existing.startsWith(cachedSynced.text) : Boolean(cachedSynced.pendingClear))
+      )
+    ),
+  );
+  const shouldStampEditedAt = canUpdateSyncedDraft || matchesResidentDirtyDraft;
   if (currentDocument.nodes.some(node =>
     (node.type === 'mention' && node.kind === kind && node.raw === token)
     || (node.type === 'text' && containsPathToken(node.text, token))
@@ -80,7 +96,7 @@ export function mergePathIntoComposerDraft(
   );
   const mergedDocument = appendComposerNode(withMention, { type: 'text', text: ' ' });
   const merged = composerDocumentProjectedText(mergedDocument);
-  saveComposerDocumentDraft(sessionId, mergedDocument, canUpdateSyncedDraft ? undefined : { preserveEditedAt: true });
+  saveComposerDocumentDraft(sessionId, mergedDocument, shouldStampEditedAt ? undefined : { preserveEditedAt: true });
   saveComposerDraft(sessionId, merged);
   if (deviceId) {
     if (canUpdateSyncedDraft) recordPendingLocalDraftText(deviceId, sessionId, merged);

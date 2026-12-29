@@ -1684,13 +1684,22 @@ export function useSyncedComposerDraft(
         } finally {
           applyingRemoteRef.current = false;
         }
-        updateObservedComposerDraft(
-          deviceId,
-          sessionKey,
-          revisionRef.current,
-          cachedTextRestored,
-          pendingScopeEdit?.text ?? cached.text,
+        const awaitingRemoteHydration = Boolean(
+          (optionsRef.current.connected || optionsRef.current.connecting)
+          && !cached.dirtyText
+          && !cached.pendingClear,
         );
+        if (awaitingRemoteHydration) {
+          forgetObservedSyncedComposerDraft(deviceId, sessionKey);
+        } else {
+          updateObservedComposerDraft(
+            deviceId,
+            sessionKey,
+            revisionRef.current,
+            cachedTextRestored,
+            pendingScopeEdit?.text ?? cached.text,
+          );
+        }
         if (cached.dirtyText) {
           restorePendingText(cached);
         }

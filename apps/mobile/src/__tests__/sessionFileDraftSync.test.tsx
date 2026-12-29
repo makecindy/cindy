@@ -1570,4 +1570,91 @@ describe('session file send draft sync', () => {
     expect(host.drafts.get(sessionId)?.text).toBe('newer desktop draft edited while closed');
     expect(reopened.inputText()).toBe('newer desktop draft edited while closed');
   });
+
+  it('does not mark a clean cache observed during online reopen before the initial remote GET finishes', async () => {
+    const sessionId = 'online-reopen-clean-cache-before-get';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'old desktop draft');
+
+    const visited = await mountSyncedSession(sessionId, host);
+    expect(visited.inputText()).toBe('old desktop draft');
+    await flushComposerDraftWrites(sessionId);
+    await settleAsync(300);
+    visited.unmount();
+
+    vi.advanceTimersByTime(1000);
+    const newerHostDraft = host.seedDesktopDraft(sessionId, 'newer desktop draft edited while closed');
+    vi.advanceTimersByTime(1000);
+
+    let resolveInitialGet: ((value: unknown) => void) | undefined;
+    const delayedGetInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL && !resolveInitialGet) {
+        return new Promise((resolve) => {
+          resolveInitialGet = resolve;
+        });
+      }
+      return host.invoke(targetDeviceId, channel, args);
+    }) as unknown as RemoteInvoke;
+
+    host.calls.length = 0;
+    const reopened = await mountSyncedSession(sessionId, host, {}, true, { invoke: delayedGetInvoke });
+    expect(resolveInitialGet).toBeDefined();
+    expect(reopened.current().syncedComposerDraft.hydrated).toBe(false);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    const merged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(merged).toBe('old desktop draft @src/a.ts ');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    await act(async () => {
+      resolveInitialGet!({
+        sessionKey: sessionId,
+        revision: newerHostDraft.revision,
+        draft: { ...newerHostDraft, attachments: [] },
+      });
+      await Promise.resolve();
+    });
+    await settleAsync(500);
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('newer desktop draft edited while closed');
+    expect(reopened.inputText()).toBe('newer desktop draft edited while closed');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+  });
+
+  it('preserves a file appended from artifact preview onto a closed task with a resident text-only dirty offline draft', async () => {
+    const sessionId = 'closed-dirty-text-only-preview-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'old desktop draft');
+
+    const visited = await mountSyncedSession(sessionId, host);
+    await visited.disconnect();
+    await visited.typeDocument(textComposerDocument('offline text-only draft'), 0);
+    await flushComposerDraftWrites(sessionId);
+    await settleAsync(300);
+    visited.unmount();
+
+    expect(isComposerDraftResidentSync(sessionId)).toBe(true);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'offline text-only draft',
+      dirtyText: true,
+      attachments: [],
+    });
+
+    vi.advanceTimersByTime(1000);
+    const merged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(merged).toBe('offline text-only draft @src/a.ts ');
+
+    const reopened = await mountSyncedSession(sessionId, host, {
+      draft: merged,
+      focusComposerRequestKey: 'reopen-closed-dirty-text-only',
+    });
+    await settleAsync(500);
+
+    expect(reopened.inputText()).toBe('offline text-only draft @src/a.ts ');
+    expect(host.drafts.get(sessionId)?.text).toBe('offline text-only draft @src/a.ts ');
+  });
 });
