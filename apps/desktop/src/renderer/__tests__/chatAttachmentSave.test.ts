@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import {
   isChatFileRevealCandidate,
   isAttachmentUnsupportedOnPlatform,
@@ -10,6 +11,7 @@ import {
   saveChatAttachmentWithToasts,
   type ChatAttachmentSaveDeps,
 } from '../lib/chatAttachmentSave';
+import { toLocalFileUrl } from '../lib/localPathResolver';
 
 function makeDeps(overrides: Partial<ChatAttachmentSaveDeps> = {}): ChatAttachmentSaveDeps {
   return {
@@ -22,6 +24,10 @@ function makeDeps(overrides: Partial<ChatAttachmentSaveDeps> = {}): ChatAttachme
     saveAs: vi.fn(async () => ({
       status: 'saved' as const,
       savedPath: 'C:\\Downloads\\setup.exe',
+    })),
+    saveLocalFile: vi.fn(async () => ({
+      canceled: false,
+      savedPath: 'C:\\Downloads\\report.html',
     })),
     success: vi.fn(),
     warning: vi.fn(),
@@ -249,5 +255,127 @@ describe('saveChatAttachmentWithToasts', () => {
       copyFailed,
     );
     expect(copyFailed.error).toHaveBeenCalledOnce();
+  });
+
+  it('saves a local non-downgraded delivered file through saveLocalFile without hitting cache-only saveAs', async () => {
+    const filePath = '/work/reports/summary-2026.html';
+    const deps = makeDeps();
+    const result = await saveChatAttachmentWithToasts(
+      { origin: { kind: 'local' }, workingDir: '/work' },
+      { name: 'summary-2026.html', path: filePath },
+      deps,
+    );
+    expect(deps.saveLocalFile).toHaveBeenCalledWith({ url: toLocalFileUrl(filePath) });
+    expect(deps.saveAs).not.toHaveBeenCalled();
+    expect(deps.stageDangerous).not.toHaveBeenCalled();
+    expect(deps.fetchRemoteFile).not.toHaveBeenCalled();
+    expect(deps.success).toHaveBeenCalledWith(
+      i18n.t('chat.userMessage.attachmentSaved', { name: 'summary-2026.html' }),
+    );
+    expect(deps.error).not.toHaveBeenCalled();
+    expect(result).toBe('saved');
+  });
+
+  it('keeps local non-downgraded save cancellation silent and maps IPC errors to attachment toasts', async () => {
+    const canceled = makeDeps({
+      saveLocalFile: vi.fn(async () => ({ canceled: true })),
+    });
+    await expect(
+      saveChatAttachmentWithToasts(
+        { origin: { kind: 'local' }, workingDir: '/work' },
+        { name: 'report.html', path: '/work/report.html' },
+        canceled,
+      ),
+    ).resolves.toBe('canceled');
+    expect(canceled.success).not.toHaveBeenCalled();
+    expect(canceled.error).not.toHaveBeenCalled();
+
+    const missing = makeDeps({
+      saveLocalFile: vi.fn(async () => {
+        throw new Error("Error invoking remote method 'media:save-as': Error: [NOT_FOUND] 文件不存在");
+      }),
+    });
+    await expect(
+      saveChatAttachmentWithToasts(
+        { origin: { kind: 'local' }, workingDir: '/work' },
+        { name: 'report.html', path: '/work/report.html' },
+        missing,
+      ),
+    ).resolves.toBe('failed');
+    expect(missing.error).toHaveBeenCalledWith(i18n.t('chat.userMessage.attachmentSourceMissing'));
+
+    const forbidden = makeDeps({
+      saveLocalFile: vi.fn(async () => {
+        throw new Error("Error invoking remote method 'media:save-as': Error: [PERMISSION_DENIED] 不允许访问该路径");
+      }),
+    });
+    await expect(
+      saveChatAttachmentWithToasts(
+        { origin: { kind: 'local' }, workingDir: '/work' },
+        { name: 'report.html', path: '/work/report.html' },
+        forbidden,
+      ),
+    ).resolves.toBe('failed');
+    expect(forbidden.error).toHaveBeenCalledWith(i18n.t('chat.userMessage.attachmentSaveForbidden'));
+
+    const invalid = makeDeps({
+      saveLocalFile: vi.fn(async () => {
+        throw new Error("Error invoking remote method 'media:save-as': Error: [INVALID_PARAMS] unsupported media source");
+      }),
+    });
+    await expect(
+      saveChatAttachmentWithToasts(
+        { origin: { kind: 'local' }, workingDir: '/work' },
+        { name: 'report.html', path: 'relative/report.html' },
+        invalid,
+      ),
+    ).resolves.toBe('failed');
+    expect(invalid.error).toHaveBeenCalledWith(i18n.t('chat.userMessage.attachmentSaveForbidden'));
+
+    const failed = makeDeps({
+      saveLocalFile: vi.fn(async () => {
+        throw new Error("Error invoking remote method 'media:save-as': Error: [INTERNAL] EACCES");
+      }),
+    });
+    await expect(
+      saveChatAttachmentWithToasts(
+        { origin: { kind: 'local' }, workingDir: '/work' },
+        { name: 'report.html', path: '/work/report.html' },
+        failed,
+      ),
+    ).resolves.toBe('failed');
+    expect(failed.error).toHaveBeenCalledWith(i18n.t('chat.userMessage.attachmentSaveFailed'));
+  });
+
+  it('keeps downgraded .bin cache attachments and remote safe files on saveAs', async () => {
+    const binCache = makeDeps();
+    await expect(
+      saveChatAttachmentWithToasts(
+        { origin: { kind: 'local' }, workingDir: '/work' },
+        { name: 'archive.zip', path: '/cache/random.bin' },
+        binCache,
+      ),
+    ).resolves.toBe('saved');
+    expect(binCache.saveAs).toHaveBeenCalledWith({
+      sourcePath: '/cache/random.bin',
+      suggestedName: 'archive.zip',
+    });
+    expect(binCache.saveLocalFile).not.toHaveBeenCalled();
+
+    const remoteSafe = makeDeps({
+      fetchRemoteFile: vi.fn(async () => '/cache/remote/report.html'),
+    });
+    await expect(
+      saveChatAttachmentWithToasts(
+        { origin: { kind: 'device', deviceId: 'studio' }, workingDir: '/remote' },
+        { name: 'report.html', path: '/remote/report.html' },
+        remoteSafe,
+      ),
+    ).resolves.toBe('saved');
+    expect(remoteSafe.saveAs).toHaveBeenCalledWith({
+      sourcePath: '/cache/remote/report.html',
+      suggestedName: 'report.html',
+    });
+    expect(remoteSafe.saveLocalFile).not.toHaveBeenCalled();
   });
 });
