@@ -19,7 +19,7 @@ import { MathFormulaWebView } from './mathWebView';
 import { HorizontalSwipeClaimContext, HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { botGroupMentionTone, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionTone, hasBotGroupMentionMarker, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 import { MAX_FONT_SIZE_MULTIPLIER, Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
 import { fontWeight, monoFont, useTheme, type ThemeColors } from '@/theme';
@@ -195,7 +195,7 @@ function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles,
   });
   offset = 0;
   const visibleText = runs.map(run => run.text).join('');
-  const segments = context && visibleText.includes('@') ? splitMobileBotGroupMentionSegments(visibleText, context.labels, context).map(segment => {
+  const segments = context && hasBotGroupMentionMarker(visibleText) ? splitMobileBotGroupMentionSegments(visibleText, context.labels, context).map(segment => {
     const start = offset;
     offset += segment.text.length;
     return { ...segment, start, end: offset, label: segment.text,
@@ -518,7 +518,7 @@ export function BotGroupMarkdownText({ content: source, authorKind, mentionConte
     if (Platform.OS === 'ios' || Platform.OS === 'android') presentNativeActionMenu(present);
     else present(() => {});
   }, []);
-  const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
+  const touch = useMentionTouchContext(hasBotGroupMentionMarker(content) ? mentionContext : undefined);
   const width = useWindowWidth();
   const instanceKey = useId();
   const sender = useSessionQuickSend();
@@ -580,7 +580,7 @@ export function BotGroupUserText({ content: source, mentionLabels, mentionContex
   const { quotes, body: content } = useMemo(() => parseBotGroupSelectionQuotes(source), [source]);
   const styles = useGroupReadingStyles();
   const suppressMessageLongPress = useSuppressMessageLongPress();
-  const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
+  const touch = useMentionTouchContext(hasBotGroupMentionMarker(content) ? mentionContext : undefined);
   const text = useMemo(() => renderMentionSegments(splitMobileBotGroupMentionSegments(content, mentionLabels, touch.context), styles, touch.context, undefined, selectable, suppressMessageLongPress),
     [content, mentionLabels, styles, touch.context, selectable, suppressMessageLongPress]);
   return <View ref={touch.ref} collapsable={false} style={styles.body} onTouchStart={touch.onTouchStart}>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatQuoteForSend } from '@cindy/maker-shared/chat-quotes';
+import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { buildTodoReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendComposerNode,
@@ -30,8 +31,28 @@ import {
   slashCommandTextNode,
   textComposerDocument,
 } from '@/session/composerDocument';
+import { splitMobileBotGroupMentionSegments } from '@/session/botGroupMentions';
 
 describe('mobile composer document', () => {
+  it('keeps sanitized session-link labels from registering group mentions', () => {
+    const document = { version: 1 as const, nodes: [
+      { type: 'text' as const, text: '请看 ' },
+      { type: 'session-link' as const, href: 'cindy://session/s1', label: '@小满 的会', titled: true },
+    ] };
+    const { text } = serializeComposerDocument(document);
+    expect(text).toBe('请看 [＠小满 的会](cindy://session/s1)');
+    expect(resolveBotGroupMentions(text, { members: [{ botId: 'xiaoman', name: '小满' }], allLabels: ['所有人'] }))
+      .toEqual({ all: false, botIds: [] });
+  });
+
+  it('keeps raw half-width session-link labels as typed mentions in mobile segments', () => {
+    const text = '[@小满](cindy://session/s1)';
+    expect(resolveBotGroupMentions(text, { members: [{ botId: 'xiaoman', name: '小满' }], allLabels: ['所有人'] }))
+      .toEqual({ all: false, botIds: ['xiaoman'] });
+    expect(splitMobileBotGroupMentionSegments(text, ['小满']).filter(part => part.mention).map(part => part.text))
+      .toEqual(['@小满']);
+  });
+
   it.each([
     [0, 2, 0, 1, 'voice'],
     [1, 1, 0, 1, 'avoiceb'],

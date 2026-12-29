@@ -1,6 +1,6 @@
 import type { BotGroupMemberView, BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupHumanDisplayName, chatGroupMentionRoster, chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
-import { botGroupMentionRanges, resolveBotGroupMentions, splitBotGroupMentionSegments, BOT_GROUP_HUMAN_BROADCAST_LABELS, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
+import { botGroupMentionRanges, isBotGroupMentionMarker, resolveBotGroupMentions, splitBotGroupMentionSegments, stripBotGroupMentionMarker, BOT_GROUP_HUMAN_BROADCAST_LABELS, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 
 export function chatMessageMentions(message: { mentionAudience?: 'humans' | 'bots' | 'everyone'; mentions?: string[] }): BotGroupMention {
   return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
@@ -85,7 +85,7 @@ function confirmedMobileMentionRanges(text: string, context: BotGroupMentionCont
   const personal = groups.flatMap((ranges, index) => ranges.length === 1 ? ranges : ranges.filter(range => {
     if (possibleRanges.some(other => overlaps(other, range) && (other.start !== range.start || other.end > range.end))) return false;
     const spelling = text.slice(range.start, range.end);
-    if (!typedLabels.some(label => spelling === `@${label.trim()}`)) return false;
+    if (!isBotGroupMentionMarker(spelling[0]) || !typedLabels.some(label => spelling.slice(1) === label.trim())) return false;
     const typed = resolveBotGroupMentions(spelling, { members: roster, allLabels, allBotLabels: [...allBotsLabels, 'bots'] });
     return typed.botIds.length === 1 && typed.botIds[0] === mentions.botIds[index];
   }))
@@ -114,7 +114,7 @@ function splitConfirmedMentionRanges(text: string, ranges: readonly MentionRange
 
 export function botGroupMentionMember(label: string, context: BotGroupMentionContext): BotGroupMemberView | undefined {
   const { members, mentions, serverBacked, allLabels, allBotsLabels } = context;
-  const name = label.replace(/^@/, '').trim();
+  const name = stripBotGroupMentionMarker(label).trim();
   const fallback = serverBacked && !mentions.all && !mentions.allBots && mentions.botIds.length === 0;
   const broadcast = [...allLabels, '所有人', '全員', '모두', 'all', 'everyone'].some(label => label.toLowerCase() === name.toLowerCase());
   if ((mentions.all || fallback) && broadcast) return undefined;

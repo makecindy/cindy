@@ -14,6 +14,7 @@ import {
   retainBotGroupTrackedMentions,
   splitBotGroupMentionSegments,
   splitBotGroupRelaySteps,
+  stripLeadingBotGroupMentions,
 } from '../botGroupMentions';
 import {
   continuableRoundEndId,
@@ -402,5 +403,122 @@ describe('prependBotGroupMention', () => {
     ['@Alice done', 'Alice Smith', '@Alice done'],
   ])('compares the complete leading name in %s against %s', (text, other, expected) => {
     expect(prependBotGroupMention(text, 'Alice', [other])).toBe(expected);
+  });
+});
+
+describe('full-width bot group mentions', () => {
+  const input = { members, allLabels: ['所有人'] };
+  const resolve = (text: string, override: Parameters<typeof resolveBotGroupMentions>[1] = input) =>
+    resolveBotGroupMentions(text, override);
+
+  it('matches half-width candidate queries, resolution, ambiguity, relay steps and stripped bodies', () => {
+    expect(findBotGroupMentionQuery('＠小满', 3, members)).toEqual({ start: 0, query: '小满' });
+    expect(findBotGroupMentionQuery('＠小满', 3, members)).toEqual(findBotGroupMentionQuery('@小满', 3, members));
+    for (const [fullWidth, halfWidth] of [
+      ['＠小满 帮我看下', '@小满 帮我看下'],
+      ['＠小满，＠阿布 一起看', '@小满，@阿布 一起看'],
+    ] as const) {
+      expect(resolve(fullWidth)).toEqual(resolve(halfWidth));
+      expect(stripLeadingBotGroupMentions(fullWidth, input)).toBe(stripLeadingBotGroupMentions(halfWidth, input));
+    }
+    expect(resolve('＠小满 帮我看下').botIds).toEqual(['xiaoman']);
+    expect(resolve('＠小满，＠阿布 一起看').botIds).toEqual(['xiaoman', 'abu']);
+    expect(stripLeadingBotGroupMentions('＠小满，＠阿布 一起看', input)).toBe('一起看');
+
+    const namesakes = { ...input, members: [{ botId: 'a', name: '小满' }, { botId: 'b', name: '小满' }] };
+    expect(ambiguousBotGroupMentionLabels('＠小满', namesakes)).toEqual(['小满']);
+    expect(ambiguousBotGroupMentionLabels('＠小满', namesakes))
+      .toEqual(ambiguousBotGroupMentionLabels('@小满', namesakes));
+    expect(resolve('＠小满', namesakes)).toEqual({ all: false, botIds: [] });
+
+    const relay = '＠小满 出方案，然后 ＠阿布 实现';
+    expect(splitBotGroupRelaySteps(relay, input)).toEqual([
+      { botId: 'xiaoman', task: '出方案' },
+      { botId: 'abu', task: '实现' },
+    ]);
+    expect(splitBotGroupRelaySteps(relay, input))
+      .toEqual(splitBotGroupRelaySteps('@小满 出方案，然后 @阿布 实现', input));
+
+    expect(resolve('＠所有人 周六去哪？')).toEqual(resolve('@所有人 周六去哪？'));
+    expect(resolve('＠所有人 周六去哪？')).toEqual({ all: true, botIds: [] });
+
+    const picked = insertBotGroupMemberMention('＠小满', [], { start: 0, end: 3 }, members[1]);
+    expect(picked?.text).toBe('@小满 ');
+    expect(resolve(picked!.text, { ...input, tracked: picked!.tracked })).toEqual({ all: false, botIds: ['xiaoman'] });
+  });
+
+  it('suppresses full-width markers only in markdown link labels while preserving half-width behavior', () => {
+    const link = '[＠小满](cindy://session/s1)';
+    expect(resolve(`前缀 ${link} 后文`)).toEqual({ all: false, botIds: [] });
+    expect(botGroupMentionRanges(link, '小满')).toEqual([]);
+    const rawLink = '[@小满](cindy://session/s1)';
+    expect(resolve(rawLink)).toEqual({ all: false, botIds: ['xiaoman'] });
+    expect(botGroupMentionRanges(rawLink, '小满')).toEqual([{ start: 1, end: 4 }]);
+
+    const mixed = '＠小满 看 [＠阿布](https://example.com) 和 ＠阿布';
+    expect(botGroupMentionRanges(mixed, '小满')).toEqual([{ start: 0, end: 3 }]);
+    expect(botGroupMentionRanges(mixed, '阿布')).toEqual([{ start: mixed.length - 3, end: mixed.length }]);
+    const segments = splitBotGroupMentionSegments(mixed, ['小满', '阿布']);
+    expect(segments.map(segment => segment.text).join('')).toBe(mixed);
+    expect(segments.filter(segment => segment.mention).map(segment => segment.text)).toEqual(['＠小满', '＠阿布']);
+  });
+
+  it('keeps half-width picked and typed link-label mentions and ignores unpaired brackets', () => {
+    const ming = { botId: 'x', name: '小明' };
+    const mingInput = { members: [ming], allLabels: [] };
+    const text = '[请 看](备注)';
+    const inserted = insertBotGroupMemberMention(text, [], { start: 3, end: 3 }, ming);
+    expect(inserted?.text).toBe('[请 @小明 看](备注)');
+    expect(inserted?.tracked).toEqual([{ botId: 'x', label: '小明', start: 3 }]);
+    const sent = inserted!.text;
+    expect(resolve(sent, { ...mingInput, tracked: inserted!.tracked })).toEqual({ all: false, botIds: ['x'] });
+    expect(retainBotGroupTrackedMentions(sent, sent, { ...mingInput, tracked: inserted!.tracked }))
+      .toEqual(inserted!.tracked);
+    expect(botGroupMentionRanges(sent, '小明')).toEqual([{ start: 3, end: 6 }]);
+    expect(splitBotGroupMentionSegments(sent, ['小明']).filter(segment => segment.mention).map(segment => segment.text))
+      .toEqual(['@小明']);
+
+    const typed = '[@小明](链接)';
+    const typedTracked = [{ botId: 'x', label: '小明', start: 1 }];
+    expect(resolve(typed, mingInput)).toEqual({ all: false, botIds: ['x'] });
+    expect(resolve(typed, { ...mingInput, tracked: typedTracked })).toEqual({ all: false, botIds: ['x'] });
+    expect(retainBotGroupTrackedMentions(typed, typed, { ...mingInput, tracked: typedTracked })).toEqual(typedTracked);
+    expect(botGroupMentionRanges(typed, '小明')).toEqual([{ start: 1, end: 4 }]);
+    expect(resolve('[＠小明](链接)', mingInput)).toEqual({ all: false, botIds: [] });
+    expect(botGroupMentionRanges('[＠小明](链接)', '小明')).toEqual([]);
+
+    for (const marker of ['@', '＠']) {
+      const unpaired = `[未闭合 ${marker}小明 [普通](url)`;
+      expect(resolve(unpaired, mingInput)).toEqual({ all: false, botIds: ['x'] });
+      expect(botGroupMentionRanges(unpaired, '小明')).toEqual([{ start: 5, end: 8 }]);
+    }
+  });
+
+  it('keeps boundaries, code blocks and links aligned with half-width behavior without shifting full-width characters', () => {
+    for (const [fullWidth, halfWidth] of [
+      ['team＠company.example', 'team@company.example'],
+      ['＠小满满 帮我看下', '@小满满 帮我看下'],
+      ['`＠小满` 和 ``＠小满``', '`@小满` 和 ``@小满``'],
+      ['```\n＠小满\n```', '```\n@小满\n```'],
+      ['https://example.com/＠小满', 'https://example.com/@小满'],
+    ] as const) {
+      expect(resolve(fullWidth)).toEqual(resolve(halfWidth));
+    }
+    expect(resolve('team＠company.example').botIds).toEqual([]);
+    expect(resolve('＠小满满 帮我看下').botIds).toEqual(['xiaoman']);
+    expect(botGroupMentionRanges('＠小满满', '小满')).toEqual([{ start: 0, end: 3 }]);
+
+    const text = 'hi ＠小满, ＠阿布!';
+    expect(splitBotGroupMentionSegments(text, ['小满', '阿布'])).toEqual([
+      { text: 'hi ', mention: false },
+      { text: '＠小满', mention: true },
+      { text: ', ', mention: false },
+      { text: '＠阿布', mention: true },
+      { text: '!', mention: false },
+    ]);
+    expect(botGroupMentionRanges(text, '小满')).toEqual([{ start: 3, end: 6 }]);
+    expect(botGroupMentionRanges(text, '阿布')).toEqual([{ start: 8, end: 11 }]);
+    expect(text.slice(3, 6)).toBe('＠小满');
+    expect(text.slice(8, 11)).toBe('＠阿布');
   });
 });
