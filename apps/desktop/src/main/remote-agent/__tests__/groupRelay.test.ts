@@ -57,6 +57,7 @@ interface Started {
 
 function fakeAgentHost(name: string, started: Started[], options: {
   trust: (controller: string) => 'guest' | 'owner';
+  settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
   guestRelayCapable?: boolean;
   purge?: (hostSessionIds: readonly string[], nativeIds: readonly string[]) => Promise<void>;
   groupRelay?: RemoteAgentGroupRelayDeps;
@@ -80,8 +81,9 @@ function fakeAgentHost(name: string, started: Started[], options: {
   relaySwitchLog?: Parameters<typeof createRemoteAgentHost>[0]['relaySwitchLog'];
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
 }) {
-  return createRemoteAgentHost({
+  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     relaySwitchLog: options.relaySwitchLog,
+    settleContextWindowBudget: options.settleContextWindowBudget,
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
     forkHosted: async (_kind, opts) => ({ newSdkSessionId: `${opts.sourceSdkSessionId}-fork`, uuidMap: new Map([['old', 'new']]) }),
     prepareImageEvent: options.prepareImageEvent,
@@ -245,7 +247,7 @@ function startFailurePolicy(
   const router = options.router ?? ({ markCooling: vi.fn() } as unknown as ProviderGroupRouter);
   const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
   const members = options.members ?? [MEMBER_MINI, MEMBER_STUDIO];
-  return createProviderGroupGuestRelay({
+  return createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
     scope: () => ({ router, externalLoad, isCurrent: () => true }),
     readGroup: () => (options.groupDeleted ? null : { strategy: 'order', autoSwitch, members: [
       { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'shared-provider', limit: 4, weight: 1, paused: false },
@@ -263,12 +265,15 @@ function setup(options: {
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  mini?: { beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
+  mini?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+    beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
+    modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  owner?: { isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
+  owner?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+    isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
     canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
@@ -392,7 +397,53 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
   return undefined;
 }
 
+function guestStartDeps(env: ReturnType<typeof setup>): StartRemoteAgentDeps {
+  return {
+    invoke: async args => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))),
+    rgPath: path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg'),
+    prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+    collectProjectFiles: async () => [],
+    isGitRepo: async () => false,
+    newId: runId,
+  };
+}
+
 describe('provider group relay for shared users', () => {
+  it.each(['direct', 'member'] as const)('delivers the requested task budget to the %s executor before applying its limit', async placement => {
+    const direct = placement === 'direct';
+    const settleOwner = vi.fn((_kind: string, _provider: string | null, _model: string, budget: number) =>
+      Math.min(budget, direct ? 536_000 : 272_000));
+    const settleMember = vi.fn((_kind: string, _provider: string | null, _model: string, budget: number) =>
+      Math.min(budget, 536_000));
+    const env = setup({
+      plans: [direct ? null : { kind: 'member', ...MEMBER_MINI }],
+      owner: { settleContextWindowBudget: settleOwner },
+      mini: { settleContextWindowBudget: settleMember },
+    });
+    try {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: SESSION, workingDir: root, model: 'claude-opus', providerId: 'shared-provider', contextWindowBudget: 536_000,
+      }, guestStartDeps(env));
+      try {
+        const executor = direct ? env.ownerStarted : env.memberStarted.mini;
+        const providerId = direct ? 'shared-provider' : MEMBER_MINI.providerId;
+        const settle = direct ? settleOwner : settleMember;
+        expect(settle).toHaveBeenCalledWith('claude-code', providerId, 'claude-opus', 536_000, { guest: true });
+        expect(direct ? settleMember : settleOwner).not.toHaveBeenCalled();
+        expect(executor[0].input.options.contextWindowBudget).toBe(536_000);
+        await expect(handle.requiresModelSwitchRebuild!('claude-opus', { contextWindowBudget: 268_000 })).resolves.toBe(true);
+        expect(settle).toHaveBeenLastCalledWith('claude-code', providerId, 'claude-opus', 268_000, { guest: true });
+        await handle.setModel!('claude-sonnet', { providerId: 'shared-provider' });
+        expect(executor[0].modelChanges.at(-1)).toEqual(['claude-sonnet', { providerId, contextWindowBudget: 536_000 }]);
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   it.each([
     { label: 'issues a credential', hasReplacement: true },
     { label: 'declines a credential', hasReplacement: false },
@@ -409,12 +460,7 @@ describe('provider group relay for shared users', () => {
     const switches = createProviderGroupGuestSwitch();
     const opts = { sessionId: SESSION, workingDir: root, model: 'claude-opus', providerId: 'shared-provider' };
     const deps: StartRemoteAgentDeps = {
-      invoke: async args => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))),
-      rgPath: path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg'),
-      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
-      collectProjectFiles: async () => [],
-      isGitRepo: async () => false,
-      newId: runId,
+      ...guestStartDeps(env),
       relaySwitchLog: (_message, row) => rows.push(row),
     };
     try {
@@ -2407,6 +2453,47 @@ describe('provider group relay for shared users', () => {
 });
 
 describe('provider group relay: starting, load and cleanup', () => {
+  it.each(['caps', 'open'])('rechecks the reserved member after %s before sending any task', async phase => {
+    let allowed = true;
+    const load = { setRunning: vi.fn(), release: vi.fn(), assertOpen: vi.fn(() => {
+      if (!allowed) throw new Error('revoked');
+    }) };
+    const env = setup({
+      plans: [{ kind: 'member', ...MEMBER_MINI, load }],
+      intercept: async (_, request, forward) => {
+        if (request.op === phase) allowed = false;
+        return forward();
+      },
+    });
+    try {
+      env.relay.noteStartFailure.mockReturnValue(false);
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION))).rejects.toThrow();
+      expect(load.assertOpen).toHaveBeenCalled();
+      expect(env.memberStarted.mini).toHaveLength(0);
+      expect(load.release).toHaveBeenCalled();
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
+  it('releases a replacement reservation when the owner retires during connect', async () => {
+    const load = { setRunning: vi.fn(), release: vi.fn() };
+    const env = setup({ miniCapable: false, plans: [
+      { kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO, load },
+    ] });
+    const connect = env.relay.connect.getMockImplementation()!;
+    env.relay.connect.mockImplementation(device => {
+      if (device === 'studio') throw new Error('retired');
+      return connect(device);
+    });
+    try {
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION))).rejects.toThrow();
+      expect(load.release).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
   it('tries every computer in the group before giving up, however many there are', async () => {
     const unreachable = Array.from({ length: 9 }, (_, i): GroupRelayPlan => ({
       kind: 'member',
@@ -2435,6 +2522,31 @@ describe('provider group relay: starting, load and cleanup', () => {
       expect(load.release).toHaveBeenCalledTimes(1);
       expect(env.owner.runCount()).toBe(0);
       expect(env.ownerStarted).toHaveLength(0);
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
+  it('keeps an owner 30-day token limit refusal when the remaining computers are cooling', async () => {
+    const refusal = new Error('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.');
+    const isAllowed = vi.fn(() => { throw refusal; });
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'unavailable', cooling: { model: 'claude-opus', resetAtMs: 1_900_000_000_000 } },
+      ],
+      mini: { modelAccess: { isAllowed } },
+    });
+    env.relay.noteStartFailure.mockImplementation(startFailurePolicy(true, { members: [MEMBER_MINI, MEMBER_STUDIO] }));
+    try {
+      const result = await openAsGuest(env, GUEST_A, openPayload(SESSION)).catch((error: unknown) => error);
+      expect(isAllowed).toHaveBeenCalledWith(MEMBER_MINI.providerId, OWNER_DEVICE, 'claude-opus', expect.any(String));
+      expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', MEMBER_MINI, refusal, 'claude-opus');
+      expect(env.relay.plan).toHaveBeenCalledTimes(2);
+      expect(env.memberStarted.mini).toHaveLength(0);
+      expect(env.memberStarted.studio).toHaveLength(0);
+      expect(result).toBeInstanceOf(RemoteAgentRemoteError);
+      expect(result).toMatchObject({ info: { code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED', message: refusal.message } });
     } finally {
       for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
     }
@@ -3162,7 +3274,10 @@ describe('provider group "switch to another computer" for shared users', () => {
     }
   });
 
-  it.each(['available', 'no-spare', 'revoked', 'unconfirmed'] as const)('recovers an old shared task within its local account pool: %s', async mode => {
+  it.each((['available', 'no-spare', 'revoked', 'unconfirmed'] as const)
+    .flatMap(mode => [false, true].map(assigned => ({ mode, assigned }))))(
+    'recovers an old shared task within its local account pool ($mode, assigned=$assigned)', async ({ mode, assigned }) => {
+    const placement = assigned ? { groupAssigned: true as const } : {};
     let exhausted = false;
     let allowed = true;
     const probe = vi.fn(async () => {
@@ -3182,29 +3297,33 @@ describe('provider group "switch to another computer" for shared users', () => {
     env.relay.plan.mockResolvedValue(null);
     env.relay.noteStartFailure.mockReturnValue(false);
     try {
-      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, acceptsGroupSwitch: true }));
       const nativeId = first.started.id as string;
       await first.client.close('close', 'navigation');
       exhausted = true;
       const states: Record<string, unknown>[] = [];
       await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
-        acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
+        ...placement, acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
       }), { onState: state => { states.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
       const token = states.map(state => state.providerGroupSwitch).find(Boolean);
       expect(!!token).toBe(mode === 'available');
       if (mode === 'unconfirmed') expect(probe).not.toHaveBeenCalled();
-      else expect(probe).toHaveBeenCalledWith({ providerId: 'shared-provider',
+      else expect(probe).toHaveBeenCalledWith({ providerId: 'shared-provider', ...(assigned ? { trust: 'guest' } : {}),
         hostSessionId: hostSessionIdFor(GUEST_A, SESSION), model: 'claude-opus' });
       if (mode === 'available') {
-        const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+        const fresh = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, acceptsGroupSwitch: true, groupSwitchToken: token }));
         expect(env.ownerStarted.at(-1)!.input.options.resumeSessionId).toBeUndefined();
         await fresh.client.close('close', 'navigation');
         const again: Record<string, unknown>[] = [];
         await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
-          acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
+          ...placement, acceptsGroupSwitch: true, options: { resumeSessionId: nativeId },
         }), { onState: state => { again.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
         expect(again.some(state => state.providerGroupSwitch)).toBe(false);
         expect(probe).toHaveBeenCalledTimes(1);
+      }
+      if (assigned) {
+        expect(env.relay.plan).not.toHaveBeenCalled();
+        expect(env.relay.noteStartFailure).not.toHaveBeenCalled();
       }
     } finally {
       await env.owner.dispose();
@@ -3253,6 +3372,67 @@ describe('provider group "switch to another computer" for shared users', () => {
       await Promise.all(Object.values(env.members).map(member => member.dispose()));
     }
   });
+
+  it.each(['available', 'unconfirmed'] as const)(
+    'offers a local replacement only after a confirmed assigned Claude startup failure (%s)', async mode => {
+      const probe = vi.fn(async () => true);
+      const env = setup({ owner: {
+        canSwitchLocalAccount: probe,
+        beforeStart: async () => {
+          const error = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted');
+          throw mode === 'unconfirmed' ? error : new AgentStartupStoppedError(error);
+        },
+      } });
+      const placement = { groupAssigned: true, acceptsGroupSwitch: true };
+      const attempt = async (groupSwitchToken?: string) => {
+        const states: Record<string, unknown>[] = [];
+        await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, { ...placement, groupSwitchToken }),
+          { onState: state => { states.push(state); } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+        return states.map(state => state.providerGroupSwitch).find((v): v is string => typeof v === 'string');
+      };
+      try {
+        const token = await attempt();
+        expect(Boolean(token)).toBe(mode === 'available');
+        if (token) expect(await attempt(token)).toBeUndefined();
+        expect(probe).toHaveBeenCalledTimes(mode === 'available' ? 1 : 0);
+        expect(env.relay.plan).not.toHaveBeenCalled();
+        expect(env.relay.noteStartFailure).not.toHaveBeenCalled();
+      } finally {
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    });
+
+  it.each(['available', 'no-spare', 'revoked', 'old-controller'] as const)(
+    'checks only the local Claude pool for a guest placed by another group (%s)', async mode => {
+      let allowed = true;
+      const probe = vi.fn(async () => {
+        if (mode === 'revoked') allowed = false;
+        return mode !== 'no-spare';
+      });
+      const env = setup({ owner: { canSwitchLocalAccount: probe, modelAccess: { isAllowed: () => allowed } } });
+      const assigned = { groupAssigned: true, ...(mode === 'old-controller' ? {} : { acceptsGroupSwitch: true }) };
+      try {
+        const task = await openAsGuest(env, GUEST_A, openPayload(SESSION, assigned));
+        await task.client.call('send', [{ content: 'continue', attachments: [] }, {}]);
+        env.ownerStarted[0].emit(USAGE_LIMIT_ERROR);
+        await waitFor(() => task.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+        const token = switchTokenIn(task.stream);
+        expect(Boolean(token)).toBe(mode === 'available');
+        expect(probe).toHaveBeenCalledTimes(mode === 'old-controller' ? 0 : 1);
+        await task.client.close('close', 'navigation');
+        if (token) {
+          const next = await openAsGuest(env, GUEST_A, openPayload(SESSION, { ...assigned, groupSwitchToken: token }));
+          expect(env.ownerStarted).toHaveLength(2);
+          await next.client.close('close', 'navigation');
+        }
+        expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
+        expect(env.relay.plan).not.toHaveBeenCalled();
+      } finally {
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    });
 
   it('offers the same local-pool handoff after a shared turn reaches its usage limit', async () => {
     const env = setup({ owner: { canSwitchLocalAccount: async () => true } });

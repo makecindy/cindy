@@ -13,6 +13,13 @@ export interface CustomProviderUpdateOptions {
   codexImageGenerationRestartPolicy?: CodexImageGenerationRestartPolicy;
   removeWithdrawnModels?: WithdrawnModelTarget[];
   listingReceipts?: Partial<Record<AgentKind, string>>;
+  mergeExistingHeaderAgents?: AgentKind[];
+}
+
+export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';
+
+export function isCompleteModelListing(result: { complete?: boolean; glmFlashProbe?: 'unknown' | 'unavailable' }) {
+  return result.complete === true && result.glmFlashProbe !== 'unknown';
 }
 
 export const PROVIDER_CREDENTIALS_NOT_WRITTEN = 'credentials-not-written';

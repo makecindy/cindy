@@ -89,6 +89,7 @@ import {
   buildCollapsedPendingInteractionPresentation,
   canCollapsePendingInteraction,
   canStartInteractionResolve,
+  describePermissionAction,
   encodeMultiSelectAnswer,
   resolveInteractionResilient,
   isPendingInteractionCollapsed,
@@ -96,6 +97,7 @@ import {
   interactionKind,
   normalizeAskQuestions,
   pendingInteractionSummaryText,
+  permissionPreviewText,
   planReviewFilePath,
   planReviewPlan,
   readRequestId,
@@ -775,8 +777,11 @@ function InteractionItem({
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
       if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
-      if (kind === 'plugin_publish_confirm') clearPluginPublishDraft(currentRequestId);
-      if (optimisticDismiss) {
+      if (kind === 'plugin_publish_confirm') {
+        clearPluginPublishDraft(currentRequestId);
+        remoteSessionStore.dismissInteraction(sessionId, currentRequestId);
+      }
+      if (optimisticDismiss || kind === 'plugin_publish_confirm') {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
         remoteSessionStore.markInteractionRevisionResolved(
@@ -972,6 +977,9 @@ function PermissionCard({
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
   const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | 'trust-share' | null>(null);
+  const avatar = item.request.toolName === 'cindy.group.avatar';
+  const preview = (item.request.input as { preview?: unknown } | undefined)?.preview;
+  const [loadedAvatar, setLoadedAvatar] = useState<string | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
   const sharedProviderTrust = allowTrustShare && !isPluginInstall ? presentation.sharedProviderTrust ?? null : null;
   const installInput = isPluginInstall
@@ -1056,13 +1064,14 @@ function PermissionCard({
   const allowButton = (
     <ResolveButton
       key="allow"
-      disabled={installSourceUnverified && (isFirstInstall || !installSummary)}
+      disabled={(avatar && (!requestId || loadedAvatar !== requestId)) || (installSourceUnverified && (isFirstInstall || !installSummary))}
       accessibilityLabel={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
       armed={armedDecision === 'allow-once'}
       busy={busy}
       confirmLabel={t('interaction.permission.allowOnceConfirm')}
       label={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnce')}
-      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once', buildPermissionDecision('allow'))}
+      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once',
+        buildPermissionDecision('allow', avatar ? { updatedInput: { groupAvatarPreview: requestId } } : undefined))}
       requestId={requestId}
       touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
       testID="interaction.permission.allowOnceButton"
@@ -1090,13 +1099,24 @@ function PermissionCard({
         onPress={() => { void Linking.openURL(url).catch((error) => onError(formatRemoteError(error))); }}>
         {url}
       </Text> : null}
-      {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
+      {avatar ? <>
+        {!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null}
+        {typeof preview === 'string' && preview.startsWith('data:image/jpeg;base64,') && (
+          <Image key={requestId} source={{ uri: preview }} accessibilityLabel={presentation.description ?? permissionState.title}
+            style={{ width: 112, height: 112, borderRadius: radius.pill }} onLoad={() => setLoadedAvatar(requestId)} />
+        )}
+      </> : installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
         armed={armedDecision === 'allow-once' || armedDecision === 'always-allow'}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
       />}
+      {!isPluginInstall && permissionState.canShowAlwaysAllow && presentation.sessionAllowScope ? (
+        <Text style={styles.body} testID="interaction.permission.sessionAllowScope">
+          {t('interaction.permission.sessionAllowScope', { scope: presentation.sessionAllowScope.join(t('interaction.permission.sessionAllowScopeSeparator')) })}
+        </Text>
+      ) : null}
       {installRepository ? <Text style={styles.body} testID="interaction.permission.installRepository">{installRepository}</Text> : null}
       {isPluginInstall && installInput?.originSourceChanged === true
         && (installInput.origin === 'market' || installInput.origin === 'custom-market') ? (
@@ -1194,9 +1214,18 @@ function PermissionEvidence({
   const { colors } = useTheme();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const facts = Object.entries(fields).filter((entry): entry is [string, string] =>
-    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0]));
-  const fullDetails = Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code;
+  const facts = useMemo(() => Object.entries(fields).filter((entry): entry is [string, string] =>
+    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0])), [input]);
+  const fullDetails = useMemo(() => {
+    if (!Object.keys(fields).length) return presentation.code;
+    const action = describePermissionAction(presentation.toolName, fields as Record<string, unknown>);
+    if (!action.files) return JSON.stringify(fields, null, 2);
+    const others = action.patch ? [] : Object.entries(fields).filter(([key, value]) => key !== 'changes' && value !== null);
+    return [
+      permissionPreviewText(action, { maxLength: Number.POSITIVE_INFINITY, localizer: mobilePresentationLocalizer }),
+      ...(others.length ? [JSON.stringify(Object.fromEntries(others), null, 2)] : []),
+    ].join('\n\n');
+  }, [input, presentation.code, presentation.toolName]);
   if (companion) {
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;
@@ -1400,13 +1429,13 @@ function AskUserQuestionForm({
   }, mobilePresentationLocalizer), [currentIndex, i18nInstance.language, questions]);
   const current = presentation.current;
   const isWithdrawn = typeof item.request.withdrawalReason === 'string';
-  const isLiveAsync = item.request.delivery === 'async' && !isWithdrawn;
+  const allowCombinedSingleAnswer = !isWithdrawn;
   const restoreSelection = useCallback((question: AskQuestion, answer: string | undefined) => {
     const options = isWithdrawn ? [] : askQuestionOptions(question);
     return selectionFromAnswer({ ...question, options }, answer, {
-      allowSingleSelectSupplement: isLiveAsync && !question.answerConstraints,
+      allowSingleSelectSupplement: allowCombinedSingleAnswer && !question.answerConstraints,
     });
-  }, [isLiveAsync, isWithdrawn]);
+  }, [allowCombinedSingleAnswer, isWithdrawn]);
   const freeTextOnly = !!current && (isWithdrawn || askQuestionOptions(current).length === 0);
   const reportTrailingInset = useContext(PendingAnswerTrailingInsetContext);
   const answerLayoutRef = useRef({ cardHeight: 0, composerBottom: 0 });
@@ -1494,7 +1523,7 @@ function AskUserQuestionForm({
   const options = isWithdrawn ? [] : askQuestionOptions(current);
   optionsLengthRef.current = options.length;
   const isMulti = !isWithdrawn && current.multiSelect === true;
-  const canCombineSingleAnswer = isLiveAsync && !isMulti && options.length > 0 && !current.answerConstraints;
+  const canCombineSingleAnswer = allowCombinedSingleAnswer && !isMulti && options.length > 0 && !current.answerConstraints;
   const currentAnswerKey = answerKey(current);
   const existingAnswer = answers[currentAnswerKey];
   const trimmedCustomInput = customInput.trim();
@@ -1692,7 +1721,13 @@ function AskUserQuestionForm({
     const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
+      advance(
+        isMulti
+          ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput)
+          : canCombineSingleAnswer
+            ? encodeSingleSelectAnswer(answer, customInput.trim())
+            : answer,
+      );
     }
   };
   useEffect(() => {

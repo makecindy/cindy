@@ -4,8 +4,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { saveFileBrowserPrefs } from '@/session/fileBrowserPrefs';
+import { i18n } from '@/i18n';
 
-type GridProps = { data: Array<{ key: string; name: string }>; directoryKey: string };
+type GridProps = {
+  data: Array<{ key: string; name: string }>;
+  directoryKey: string;
+  ListEmptyComponent?: ReactNode;
+  refreshControl?: ReactNode;
+};
 
 const state = vi.hoisted(() => {
   const scopeHolder = { scope: '' };
@@ -38,10 +45,14 @@ const state = vi.hoisted(() => {
     scopeHolder,
     focused: true,
     grid: null as GridProps | null,
+    gridCommitTexts: [] as string[],
+    captureBanner: false,
+    banner: null as { error: string | null; onSync: () => void } | null,
     syncActive: false,
     searchInput: { onChange: (_next: string) => {}, value: '' },
     listDir,
     resolvers: [] as Array<(value: unknown) => void>,
+    rejecters: [] as Array<(reason: unknown) => void>,
     params: { sessionId: 'task', deviceId: 'device', deviceName: 'Dev', relPath: '' } as Record<string, string>,
     sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
     maker: maker as unknown,
@@ -58,9 +69,10 @@ vi.mock('react-native', async () => {
     createElement('div', { 'data-testid': testID }, children);
   return {
     AccessibilityInfo: { announceForAccessibility: () => {} },
-    ActivityIndicator: () => null,
+    ActivityIndicator: () => createElement('div', { 'data-testid': 'files.activityIndicator' }),
     AppState: { addEventListener: () => ({ remove: () => {} }) },
-    FlatList: () => null,
+    FlatList: ({ data, ListEmptyComponent, refreshControl }: { data: unknown[]; ListEmptyComponent?: ReactNode; refreshControl?: ReactNode }) =>
+      createElement('div', { 'data-testid': 'files.listFixture' }, data.length === 0 ? ListEmptyComponent : null, refreshControl),
     Image: () => null,
     Keyboard: { addListener: () => ({ remove: () => {} }), removeListener: () => {} },
     LayoutAnimation: {},
@@ -71,7 +83,8 @@ vi.mock('react-native', async () => {
     }) => createElement('div', {
       'aria-label': accessibilityLabel, 'data-testid': testID, onClick: disabled ? undefined : onPress,
     }, children),
-    RefreshControl: () => null,
+    RefreshControl: ({ onRefresh, refreshing }: { onRefresh?: () => void; refreshing: boolean }) =>
+      createElement('button', { 'data-testid': 'files.refreshFixture', 'data-refreshing': refreshing, onClick: onRefresh }),
     ScrollView: ({ children }: { children: ReactNode }) => createElement('div', null, children),
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Text: view,
@@ -119,12 +132,16 @@ vi.mock('expo-router/react-navigation', async () => {
   return { HeaderHeightContext: createContext(null) };
 });
 vi.mock('@legendapp/list/react-native', async () => {
-  const { createElement } = await import('react');
+  const { createElement, useLayoutEffect, useRef } = await import('react');
   return {
     LegendList: (props: GridProps) => {
       state.grid = props;
-      return createElement('div', { 'data-testid': 'files.grid' },
-        props.data.map(item => createElement('div', { key: item.key }, item.name)));
+      const grid = useRef<HTMLDivElement>(null);
+      useLayoutEffect(() => { state.gridCommitTexts.push(grid.current?.textContent ?? ''); });
+      return createElement('div', { 'data-testid': 'files.grid', ref: grid },
+        props.data.length === 0 ? props.ListEmptyComponent : null,
+        props.data.map(item => createElement('div', { key: item.key }, item.name)),
+        props.refreshControl);
     },
   };
 });
@@ -150,7 +167,11 @@ vi.mock('@/components/MobilePrimitives', async importOriginal => ({
   ScreenBackButton: () => null,
 }));
 vi.mock('@/components/ConnectionBanner', () => ({
-  ConnectionBanner: () => null, useShowConnectionBanner: () => false,
+  ConnectionBanner: (props: { error: string | null; onSync: () => void }) => {
+    state.banner = props;
+    return null;
+  },
+  useShowConnectionBanner: (_status: string, error: string | null) => state.captureBanner && error !== null,
 }));
 vi.mock('@/components/QuietSyncIndicator', () => ({
   QuietSyncIndicator: ({ active }: { active: boolean }) => {
@@ -185,9 +206,9 @@ vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
 vi.mock('@/session/fileBrowserGallery', () => ({
   buildFileBrowserGalleryImages: () => [],
-  createFileBrowserMediaResolver: () => async () => ({}),
   remoteFileMediaUrl: () => '',
 }));
+vi.mock('@/session/useFileBrowserMedia', () => ({ useFileBrowserMedia: () => async () => ({}) }));
 vi.mock('@/session/attachments', () => ({ buildMobileRemoteFileAttachment: () => null }));
 vi.mock('@/session/composerAttachmentInbox', () => ({
   queueComposerAnnotationSubmission: async () => {}, queueComposerAttachment: async () => {},
@@ -245,6 +266,11 @@ async function resolveListing(index: number, value: unknown) {
   await act(async () => { resolve(value); });
 }
 
+async function rejectListing(index: number, reason: unknown) {
+  const reject = state.rejecters[index]!;
+  await act(async () => { reject(reason); });
+}
+
 async function showCachedListing() {
   storeCachedListing(state.scopeHolder.scope, '/repo', '', entriesA);
   await renderScreen();
@@ -258,13 +284,21 @@ beforeEach(() => {
   state.scopeHolder.scope += 'next';
   state.focused = true;
   state.grid = null;
+  state.gridCommitTexts = [];
+  state.captureBanner = false;
+  state.banner = null;
   state.syncActive = false;
   state.searchInput = { onChange: () => {}, value: '' };
   state.params = { sessionId: 'task', deviceId: 'device', deviceName: 'Dev', relPath: '' };
+  state.auth = { accountGeneration: 1 };
   state.sessions = [{ id: 'task', workingDir: '/repo' }];
   state.resolvers = [];
+  state.rejecters = [];
   state.listDir.mockReset();
-  state.listDir.mockImplementation(() => new Promise((resolve) => { state.resolvers.push(resolve); }));
+  state.listDir.mockImplementation(() => new Promise((resolve, reject) => {
+    state.resolvers.push(resolve);
+    state.rejecters.push(reject);
+  }));
   host = document.createElement('div');
   root = createRoot(host);
 });
@@ -330,11 +364,49 @@ describe('files screen refocus revalidation', () => {
     expect(state.listDir).toHaveBeenCalledTimes(1);
   });
 
-  it('skips the refocus reload while the directory has no rows', async () => {
+  it('revalidates an empty directory silently after a long blur and shows the new rows', async () => {
+    await renderScreen();
+    expect(node('files.activityIndicator')).not.toBeNull();
+    await resolveListing(0, { entries: [] });
+    expect(node('files.activityIndicator')).toBeNull();
+    await refocusAfter(11_000);
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.activityIndicator')).toBeNull();
+    expect(state.syncActive).toBe(false);
+    await resolveListing(1, { entries: entriesA });
+    expect(names()).toEqual(namesA);
+  });
+
+  it('does not re-read an empty directory on an immediate refocus', async () => {
     await renderScreen();
     await resolveListing(0, { entries: [] });
-    await refocusAfter(11_000);
+    await refocusAfter(0);
     expect(state.listDir).toHaveBeenCalledTimes(1);
+  });
+
+  it('still revalidates a directory hydrated from cache after its first load failed', async () => {
+    storeCachedListing(state.scopeHolder.scope, '/repo', '', entriesA);
+    await renderScreen();
+    await rejectListing(0, new Error('offline'));
+    expect(state.listDir).toHaveBeenCalledTimes(1);
+    expect(names()).toEqual(namesA);
+    await refocusAfter(11_000);
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(state.syncActive).toBe(false);
+    await resolveListing(1, { entries: entriesB });
+    expect(names()).toEqual(['a.txt', 'gone.txt']);
+  });
+
+  it('shows the loading indicator again when the directory changes in place after an empty listing', async () => {
+    await renderScreen();
+    await resolveListing(0, { entries: [] });
+    state.params = { ...state.params, relPath: 'docs' };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.activityIndicator')).not.toBeNull();
+    await resolveListing(1, { entries: entriesA });
+    expect(node('files.activityIndicator')).toBeNull();
+    expect(names()).toEqual(namesA);
   });
 
   it('keeps an open search and its query across a refocus that revalidates the listing', async () => {
@@ -351,4 +423,182 @@ describe('files screen refocus revalidation', () => {
     expect(node('files.searchCancel')).not.toBeNull();
     expect(node('files.grid')).toBeNull();
   });
+});
+
+async function renderDirectoryView(view: 'grid' | 'list', label: string) {
+  const workdir = `/repo-empty-${view}-${label}`;
+  state.sessions = [{ id: 'task', workingDir: workdir }];
+  saveFileBrowserPrefs(workdir, { view, sort: 'name' });
+  await renderScreen();
+  expect(node(view === 'grid' ? 'files.grid' : 'files.listFixture')).not.toBeNull();
+}
+
+const emptyFolderText = () => i18n.t('files.browser.folderEmpty');
+const emptySummaryText = () => i18n.t('files.presentation.grid.empty');
+
+function expectNoEmptyClaim() {
+  expect(host.textContent).not.toContain(emptyFolderText());
+  expect(host.textContent).not.toContain(emptySummaryText());
+}
+
+function expectEmptyClaim() {
+  expect(host.textContent).toContain(emptyFolderText());
+  expect(node('files.summary')?.textContent).toBe(emptySummaryText());
+}
+
+describe('file directory empty-state accuracy', () => {
+  it.each(['grid', 'list'] as const)('does not present a failed first listing as an empty folder in %s view', async view => {
+    await renderDirectoryView(view, 'failure');
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await rejectListing(0, new Error('directory unavailable'));
+    expect(node('files.activityIndicator')).toBeNull();
+    expectNoEmptyClaim();
+    expect(state.listDir).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['grid', 'list'] as const)('shows an empty folder in %s view only after the manual retry returns an empty listing', async view => {
+    await renderDirectoryView(view, 'retry');
+    await rejectListing(0, new Error('directory unavailable'));
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.refreshFixture')!.getAttribute('data-refreshing')).toBe('true');
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expect(node('files.refreshFixture')!.getAttribute('data-refreshing')).toBe('false');
+    expectEmptyClaim();
+  });
+
+  it('keeps a confirmed empty snapshot during silent refocus and clears the empty claim if revalidation fails', async () => {
+    await renderDirectoryView('grid', 'revalidation');
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    await refocusAfter(11_000);
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expectEmptyClaim();
+    expect(node('files.activityIndicator')).toBeNull();
+    await rejectListing(1, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    expectNoEmptyClaim();
+    await resolveListing(2, { entries: entriesA });
+    expect(names()).toEqual(namesA);
+    expectNoEmptyClaim();
+  });
+
+  it('does not let a late empty listing from the old directory confirm the new directory', async () => {
+    await renderDirectoryView('grid', 'directory-change');
+    state.params = { ...state.params, relPath: 'docs' };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    await resolveListing(0, { entries: [] });
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await rejectListing(1, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    await resolveListing(2, { entries: [] });
+    expectEmptyClaim();
+  });
+
+  it('keeps an empty cached snapshot unconfirmed until the current directory read succeeds', async () => {
+    const workdir = '/repo-empty-grid-cache';
+    storeCachedListing(state.scopeHolder.scope, workdir, '', []);
+    await renderDirectoryView('grid', 'cache');
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await rejectListing(0, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    await act(async () => { node('files.refreshFixture')!.click(); });
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+
+  it.each(['manual', 'refocus'] as const)('keeps empty unconfirmed during %s retry after failed revalidation until a new empty response', async mode => {
+    await renderDirectoryView('grid', `after-confirmed-${mode}`);
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    await refocusAfter(11_000);
+    expectEmptyClaim();
+    await rejectListing(1, new Error('directory unavailable'));
+    expectNoEmptyClaim();
+    if (mode === 'manual') {
+      await act(async () => { node('files.refreshFixture')!.click(); });
+      expect(node('files.refreshFixture')!.getAttribute('data-refreshing')).toBe('true');
+    } else {
+      await refocusAfter(11_000);
+      expect(node('files.activityIndicator')).toBeNull();
+    }
+    expect(state.listDir).toHaveBeenCalledTimes(3);
+    expectNoEmptyClaim();
+    await resolveListing(2, { entries: [] });
+    expectEmptyClaim();
+  });
+
+  it('does not clear a newer confirmed empty directory when the older directory fails late', async () => {
+    await renderDirectoryView('grid', 'late-failure');
+    state.params = { ...state.params, relPath: 'docs' };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+    await rejectListing(0, new Error('old directory unavailable'));
+    expectEmptyClaim();
+  });
+
+  it('does not reuse an old empty confirmation after the account-keyed screen remounts', async () => {
+    await renderDirectoryView('grid', 'account-remount');
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    state.auth = { accountGeneration: 2 };
+    state.scopeHolder.scope += 'account';
+    await act(async () => { root.render(<Screen key={state.auth.accountGeneration} />); });
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(node('files.activityIndicator')).not.toBeNull();
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+
+  it.each(['account', 'cache-scope'] as const)('never commits the previous empty confirmation during a retained %s change', async boundary => {
+    await renderDirectoryView('grid', `retained-${boundary}`);
+    await resolveListing(0, { entries: [] });
+    expectEmptyClaim();
+    state.gridCommitTexts = [];
+    if (boundary === 'account') state.auth = { accountGeneration: 2 };
+    else state.scopeHolder.scope += 'replacement';
+    state.maker = { ...state.maker as object };
+    await renderScreen();
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expect(state.gridCommitTexts.length).toBeGreaterThan(0);
+    expect(state.gridCommitTexts.every(text => !text.includes(emptyFolderText()))).toBe(true);
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+
+  it('preserves the directory error and sync callback passed to the existing banner', async () => {
+    state.captureBanner = true;
+    await renderDirectoryView('grid', 'banner-error');
+    await rejectListing(0, new Error('directory unavailable'));
+    expect(state.banner?.error).toContain('directory unavailable');
+    expectNoEmptyClaim();
+    await act(async () => { state.banner!.onSync(); });
+    expect(state.listDir).toHaveBeenCalledTimes(2);
+    expectNoEmptyClaim();
+    await resolveListing(1, { entries: [] });
+    expectEmptyClaim();
+  });
+
+  it('does not promote an optimistic transient error to a visible banner or an empty claim', async () => {
+    state.captureBanner = true;
+    await renderDirectoryView('grid', 'transient-error');
+    await rejectListing(0, new Error('[INVOKE_TIMEOUT] timed out'));
+    expect(state.banner).toBeNull();
+    expectNoEmptyClaim();
+  });
+
 });

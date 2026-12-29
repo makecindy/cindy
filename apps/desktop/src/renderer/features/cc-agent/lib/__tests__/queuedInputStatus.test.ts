@@ -4,14 +4,57 @@ import {
   hasUnpausedQueuedInput,
   resolveComposerBackgroundWork,
   resolveComposerRuntimeStatus,
+  resolveWorkdirBlockedQueueHeadClientId,
 } from '@/features/cc-agent/lib/queuedInputStatus';
 
+describe('resolveWorkdirBlockedQueueHeadClientId', () => {
+  const workdirError = 'WORKDIR_MISSING: working directory is missing for session s1';
+
+  it('returns the queue head clientId only when WORKDIR_MISSING blocks the active front row', () => {
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: workdirError,
+      recoverableError: null,
+    })).toBe('msg-1');
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-2',
+      error: workdirError,
+      recoverableError: null,
+    })).toBeNull();
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: 'LAZY_CREATE_FAILED: transient startup error',
+      recoverableError: null,
+    })).toBeNull();
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: workdirError,
+      recoverableError: 'reconnecting',
+    })).toBeNull();
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'active-turn', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: workdirError,
+      recoverableError: null,
+    })).toBeNull();
+  });
+});
+
 describe('hasUnpausedQueuedInput', () => {
-  it('treats an execution pause like a paused queue and ignores temporary interaction locks', () => {
+  it('treats an execution pause or blocked queue head like a non-draining queue and ignores temporary interaction locks', () => {
     const queued = { queuedCount: 1, queuePaused: false, queueInteractionLocks: [] };
     expect(hasUnpausedQueuedInput(queued)).toBe(true);
     expect(hasUnpausedQueuedInput({ ...queued, queuedCount: 0 })).toBe(false);
     expect(hasUnpausedQueuedInput({ ...queued, queuePaused: true })).toBe(false);
+    expect(hasUnpausedQueuedInput({ ...queued, queueHeadBlocked: true })).toBe(false);
     expect(hasUnpausedQueuedInput({ ...queued, queueInteractionLocks: ['execution-pause'] })).toBe(false);
     expect(hasUnpausedQueuedInput({ ...queued, queueInteractionLocks: ['drag'] })).toBe(true);
   });

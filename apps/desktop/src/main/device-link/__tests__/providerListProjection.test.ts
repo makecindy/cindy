@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { connectedProvidersForAgent, pickRecommendedAgent, remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
 import { PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
+import { countUnreadRuns } from '@cindy/maker-shared/schedule-model';
+import type { RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
 vi.mock('electron-store', () => ({ default: class {} }));
@@ -210,6 +212,27 @@ function xdProviderWithFullRouting() {
   };
 }
 
+
+describe('plugin usage sent to another device', () => {
+  const windows = [{ label: 'Claude and GPT models · weekly', remainingPercent: 0 }];
+  const balances = [{ currency: 'USD', amount: '1.50' }];
+  const complete = { updatedAt: 1, windows, balances };
+  const shortened = { ...complete, windowsTruncated: true };
+
+  it('leaves out the windows of a shortened report, which older versions would route on', () => {
+    const project = (usage: unknown) => __testing.projectInvokeResultForTunnel('maker:get-plugin-engine-usage', usage);
+    expect(project(complete)).toEqual(complete);
+    expect(project(shortened)).toEqual({ updatedAt: 1, balances });
+    expect(project(null)).toBeNull();
+  });
+
+  it('does the same for each account of a pool and keeps the other accounts', () => {
+    const pool = (usage: unknown) => ({ providerId: 'acp-plugin:agy:agy', accounts: [
+      { id: 'a', usage: { plugin: usage } }, { id: 'b', usage: { plugin: complete } }, { id: 'c' },
+    ] });
+    expect(__testing.projectInvokeResultForTunnel('maker:subscription-accounts', pool(shortened))).toEqual(pool({ updatedAt: 1, balances }));
+  });
+});
 
 describe('allowed object-form read stamps', () => {
   it.each(['maker:get-capabilities', 'maker:agent:status'] as const)(
@@ -464,7 +487,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     const { providers } = project({ providers: [{ ...locked, connected: true }, {
       ...open,
       connected: true,
-      byokPluginModels: [{ id: 'byok-b/plugin', availability: 'available', upstreamGuide: { hint: 'Local-only plugin hint' } }],
+      byokPluginModels: [{ id: 'byok-b/plugin', availability: 'available', byokPluginOnly: true, upstreamGuide: { hint: 'Local-only plugin hint' } }],
     }] });
     const models = providers.map((provider) => (provider.models as Record<string, { id: string }[]>).pi);
     expect(models.map((list) => list.map((model) => model.id))).toEqual([[], ['byok-b/chat']]);
@@ -738,6 +761,36 @@ it('preserves host display order without changing catalog order', () => {
   expect(result.providerOrder).toEqual(['b', 'a']);
   expect(result.providers.map(p => p.id)).toEqual(['a', 'b']);
   expect(project({ providers: [] }).providerOrder).toBeUndefined();
+});
+
+describe('schedule run history tunnel projection', () => {
+  it.each(['plugin', 'pr-status'] as const)('uses host recovery instead of inferring it from a %s check', (checkSource) => {
+    const runs: RemoteScheduleRun[] = [
+      { id: 'gate-failure', scheduleId: 'sched', status: 'failed', firedAt: 1,
+        preRunHookResult: { checkSource, decision: 'block' } },
+      { id: 'script-pass', scheduleId: 'sched', status: 'skipped', firedAt: 2,
+        preRunHookResult: { checkSucceeded: true, decision: 'skip' } },
+      { id: 'script-failure', scheduleId: 'sched', status: 'failed', firedAt: 3,
+        preRunHookResult: { decision: 'block', stderr: 'script unavailable' } },
+      { id: 'gate-pass', scheduleId: 'sched', status: 'skipped', firedAt: 4,
+        preRunHookResult: { checkSource, checkSucceeded: true, decision: 'skip' }, resultText: 'No work required' },
+    ];
+    const projectRuns = (rows: RemoteScheduleRun[]) => __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list-runs', rows,
+    ) as RemoteScheduleRun[];
+
+    const projected = projectRuns(runs);
+    expect(projected[3]).toMatchObject({ resultText: 'No work required', preRunHookResult: { checkSource, decision: 'skip' } });
+    expect(projected[1].preRunHookResult).not.toHaveProperty('checkSucceeded');
+    expect(projected[3].preRunHookResult).not.toHaveProperty('checkSucceeded');
+    expect(runs[3].preRunHookResult?.checkSucceeded).toBe(true);
+    expect(countUnreadRuns(projected.slice(0, 2), 5)).toBe(1);
+    expect(countUnreadRuns(projected.slice(2), 5)).toBe(1);
+
+    const recovered = projectRuns([{ ...runs[0], failureRecovered: true }, ...runs.slice(1)]);
+    expect(recovered[0].failureRecovered).toBe(true);
+    expect(countUnreadRuns(recovered, 5)).toBe(1);
+  });
 });
 
 describe('schedule sidebar index tunnel cap', () => {

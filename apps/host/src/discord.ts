@@ -8,6 +8,9 @@ import { createDiscordFinalTextStorage } from '../../desktop/src/main/im/discord
 import { openDiscordWebSocket } from '../../desktop/src/main/im/discord/gatewaySocket.js';
 import { createPersonalDiscordTransport } from '../../desktop/src/main/im/discord/personalTransport.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
+import { imChatMemberSettingsBotId } from '../../desktop/src/main/im/shared/guestGate.js';
+import type { ImChatEntry, ImChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
+import { isDiscordLaneEnabled } from '@cindy/im';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
@@ -121,7 +124,8 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   }, {
     resolveImageUrl: ports.resolveImageUrl,
     channelAccess: access.channelAccess,
-    admitMember: lane => imChatMembersAllowed('discord', im.botContextId, `${lane.guildId}/${lane.channelId}`, ports.ownerRoot),
+    admitMember: lane => imChatMembersAllowed(
+      'discord', imChatMemberSettingsBotId('discord', im.botContextId, ports.ownerRoot), `${lane.guildId}/${lane.channelId}`, ports.ownerRoot),
     expiredCardNotice: () => t('imBot.text.discord.expiredCardNotice'),
     ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
     lifecycleAnnouncementDefault: false,
@@ -199,6 +203,25 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
 
   return {
+    chatSource(check: () => void): ImChatSource {
+      check();
+      return {
+        botId() { check(); return im.botContextId || null; },
+        connected() { check(); return im.getStatus().kind === 'connected'; },
+        async remote() {
+          check();
+          const enabled = access.channelAccess.read();
+          return im.listGuilds().flatMap(guild => guild.channels
+            .filter(channel => isDiscordLaneEnabled(enabled, { guildId: guild.id, channelId: channel.id }))
+            .map((channel): ImChatEntry => ({
+              chatId: `${guild.id}/${channel.id}`,
+              name: `${guild.name} #${channel.name}`,
+              avatarUrl: null,
+              kind: 'channel',
+            })));
+        },
+      };
+    },
     regionalPersonal(check: () => void, busy: () => boolean) {
       check();
       const run = (action: () => Promise<unknown>) => connection.runWhileStarted(async () => {

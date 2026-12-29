@@ -1,7 +1,8 @@
-import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
+import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
-import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
+import { CINDY_PI_WINDOW_STATUS, estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import { getPiExtensionUiCapability } from './extension-ui-capabilities.js';
 import { createPiCacheInputTracker } from './cache-input.js';
@@ -26,6 +27,47 @@ import {
   buildBridgeMcpFingerprints,
   diffMcpFingerprints,
 } from '../../mcp-hot-mount.js';
+
+type PiErrorLayer = { name: string; code?: string };
+
+function controlledPiErrorField(value: unknown, fallback: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 64 || !/^[A-Za-z0-9_.:-]+$/.test(value)) return fallback;
+  return value;
+}
+
+function summarizePiError(error: unknown): Record<string, unknown> {
+  const layers: PiErrorLayer[] = [];
+  const aggregateErrors: PiErrorLayer[] = [];
+  const seen = new Set<unknown>();
+  const readLayer = (value: unknown): PiErrorLayer => {
+    const record = value && typeof value === 'object' ? value as { name?: unknown; code?: unknown } : undefined;
+    return {
+      name: controlledPiErrorField(record?.name, value instanceof Error ? 'Error' : 'UnknownError'),
+      ...(record?.code !== undefined ? { code: controlledPiErrorField(record.code, 'UNKNOWN') } : {}),
+    };
+  };
+  const visit = (value: unknown, target: PiErrorLayer[]): void => {
+    if (!value || seen.has(value) || target.length >= 8) return;
+    seen.add(value);
+    target.push(readLayer(value));
+    if (value instanceof AggregateError) {
+      for (const entry of value.errors) {
+        if (aggregateErrors.length >= 8) break;
+        visit(entry, aggregateErrors);
+      }
+    }
+    const cause = value && typeof value === 'object' ? (value as { cause?: unknown }).cause : undefined;
+    if (cause !== undefined) visit(cause, layers);
+  };
+  visit(error, layers);
+  const first = layers[0] ?? { name: 'UnknownError' };
+  return {
+    errorName: first.name,
+    ...(first.code ? { errorCode: first.code } : {}),
+    ...(layers.length > 1 ? { causeChain: layers.slice(1) } : {}),
+    ...(aggregateErrors.length ? { aggregateErrors } : {}),
+  };
+}
 
 function joinRemotePosixPath(...parts: string[]): string {
   return path.posix.join(...parts);
@@ -56,6 +98,7 @@ import {
   PiManagedPackageMutationCancelledError,
   PiManagedPackageMutationFailedError,
   projectPiPackageCommandDiagnostic,
+  PiLocalSignInRequiredError,
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
   TurnDispatchRejectedError,
@@ -65,6 +108,7 @@ import {
   type AgentSessionHandle,
   type AgentSessionTeardownOptions,
   type MainOwnedSendContext,
+  type ModelCompactionPolicy,
   type ModelRequestControl,
   type PiExtraSpawnConfig,
   type PiExtensionUiStrings,
@@ -86,6 +130,7 @@ import {
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
   CINDY_PI_PLAN_CALL_STATUS,
+  CINDY_PI_QUESTION_SELECT_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -95,7 +140,9 @@ import {
   projectPiRequestDiagnostics,
   CINDY_BRIDGE_EXTENSION_SOURCE } from './cindy-bridge-source.js';
 import { nativeProviderAdapterAliases } from './native-provider-adapter-source.js';
-import { parsePiNativeRuntimeSettings, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
+import { isPiInternalInput } from './subagent-response.js';
+import { parsePiPermissionPayload, PI_PERMISSION_UNREADABLE, PI_QUESTION_PREFLIGHT_TOOL_NAME, type PiPermissionPayload } from './permission-payload.js';
+import { PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS, PI_NATIVE_DEFAULT_RESERVE_TOKENS, parsePiNativeRuntimeSettings, resolvePiNativeCompaction, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
 import {
   CINDY_SUBAGENT_ENV,
   CINDY_SUBAGENT_EXTENSION_FILENAME,
@@ -251,6 +298,7 @@ import {
 } from './project-resource-cli.js';
 import {
   beginPiModelRequest,
+  recordPiRequestStartedAt,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -265,6 +313,7 @@ import {
   setPiTranslateModel,
   translatePiEvent,
   usageSnapshotOf,
+  piDoneUsageSnapshot,
   piSubagentUsage,
   piTurnUsageOf,
   type PiTranslateContext,
@@ -295,6 +344,9 @@ function isPiApprovalSurfaceAbsentReason(reason: unknown): boolean {
 type PiPendingPromptSettle = (resolveAs: 'allow' | 'deny' | 'unanswered', reason?: string) => void;
 
 const PI_PROVIDER_ID = 'cindy';
+const PI_RUNTIME_ROUTER_PROVIDER_ID = 'cindy-runtime-router';
+const PI_RUNTIME_ROUTER_MODEL_ID = 'selected-task';
+const PI_RUNTIME_ROUTER_COMPACTION_KEY = `${PI_RUNTIME_ROUTER_PROVIDER_ID}/${PI_RUNTIME_ROUTER_MODEL_ID}`;
 const NON_BYOM_PROVIDER_IDS = new Set([PI_PROVIDER_ID, 'xd', 'openai', 'anthropic']);
 
 function isExplicitPiGatewayProviderId(providerId: string | null | undefined): boolean {
@@ -321,6 +373,55 @@ const PI_TASK_SYSTEM_PROMPT_FILE_ENV = 'CINDY_PI_TASK_SYSTEM_PROMPT_FILE';
 const REMOTE_PI_ATTACHMENT_MAX_BYTES = 256 * 1024;
 const CINDY_APPEND_SYSTEM_PROMPT_FILENAME = 'append-system-prompt.md';
 const PI_PROXY_SESSION_TOKEN_KEY = randomBytes(32);
+interface PiInternalContext {
+  isAccountBoundaryTornDown: () => boolean;
+  isPermissionContextClosed: () => boolean;
+  readNativeFast?: (provider: string, model: string) => boolean;
+  controlToolLifecycle?: (input: Omit<import('../shared/tool-lifecycle.js').ToolLifecycleEvent, 'engine'>) => Promise<import('../shared/tool-lifecycle.js').ToolLifecycleVerdict>;
+  controlModelRequest?: (input: { phase: 'select' | 'payload'; provider: string; model: string;
+    request?: Record<string, unknown>; retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
+    failure?: 'request-too-large' }) => Promise<unknown>;
+}
+
+function resolvePiInternalInput(title: string, raw: unknown, context: PiInternalContext): string | Promise<string> {
+  if (title !== 'cindy:request-preferences') return resolvePiControl(title, raw, context);
+  let fast = false;
+  try {
+    const input = JSON.parse(typeof raw === 'string' ? raw : '');
+    fast = !context.isPermissionContextClosed() && !context.isAccountBoundaryTornDown()
+      && typeof input?.provider === 'string' && typeof input?.model === 'string'
+      && context.readNativeFast?.(input.provider, input.model) === true;
+  } catch {}
+  return JSON.stringify({ fast });
+}
+
+async function resolvePiControl(title: string, raw: unknown, context: PiInternalContext): Promise<string> {
+  const expired = () => context.isPermissionContextClosed() || context.isAccountBoundaryTornDown();
+  const hook = title === 'cindy:tool-lifecycle';
+  try {
+    if (expired()) throw new Error('Internal request expired');
+    const input = JSON.parse(typeof raw === 'string' ? raw : '');
+    let result;
+    if (hook) {
+      if (!context.controlToolLifecycle || !['call', 'result'].includes(input?.phase)
+        || typeof input.toolName !== 'string' || typeof input.toolCallId !== 'string'
+        || !input.input || typeof input.input !== 'object' || Array.isArray(input.input)) throw new Error('Invalid tool hook');
+      result = await context.controlToolLifecycle(input);
+    } else {
+      if (!context.controlModelRequest || !['select', 'payload'].includes(input?.phase)
+        || typeof input.provider !== 'string' || typeof input.model !== 'string'
+        || (input.failure !== undefined && (input.phase !== 'payload' || input.failure !== 'request-too-large'))) {
+        throw new Error('Invalid model request control input');
+      }
+      result = await context.controlModelRequest(input);
+    }
+    if (expired()) throw new Error('Internal request expired');
+    return JSON.stringify(result);
+  } catch {
+    return JSON.stringify({ error: hook ? 'Tool hook failed' : 'Model request control failed' });
+  }
+}
+
 type PiPermissionResolution =
   | 'allow'
   | 'user-deny'
@@ -1581,9 +1682,12 @@ export function buildPiSettingsJsonContent(
   const effectiveContextWindow = contextWindow > 0 ? contextWindow : 128_000;
   const budget = workingContextWindow && workingContextWindow > 0
     ? Math.min(workingContextWindow, effectiveContextWindow) : effectiveContextWindow;
-  const reserveTokens = piCompactionPct === undefined && budget === effectiveContextWindow
-    ? undefined
-    : Math.max(1, Math.ceil(effectiveContextWindow - budget * ((piCompactionPct ?? 90) / 100)));
+  const nativeReserve = Math.min(PI_NATIVE_DEFAULT_RESERVE_TOKENS, Math.ceil(budget * 0.1));
+  const reserveTokens = piCompactionPct === undefined
+    ? budget === effectiveContextWindow && effectiveContextWindow > PI_NATIVE_DEFAULT_RESERVE_TOKENS
+      ? undefined
+      : Math.max(1, effectiveContextWindow - Math.max(1, budget - nativeReserve))
+    : Math.max(1, Math.ceil(effectiveContextWindow - budget * (piCompactionPct / 100)));
   return JSON.stringify({
     transport: 'sse',
     retry: {
@@ -1599,8 +1703,26 @@ export function buildPiSettingsJsonContent(
   }, null, 2) + '\n';
 }
 
-const PI_DEFAULT_KEEP_RECENT_TOKENS = 20_000;
-type PiCompactionModelOverrides = Record<string, { reserveTokens: number; keepRecentTokens?: number }>;
+type PiCompactionModelOverride = { reserveTokens: number; keepRecentTokens?: number };
+type PiCompactionModelOverrides = Record<string, PiCompactionModelOverride>;
+function piCompactionModelOverride(window: number, reserveTokens: number): PiCompactionModelOverride {
+  const threshold = window - reserveTokens;
+  return {
+    reserveTokens,
+    ...(threshold > 0 && threshold <= PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS
+      ? { keepRecentTokens: Math.floor(threshold / 2) }
+      : {}),
+  };
+}
+type PiRuntimeSettingsCompaction = {
+  reserveTokens?: number;
+  modelOverrides?: PiCompactionModelOverrides;
+  [key: string]: unknown;
+};
+type PiRuntimeSettingsObject = {
+  compaction?: PiRuntimeSettingsCompaction;
+  [key: string]: unknown;
+};
 
 const MAX_SUBAGENT_RUNNER_EXIT_ERRORS = 256;
 const MAX_INHERITED_NATIVE_CONTEXT_WINDOWS = 512;
@@ -1945,6 +2067,37 @@ export class PiAgent extends BaseAgent {
     );
   }
 
+  private applyPiRuntimeRouterCompactionOverride(
+    settings: PiRuntimeSettingsObject,
+    contextWindow: number | undefined,
+    routerOverride?: PiCompactionModelOverride,
+  ): PiRuntimeSettingsObject {
+    const existing = settings.compaction;
+    if (routerOverride) {
+      const compaction: PiRuntimeSettingsCompaction = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? existing : {};
+      settings.compaction = {
+        ...compaction,
+        modelOverrides: { ...(compaction.modelOverrides ?? {}), [PI_RUNTIME_ROUTER_COMPACTION_KEY]: routerOverride },
+      };
+      return settings;
+    }
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return settings;
+    const overrides: PiCompactionModelOverrides = { ...(existing.modelOverrides ?? {}) };
+    const reserveTokens = existing.reserveTokens;
+    if (!overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] && typeof reserveTokens === 'number') {
+      const effectiveContextWindow = contextWindow && contextWindow > 0 ? contextWindow : 128_000;
+      overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] = piCompactionModelOverride(effectiveContextWindow, reserveTokens);
+    }
+    if (Object.keys(overrides).length > 0) {
+      settings.compaction = { ...existing, modelOverrides: overrides };
+    } else {
+      delete existing.modelOverrides;
+      settings.compaction = existing;
+    }
+    return settings;
+  }
+
   private async buildSettingsJsonPreservingUserKeys(
     settingsJsonPath: string,
     opts: {
@@ -1956,6 +2109,7 @@ export class PiAgent extends BaseAgent {
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
       compactionModelOverrides?: PiCompactionModelOverrides;
+      routerCompactionOverride?: PiCompactionModelOverride;
     },
   ): Promise<string> {
     let built = this.buildCurrentPiSettingsJson(
@@ -1970,15 +2124,15 @@ export class PiAgent extends BaseAgent {
       built = JSON.stringify(settings, null, 2) + '\n';
     }
     if (opts.fileOps) {
+      const settings = JSON.parse(built);
       if (!opts.compactionModelOverrides) {
         const current = JSON.parse(await opts.fileOps.readFile(settingsJsonPath, 1_000_000));
-        const settings = JSON.parse(built);
         if (current.compaction?.modelOverrides) {
           settings.compaction = { ...settings.compaction, modelOverrides: current.compaction.modelOverrides };
         }
-        return JSON.stringify(settings, null, 2) + '\n';
       }
-      return built;
+      return JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(
+        settings, opts.contextWindow, opts.routerCompactionOverride), null, 2) + '\n';
     }
     const readOrNull = async (file: string): Promise<string | null> => {
       try {
@@ -1999,7 +2153,8 @@ export class PiAgent extends BaseAgent {
       const overrides = JSON.parse(sessionContent).compaction?.modelOverrides;
       if (overrides) mergedSettings.compaction = { ...mergedSettings.compaction, modelOverrides: overrides };
     }
-    const merged = JSON.stringify(mergedSettings, null, 2) + '\n';
+    const merged = JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(
+      mergedSettings, opts.contextWindow, opts.routerCompactionOverride), null, 2) + '\n';
     if (opts.disabledSkills) {
       return JSON.stringify(applyPiDisabledSkillSettings(JSON.parse(merged),
         currentDisabledSkillLaunchPaths(opts.disabledSkills)), null, 2) + '\n';
@@ -2017,6 +2172,7 @@ export class PiAgent extends BaseAgent {
       piCompactionPct?: number;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
+      routerCompactionOverride?: PiCompactionModelOverride;
     } = {},
   ): Promise<void> {
     const settingsJsonPath = joinRemotePosixPath(agentHome, 'settings.json');
@@ -2045,11 +2201,13 @@ export class PiAgent extends BaseAgent {
       workingContextWindow?: number;
       sessionContextWindowBudget?: number | null;
       piCompactionPct?: number;
+      compactionPolicy?: ModelCompactionPolicy;
       runtimeBinaryPath?: string;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
       omitGatewayModels?: boolean;
       allowedModelIds?: readonly string[];
+      selectedRuntimeModel?: { provider: string; id: string };
     } = {},
   ): Promise<{
     cacheRoutes: Map<string, PiCacheCompatibility>;
@@ -2188,6 +2346,7 @@ export class PiAgent extends BaseAgent {
         this.deps.logger.warn('pi: native provider id collides with gateway provider "cindy" — skipped', { id: np.id });
         continue;
       }
+      if (np.nativeAuth) continue;
       for (const model of np.models) registerCacheRoute(np.sourceProviderId ?? np.id, model.id,
         model.wireId ?? model.id, np.id, model.cacheIdentityBaseUrl ?? np.cacheIdentityBaseUrl ?? model.baseUrl ?? np.baseUrl,
         model.api ?? np.api ?? '', model.baseUrl ?? np.baseUrl);
@@ -2248,16 +2407,14 @@ export class PiAgent extends BaseAgent {
     const addBudget = (provider: string, id: string, window: number, workingWindow?: number,
       source = provider, sourceModel = id) => {
       const effectiveWorkingWindow = opts.sessionContextWindowBudget ?? workingWindow;
-      const pct = this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
+      const pct = opts.compactionPolicy?.mode === 'native'
+        ? undefined
+        : opts.compactionPolicy?.mode === 'pct'
+          ? opts.compactionPolicy.pct
+          : this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
       const settings = JSON.parse(buildPiSettingsJsonContent(window, pct, [], effectiveWorkingWindow));
-      const reserveTokens = settings.compaction?.reserveTokens ?? 16_384;
-      const threshold = window - reserveTokens;
-      compactionModelOverrides[`${provider}/${id}`] = {
-        reserveTokens,
-        ...(threshold > 0 && threshold <= PI_DEFAULT_KEEP_RECENT_TOKENS
-          ? { keepRecentTokens: Math.floor(threshold / 2) }
-          : {}),
-      };
+      const reserveTokens = settings.compaction?.reserveTokens ?? PI_NATIVE_DEFAULT_RESERVE_TOKENS;
+      compactionModelOverrides[`${provider}/${id}`] = piCompactionModelOverride(window, reserveTokens);
     };
     for (const model of models) addBudget(PI_PROVIDER_ID, model.id, model.contextWindow,
       this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', model.id) ?? undefined,
@@ -2281,9 +2438,12 @@ export class PiAgent extends BaseAgent {
           budgetWindow, workingWindow, provider.sourceProviderId ?? provider.id, model.id);
       }
     }
+    const routerCompactionOverride = opts.selectedRuntimeModel
+      ? compactionModelOverrides[`${opts.selectedRuntimeModel.provider}/${opts.selectedRuntimeModel.id}`]
+      : undefined;
     const settingsJsonContent = await this.buildSettingsJsonPreservingUserKeys(
       settingsJsonPath,
-      { ...opts, compactionModelOverrides },
+      { ...opts, compactionModelOverrides, routerCompactionOverride },
     );
     const cacheRequestRulesContent = JSON.stringify(cacheRequestRules);
     const modelConfigHash = createHash('sha256').update(modelsJsonContent)
@@ -2425,10 +2585,21 @@ export class PiAgent extends BaseAgent {
     };
     const resolvePiNativeProviders = sessionNativeProviderResolver();
     const sessionPiAutoCompactPct = this.deps.runtimeConfig.piAutoCompactThresholdPct;
+    let sessionCompactionPolicy: ModelCompactionPolicy | undefined = opts.compactionPolicy;
+    const effectivePiCompactionPct = (
+      source: string | null | undefined,
+      model: string,
+      policy: ModelCompactionPolicy | null | undefined = sessionCompactionPolicy,
+    ): number | undefined => {
+      if (policy?.mode === 'native') return undefined;
+      if (policy?.mode === 'pct') return policy.pct;
+      return this.deps.resolveModelCompactionPct?.(source, model) ?? sessionPiAutoCompactPct;
+    };
 
     let nativeProviders: PiNativeProviderSpec[] = [];
     let nativeEnv: Record<string, string> = {};
     let nativeResolveFailed = false;
+    let selectedNativeAuthFiltered = false;
     if (resolvePiNativeProviders) {
       try {
         const resolved = await resolvePiNativeProviders({
@@ -2439,10 +2610,16 @@ export class PiAgent extends BaseAgent {
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           resumeSessionId: opts.resumeSessionId,
         });
-        nativeProviders = resolved?.providers ?? [];
+        nativeProviders = (resolved?.providers ?? []).filter(provider => {
+          if (!provider.nativeAuth || (!remote && !hosted)) return true;
+          if (opts.providerId && (provider.id === opts.providerId || provider.sourceProviderId === opts.providerId)) {
+            selectedNativeAuthFiltered = true;
+          }
+          return false;
+        });
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
-        if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
+        if (err instanceof PiNativeProviderProxyNotReadyError || err instanceof PiLocalSignInRequiredError) throw err;
         nativeResolveFailed = true;
         this.deps.logger.warn('pi resolvePiNativeProviders failed', {
           message: err instanceof Error ? err.message : String(err),
@@ -2463,13 +2640,14 @@ export class PiAgent extends BaseAgent {
       nativeProviderById.get(providerId)?.modelIdAliases?.[model] ?? model;
     const nativeModelFor = (provider: string, model: string) =>
       nativeProviderById.get(provider)?.models.find(candidate => candidate.id === resolveNativeModelId(provider, model));
+    const catalogMiss = (model: string) => new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
     const resolveProviderForModel = (model: string, providerId?: string | null): string => {
       if (providerId) {
         const native = nativeProviderForSource(providerId);
         const nativeModel = native ? resolveNativeModelId(native.id, model) : model;
         if (native) {
           if (!native.models.some((candidate) => candidate.id === nativeModel)) {
-            throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
+            throw catalogMiss(model);
           }
           return native.id;
         }
@@ -2515,12 +2693,17 @@ export class PiAgent extends BaseAgent {
       return !native || !native.models.some((candidate) => candidate.id === nativeModel);
     };
     if (explicitByomUnresolvable(opts.providerId, opts.model, nativeResolveFailed)) {
+      const native = nativeProviderForSource(opts.providerId);
+      if (opts[NATIVE_SUBSCRIPTION_ACCOUNT] && native?.api === 'openai-codex-responses') {
+        throw catalogMiss(opts.model);
+      }
       const message = `pi: BYOM provider '${opts.providerId}' cannot serve model '${opts.model}'` +
         `${nativeResolveFailed
           ? ' (native provider resolution failed)'
           : ' (provider absent, or it no longer offers this model)'}; ` +
         'refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).';
-      if (!nativeResolveFailed && resolvePiNativeProviders && !nativeProviderForSource(opts.providerId)) {
+      if (!nativeResolveFailed && resolvePiNativeProviders && !native) {
+        if (selectedNativeAuthFiltered) throw new PiLocalSignInRequiredError();
         throw new PiByomRouteAbsentError(opts.providerId, message);
       }
       throw new Error(message);
@@ -2559,6 +2742,7 @@ export class PiAgent extends BaseAgent {
         await assertRemoteNativeProviderReachable(runtimeProviderId, opts.model);
       }
     }
+    const startupNativeAuth = nativeProviderById.get(initialProvider)?.nativeAuth;
     const initialWireModel = resolveWireModel(initialProvider, opts.model);
     const authProviderId =
       opts.providerId ??
@@ -2669,7 +2853,7 @@ export class PiAgent extends BaseAgent {
       subagentModelRouteCandidates.set(id, candidates);
     };
     for (const provider of nativeProviders) {
-      if (provider.id === PI_PROVIDER_ID) continue;
+      if (provider.id === PI_PROVIDER_ID || provider.nativeAuth) continue;
       const sourceProviderId = provider.sourceProviderId ?? provider.id;
       if (this.deps.isNativeProviderSourceConnected?.(sourceProviderId) === false) continue;
       for (const model of provider.models) {
@@ -2882,9 +3066,19 @@ export class PiAgent extends BaseAgent {
       : joinRemotePosixPath(agentHome, 'run-tmp', localConfigHomeRuntimeId!);
     let configHomeCleaned = false;
     let configHomeCleanupPromise: Promise<void> | undefined;
+    let copiedNativeAuthFile: string | undefined;
+    const persistNativeAuth = () => {
+      if (!copiedNativeAuthFile) return;
+      try {
+        startupNativeAuth?.persistSessionAuth?.(copiedNativeAuthFile);
+      } catch {
+        this.deps.logger.debug('pi session credentials could not be persisted');
+      }
+    };
     const cleanupConfigHome = (): Promise<void> => {
       if (configHomeCleaned) return Promise.resolve();
       if (configHomeCleanupPromise) return configHomeCleanupPromise;
+      persistNativeAuth();
       if (!remote) unregisterLocalConfigHome(configHome);
       const pending = (async () => {
         if (remote) {
@@ -2913,6 +3107,16 @@ export class PiAgent extends BaseAgent {
         await fs.mkdir(path.dirname(configHome), { recursive: true, mode: 0o700 });
         await fs.mkdir(configHome, { mode: 0o700 });
         localConfigHomeCreated = true;
+        if (startupNativeAuth) {
+          startupNativeAuth.assertCurrent();
+          const sessionAuthFile = path.join(configHome, 'auth.json');
+          if (startupNativeAuth.persistSessionAuth) {
+            await fs.copyFile(startupNativeAuth.file, sessionAuthFile, fsConstants.COPYFILE_EXCL);
+            copiedNativeAuthFile = sessionAuthFile;
+          } else {
+            await fs.symlink(startupNativeAuth.file, sessionAuthFile, 'file');
+          }
+        }
         await registerLocalConfigHome(
           configHome,
           opts.sessionId ?? '<anonymous>',
@@ -2928,7 +3132,9 @@ export class PiAgent extends BaseAgent {
         workingContextWindow: startupWorkingContextWindow,
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
+        compactionPolicy: sessionCompactionPolicy,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
       });
       configHome = joinRemotePosixPath(
         agentHome,
@@ -2946,18 +3152,20 @@ export class PiAgent extends BaseAgent {
         workingContextWindow: startupWorkingContextWindow,
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
+        compactionPolicy: sessionCompactionPolicy,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        selectedRuntimeModel: { provider: initialProvider, id: initialWireModel },
         ...(guestOmitsGateway ? { omitGatewayModels: true } : {}),
         ...(hostedGuest ? { allowedModelIds: hosted?.guestProvider?.modelIds } : {}),
       },
     );
     const explicitlyRequestedGateway = isExplicitPiGatewayProviderId(opts.providerId);
     if (
-      !remote && !hosted && !reviewMode && !opts.resumeSessionId &&
+      !remote && !hosted && !reviewMode &&
       !explicitlyRequestedGateway && !nativeResolveFailed &&
       initialProvider === PI_PROVIDER_ID && !gatewayApiByModel.has(opts.model) &&
       authProviderId === 'openai' &&
-      await opts.isNewMakerTask?.()
+      (gatewayApiByModel.size === 0 || (!opts.resumeSessionId && await opts.isNewMakerTask?.()))
     ) {
       throw new Error(`Model '${opts.model}' is unavailable in the current Pi catalog. Choose a different model for this task.`);
     }
@@ -3373,6 +3581,8 @@ export class PiAgent extends BaseAgent {
         ...(next.model ? { model: next.model } : {}),
         ...(next.provider ? { provider: next.provider } : {}),
         modelRoutes: subagentModelRoutes,
+        ...(next.provider && nativeProviderById.get(next.provider)?.nativeAuth
+          ? { allowParentModelInheritance: false } : {}),
         ...(next.pending ? { pending: true } : {}),
       };
       const run = subagentRuntimeWriteChain.then(async (): Promise<boolean> => {
@@ -3399,6 +3609,21 @@ export class PiAgent extends BaseAgent {
       });
     }
 
+    const shouldReadLocalRoster = !(opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile) || hostedGuest)
+      && !(hosted && opts.ghostRosterSnapshot !== undefined);
+    let rosterSnapshot: { prompt: string; visibleCount: number | null } = { prompt: '', visibleCount: null };
+    if (shouldReadLocalRoster) {
+      try {
+        if (this.deps.getGhostRosterSnapshot) rosterSnapshot = this.deps.getGhostRosterSnapshot({ workingDir: opts.workingDir });
+        else if (this.deps.getGhostRosterPrompt) rosterSnapshot = { prompt: this.deps.getGhostRosterPrompt({ workingDir: opts.workingDir }), visibleCount: null };
+      } catch (err) {
+        this.deps.logger.warn('pi ghost roster snapshot failed, continuing with direct ghost calls', summarizePiError(err));
+        rosterSnapshot = { prompt: '', visibleCount: null };
+      }
+    }
+    let directGhostCall = true;
+    if (!remote && !hosted && !hardReadOnly && !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && opts.workingDir.trim() && rosterSnapshot.visibleCount === 0) directGhostCall = false;
+    const initialDirectGhostCall = directGhostCall;
     let mcpBridge: PiExtraSpawnConfig['mcpBridge'] = null;
     let mcpEnv: PiExtraSpawnConfig['mcpEnv'] = {};
     let disposeSessionCtx: (() => void) | undefined;
@@ -3460,6 +3685,7 @@ export class PiAgent extends BaseAgent {
           },
         );
         mcpBridge = extra?.mcpBridge ?? null;
+        if (mcpBridge && !directGhostCall) mcpBridge = { ...mcpBridge, directGhostCall: false };
         mcpEnv = extra?.mcpEnv ?? {};
         disposeSessionCtx = extra?.disposeSessionCtx;
         closeSessionInstance = extra?.closeSessionInstance;
@@ -3509,12 +3735,12 @@ export class PiAgent extends BaseAgent {
         });
       }
     }
-    const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+    const localGhostRoster = () => rosterSnapshot.prompt;
     const ghostRosterPrompt = opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
-        : localGhostRoster();
+        : rosterSnapshot.prompt;
     const promptSourceEntries: Array<[string, string | undefined]> = [
       ['delivery', reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt?.trim()],
       ['profile', reviewMode ? undefined : opts.botProfilePrompt?.trim()],
@@ -3753,7 +3979,7 @@ export class PiAgent extends BaseAgent {
         '--model',
         initialWireModel,
         ...(hardReadOnly ? ['--tools', readOnlyToolNames.join(',')]
-          : opts.restoreWorktreeTools ? ['--tools', '+bash,+edit,+write'] : []),
+          : opts.restoreWorktreeTools ? ['--tools', '+bash,+edit,+write,+read,+grep,+find,+ls'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         ...(isolatedBotProfile(opts.botRuntimeProfile) ? ['--no-context-files'] : []),
         ...(botSkillSelection.disableImplicitSkills ? ['--no-skills'] : []),
@@ -3821,9 +4047,11 @@ export class PiAgent extends BaseAgent {
       };
     }
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
+    ctx.preserveUnmeasuredContext = Boolean(opts.resumeSessionId);
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     const announcedPlanCalls = new Set<string>();
+    let nextSelectIsCindyQuestion = false;
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -4113,6 +4341,9 @@ export class PiAgent extends BaseAgent {
             cacheReadTokens: seg.cacheRead,
             cacheCreateTokens: seg.cacheWrite,
             ...(seg.cost > 0 ? { costUsd: seg.cost } : {}),
+            ...(seg.requestedAt !== undefined && Number.isFinite(seg.requestedAt) && seg.requestedAt > 0
+              ? { requestedAt: seg.requestedAt }
+              : {}),
             recordedAt,
           });
         }
@@ -4334,6 +4565,49 @@ export class PiAgent extends BaseAgent {
         },
       });
     };
+    const internalExpired = (subagent: boolean) => accountBoundaryTeardown
+      || (subagent ? closed && !detachedApprovalSupervisorActive : closed || piProcessExited || proc.isClosed);
+    const internalContext = (subagent: boolean): PiInternalContext => ({
+      isPermissionContextClosed: () => internalExpired(subagent),
+      isAccountBoundaryTornDown: () => accountBoundaryTeardown,
+      readNativeFast: (provider, model) => !requestPrefsClosed && nativeFastEnabled &&
+        fastModels.some(candidate => candidate.provider === provider && candidate.id === model),
+      controlToolLifecycle: async input => {
+        if (remote || hosted || reviewMode || internalExpired(subagent) || !opts.sessionId) throw new Error('Tool hook control unavailable');
+        const result = await this.deps.toolLifecycleControl?.run(opts.sessionId, { ...input, engine: 'pi' });
+        if (internalExpired(subagent)) throw new Error('Tool hook control expired');
+        return result ?? {};
+      },
+      controlModelRequest: async input => {
+        const control = activeModelRequestControl;
+        if (!control || internalExpired(subagent)) throw new Error('Model request control is unavailable');
+        const requestIdentity = !subagent && input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
+        const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
+        const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
+        const result = await control({ phase: input.phase,
+          ...(requestIdentity ? { requestIdentity } : {}),
+          providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
+          model: sourceModel?.id ?? input.model,
+          ...(input.request ? { request: input.request } : {}),
+          ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
+          ...(input.failure ? { failure: input.failure } : {}),
+        });
+        if (control !== activeModelRequestControl || internalExpired(subagent)) throw new Error('Model request control expired');
+        if (!subagent && result.skip) {
+          if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+          markPiHostAbortRequested(ctx);
+        }
+        if (!result.route) return result;
+        const route = result.route;
+        const target = nativeProviderForSource(route.providerId);
+        if (!target && !['xd', PI_PROVIDER_ID].includes(route.providerId)) throw new Error('Requested provider is unavailable');
+        const provider = target?.id ?? PI_PROVIDER_ID;
+        return { ...result, route: { provider, model: resolveWireModel(provider, route.model),
+          ...(route.effort ? { thinkingLevel: route.effort === 'ultra' || route.effort === 'persistent' ? 'max' : route.effort } : {}),
+          ...(route.fastMode !== undefined ? { fastMode: route.fastMode === true } : {}),
+        } };
+      },
+    });
     const resolvePiSubagentApproval = async (
       status: PiSubagentRunStatus,
       task: PiSubagentRunStatus['tasks'][number],
@@ -4421,18 +4695,21 @@ export class PiAgent extends BaseAgent {
         }
         return;
       }
-      if (approval.method === 'input' && approval.title === 'cindy:harness-hook') {
+      if (approval.title?.startsWith('cindy:') && approval.title !== 'cindy:permission') {
         try {
+          const value = approval.method === 'input' && isPiInternalInput(approval.title)
+            ? await resolvePiInternalInput(approval.title, approval.placeholder, internalContext(true))
+            : JSON.stringify({ error: 'Unsupported internal request' });
           if (accountBoundaryTeardown) return;
           const controlled = await publishPiSubagentApproval(status.taskId, {
             childId: task.childId,
             approvalId: approval.id,
-            value: JSON.stringify({ action: 'continue' }),
+            ...(approval.method === 'input' ? { value } : { confirmed: false }),
             runtimeOwnerId: controlOwnerId,
           });
           if (controlled > 0) piSubagentApprovalDeliveries.add(key);
         } catch (error) {
-          this.deps.logger.warn('PI Subagent harness hook response failed', {
+          this.deps.logger.warn('PI Subagent internal request response failed', {
             message: error instanceof Error ? error.message : String(error),
           });
         } finally {
@@ -4442,49 +4719,21 @@ export class PiAgent extends BaseAgent {
       }
       let toolName = 'tool';
       let input: Record<string, unknown> = {};
-      let resolvedWritePath: string | null | undefined;
-      let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      const approvalPayload = approval.method === 'input'
-        ? approval.placeholder
-        : approval.message;
-      if (approval.title === 'cindy:permission' && approvalPayload) {
-        try {
-          const payload = JSON.parse(approvalPayload) as {
-            toolName?: unknown;
-            input?: unknown;
-            resolvedWritePath?: unknown;
-            resolvedWritableRoots?: unknown;
-            controlPlaneWrite?: unknown;
-          };
-          if (typeof payload.toolName === 'string' && payload.toolName) toolName = payload.toolName;
-          if (payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input)) {
-            input = payload.input as Record<string, unknown>;
-          }
-          if (Object.hasOwn(payload, 'resolvedWritePath')) {
-            resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-              && payload.resolvedWritePath.length > 0
-              ? payload.resolvedWritePath
-              : null;
-          }
-          if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-            resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-              && payload.resolvedWritableRoots.length <= 64
-              && payload.resolvedWritableRoots.every(
-                (root) => typeof root === 'string' && root.length > 0,
-              )
-              ? payload.resolvedWritableRoots as string[]
-              : null;
-          }
-          controlPlaneWrite = payload.controlPlaneWrite === true;
-        } catch {
+      let evidence: Pick<PiPermissionPayload, 'resolvedCredentialPaths' | 'resolvedWritePath' | 'resolvedWritableRoots'> = {};
+      let requireUserDecision = false;
+      if (approval.title === 'cindy:permission') {
+        const payload = parsePiPermissionPayload(
+          approval.method === 'input' ? approval.placeholder : approval.message,
+        );
+        if (payload) {
+          toolName = payload.toolName;
+          input = payload.input;
+          evidence = payload;
+          requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+        } else if (!piSubagentApprovalDecisions.has(key)) {
+          this.deps.logger.warn('PI Subagent permission request unreadable; denying');
+          piSubagentApprovalDecisions.set(key, piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
         }
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
-        resolvedWritePath = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritableRoots === undefined) {
-        resolvedWritableRoots = null;
       }
       const requestId = `pi-subagent:${key}`;
       const turnPolicyForcePrompt = (() => {
@@ -4582,7 +4831,7 @@ export class PiAgent extends BaseAgent {
       };
       let cacheResolution = true;
       const resolveConfirmation = async (): Promise<PiPermissionResolution | null> => {
-        if (controlPlaneWrite) return requestUserDecision({ forcePrompt: true });
+        if (requireUserDecision) return requestUserDecision({ forcePrompt: true });
         if (adopted && permissionMode !== 'auto') return requestUserDecision({ forcePrompt: true });
         if (permissionMode === 'bypassPermissions') {
           return 'allow';
@@ -4596,6 +4845,7 @@ export class PiAgent extends BaseAgent {
               serverName: mcpTarget.serverName,
               toolName: mcpTarget.toolName,
               toolParams: input,
+              ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
             });
             if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
               return policy;
@@ -4628,6 +4878,7 @@ export class PiAgent extends BaseAgent {
             normalizePiToolForAutoReview({
               toolName,
               input,
+              resolvedCredentialPaths: evidence.resolvedCredentialPaths,
               workspaceRoots: [logicalWorkingDir],
               readRoots: [logicalWorkingDir, ...mutableExtraDirs, ...mutableWritableDirs],
               writableRoots: [logicalWorkingDir, ...mutableWritableDirs],
@@ -4635,8 +4886,8 @@ export class PiAgent extends BaseAgent {
             Boolean(opts.remoteHostId),
           );
           if (action.kind === 'file-write') {
-            action.resolvedPath = resolvedWritePath;
-            action.resolvedWritableRoots = resolvedWritableRoots;
+            action.resolvedPath = evidence.resolvedWritePath;
+            action.resolvedWritableRoots = evidence.resolvedWritableRoots;
           }
           const decision = await reviewAutoAction(turnPolicyForcePrompt || adopted
             ? toolAutoReviewAction(toolName, reviewInput,
@@ -4725,6 +4976,18 @@ export class PiAgent extends BaseAgent {
       const forget = (): void => { piSubagentApprovalDispatches.delete(dispatch); };
       dispatch.then(forget, forget);
     };
+    const dispatchPiSubagentRequests = (status: PiSubagentRunStatus): void => {
+      for (const task of status.tasks) {
+        if (task.pendingApproval) dispatchPiSubagentApproval(status, task);
+        if (!Array.isArray(task.pendingInternalRequests)) continue;
+        for (const request of task.pendingInternalRequests) {
+          if (request?.method === 'input' && typeof request.id === 'string' && isPiInternalInput(request.title)
+            && (!request.expiresAt || request.expiresAt > Date.now())) {
+            dispatchPiSubagentApproval(status, { ...task, pendingApproval: request });
+          }
+        }
+      }
+    };
     const refreshPiSubagentRuns = async (): Promise<void> => {
       if (closed || piSubagentRefreshInFlight) return;
       const generation = piSubagentRefreshGeneration;
@@ -4749,7 +5012,7 @@ export class PiAgent extends BaseAgent {
           });
           emitDetachedPiSubagentUsage(status);
           emitPiSubagentStatus(status);
-          for (const task of status.tasks) dispatchPiSubagentApproval(status, task);
+          dispatchPiSubagentRequests(status);
         }
         const missing = [...piSubagentStatuses].filter(([, status]) => !seenRunIds.has(status.runId));
         if (missing.length > 0) {
@@ -4838,6 +5101,108 @@ export class PiAgent extends BaseAgent {
       const run = sessionRpcChain.then(fn);
       sessionRpcChain = run.then(() => undefined, () => undefined);
       return run.finally(() => { hostOperationsInFlight -= 1; });
+    };
+    type ObservedPiModel = { provider: string; wireModel: string; contextWindow?: number };
+    const parseObservedPiModel = (data: unknown): ObservedPiModel | undefined => {
+      const model = (data as { model?: unknown } | null | undefined)?.model;
+      if (!model || typeof model !== 'object') return undefined;
+      const provider = (model as { provider?: unknown }).provider;
+      const id = (model as { id?: unknown }).id;
+      if (typeof provider !== 'string' || typeof id !== 'string') return undefined;
+      const observedProvider = provider.trim();
+      const wireModel = id.trim();
+      if (!observedProvider || !wireModel || observedProvider === PI_RUNTIME_ROUTER_PROVIDER_ID) return undefined;
+      if (observedProvider !== PI_PROVIDER_ID && !nativeProviderById.has(observedProvider)) return undefined;
+      const contextWindow = (model as { contextWindow?: unknown }).contextWindow;
+      return {
+        provider: observedProvider,
+        wireModel,
+        ...(typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
+          ? { contextWindow }
+          : {}),
+      };
+    };
+    const catalogModelForObservedWire = (provider: string, wireModel: string): string => {
+      const native = nativeProviderById.get(provider);
+      if (!native) return wireModel;
+      const candidates = [
+        mutableModel,
+        ...Object.keys(native.modelIdAliases ?? {}),
+        ...native.models.map((candidate) => candidate.id),
+      ];
+      for (const candidate of candidates) {
+        const nativeModel = native.modelIdAliases?.[candidate] ?? candidate;
+        const spec = native.models.find((entry) => entry.id === nativeModel);
+        if (spec && (spec.wireId ?? spec.id) === wireModel) return candidate;
+      }
+      return wireModel;
+    };
+    const sourceProviderForObservedModel = (provider: string, model: string): string | null | undefined =>
+      provider !== PI_PROVIDER_ID
+        ? resolveSourceProvider(provider)
+        : opts.providerId ?? (model.startsWith('chatgpt/') ? 'openai' : model.startsWith('xai/') ? 'xai' : null);
+    const reconcileObservedPiModel = (observed: ObservedPiModel): boolean => {
+      if (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel) return false;
+      const previous = { model: mutableModel, wireModel: mutableWireModel, provider: mutablePiProviderId };
+      const model = catalogModelForObservedWire(observed.provider, observed.wireModel);
+      mutableModel = model;
+      mutableWireModel = observed.wireModel;
+      mutablePiProviderId = observed.provider;
+      if (observed.provider !== previous.provider) {
+        mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
+      }
+      activeEffortSnapshot = resolveAppliedEffortSnapshot(observed.provider, model);
+      setPiTranslateModel(ctx, observed.wireModel);
+      if (observed.contextWindow !== undefined) {
+        ctx.contextWindow = observed.contextWindow;
+        ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, model);
+      }
+      if (subagentRoutingEnabled) {
+        void writeSubagentRuntimeFile({ model: observed.wireModel, provider: observed.provider })
+          .catch(() => false)
+          .then((written) => {
+            if (!written) {
+              deps.logger.warn('pi: model reconciliation could not refresh subagent routing snapshot', {
+                model, provider: observed.provider,
+              });
+            }
+          });
+      }
+      deps.logger.warn('pi: reconciled model shadow state with the live runtime model', {
+        previous, model, wireModel: observed.wireModel, provider: observed.provider,
+      });
+      return true;
+    };
+    const readObservedLiveModel = async (): Promise<ObservedPiModel | undefined> => {
+      try {
+        const state = await proc.request({ type: 'get_state' });
+        return state.success ? parseObservedPiModel(state.data) : undefined;
+      } catch (error) {
+        deps.logger.debug('pi: live model state probe failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      }
+    };
+    const reconcileObservedPiModelFromLiveState = (): void => {
+      if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
+      void runExclusivePiRpc(async () => {
+        if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
+        const observed = await readObservedLiveModel();
+        if (observed) reconcileObservedPiModel(observed);
+      }).catch((error: unknown) => {
+        deps.logger.warn('pi: live model reconciliation failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
+    const observePiMessageModel = (message: unknown): void => {
+      if (activeModelRequestControl || ctx.activeCompaction) return;
+      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown } | undefined;
+      if (!candidate || candidate.role !== 'assistant' ||
+          typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') return;
+      const observed = parseObservedPiModel({ model: { provider: candidate.provider, id: candidate.model } });
+      if (observed) reconcileObservedPiModel(observed);
     };
     const requestPiCompact = async (instructions?: string): Promise<ManualCompactResult> => {
       const command: Record<string, unknown> = { type: 'compact' };
@@ -5046,7 +5411,7 @@ export class PiAgent extends BaseAgent {
           settleInitialInspection();
           if (localSubagentSupported && !leaseDisposed) {
             for (const status of inspected.activeStatuses) {
-              for (const task of status.tasks) dispatchPiSubagentApproval(status, task);
+              dispatchPiSubagentRequests(status);
             }
           }
           if (
@@ -5255,6 +5620,7 @@ export class PiAgent extends BaseAgent {
       durableSpawnEnv = spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
+      startupNativeAuth?.assertCurrent();
       piSpawnStartedAt = Date.now();
       if (remote) onRuntimeStartAttempted();
       const { transport } = await this.createTransport(
@@ -5280,19 +5646,27 @@ export class PiAgent extends BaseAgent {
       );
       sessionTransport = transport;
       onRuntimeStartAttempted();
+      const outstandingToolUseIdsForTerminalError = (): string[] =>
+        ctx.isStreaming && ctx.pendingHostTurnStartToken === null
+          ? [...ctx.toolNamesByCallId.keys()]
+          : [];
       proc = new PiRpcProcess({
         transport,
         localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          const cindyQuestionSelect = nextSelectIsCindyQuestion && event.type === 'extension_ui_request' && event.method === 'select';
+          nextSelectIsCindyQuestion = false;
           if (event.type === 'extension_ui_request' && event.method === 'input'
             && typeof event.title === 'string' && event.title.startsWith('cindy:project-query:')) {
             const owner = activeTurnPermissionPolicyOwner;
             const isCurrent = () => !closed && !proc.isClosed && !ctx.turnSettled && ctx.isStreaming
               && !activeToolsDisabled && owner !== null && owner === activeTurnPermissionPolicyOwner;
-            const reply = (text?: string) => {
-              if (!closed && !proc.isClosed) proc.send({ type: 'extension_ui_response', id: event.id,
-                value: JSON.stringify(isCurrent() && text ? { text } : {}) });
+            const reply = (result?: string | { error: string }) => {
+              if (closed || proc.isClosed) return;
+              const payload = typeof result === 'object' ? { text: result.error, isError: true } : { text: result };
+              proc.send({ type: 'extension_ui_response', id: event.id,
+                value: JSON.stringify(isCurrent() && result ? payload : {}) });
             };
             if (!imQuery?.invoke || event.title !== 'cindy:project-query:' + runtimeInstanceId || !isCurrent()) {
               reply();
@@ -5305,7 +5679,13 @@ export class PiAgent extends BaseAgent {
               context: { agentKind: 'pi', workingDir: opts.workingDir, vendorOptions: mutableVendorOptions,
                 sessionId: opts.sessionId, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
               memoryEnabled: sessionMemoryEnabled,
-            }).then(reply).catch(() => undefined);
+            }).then(result => {
+              if (!result && imQuery.snapshot && isGithubProjectQuery(input)) {
+                reply({ error: GITHUB_QUERY_UNAVAILABLE_TEXT });
+              } else {
+                reply(result);
+              }
+            }).catch(() => undefined);
             return;
           }
           if (event.type === 'extension_ui_request' && event.method === 'notify'
@@ -5389,6 +5769,7 @@ export class PiAgent extends BaseAgent {
             if (event.message.startsWith(prefix) && event.message.length <= prefix.length + 1024) {
               try {
                 const metadata = projectPiRequestDiagnostics(JSON.parse(event.message.slice(prefix.length)));
+                recordPiRequestStartedAt(ctx);
                 providerRequestObservedAt = performance.now();
                 providerTurnObservedAt ??= providerRequestObservedAt;
                 providerFirstOutputLogged = false;
@@ -5438,6 +5819,15 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_QUESTION_SELECT_STATUS) {
+              const id = event.statusText;
+              nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
+              return;
+            }
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_WINDOW_STATUS) {
+              if (ctx.isStreaming && event.statusText === 'overflow') ctx.requestWindowExceeded = true;
+              return;
+            }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
               const id = event.statusText;
               if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
@@ -5475,45 +5865,11 @@ export class PiAgent extends BaseAgent {
             }
             this.handleExtensionUiRequest(event, proc, () => ({
               resolver: interactionResolver,
+              isOrcaWorker: () => isOrcaWorkerVendorOptions(mutableVendorOptions),
+              cindyQuestionSelect,
               permissionMode,
               currentModelIds: [mutableModel, mutableWireModel],
-              readNativeFast: (provider, model) => !requestPrefsClosed && nativeFastEnabled &&
-                fastModels.some(candidate => candidate.provider === provider && candidate.id === model),
-              controlToolLifecycle: async input => {
-                if (remote || hosted || reviewMode || closed || accountBoundaryTeardown || !opts.sessionId) throw new Error('Tool hook control unavailable');
-                const result = await this.deps.toolLifecycleControl?.run(opts.sessionId, { ...input, engine: 'pi' });
-                if (closed || accountBoundaryTeardown) throw new Error('Tool hook control expired');
-                return result ?? {};
-              },
-              controlModelRequest: async input => {
-                const control = activeModelRequestControl;
-                if (!control || closed || accountBoundaryTeardown) throw new Error('Model request control is unavailable');
-                const requestIdentity = input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
-                const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
-                const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
-                const result = await control({ phase: input.phase,
-                  ...(requestIdentity ? { requestIdentity } : {}),
-                  providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
-                  model: sourceModel?.id ?? input.model,
-                  ...(input.request ? { request: input.request } : {}),
-                  ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
-                  ...(input.failure ? { failure: input.failure } : {}),
-                });
-                if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
-                if (result.skip) {
-                  if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
-                  markPiHostAbortRequested(ctx);
-                }
-                if (!result.route) return result;
-                const route = result.route;
-                const target = nativeProviderForSource(route.providerId);
-                if (!target && !['xd', PI_PROVIDER_ID].includes(route.providerId)) throw new Error('Requested provider is unavailable');
-                const provider = target?.id ?? PI_PROVIDER_ID;
-                return { ...result, route: { provider, model: resolveWireModel(provider, route.model),
-                  ...(route.effort ? { thinkingLevel: route.effort === 'ultra' || route.effort === 'persistent' ? 'max' : route.effort } : {}),
-                  ...(route.fastMode !== undefined ? { fastMode: route.fastMode === true } : {}),
-                } };
-              },
+              ...internalContext(false),
               workspaceRoots: [logicalWorkingDir],
               readRoots: [logicalWorkingDir, ...mutableExtraDirs, ...mutableWritableDirs],
               writableRoots: [logicalWorkingDir, ...mutableWritableDirs],
@@ -5523,8 +5879,6 @@ export class PiAgent extends BaseAgent {
               notifyAutoReviewConfirmUndelivered: () => autoReviewConfirmUndeliveredNotice.notify(),
               registeredMcpServerNames,
               registerPendingPrompt,
-              isAccountBoundaryTornDown: () => accountBoundaryTeardown,
-              isPermissionContextClosed: () => closed || piProcessExited || proc.isClosed || accountBoundaryTeardown,
               turnPermissionPolicy: activeTurnPermissionPolicy,
               sessionId: opts.sessionId ?? '',
               workingDir: opts.workingDir ?? '',
@@ -5631,6 +5985,7 @@ export class PiAgent extends BaseAgent {
             return;
           }
           if (event.type === 'agent_settled' || (event.type === 'auto_retry_end' && event.success !== true)) {
+            persistNativeAuth();
             clearActiveTurnPermissionPolicy('turn_terminal', {
               dismissPending: true,
             });
@@ -5644,10 +5999,16 @@ export class PiAgent extends BaseAgent {
               || event.type === 'turn_end' || event.type === 'auto_retry_start') {
             announcedPlanCalls.clear();
           }
+          if (event.type === 'message_start' || event.type === 'message_end') {
+            observePiMessageModel(event.message);
+          }
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
-            if (!isFailedOrAbortedPiCompaction(event)) invalidateDirectoryContext();
+            if (!isFailedOrAbortedPiCompaction(event)) {
+              invalidateDirectoryContext();
+              reconcileObservedPiModelFromLiveState();
+            }
             const nativeAutomaticFailure =
               event.aborted !== true &&
               (event.reason === 'threshold' || event.reason === 'overflow') &&
@@ -5671,16 +6032,19 @@ export class PiAgent extends BaseAgent {
         onDisconnect: (reason) => {
           rpcDisconnected = true;
           const pendingNewTurn = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null;
+          const unconfirmedToolUseIds = outstandingToolUseIdsForTerminalError();
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
             pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
-              type: 'done', data: { status: 'cancelled', usage }, source: 'pi',
+              type: 'done', source: 'pi',
+              data: { status: 'cancelled', usage, ...(!pendingNewTurn && ctx.hostAbortAfterReply && { replyDelivered: true }) },
             } : {
               type: 'error',
               data: {
                 message: `pi RPC disconnected (${reason}); tool outcome is unknown`,
                 reason: 'pi-rpc-disconnected', isTerminal: true,
                 usage,
+                ...(unconfirmedToolUseIds.length > 0 ? { unconfirmedToolUseIds } : {}),
               },
               source: 'pi',
             });
@@ -5698,6 +6062,8 @@ export class PiAgent extends BaseAgent {
         onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
+          const replyDelivered = ctx.pendingHostTurnStartToken === null && ctx.hostAbortAfterReply;
+          const unconfirmedToolUseIds = outstandingToolUseIdsForTerminalError();
           piProcessExited = true;
           clearPiSubagentRefreshTimer();
           void deferProxyDisposalForDetachedRuns();
@@ -5709,7 +6075,7 @@ export class PiAgent extends BaseAgent {
           if (!closed) {
             if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
-              data: { status: 'cancelled', usage },
+              data: { status: 'cancelled', usage, ...(replyDelivered && { replyDelivered }) },
               source: 'pi',
             } : {
               type: 'error',
@@ -5718,6 +6084,9 @@ export class PiAgent extends BaseAgent {
                   + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
                 isTerminal: true,
                 usage,
+                ...(unconfirmedToolUseIds.length > 0
+                  ? { reason: 'pi-tool-result-unknown', unconfirmedToolUseIds }
+                  : {}),
               },
               source: 'pi',
             });
@@ -5821,6 +6190,15 @@ export class PiAgent extends BaseAgent {
       } catch {
         return null;
       }
+    };
+
+    const restoreContextTokensFromTree = async (): Promise<number> => {
+      try {
+        const response = await proc.request({ type: 'get_tree' });
+        if (response.success) return piContextTokensFromTree(response.data);
+      } catch { }
+      this.deps.logger.warn('pi context usage recovery failed', { diagnostic: 'PI_CONTEXT_TREE_UNAVAILABLE' });
+      return 0;
     };
 
     const readRetryHistory = async (compactHistory: boolean, entryId?: string) => {
@@ -6234,6 +6612,7 @@ export class PiAgent extends BaseAgent {
             throw new Error('Native Pi history is unavailable; refusing an empty replacement');
           }
           await opts.onInvalidResumeSession?.(opts.resumeSessionId).catch(() => undefined);
+          ctx.preserveUnmeasuredContext = false;
           this.deps.logger.warn('pi resume session file missing, starting fresh session', {
             resumeSessionId: opts.resumeSessionId,
           });
@@ -6253,12 +6632,36 @@ export class PiAgent extends BaseAgent {
                 `pi resume of ${opts.resumeSessionId} failed and CAS did not clear it (concurrent owner replaced it) — aborting fresh fallback to avoid overwriting the newer resume identity`,
               );
             }
+            ctx.preserveUnmeasuredContext = false;
             this.deps.logger.warn('pi resume failed, starting fresh session', {
               resumeSessionId: opts.resumeSessionId,
               error: switched.error,
             });
           } else {
             runtimeCaptureStage = 'switch_session';
+          }
+        }
+      }
+
+      if (runtimeCaptureStage === 'switch_session') {
+        const restored = await proc.request({ type: 'get_state' });
+        const restoredModel = restored.success
+          ? (restored.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined)?.model
+          : undefined;
+        if (
+          restored.success &&
+          restoredModel &&
+          (restoredModel.provider !== initialProvider || restoredModel.id !== initialWireModel)
+        ) {
+          const reapplied = await proc.request({
+            type: 'set_model',
+            provider: initialProvider,
+            modelId: initialWireModel,
+          });
+          if (!reapplied.success) {
+            throw new Error(
+              `pi failed to reapply the requested model after resume: ${reapplied.error ?? 'unknown'}`,
+            );
           }
         }
       }
@@ -6310,6 +6713,9 @@ export class PiAgent extends BaseAgent {
       };
       if (typeof stateData.model?.contextWindow === 'number' && stateData.model.contextWindow > 0) {
         ctx.contextWindow = stateData.model.contextWindow;
+      }
+      if (runtimeCaptureStage === 'switch_session') {
+        ctx.contextTokens = await restoreContextTokensFromTree();
       }
       if (
         (typeof stateData.sessionFile !== 'string' || stateData.sessionFile.length === 0) &&
@@ -6496,11 +6902,89 @@ export class PiAgent extends BaseAgent {
       source: string | null | undefined,
       model: string,
       budget: number | null = sessionContextWindowBudget,
+      policy: ModelCompactionPolicy | null | undefined = sessionCompactionPolicy,
     ): number => {
       const settings = JSON.parse(buildPiSettingsJsonContent(window,
-        this.deps.resolveModelCompactionPct?.(source, model) ?? sessionPiAutoCompactPct, [],
+        effectivePiCompactionPct(source, model, policy), [],
         budget ?? this.deps.resolveModelContextLimit?.(source, model) ?? undefined));
-      return settings.compaction?.reserveTokens ?? 16_384;
+      return settings.compaction?.reserveTokens ?? PI_NATIVE_DEFAULT_RESERVE_TOKENS;
+    };
+    const desiredRouterCompactionOverride = (
+      window: number,
+      source: string | null | undefined,
+      model: string,
+      budget: number | null = sessionContextWindowBudget,
+    ): PiCompactionModelOverride => piCompactionModelOverride(
+      window, reserveForWindow(window, source, model, budget),
+    );
+    const livePhysicalCompactionMatchesTarget = (
+      window: number,
+      source: string | null | undefined,
+      model: string,
+      provider: string | undefined,
+      wireModel: string | undefined,
+      budget: number | null = sessionContextWindowBudget,
+    ): boolean => {
+      if (!liveRuntimeSettings || !provider || !wireModel) return false;
+      const desired = desiredRouterCompactionOverride(window, source, model, budget);
+      return resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) === desired.reserveTokens;
+    };
+    const liveRouterCompactionMatchesTarget = (
+      window: number,
+      source: string | null | undefined,
+      model: string,
+      budget: number | null = sessionContextWindowBudget,
+    ): boolean => {
+      if (!liveRuntimeSettings) return false;
+      const desired = desiredRouterCompactionOverride(window, source, model, budget);
+      const liveRouter = resolvePiNativeCompaction(
+        liveRuntimeSettings, PI_RUNTIME_ROUTER_PROVIDER_ID, PI_RUNTIME_ROUTER_MODEL_ID,
+      );
+      const desiredKeepRecent = desired.keepRecentTokens
+        ?? liveRuntimeSettings.compaction.keepRecentTokens ?? PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS;
+      return liveRouter.reserveTokens === desired.reserveTokens
+        && liveRouter.keepRecentTokens === desiredKeepRecent;
+    };
+    const reloadNativeRuntimeSettings = async (): Promise<void> => {
+      const commands = await proc.request({ type: 'get_commands' });
+      const entries = (commands.data as { commands?: Array<{ name?: unknown; source?: unknown }> } | undefined)?.commands;
+      if (!commands.success || !entries?.some((entry) =>
+        entry.name === 'cindy-runtime-settings-reload' && entry.source === 'extension')) {
+        throw new Error('Cindy runtime settings reload extension is unavailable; reopen this task with the current Cindy version.');
+      }
+      const response = await proc.request({ type: 'prompt', message: '/cindy-runtime-settings-reload' });
+      if (!response.success) throw new Error(`pi runtime settings reload failed: ${response.error ?? 'unknown'}`);
+      const inspected = await queryNativeRuntime('inspect');
+      if (!inspected.ok || !liveRuntimeSettings) {
+        throw new Error('Cindy could not read Pi compaction settings after reloading the runtime');
+      }
+    };
+    const ensureLiveRouterCompactionForTurn = async (): Promise<void> => {
+      const matches = () => liveRouterCompactionMatchesTarget(
+        ctx.contextWindow, mutableProviderId, mutableModel);
+      if (!matches()) {
+        const inspected = await queryNativeRuntime('inspect');
+        if (!inspected.ok || !liveRuntimeSettings) {
+          throw new Error('Cindy could not read Pi compaction settings before the routed turn');
+        }
+      }
+      if (matches()) return;
+      if (ctx.isStreaming || ctx.pendingHostTurnStartToken !== null) {
+        throw new TurnDispatchRejectedError('Pi must reload its compaction settings before this routed turn');
+      }
+      await this.writePiRuntimeSettings(configHome, {
+        contextWindow: ctx.contextWindow,
+        workingContextWindow: effectiveWorkingContextWindow(mutableProviderId, mutableModel),
+        sessionContextWindowBudget,
+        piCompactionPct: sessionPiAutoCompactPct,
+        packages: nativePackagePaths,
+        disabledSkills: disabledSkillLaunch,
+        routerCompactionOverride: desiredRouterCompactionOverride(ctx.contextWindow, mutableProviderId, mutableModel),
+      });
+      await reloadNativeRuntimeSettings();
+      if (!matches()) {
+        throw new Error('Pi reloaded its compaction settings without the requested routed model budget');
+      }
     };
     const loopbackProxyRebuildReason = 'Pi must restart to apply the changed loopback provider proxy bypass';
     const needsLoopbackProxyRestart = (providers: readonly PiNativeProviderSpec[]): boolean => {
@@ -6508,13 +6992,19 @@ export class PiAgent extends BaseAgent {
       const bypass = new Set((durableSpawnEnv.NO_PROXY ?? '').split(',').map(host => host.trim()));
       return !bypass.has('*') && loopbackProviderHosts(providers).some(host => !bypass.has(host));
     };
+    const nativeAuthRebuildReason = 'Pi must restart to use the selected provider credentials';
+    const findNativeAuthFile = (providers: readonly PiNativeProviderSpec[], sourceId: string | null | undefined) =>
+      providers.find(provider => (provider.sourceProviderId ?? provider.id) === sourceId)?.nativeAuth?.file;
     const previewPiModelSwitch = async (
       model: string,
-      target?: { providerId?: string | null; contextWindowBudget?: number | null },
+      target?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
     ): Promise<PiModelSwitchPreview> => {
       const previewBudget = target && Object.hasOwn(target, 'contextWindowBudget')
         ? target.contextWindowBudget ?? null
         : sessionContextWindowBudget;
+      const previewPolicy = target && Object.hasOwn(target, 'compactionPolicy')
+        ? target.compactionPolicy ?? undefined
+        : sessionCompactionPolicy;
       const requestedProviderId = target && Object.hasOwn(target, 'providerId')
         ? target.providerId
         : mutableProviderId;
@@ -6547,6 +7037,9 @@ export class PiAgent extends BaseAgent {
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
+      if (findNativeAuthFile(latestProviders, sourceId) !== startupNativeAuth?.file) {
+        return { action: 'rebuild', targetContextWindow: null, windowVerified: false, reason: nativeAuthRebuildReason };
+      }
       const gateway = !sourceId || sourceId === 'xd' || sourceId === PI_PROVIDER_ID;
       let nativeModel: PiNativeModelSpec | undefined;
       let inheritsNativeWindow = false;
@@ -6641,8 +7134,14 @@ export class PiAgent extends BaseAgent {
           workingContextWindow: previewBudget ?? this.deps.resolveModelContextLimit?.(sourceId, model) ?? undefined,
           sessionContextWindowBudget: previewBudget,
           piCompactionPct: sessionPiAutoCompactPct,
+          compactionPolicy: previewPolicy,
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           packages: nativePackagePaths, disabledSkills: disabledSkillLaunch,
+          selectedRuntimeModel: {
+            provider: gateway ? PI_PROVIDER_ID : latestProviders.find((entry) =>
+              (entry.sourceProviderId ?? entry.id) === sourceId)?.id ?? sourceId ?? '',
+            id: gateway ? model : nativeModel?.wireId ?? nativeModel?.id ?? model,
+          },
           ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
       );
       if (gateway && !projected.gatewayApiByModel.has(model)) {
@@ -6677,8 +7176,9 @@ export class PiAgent extends BaseAgent {
         : latestProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId)?.id;
       const targetModel = nativeModel?.wireId ?? nativeModel?.id ?? model;
       if (targetContextWindow && targetProvider &&
-          resolvePiNativeReserve(liveRuntimeSettings, targetProvider, targetModel) !==
-            reserveForWindow(targetContextWindow, sourceId, model, previewBudget)) {
+          !livePhysicalCompactionMatchesTarget(
+            targetContextWindow, sourceId, model, targetProvider, targetModel, previewBudget,
+          )) {
         return { action: 'rebuild', targetContextWindow, windowVerified: false,
           reason: 'Pi must load the changed native compaction settings before selecting this model' };
       }
@@ -6707,6 +7207,9 @@ export class PiAgent extends BaseAgent {
       const sourceId = requestedProviderId === undefined
         ? (model.startsWith('xai/') ? 'xai' : model.startsWith('chatgpt/') ? 'openai' : null)
         : requestedProviderId;
+      if (findNativeAuthFile(nextProviders, sourceId) !== startupNativeAuth?.file) {
+        throw new Error(nativeAuthRebuildReason);
+      }
       if (sameRoute && sourceId && sourceId !== 'xd' && sourceId !== PI_PROVIDER_ID) {
         const next = nextProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId);
         const running = nativeProviderForSource(sourceId);
@@ -6780,9 +7283,20 @@ export class PiAgent extends BaseAgent {
             workingContextWindow: effectiveWorkingContextWindow(sourceId, model),
             sessionContextWindowBudget,
             piCompactionPct: sessionPiAutoCompactPct,
+            compactionPolicy: sessionCompactionPolicy,
             runtimeBinaryPath: sessionRuntimeBinaryPath,
             packages: nativePackagePaths,
             disabledSkills: disabledSkillLaunch,
+            selectedRuntimeModel: {
+              provider: nextGateway ? PI_PROVIDER_ID : nextProviders.find((entry) =>
+                (entry.sourceProviderId ?? entry.id) === sourceId)?.id ?? sourceId ?? '',
+              id: nextGateway ? model : (() => {
+                const provider = nextProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId);
+                const nativeId = provider?.modelIdAliases?.[model] ?? model;
+                const native = provider?.models.find((candidate) => candidate.id === nativeId);
+                return native?.wireId ?? native?.id ?? model;
+              })(),
+            },
             ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
         );
       } catch (error) {
@@ -6851,7 +7365,7 @@ export class PiAgent extends BaseAgent {
             Boolean(gatewaySubagentProxyToken));
         }
         for (const spec of nextProviders) {
-          if (spec.id === PI_PROVIDER_ID) continue;
+          if (spec.id === PI_PROVIDER_ID || spec.nativeAuth) continue;
           const source = spec.sourceProviderId ?? spec.id;
           if (this.deps.isNativeProviderSourceConnected?.(source) === false) continue;
           const wasRegistered = subagentProxyTokens.has(source);
@@ -6922,21 +7436,31 @@ export class PiAgent extends BaseAgent {
     };
     const switchModel = async (
       model: string,
-      setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
+      setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null; thinkingEnabled?: boolean },
     ): Promise<void> => {
       const requestedContextWindowBudget = setOpts?.contextWindowBudget;
-      if (requestedContextWindowBudget !== undefined) {
-        sessionContextWindowBudget = requestedContextWindowBudget ?? null;
-      }
+      const requestedCompactionPolicy = setOpts?.compactionPolicy;
       const requestedProviderId = setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
         : undefined;
       assertRemotePiContextProfileAvailable(opts.remoteHostId, model, requestedProviderId);
       const effectiveProviderId = requestedProviderId === undefined ? mutableProviderId : requestedProviderId;
-      const preview = await previewPiModelSwitch(model, { providerId: effectiveProviderId });
+      const preview = await previewPiModelSwitch(model, {
+        providerId: effectiveProviderId,
+        ...(requestedContextWindowBudget !== undefined
+          ? { contextWindowBudget: requestedContextWindowBudget } : {}),
+        ...(requestedCompactionPolicy !== undefined
+          ? { compactionPolicy: requestedCompactionPolicy } : {}),
+      });
       if (preview.action === 'unavailable') throw new Error(preview.reason ?? 'Pi model route is unavailable');
       if (preview.action === 'rebuild') {
         throw new Error(preview.reason ?? 'Pi model route needs a new process startup input');
+      }
+      if (requestedContextWindowBudget !== undefined) {
+        sessionContextWindowBudget = requestedContextWindowBudget ?? null;
+      }
+      if (requestedCompactionPolicy !== undefined) {
+        sessionCompactionPolicy = requestedCompactionPolicy ?? undefined;
       }
       if (preview.action === 'refresh') await refreshLiveCatalog(model, effectiveProviderId);
       if (explicitByomUnresolvable(effectiveProviderId, model)) {
@@ -6971,17 +7495,21 @@ export class PiAgent extends BaseAgent {
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
       if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
-        if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
-          deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
+        const observed = await readObservedLiveModel();
+        if (!observed || (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel)) {
+          if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
+            deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
+          }
+          const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
+          if (typeof setOpts?.thinkingEnabled === 'boolean') {
+            await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
+          } else if (selectedEffort) {
+            if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
+            else await applyThinkingEnabled(true, selectedEffort);
+          }
+          return;
         }
-        const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
-        if (typeof setOpts?.thinkingEnabled === 'boolean') {
-          await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
-        } else if (selectedEffort) {
-          if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
-          else await applyThinkingEnabled(true, selectedEffort);
-        }
-        return;
+        reconcileObservedPiModel(observed);
       }
       const previousSnapshot = {
         model: mutableWireModel,
@@ -7049,9 +7577,9 @@ export class PiAgent extends BaseAgent {
           throw new Error('Pi did not confirm the requested model and context window');
         }
         const verifiedWindow = verifiedModel.contextWindow;
-        const verifiedReserve = reserveForWindow(verifiedWindow, effectiveProviderId, model);
-        if (!liveRuntimeSettings ||
-            resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) !== verifiedReserve) {
+        if (!livePhysicalCompactionMatchesTarget(
+          verifiedWindow, effectiveProviderId, model, provider, wireModel,
+        )) {
           throw new Error('Pi selected a model whose native compaction settings require a fresh runtime');
         }
         await this.writePiRuntimeSettings(configHome, {
@@ -7060,6 +7588,7 @@ export class PiAgent extends BaseAgent {
           sessionContextWindowBudget,
           piCompactionPct: sessionPiAutoCompactPct, packages: nativePackagePaths,
           disabledSkills: disabledSkillLaunch,
+          routerCompactionOverride: desiredRouterCompactionOverride(verifiedWindow, effectiveProviderId, model),
         });
         ctx.contextWindow = verifiedWindow;
         ctx.workingContextWindow = effectiveWorkingContextWindow(effectiveProviderId, model);
@@ -7203,6 +7732,9 @@ export class PiAgent extends BaseAgent {
       }
     };
 
+    const isCompactingDeliveredReply = (): boolean => !proc.isClosed && !ctx.turnSettled
+      && ctx.pendingHostTurnStartToken === null && ctx.replyPhase === 'threshold-compaction'
+      && piToolMarkupProjection(ctx).hasDeliveredReply(ctx.finalAssistantText);
     const handle: AgentSessionHandle = {
       reviewAutoPermissionAction: async (action) => {
         const decision = await reviewAutoAction(action);
@@ -7294,13 +7826,19 @@ export class PiAgent extends BaseAgent {
         ) {
           return { status: 'requires-recycle' };
         }
-        const nextVendorOptions = buildProbeVendorOptions();
+        const nextVendorOptions = {
+          ...buildProbeVendorOptions(),
+          get orcaRole() { return mutableVendorOptions.orcaRole; },
+          get orcaRemoteWorker() { return mutableVendorOptions.orcaRemoteWorker; },
+          get orcaRemoteLead() { return mutableVendorOptions.orcaRemoteLead; },
+        } as Record<string, unknown>;
         const nextExtra = await this.deps.preparePiExtraSpawnConfig(
           this.deps.mcpProviders ?? [],
           buildContext(false, nextVendorOptions),
         );
         if (!nextExtra) return { status: 'requires-recycle' };
-        const nextBridge = nextExtra.mcpBridge ?? null;
+        let nextBridge = nextExtra.mcpBridge ?? null;
+        if (nextBridge && !initialDirectGhostCall && nextBridge.directGhostCall === undefined) nextBridge = { ...nextBridge, directGhostCall: false };
         const nextEnv = nextExtra.mcpEnv ?? {};
         const discardNext = (): void => {
           try { nextExtra.closeSessionInstance?.(); } catch {}
@@ -7650,6 +8188,11 @@ export class PiAgent extends BaseAgent {
                   throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
                 }
               }
+              if (activeModelRequestControl && !managedPackageRoute.accepted && !managedExtensionCommand
+                  && !/^\/compact(?:\s|$)/.test(text.trim())) {
+                await ensureLiveRouterCompactionForTurn();
+                rejectIfCancelled(sendOpts, 'send');
+              }
               const pendingTurnStartToken = markPiHostTurnStartPending(ctx);
               promptRequestStarted = true;
               const firstPromptRpcStartedAt = firstPromptRpcLogged ? undefined : Date.now();
@@ -7726,7 +8269,7 @@ export class PiAgent extends BaseAgent {
                     type: 'status',
                     data: {
                       status: 'Done',
-                      ...usageSnapshotOf(ctx),
+                      ...piDoneUsageSnapshot(ctx),
                       isRunning: false,
                     },
                     source: 'pi',
@@ -7742,6 +8285,12 @@ export class PiAgent extends BaseAgent {
               );
             }
             providerAccepted = true;
+            if (previousModelRequestControl && !activeModelRequestControl) {
+              deps.logger.info('model request plugin diagnostic', {
+                stage: 'send',
+                reason: 'request-control-not-attached',
+              });
+            }
             await reportAcceptedPiUserEntry(userEntriesBefore, sendOpts?.onTranscriptUserEntry);
             if (managedExtensionCommand && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt) {
               try {
@@ -7785,7 +8334,7 @@ export class PiAgent extends BaseAgent {
                       type: 'status',
                       data: {
                         status: 'Done',
-                        ...usageSnapshotOf(ctx),
+                        ...piDoneUsageSnapshot(ctx),
                         isRunning: false,
                       },
                       source: 'pi',
@@ -7969,7 +8518,7 @@ export class PiAgent extends BaseAgent {
       async requestGracefulStop(): Promise<void> {
         if (closed || piProcessExited || rpcDisconnected) throw new Error('No active Pi turn to stop');
         const stoppedPolicyOwner = activeTurnPermissionPolicyOwner;
-        const hostAbortToken = markPiHostAbortRequested(ctx);
+        const hostAbortToken = markPiHostAbortRequested(ctx, isCompactingDeliveredReply());
         autoReviewDecisionCache.clear();
         dismissAllPendingPrompts('turn_aborted', 'deny');
         if (proc.isClosed) return;
@@ -7992,7 +8541,7 @@ export class PiAgent extends BaseAgent {
       async abort(): Promise<void> {
         if (closed || piProcessExited || rpcDisconnected) return;
         const stoppedPolicyOwner = activeTurnPermissionPolicyOwner;
-        const hostAbortToken = markPiHostAbortRequested(ctx);
+        const hostAbortToken = markPiHostAbortRequested(ctx, isCompactingDeliveredReply());
         autoReviewDecisionCache.clear();
         dismissAllPendingPrompts('turn_aborted', 'deny');
         if (proc.isClosed) return;
@@ -8074,9 +8623,8 @@ export class PiAgent extends BaseAgent {
         return ctx.turnGeneration > 0 && ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
       },
       isCompactingDeliveredReply() {
-        return !proc.isClosed && !ctx.turnSettled && ctx.pendingHostTurnStartToken === null
-          && ctx.replyPhase === 'threshold-compaction'
-          && piToolMarkupProjection(ctx).hasDeliveredReply(ctx.finalAssistantText);
+        return isCompactingDeliveredReply() || (!proc.isClosed && !ctx.turnSettled
+          && ctx.pendingHostTurnStartToken === null && ctx.hostAbortAfterReply);
       },
 
       setInteractionResolver(resolver: InteractionResolver): void {
@@ -8099,7 +8647,7 @@ export class PiAgent extends BaseAgent {
 
       async setModel(
         model: string,
-        setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
+        setOpts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null; thinkingEnabled?: boolean },
       ): Promise<void> {
         if (reviewMode) return;
         const run = setModelChain.then(() => runExclusivePiRpc(() => switchModel(model, setOpts)));
@@ -8372,6 +8920,7 @@ export class PiAgent extends BaseAgent {
             ? contextUsage.contextWindow
             : ctx.contextWindow;
         ctx.contextTokens = contextTokens;
+        ctx.contextMeasured = true;
         ctx.contextWindow = contextWindow;
         return {
           tree,
@@ -8383,12 +8932,14 @@ export class PiAgent extends BaseAgent {
       },
 
       async getContextUsage() {
-        const stats = await proc.request({ type: 'get_session_stats' });
-        if (!stats.success) {
-          throw new Error(`pi get_session_stats failed: ${stats.error ?? 'unknown'}`);
+        const generation = ctx.turnGeneration;
+        const previousContextTokens = ctx.contextTokens;
+        const stats = await proc.request({ type: 'get_session_stats' }).catch(() => undefined);
+        if (!stats?.success) {
+          deps.logger.warn('pi context stats unavailable', { diagnostic: 'PI_CONTEXT_STATS_UNAVAILABLE' });
         }
         const contextUsage = (
-          stats.data as
+          (stats?.success ? stats.data : undefined) as
             | {
                 contextUsage?: {
                   tokens?: number | null;
@@ -8397,7 +8948,14 @@ export class PiAgent extends BaseAgent {
               }
             | undefined
         )?.contextUsage;
-        const totalTokens = typeof contextUsage?.tokens === 'number' && contextUsage.tokens >= 0 ? contextUsage.tokens : ctx.contextTokens;
+        const nativeTokens = contextUsage?.tokens;
+        const validNativeTokens = typeof nativeTokens === 'number' && Number.isFinite(nativeTokens) && nativeTokens >= 0;
+        const recoveredTokens = validNativeTokens
+          ? nativeTokens
+          : previousContextTokens > 0 ? previousContextTokens : await restoreContextTokensFromTree();
+        const totalTokens = generation === ctx.turnGeneration && previousContextTokens === ctx.contextTokens
+          ? recoveredTokens : ctx.contextTokens;
+        ctx.contextTokens = totalTokens;
         const nativeCapacity =
           typeof contextUsage?.contextWindow === 'number' && contextUsage.contextWindow > 0
             ? contextUsage.contextWindow
@@ -8623,7 +9181,11 @@ export class PiAgent extends BaseAgent {
         { includeFiles: false },
       ),
       opts.includeManagedPiPackages && this.deps.resolvePiManagedPackageResources
-        ? this.deps.resolvePiManagedPackageResources({ palettePreview: opts.palettePreview }).catch(() => undefined)
+        ? this.deps.resolvePiManagedPackageResources({
+            palettePreview: opts.palettePreview,
+            paletteRefreshId: opts.paletteRefreshId,
+            forceReload: opts.forceReload === true,
+          }).catch(() => undefined)
         : undefined,
       this.deps.getManagedSkills?.(),
     ]);
@@ -8665,15 +9227,12 @@ export class PiAgent extends BaseAgent {
   private handleExtensionUiRequest(
     event: PiRpcEvent,
     proc: PiRpcProcess,
-    getPermissionCtx: () => {
+    getPermissionCtx: () => PiInternalContext & {
       resolver: InteractionResolver | null;
+      isOrcaWorker?: () => boolean;
+      cindyQuestionSelect: boolean;
       permissionMode: 'ask' | 'auto' | 'bypassPermissions';
       currentModelIds: readonly string[];
-      readNativeFast?: (provider: string, model: string) => boolean;
-      controlToolLifecycle?: (input: Omit<import('../shared/tool-lifecycle.js').ToolLifecycleEvent, 'engine'>) => Promise<import('../shared/tool-lifecycle.js').ToolLifecycleVerdict>;
-      controlModelRequest?: (input: { phase: 'select' | 'payload'; provider: string; model: string;
-        request?: Record<string, unknown>; retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
-        failure?: 'request-too-large' }) => Promise<unknown>;
       workspaceRoots: string[];
       readRoots: string[];
       writableRoots: string[];
@@ -8682,8 +9241,6 @@ export class PiAgent extends BaseAgent {
       notifyAutoReviewUnavailable: (decision: AutoReviewDecision) => void;
       notifyAutoReviewConfirmUndelivered: () => void;
       registeredMcpServerNames: ReadonlySet<string>;
-      isAccountBoundaryTornDown: () => boolean;
-      isPermissionContextClosed: () => boolean;
       sessionId: string;
       workingDir: string;
       remote: boolean;
@@ -8721,56 +9278,11 @@ export class PiAgent extends BaseAgent {
       return;
     }
 
-    if (method === 'input' && event.title === 'cindy:tool-lifecycle') {
-      const context = getPermissionCtx();
-      void (async () => {
-        try {
-          if (context.isPermissionContextClosed() || context.isAccountBoundaryTornDown() || !context.controlToolLifecycle) throw new Error('Tool hook unavailable');
-          const input = JSON.parse(typeof event.placeholder === 'string' ? event.placeholder : '');
-          if (!['call', 'result'].includes(input?.phase) || typeof input.toolName !== 'string' || typeof input.toolCallId !== 'string'
-            || !input.input || typeof input.input !== 'object' || Array.isArray(input.input)) throw new Error('Invalid tool hook');
-          const result = await context.controlToolLifecycle(input);
-          if (context.isPermissionContextClosed() || context.isAccountBoundaryTornDown()) throw new Error('Tool hook expired');
-          proc.send({ type: 'extension_ui_response', id, value: JSON.stringify(result) });
-        } catch {
-          proc.send({ type: 'extension_ui_response', id, value: JSON.stringify({ error: 'Tool hook failed' }) });
-        }
-      })();
-      return;
-    }
-    if (method === 'input' && event.title === 'cindy:model-request-control') {
-      const context = getPermissionCtx();
-      void (async () => {
-        try {
-          if (context.isPermissionContextClosed() || context.isAccountBoundaryTornDown() || !context.controlModelRequest) {
-            throw new Error('Model request control is unavailable');
-          }
-          const input = JSON.parse(typeof event.placeholder === 'string' ? event.placeholder : '');
-          if (!['select', 'payload'].includes(input?.phase) || typeof input.provider !== 'string' || typeof input.model !== 'string'
-            || (input.failure !== undefined && (input.phase !== 'payload' || input.failure !== 'request-too-large'))) {
-            throw new Error('Invalid model request control input');
-          }
-          const result = await context.controlModelRequest(input);
-          if (context.isPermissionContextClosed() || context.isAccountBoundaryTornDown()) throw new Error('Model request control expired');
-          proc.send({ type: 'extension_ui_response', id, value: JSON.stringify(result) });
-        } catch {
-          proc.send({ type: 'extension_ui_response', id, value: JSON.stringify({ error: 'Model request control failed' }) });
-        }
-      })();
-      return;
-    }
-
-    if (method === 'input' && event.title === 'cindy:request-preferences') {
-      const context = getPermissionCtx();
-      let fast = false;
-      try {
-        const requested = JSON.parse(typeof event.placeholder === 'string' ? event.placeholder : '');
-        if (!context.isPermissionContextClosed() && !context.isAccountBoundaryTornDown() &&
-            typeof requested?.provider === 'string' && typeof requested?.model === 'string') {
-          fast = context.readNativeFast?.(requested.provider, requested.model) === true;
-        }
-      } catch { }
-      proc.send({ type: 'extension_ui_response', id, value: JSON.stringify({ fast }) });
+    if (method === 'input' && isPiInternalInput(event.title)) {
+      const response = resolvePiInternalInput(event.title, event.placeholder, getPermissionCtx());
+      const reply = (value: string): void => { proc.send({ type: 'extension_ui_response', id, value }); };
+      if (typeof response === 'string') reply(response);
+      else void response.then(reply);
       return;
     }
 
@@ -9112,60 +9624,23 @@ export class PiAgent extends BaseAgent {
         }
         proc.send({ type: 'extension_ui_response', id, confirmed: resolution === 'allow' });
       };
-      let toolName = 'tool';
-      let input: Record<string, unknown> = {};
-      let resolvedCredentialPaths: string[] | null | undefined;
-      let resolvedWritePath: string | null | undefined;
-      let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      try {
-        const rawPayload = method === 'input' ? event.placeholder : event.message;
-        const payload = JSON.parse(typeof rawPayload === 'string' ? rawPayload : '{}') as {
-          toolName?: unknown;
-          input?: unknown;
-          resolvedCredentialPaths?: unknown;
-          resolvedWritePath?: unknown;
-          resolvedWritableRoots?: unknown;
-          controlPlaneWrite?: unknown;
-        };
-        if (typeof payload.toolName === 'string' && payload.toolName.length > 0) toolName = payload.toolName;
-        if (payload.input && typeof payload.input === 'object') input = payload.input as Record<string, unknown>;
-        if (Object.hasOwn(payload, 'resolvedCredentialPaths')) {
-          resolvedCredentialPaths = Array.isArray(payload.resolvedCredentialPaths)
-            && payload.resolvedCredentialPaths.length <= 64
-            && payload.resolvedCredentialPaths.every((item) => typeof item === 'string' && item.length > 0)
-            ? payload.resolvedCredentialPaths as string[]
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritePath')) {
-          resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-            && payload.resolvedWritePath.length > 0
-            ? payload.resolvedWritePath
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-          resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-            && payload.resolvedWritableRoots.length <= 64
-            && payload.resolvedWritableRoots.every(
-              (root) => typeof root === 'string' && root.length > 0,
-            )
-            ? payload.resolvedWritableRoots as string[]
-            : null;
-        }
-        controlPlaneWrite = payload.controlPlaneWrite === true;
-      } catch {
+      const payload = parsePiPermissionPayload(method === 'input' ? event.placeholder : event.message);
+      if (!payload) {
+        this.deps.logger.warn('pi permission request unreadable; denying');
+        sendPermissionResolution(piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
+        return;
       }
-      if (
-        (toolName === 'read' || toolName === 'grep' || toolName === 'find' || toolName === 'ls' || toolName === 'bash' || toolName === 'powershell')
-        && resolvedCredentialPaths === undefined
-      ) {
-        resolvedCredentialPaths = null;
+      const { toolName, input, resolvedCredentialPaths, resolvedWritePath, resolvedWritableRoots } = payload;
+      const requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+      if (toolName === PI_QUESTION_PREFLIGHT_TOOL_NAME) {
+        sendPermissionResolution(getPermissionCtx().isOrcaWorker?.()
+          ? piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL) : 'allow');
+        return;
       }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
-        resolvedWritePath = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritableRoots === undefined) {
-        resolvedWritableRoots = null;
+      if (getPermissionCtx().isOrcaWorker?.() && (toolName === 'mcp__cindy_helper__ask_user_question_async'
+        || toolName === 'mcp__cindy_helper__manage_user_questions')) {
+        sendPermissionResolution(piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL));
+        return;
       }
       const {
         resolver,
@@ -9292,7 +9767,7 @@ export class PiAgent extends BaseAgent {
           : 'allow';
       };
       void (async () => {
-        if (controlPlaneWrite) {
+        if (requireUserDecision) {
           sendPermissionResolution(await requestUserConfirmation({
             forcePrompt: true,
             requireExplicitDecision: true,
@@ -9307,11 +9782,13 @@ export class PiAgent extends BaseAgent {
           const classifier = this.deps.getMcpToolApprovalPolicy;
           if (!classifier) return null;
           if (!mcpTarget) return null;
+          const permissionSessionId = getPermissionCtx().sessionId;
           try {
             const policy = classifier({
               serverName: mcpTarget.serverName,
               toolName: mcpTarget.toolName,
               toolParams: input,
+              ...(permissionSessionId ? { sessionId: permissionSessionId } : {}),
             });
             if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
               return policy;
@@ -9403,6 +9880,10 @@ export class PiAgent extends BaseAgent {
 
     if (getPiExtensionUiCapability(method)?.handling === 'dialog') {
       const context = getPermissionCtx();
+      if (context.isOrcaWorker?.()) {
+        proc.send({ type: 'extension_ui_response', id, cancelled: true });
+        return;
+      }
       const timeout = typeof event.timeout === 'number' && Number.isFinite(event.timeout) ? event.timeout : undefined;
       if (timeout !== undefined) {
         this.deps.logger.warn('pi timed extension dialog auto-cancelled', {
@@ -9444,12 +9925,8 @@ export class PiAgent extends BaseAgent {
               : '';
       const question = [title || `Pi extension ${method}`, body].filter(Boolean).join('\n\n');
       const uiStrings = resolvePiExtensionUiStrings(this.deps);
-      const questionOptions =
-        method === 'select'
-          ? options.map((label) => ({ label }))
-          : method === 'confirm'
-            ? [{ label: uiStrings.confirm }, { label: uiStrings.cancel }]
-            : undefined;
+      const confirmChoices = method === 'confirm' ? [uiStrings.confirm, uiStrings.cancel] : undefined;
+      const questionOptions = method === 'select' ? options : confirmChoices;
       void Promise.resolve(
         context.resolver({
           kind: 'ask_user_question',
@@ -9458,7 +9935,12 @@ export class PiAgent extends BaseAgent {
             {
               question,
               header: title || 'Pi extension',
-              ...(questionOptions ? { options: questionOptions } : {}),
+              ...(questionOptions ? {
+                options: questionOptions.map((label) => ({ label })),
+                ...(!context.cindyQuestionSelect ? {
+                  answerConstraints: { required: false, ...(confirmChoices ? { choices: confirmChoices } : {}) },
+                } : {}),
+              } : {}),
             },
           ],
         }),
@@ -9470,11 +9952,14 @@ export class PiAgent extends BaseAgent {
           }
           const answer = decision.answers[question];
           if (method === 'confirm') {
-            if (answer === uiStrings.confirm || answer === uiStrings.cancel) context.recordUserClarification(question, answer);
+            const choice = decision.dismissed || decision.inProgress || decision.skippedKeys?.includes(question)
+              ? undefined
+              : answer;
+            if (choice === uiStrings.confirm || choice === uiStrings.cancel) context.recordUserClarification(question, choice);
             proc.send({
               type: 'extension_ui_response',
               id,
-              confirmed: answer === uiStrings.confirm,
+              confirmed: choice === uiStrings.confirm && choice !== uiStrings.cancel,
             });
             return;
           }

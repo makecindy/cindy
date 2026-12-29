@@ -37,6 +37,8 @@ const RETRANSMIT_MIN_SHARE = 0.25;
 const HEALTHY_PEER_MIN_ACK_BYTES = 1_200;
 const HIGH_RTT_MS = 500;
 const MIN_HEALTHY_PROGRESS_WINDOWS = 3;
+const UNACKED_FLAP_WINDOW_MS = 120_000;
+const UNACKED_FLAP_THRESHOLD = 3;
 export const RELAY_UDP_DATA_COOLDOWNS_MS = [30_000, 5 * 60_000, 30 * 60_000] as const;
 export const RELAY_UDP_PROBE_COOLDOWNS_MS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
 
@@ -148,6 +150,8 @@ export class RelayUdpPath {
   private healthyProgressWindows = 0;
   private lastHealthyPeerAt = Number.NEGATIVE_INFINITY;
   private unackedStreakAt = Number.NEGATIVE_INFINITY;
+  private lastTickUp = false;
+  private unackedFlaps: number[] = [];
   private readonly sendSamples: (SendCounters & { at: number; received: number })[] = [];
 
   constructor(private readonly options: RelayUdpOptions) {
@@ -197,6 +201,8 @@ export class RelayUdpPath {
     const now = performance.now();
     this.suspendedUntil = Number.NEGATIVE_INFINITY;
     this.suspensions = 0;
+    this.lastTickUp = false;
+    this.unackedFlaps = [];
     this.preferAlternateServer = false;
     this.stalls = [];
     this.stalledPeers.clear();
@@ -457,6 +463,18 @@ export class RelayUdpPath {
       this.resetRegistration();
     }
     if (!current) return;
+    const isUpNow = this.up;
+    if (this.lastTickUp && !isUpNow && now >= this.suspendedUntil) {
+      this.unackedFlaps = this.unackedFlaps.filter((at) => now - at < UNACKED_FLAP_WINDOW_MS);
+      this.unackedFlaps.push(now);
+      if (this.unackedFlaps.length >= UNACKED_FLAP_THRESHOLD) {
+        this.unackedFlaps = [];
+        this.lastTickUp = false;
+        this.suspend('unacked-sends', now);
+        return;
+      }
+    }
+    this.lastTickUp = isUpNow;
     const probe = this.probeTiming;
     if (probe) {
       if (now - probe.startedAt >= probe.timeoutMs) {
@@ -551,6 +569,7 @@ export class RelayUdpPath {
     this.healthyProgressWindows += 1;
     if (this.healthyProgressWindows >= MIN_HEALTHY_PROGRESS_WINDOWS && this.lastHealthyProgressAt - this.healthySince >= STALL_WINDOW_MS) {
       this.suspensions = 0;
+      this.unackedFlaps = [];
       this.preferAlternateServer = false;
       this.clearHealthyProgress();
     }

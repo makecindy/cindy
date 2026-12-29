@@ -31,8 +31,10 @@ export interface RegionalImHandoffInput {
   drain(): Promise<void>;
 }
 
+export type RegionalWecomPublisher = (markdown: string, check: () => void, beforeSend?: () => Promise<void>) => Promise<void>;
+
 export interface RegionalImHandoffClaim {
-  markActive(dispatch?: RegionalImChannelDispatcher, whenTeamReady?: () => Promise<void>): void;
+  markActive(dispatch?: RegionalImChannelDispatcher, whenTeamReady?: () => Promise<void>, publishWecom?: RegionalWecomPublisher): void;
   markDraining(draining: Promise<void>): void;
   markUnconfirmed(): void;
   release(): void;
@@ -47,6 +49,7 @@ interface RegionalClaimRecord {
   state: RegionalClaimState;
   dispatch: RegionalImChannelDispatcher | undefined;
   whenTeamReady: (() => Promise<void>) | undefined;
+  publishWecom?: RegionalWecomPublisher | undefined;
   draining: Promise<void> | undefined;
 }
 
@@ -141,19 +144,30 @@ export function isRegionalImHandoffActive(profileDir: string, owner: Owner | nul
   return regionalClaimsByKey.has(imAccountExclusivityKey(profileDir, owner.dataOwnerId));
 }
 
+function activeRegionalClaim(profileDir: string, owner: Owner | null | undefined): RegionalClaimRecord | null {
+  if (!owner?.dataOwnerId) return null;
+  const claim = regionalClaimsByKey.get(imAccountExclusivityKey(profileDir, owner.dataOwnerId));
+  if (!claim || claim.state !== 'active' || claim.ownerGeneration !== owner.ownerGeneration || claim.signal.aborted) {
+    return null;
+  }
+  return claim;
+}
+
+export function isRegionalImClaimActive(profileDir: string, owner: Owner | null | undefined): boolean {
+  return activeRegionalClaim(profileDir, owner) !== null;
+}
+
 export function resolveActiveRegionalImOperation(
   profileDir: string,
   owner: Owner | null | undefined,
   request: HostIpcHandlerContext,
   channel: string,
 ): ((args: readonly unknown[]) => Promise<unknown>) | null {
-  if (!owner?.dataOwnerId) return null;
-  const claim = regionalClaimsByKey.get(imAccountExclusivityKey(profileDir, owner.dataOwnerId));
-  if (!claim || claim.state !== 'active' || claim.ownerGeneration !== owner.ownerGeneration || claim.signal.aborted) {
-    return null;
-  }
-  return claim.dispatch?.(request, channel) ?? null;
+  return activeRegionalClaim(profileDir, owner)?.dispatch?.(request, channel) ?? null;
 }
+
+export const activeRegionalWecomPublisher = (profileDir: string, owner: Owner | null | undefined) =>
+  activeRegionalClaim(profileDir, owner)?.publishWecom ?? null;
 
 export async function waitForRegionalImTeamReady(
   profileDir: string,
@@ -225,9 +239,10 @@ export async function acquireRegionalImHandoff(input: RegionalImHandoffInput): P
     }
     const isCurrent = () => regionalClaimsByKey.get(key) === record;
     return {
-      markActive(dispatch?: RegionalImChannelDispatcher, whenTeamReady?: () => Promise<void>) {
+      markActive(dispatch, whenTeamReady, publishWecom) {
         if (!isCurrent()) return;
         record.state = 'active';
+        record.publishWecom = publishWecom;
         record.dispatch = dispatch;
         record.whenTeamReady = whenTeamReady;
         record.draining = undefined;

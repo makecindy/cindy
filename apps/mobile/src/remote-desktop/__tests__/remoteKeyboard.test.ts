@@ -151,6 +151,51 @@ describe("RemoteKeyInput", () => {
     input.release(1, true);
     expect(input.latch("AltLeft")).toBeNull();
   });
+
+  it("latches right modifiers and combines ShiftRight with CapsLock", () => {
+    const input = new RemoteKeyInput();
+    input.press(1, "ShiftRight");
+    input.release(1);
+    expect(input.latch("ShiftRight")).toBe("once");
+    expect(input.uppercase()).toBe(true);
+    expect(input.press(2, "KeyA")).toEqual([down("ShiftRight"), down("KeyA")]);
+    expect(input.release(2)).toEqual([up("KeyA"), up("ShiftRight")]);
+
+    input.press("caps", KEY_CAPS);
+    input.release("caps");
+    input.press(3, "ShiftRight");
+    input.release(3);
+    expect(input.uppercase()).toBe(false);
+    expect(input.press(4, "KeyB")).toEqual([down("KeyB")]);
+    expect(input.release(4)).toEqual([up("KeyB")]);
+  });
+});
+
+describe("extended right modifier layout", () => {
+  it("maps right-side modifier codes only when the host supports extendedKeys", () => {
+    const legacy = keyboardRows("darwin", [], false, false, false).flat();
+    expect(legacy.find((c) => c.id === "ShiftRight")?.code).toBe("ShiftLeft");
+    expect(legacy.find((c) => c.id === "MetaLeft.right")?.code).toBe("MetaLeft");
+
+    const macExtended = keyboardRows("darwin", [], false, false, true).flat();
+    expect(macExtended.find((c) => c.id === "ShiftRight")?.code).toBe(
+      "ShiftRight",
+    );
+    expect(macExtended.find((c) => c.id === "MetaRight.right")?.code).toBe(
+      "MetaRight",
+    );
+    expect(macExtended.find((c) => c.id === "AltRight.right")?.code).toBe(
+      "AltRight",
+    );
+
+    const winExtended = keyboardRows("win32", [], false, false, true).flat();
+    expect(winExtended.find((c) => c.id === "AltRight.right")?.code).toBe(
+      "AltRight",
+    );
+    expect(winExtended.find((c) => c.id === "ControlRight.right")?.code).toBe(
+      "ControlRight",
+    );
+  });
 });
 
 describe("classic keyboard", () => {

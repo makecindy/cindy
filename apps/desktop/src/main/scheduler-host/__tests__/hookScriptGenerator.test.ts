@@ -5,13 +5,15 @@
  * @vitest-environment node
  */
 
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, realpathSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 
+import { SchedulerToolRegistry } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerToolRegistry';
+import { registerScheduleSetPreRunHookTool } from '../../../../../../packages/lizi-mcps/src/scheduler/setPreRunHook';
 import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
 import { pinHookDirectory } from '../hookScriptFiles';
 
@@ -912,6 +914,92 @@ describe('hook installation ownership and admission', () => {
     expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
     expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
     expect(requestText).toHaveBeenCalledTimes(1);
+  });
+
+  describe('updating the script a schedule already runs', () => {
+    const setup = (previousDir: string) => {
+      const workingDir = path.join(root, 'session');
+      mkdirSync(workingDir, { recursive: true });
+      mkdirSync(previousDir, { recursive: true });
+      const previous = path.join(previousDir, 'check.mjs');
+      writeFileSync(previous, 'process.exit(2)\n');
+      const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+      return {
+        workingDir, previous, requestText,
+        deps: { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true, requestText },
+        input: { workingDir, currentCommand: buildHookCommand(previous), keepCurrentLocation: true },
+      };
+    };
+
+    it.each([
+      ['another project', 'script', ['other', 'scripts', 'schedule-checks']],
+      ['another project', 'description', ['other', 'scripts', 'schedule-checks']],
+      ['a nested checkout', 'script', ['session', 'nested', 'scripts', 'schedule-checks']],
+      ['an unmanaged folder', 'script', ['tools']],
+    ] as const)('stops before writing when it lives in %s (%s)', async (_place, mode, location) => {
+      const f = setup(path.join(root, ...location));
+      const before = readdirSync(f.workingDir);
+
+      await expect(installHookScript(f.deps, {
+        ...f.input, ...(mode === 'script' ? { script: 'process.exit(0)' } : { description: 'Edit the check' }),
+      })).rejects.toThrow('[INVALID_PARAMS] This schedule already runs ' + f.previous);
+
+      expect(readdirSync(f.workingDir)).toEqual(before);
+      expect(readFileSync(f.previous, 'utf8')).toBe('process.exit(2)\n');
+      expect(f.requestText).not.toHaveBeenCalled();
+    });
+
+    it('leaves the session project and the schedule alone until the tool call names a directory', async () => {
+      const f = setup(path.join(root, 'other', 'scripts', 'schedule-checks'));
+      const owner = path.join(root, 'other');
+      const schedule = { id: 'fixture', name: 'check', targetSessionId: 'bound', preRunHook: { command: f.input.currentCommand } };
+      const update = vi.fn(async (_id: string, patch: object) => Object.assign(schedule, patch));
+      const registry = new SchedulerToolRegistry();
+      registerScheduleSetPreRunHookTool(registry, {
+        getScheduler: () => ({ get: async () => schedule, update }) as never,
+        hookScript: { resolveSessionWorkDir: async () => f.workingDir, install: input => installHookScript(f.deps, input) },
+      });
+      const call = async (args: object) => {
+        const result = await registry.call('schedule_set_pre_run_hook', { scheduleId: 'fixture', script: 'process.exit(0)', ...args });
+        return JSON.parse((result.content[0] as { text: string }).text);
+      };
+
+      const stopped = await call({});
+      expect(stopped).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+      expect(stopped.message).toContain('workingDir "' + owner + '"');
+      expect(update).not.toHaveBeenCalled();
+
+      expect(await call({ workingDir: owner })).toMatchObject({ ok: true, data: { attached: true, filePath: f.previous } });
+      expect(schedule.preRunHook.command).toBe(f.input.currentCommand);
+      expect(readFileSync(f.previous, 'utf8')).toBe('process.exit(0)\n');
+      expect(readdirSync(f.workingDir)).toEqual([]);
+    });
+
+    it.each(['script', 'description'] as const)('keeps a %s update in the app data directory and tests it from the project', async mode => {
+      const f = setup(path.join(root, 'fallback'));
+      const source = "process.exit(process.cwd().endsWith('session') ? 0 : 2)";
+      f.requestText.mockResolvedValue(utilitySuccess('```js\n' + source + '\n```'));
+
+      const result = await installHookScript(f.deps, { ...f.input, ...(mode === 'script' ? { script: source } : { description: 'Edit the check' }) });
+
+      expect(result.command).toBe(f.input.currentCommand);
+      expect(readFileSync(f.previous, 'utf8')).toBe(source + '\n');
+      expect(result.test.exitCode).toBe(0);
+      expect(readdirSync(f.workingDir)).toEqual([]);
+    });
+
+    it.each([
+      ['another project', ['other', 'scripts', 'schedule-checks']],
+      ['the app data directory', ['fallback']],
+    ] as const)('recreates a script deleted from %s in the project', async (_place, location) => {
+      const f = setup(path.join(root, ...location));
+      unlinkSync(f.previous);
+
+      const result = await installHookScript(f.deps, { ...f.input, scheduleName: 'check', script: 'process.exit(0)' });
+
+      expect(result.filePath).toBe(path.join(f.workingDir, 'scripts', 'schedule-checks', 'check.mjs'));
+      expect(result.test.exitCode).toBe(0);
+    });
   });
 
   it('still edits a script in place inside the project hooks directory', async () => {

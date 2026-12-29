@@ -20,9 +20,7 @@ export function pendingHarnessRuntimeMutation(
       model: intent.model,
       providerId: intent.providerId ?? null,
       effort: (intent.effort ?? null) as Effort | null,
-      fastMode: intent.targetAgentKind === 'acp'
-        ? false
-        : (intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true),
+      fastMode: intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true,
     },
   };
 }
@@ -39,9 +37,7 @@ export function stagedSelectionProfile(
     model: intent.model,
     providerId: intent.providerId ?? null,
     effort: (intent.effort ?? null) as Effort | null,
-    fastMode: intent.targetAgentKind === 'acp'
-      ? false
-      : (intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true),
+    fastMode: intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true,
   };
 }
 
@@ -186,7 +182,7 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
           effort: patch.effort !== undefined ? patch.effort : (engineChanged ? null : base.effort),
           fastMode: patch.fastMode !== undefined
             ? patch.fastMode
-            : (targetHarness === 'acp' || engineChanged ? false : base.fastMode),
+            : (engineChanged ? false : base.fastMode),
         },
         { effort: patch.effort !== undefined, fast: patch.fastMode !== undefined },
       );
@@ -241,6 +237,7 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
     const code = (error as { code?: string }).code;
     if (
       code === 'CONFLICT' ||
+      code === 'HARNESS_SWITCH_NOT_READY' ||
       code === 'NOT_FOUND' ||
       code === 'INVALID_PARAMS' ||
       code === 'PRECONDITION_FAILED' ||
@@ -259,7 +256,8 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
     ) {
       return {
         ok: false,
-        errorCode: code === 'CONFLICT' || code === 'NOT_FOUND' ? code : 'ROUTE_UNAVAILABLE',
+        errorCode: code === 'HARNESS_SWITCH_NOT_READY' ? 'CONFLICT'
+          : code === 'CONFLICT' || code === 'NOT_FOUND' ? code : 'ROUTE_UNAVAILABLE',
         message: error instanceof Error ? error.message : String(error),
       };
     }

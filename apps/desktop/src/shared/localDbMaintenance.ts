@@ -41,7 +41,13 @@ export interface DbSlimmingScheduleInput {
   backupDirectoryGrantId?: string;
 }
 
-export type DbSlimmingScheduleResult = { scheduled: true } | { scheduled: false };
+export type DbSlimmingScheduleResult = { scheduled: true; restartAttempt?: string } | { scheduled: false };
+
+export type DbSlimmingRestartOutcome = 'accepted' | 'refused';
+
+export interface DbSlimmingRestartOutcomeResult {
+  outcome: DbSlimmingRestartOutcome;
+}
 
 export type DbSlimmingStartupPhase =
   | 'preparing'

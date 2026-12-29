@@ -11,6 +11,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { hostIpcFingerprint, type HostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { ProviderView } from '@cindy/model-providers';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../../desktop/src/main/appSessionState.js';
+import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import { runDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { createDbClientForHandle } from '../../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../../desktop/src/main/localDb/client/current.js';
@@ -116,7 +117,7 @@ async function fixture(t: TestContext) {
   cleanup.after(() => controllers.close());
   const state = {
     epoch: 0, allowed: true, sent: 0, writable: true, remoteCaller: false, calls: 0,
-    beforeSend: () => {}, afterHandler: () => {}, afterWrite: () => {}, entered: () => {},
+    beforeSend: () => {}, remoteWait: async () => {}, afterHandler: () => {}, afterWrite: () => {}, entered: () => {},
     preference: async () => {}, afterCommit: () => {}, effects: [] as string[],
   };
   const link: ProviderGroupRemoteLinkPort = {
@@ -125,6 +126,7 @@ async function fixture(t: TestContext) {
       state.beforeSend();
       options?.preSend?.();
       state.sent++;
+      await state.remoteWait();
       return { ok: true, result: (args[0] as { action: string }).action === 'view'
         ? remoteGroupView([LOCAL_MEMBER]) : { respondedAt: Date.now(), result: { approved: true } } };
     },
@@ -140,6 +142,17 @@ async function fixture(t: TestContext) {
       rebalanceSuggestion: async id => ({ kind: 'plugin-switch', memberKey: 'local', label: id }),
       accountResult: () => ({ checks: [{ agent: 'codex' }] }) },
     keyChecks: () => [{ providerId: 'work-key', checks: [{ agent: 'pi' }] }],
+    fastPolicy: {
+      eligible: () => true, readGroup: id => groups.readProviderGroup(id), selfDeviceId: () => 'here',
+      store: {
+        prepare: async (_group, allowFast, _devices, check) => { check(); return { revision: 1, allowFast }; },
+        receive: async (_origin, command, _self, check) => { check(); state.effects.push('bound ' + command.binding?.sessionId); return command; },
+        acknowledge: async (_group, device, _revision, check) => { check(); state.effects.push('ack ' + device); },
+      },
+      send: async (_device, _command, check) => { check(); return true; },
+      peerCachesPolicy: async () => false,
+      notify: async () => {},
+    },
     config: {
       groups, bindings, profileDir: profile, withAvailabilityPolicyMutation, admission: () => occupancy.admission,
       listLocalAccounts: async () => views, profileHoldGeneration: () => holdGen, isHeldForDesktop: () => held,
@@ -392,4 +405,59 @@ test('a read loses authority on writer replacement or a new DB epoch before fina
   f.state.afterHandler = () => {};
   await assert.rejects(w.invoke(save));
   assert.equal(f.groups.readProviderGroup('anthropic'), null);
+});
+
+const peer = <T>(run: () => Promise<T>) => runDeviceLinkInvokeContext({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'peer' }, run);
+function linkedSource(assertCurrent = () => {}) {
+  const owner = getActiveDataOwnerPushStamp();
+  return { controller: 'peer', owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
+    signal: new AbortController().signal, assertCurrent, assertBeforeCommit: assertCurrent };
+}
+const within = <T>(work: Promise<T>, ms = 5_000) => Promise.race([work,
+  new Promise<never>((_, reject) => setTimeout(() => reject(new Error('linked request waited on the window queue')), ms).unref())]);
+
+test('a linked conditional write and pick complete while a local remote-manage still waits for the other computer', async t => {
+  const f = await fixture(t), w = await f.open();
+  const saved = await w.invoke(save) as ProviderGroupView;
+  const reached = Promise.withResolvers<void>(), reply = Promise.withResolvers<void>();
+  f.state.remoteWait = () => { reached.resolve(); return reply.promise; };
+  const managing = w.invoke(manage);
+  await reached.promise;
+  const updated = await within(peer(() => f.core.inbound.conditionalWrite(linkedSource(),
+    { action: 'save-if-current', providerId: 'anthropic', expectedConfig: saved.config, config: { ...save.config, autoSwitch: false } }))) as ProviderGroupView;
+  assert.equal(updated.config?.autoSwitch, false);
+  assert.equal(f.groups.readProviderGroup('anthropic')?.autoSwitch, false);
+  assert.deepEqual(await within(peer(() => f.core.inbound.read(null, { action: 'session-group', sessionId: 's1' }))), { providerId: 's1', groupDeviceId: null });
+  await within(peer(() => f.core.inbound.bindFastPolicy(linkedSource(), { group: 'anthropic', sessionId: 'picked' })));
+  await within(peer(() => f.core.inbound.bindFastPolicy(linkedSource(), { group: 'anthropic', deviceId: 'lab', sessionId: 'sent' })));
+  assert.deepEqual(f.state.effects.filter(effect => /^(bound|ack) /.test(effect)), ['bound picked', 'ack lab']);
+  await assert.rejects(peer(() => f.core.inbound.conditionalWrite(linkedSource(),
+    { action: 'save-if-current', providerId: 'anthropic', expectedConfig: saved.config, config: save.config })));
+  reply.resolve();
+  assert.deepEqual(await managing, { approved: true });
+});
+
+test('linked requests are narrowed, need a device link, count as pending on close and are refused once closing', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.core.inbound.read(null, { action: 'get', providerId: 'work-key' }), /PERMISSION_DENIED/);
+  await assert.rejects(peer(() => f.core.inbound.read(null, { action: 'list' })), /UNSUPPORTED_CAPABILITY/);
+  await assert.rejects(peer(() => f.core.inbound.conditionalWrite(linkedSource(), save)), /UNSUPPORTED_CAPABILITY/);
+  await assert.rejects(peer(() => f.core.inbound.rebalance(linkedSource(), { action: 'account-test', providerId: 'openai', accountId: 'x', agent: 'pi' })),
+    /UNSUPPORTED_CAPABILITY/);
+  assert.equal((await peer(() => f.core.inbound.read(null, { action: 'get', providerId: 'work-key' })) as ProviderGroupView).providerId, 'work-key');
+  await assert.rejects(peer(() => f.core.inbound.read({ assertCurrent() { throw new Error('peer left'); } }, { action: 'get', providerId: 'work-key' })), /peer left/);
+  const started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  f.state.preference = () => { started.resolve(); return gate.promise; };
+  const choosing = peer(() => f.core.inbound.rebalance(linkedSource(), preference));
+  await started.promise;
+  let closed = false;
+  const closing = f.core.close().then(() => { closed = true; });
+  for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
+  await assert.rejects(peer(() => f.core.inbound.read(null, { action: 'get', providerId: 'work-key' })), /PRECONDITION_FAILED/);
+  gate.resolve();
+  await assert.rejects(choosing);
+  await closing;
+  assert.equal(closed, true);
+  assert.equal(readProviderGroupRebalanceDisabled('s1'), false);
 });

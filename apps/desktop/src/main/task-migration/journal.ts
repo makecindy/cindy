@@ -20,7 +20,18 @@ export interface IncomingMigration {
   stage: 'receiving' | 'active' | 'cancelled';
   receiveFailed?: true;
   commitPending?: boolean;
-  copyProof?: { digest: string; messageId: string; directory: string; provider: string };
+  copyProof?: {
+    digest: string;
+    messageId: string;
+    directory: string;
+    provider: string;
+    dividerId?: string;
+    autoContinue?: true;
+    prompt?: string;
+    accepting?: string;
+    images?: import('./taskImageCore.js').TaskImageProof;
+    repository?: import('./copyReceiptCore.js').RepositoryProof;
+  };
   commitWriter?: { pid: number; nonce: string };
   workingDir: string;
   workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string; sourceWorkingDir?: string }>;

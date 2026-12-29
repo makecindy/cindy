@@ -1,10 +1,10 @@
 import { promises as fsp } from 'node:fs';
 
 import { createLogger } from '../logger.js';
+import { getSharp, type SharpModule } from '../utils/lazySharp.js';
 
 const log = createLogger('file-browser/thumbnail');
 
-type SharpModule = (typeof import('sharp'))['default'];
 let sharpInstance: SharpModule | null = null;
 let sharpLoadAttempted = false;
 
@@ -12,9 +12,7 @@ function loadSharp(): SharpModule | null {
   if (sharpLoadAttempted) return sharpInstance;
   sharpLoadAttempted = true;
   try {
-    const req: NodeJS.Require =
-      typeof require !== 'undefined' ? require : (eval('require') as NodeJS.Require);
-    sharpInstance = req('sharp') as SharpModule;
+    sharpInstance = getSharp();
   } catch (err) {
     log.warn('sharp unavailable, file thumbnails disabled', {
       error: err instanceof Error ? err.message : String(err),

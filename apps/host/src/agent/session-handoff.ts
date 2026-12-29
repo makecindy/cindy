@@ -15,16 +15,17 @@ import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/h
 import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
+import type { RemoteSessionCreation } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
-import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
 import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
@@ -261,6 +262,7 @@ export function createHostSessionHandoff(ports: {
     }
   }
 
+  const localProviders = new WeakMap<RemoteSessionCreation, string>();
   const create = createRemoteSessionOpener({
     openSession,
     captureOwner: () => captureOwner(true),
@@ -286,8 +288,9 @@ export function createHostSessionHandoff(ports: {
       const agent = input.agentKind ?? source?.agentKind;
       const views = await ports.readProviders();
       assertOwner();
+      const localProvider = localProviders.get(input);
       const execution = resolveSessionExecutionSelection({
-        selection: { ...input, fastMode: input.fast },
+        selection: { ...input, fastMode: input.fast, ...(localProvider ? { providerId: localProvider } : {}) },
         source,
         availableAgents: ports.agents(),
         availableModels: agent ? views.flatMap(provider => provider.models[agent] ?? []) : [],
@@ -360,6 +363,10 @@ export function createHostSessionHandoff(ports: {
   return {
     send: (params: SessionHandoffSendParams) => send(params),
     sendFirstGroupTaskInput, create, listProjects,
+    createOnLocalProvider(id: string, input: RemoteSessionCreation, providerId: string, guard: TaskActionDeliveryGuard) {
+      localProviders.set(input, providerId);
+      return create(id, input, guard);
+    },
     capturePrivateTopicDelivery,
     sendPrivateTopic: (params: SessionHandoffSendParams, proof: PrivateTopicDelivery) => send(params, undefined, proof),
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
@@ -374,10 +381,18 @@ export function createHostSessionHandoff(ports: {
       const views = await ports.readProviders();
       assertOwner();
       const available = ports.agents();
-      const pluginEngineViews = listPluginEngineViews();
-      const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
       if (!request.snapshotOnly) await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
-      const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+      assertOwner();
+      const modelGroupsConfig = readModelGroupsConfig();
+      const wantPluginEngines = !request.agent || request.agent === 'acp';
+      const pluginEngineViews = request.snapshotOnly
+        ? listPluginEngineViews()
+        : await listPluginEngineViewsForAdmission(
+            wantPluginEngines ? { selection: 'all' } : { selection: localPluginModelTargets(modelGroupsConfig) },
+          );
+      assertOwner();
+      const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
+      const routeDiscovery = buildAiModelGroupDiscovery(modelGroupsConfig, {
         providers: views,
         pluginEngines: pluginEngineViews,
       });

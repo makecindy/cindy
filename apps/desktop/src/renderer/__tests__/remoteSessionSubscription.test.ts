@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import {
   createRemoteSessionSubscription,
   ensureActiveRemoteSessionSubscription,
@@ -8,13 +9,15 @@ import {
 
 const statusListeners = new Set<(p: { status: 'stopped' | 'connecting' | 'online' }) => void>();
 const controlListeners = new Set<(p: { deviceId: string; enabled: boolean }) => void>();
+const revokedListeners = new Set<(p: { deviceId: string }) => void>();
 const subscribe = vi.fn(async (_deviceId: string, _topics: string[]) => ({ ok: true as const }));
 const unsubscribe = vi.fn(async () => ({ ok: true }));
 Object.assign(window, { electronAPI: { deviceLink: { subscribe, unsubscribe,
   onStatusChanged: (cb: (p: { status: 'stopped' | 'connecting' | 'online' }) => void) => { statusListeners.add(cb); return () => { statusListeners.delete(cb); }; },
   onControlTargetChanged: (cb: (p: { deviceId: string; enabled: boolean }) => void) => { controlListeners.add(cb); return () => { controlListeners.delete(cb); }; },
+  onAccessRevoked: (cb: (p: { deviceId: string }) => void) => { revokedListeners.add(cb); return () => { revokedListeners.delete(cb); }; },
 } } });
-afterEach(() => { subscribe.mockReset().mockResolvedValue({ ok: true }); unsubscribe.mockClear(); });
+afterEach(() => { revokedDevicesStore.clearAll(); subscribe.mockReset().mockResolvedValue({ ok: true }); unsubscribe.mockClear(); });
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
 
 it('reuses the creation-time subscription for first send until the link is stopped', async () => {
@@ -222,5 +225,31 @@ it('retries transient unsubscribe failures with bounded backoff and cancels retr
     third.release();
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('fails fast without wire subscribe when peer is revoked and clears ack on revocation', async () => {
+  revokedDevicesStore.markRevoked('revoked-mac');
+  const blocked = createRemoteSessionSubscription('revoked-mac', 'sess');
+  await expect(blocked.subscribe()).rejects.toThrow('DEVICE_LINK_ACCESS_REVOKED');
+  expect(subscribe).not.toHaveBeenCalled();
+  blocked.release();
+
+  revokedDevicesStore.clearRevoked('revoked-mac');
+  const active = createRemoteSessionSubscription('revoked-mac', 'sess');
+  try {
+    await active.subscribe();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(await hasAcknowledgedRemoteSessionSubscription('revoked-mac', 'sess')).toBe(true);
+    revokedListeners.forEach(cb => cb({ deviceId: 'revoked-mac' }));
+    expect(await hasAcknowledgedRemoteSessionSubscription('revoked-mac', 'sess')).toBe(false);
+    revokedDevicesStore.markRevoked('revoked-mac');
+    await expect(active.subscribe()).rejects.toThrow('DEVICE_LINK_ACCESS_REVOKED');
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    revokedDevicesStore.clearRevoked('revoked-mac');
+    await active.subscribe();
+    expect(subscribe).toHaveBeenCalledTimes(2);
+  } finally {
+    active.release();
   }
 });

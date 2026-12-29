@@ -5,12 +5,14 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { clearDbSlimmingRequest, writeDbSlimmingRequest } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import { assembleHostMaintenanceRuntime, bootHostMaintenanceRuntime } from '../../assembly/host-maintenance-runtime.js';
 import { pinMaintenanceControl, readHostEndpoint, readHostProcessStatus, requestHostStop } from '../../control.mjs';
 import { createMaintenanceDrain } from '../../maintenance-drain.js';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { watchReleaseProbe, writeFakeTreeObserverHelper } from '../../test-support/fake-tree-observer.js';
 import { createHostMaintenanceSupervisor } from './maintenanceSupervisorProcessCore.js';
+import { DB_SLIMMING_MAINTENANCE_BOT_ID } from './maintenanceReceiptKindsCore.js';
 import {
   createHelperBinaryTreeObserver,
   HOST_TREE_OBSERVER_BIN_ENV,
@@ -263,6 +265,72 @@ test('a real workspace receipt hands over through a supervised restart: replaced
       successorAlive: true,
       active: outcome.instanceId,
     },
+  );
+});
+
+test('a real supervisor never registers a workspace receipt under the database id and refuses a workspace stop while a database marker claims the same receipt', { skip: needsObserver, timeout: 180_000 }, async (context) => {
+  const h = startSupervised(context);
+  const first = await h.supervisor.startInitialHost();
+  const gen1 = h.marker(first.instanceId);
+  const reservedSource = path.join(ownerScopedPath(h.profileDir, OWNER_ID), 'bots', DB_SLIMMING_MAINTENANCE_BOT_ID, 'workspace');
+  fs.mkdirSync(reservedSource, { recursive: true, mode: 0o700 });
+  const reserved = await call(gen1, 'schedule', {
+    botId: DB_SLIMMING_MAINTENANCE_BOT_ID,
+    target: path.join(h.root, 'reserved-target'),
+  });
+  const reservedStatus = await call(gen1, 'status', { botId: DB_SLIMMING_MAINTENANCE_BOT_ID });
+  assert.deepEqual(
+    {
+      refused: reserved.status !== 200,
+      registered: h.events.filter(event => event.type === 'receipt-registered').length,
+      phase: reservedStatus.body.phase,
+    },
+    { refused: true, registered: 0, phase: 'none' },
+  );
+
+  const receiptId = await scheduleMove(h, gen1, 'bot-d');
+  writeDbSlimmingRequest(h.profileDir, {
+    version: 1,
+    id: receiptId,
+    ownerId: OWNER_ID,
+    createdAt: 2_000,
+    scannedAt: 2_000,
+    archivedBeforeMs: 1_000,
+    archiveAgeMonths: 3,
+    deletedTaskCount: 0,
+    archivedTaskCount: 0,
+    messageCount: 0,
+    beforeBytes: 8,
+    backupEnabled: false,
+    phase: 'scheduled',
+  });
+  const ambiguous = await call(gen1, 'restart', { receiptId });
+  assert.deepEqual(
+    {
+      refused: ambiguous.status !== 200,
+      alive: alive(first.pid),
+      active: h.supervisor.currentHost()?.instanceId,
+      inFlight: h.supervisor.isRestartInFlight(),
+      phase: (await call(gen1, 'status', { botId: 'bot-d' })).body.phase,
+    },
+    { refused: true, alive: true, active: first.instanceId, inFlight: false, phase: 'pending' },
+  );
+
+  clearDbSlimmingRequest(h.profileDir);
+  const retry = await call(gen1, 'restart', { receiptId });
+  assert.equal(retry.status, 200, JSON.stringify(retry));
+  const outcome = await h.supervisor.waitForRestart();
+  assert.ok(outcome?.ok, JSON.stringify(outcome));
+  const gen2 = h.marker(outcome.instanceId);
+  assert.deepEqual(
+    {
+      predecessorAlive: alive(first.pid),
+      bound: gen2.boundReceipts,
+      recovery: gen2.recovery,
+      phase: (await call(gen2, 'status', { botId: 'bot-d' })).body.phase,
+      prepared: h.events.filter(event => event.type === 'restart-prepared').length,
+    },
+    { predecessorAlive: false, bound: [receiptId], recovery: { ok: true }, phase: 'completed', prepared: 1 },
   );
 });
 

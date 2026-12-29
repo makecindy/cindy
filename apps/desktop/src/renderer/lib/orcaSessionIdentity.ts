@@ -1,5 +1,6 @@
-import type { OrcaRole, Session } from '@/lib/ccAgent.types';
+import { isTaskListSession as taskListSession, isSearchableSession as searchableSession, type SessionSearchScope } from '@cindy/maker-shared/session-identity';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker';
+import type { OrcaRole, Session } from '@/lib/ccAgent.types';
 import { getSessionFor, orcaWorkflowsFor } from '@/lib/makerTransport';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { botRouteForOwnedSession, readLoadedBotProfiles } from '@/features/bots/botSessionOwners';
@@ -12,18 +13,27 @@ export function isOrcaWorkerSession(session: { orcaRole?: OrcaRole | null }): bo
   return session.orcaRole === 'worker';
 }
 
-export function isArchivedOrcaWorkerSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
-  return isOrcaWorkerSession(session) && session.status === 'archived';
+export function isArchivedOrcaWorkerSession(session: {
+  orcaRole?: OrcaRole | null;
+  orcaRemoteLead?: OrcaRemoteLead | null;
+  status?: string;
+}): boolean {
+  return session.status === 'archived' && (isOrcaWorkerSession(session) || session.orcaRemoteLead != null);
 }
 
-export function isTaskListSession(
-  session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null },
+export function isOrcaWorkerHistory(session: Pick<Session, 'orcaRole' | 'status' | 'orcaRemoteLead'>): boolean {
+  return isArchivedOrcaWorkerSession(session) || session.orcaRemoteLead?.releasedAt != null;
+}
+
+export function isTaskListSession(session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null }): boolean {
+  return taskListSession(session);
+}
+
+export function isSearchableSession(
+  session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null; status?: string },
+  scope: SessionSearchScope = 'all',
 ): boolean {
-  return !isOrcaWorkerSession(session) && !session.orcaRemoteLead;
-}
-
-export function isSearchableSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
-  return !isOrcaWorkerSession(session) || isArchivedOrcaWorkerSession(session);
+  return searchableSession(session, scope);
 }
 
 export function formatOrcaLeadTitle(title: string | null | undefined): string {
@@ -52,17 +62,17 @@ export function orcaWorkerSessionRoute(leadSessionId: string, workerSessionId: s
   return `/cc-agent/${encodeURIComponent(leadSessionId)}?${params}`;
 }
 
-function loadedBotChatRoute(sessionId: string): string | null {
+function loadedBotChatRoute(sessionId: string, messageClientId?: string): string | null {
   const profiles = readLoadedBotProfiles();
   if (!profiles) return null;
-  const route = botRouteForOwnedSession(profiles, sessionId)?.route;
+  const route = botRouteForOwnedSession(profiles, sessionId, messageClientId)?.route;
   return route && !route.startsWith('/cc-agent/') ? route : null;
 }
 
 export async function resolveSessionRoute(
   sessionId: string,
   session?: Pick<Session, 'orcaRole'> & Partial<Pick<Session, 'source' | 'status'>> | null,
-  options?: { remote?: boolean },
+  options?: { remote?: boolean; messageClientId?: string },
 ): Promise<string> {
   const targetSession = session ?? (await getSessionFor(sessionId).catch(() => null));
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(targetSession?.source)) return '/cc-agent';
@@ -79,7 +89,7 @@ export async function resolveSessionRoute(
     return workflow ? orcaWorkerSessionRoute(workflow.leadSessionId, sessionId) : '/cc-agent';
   }
 
-  const botRoute = options?.remote ? null : loadedBotChatRoute(sessionId);
+  const botRoute = options?.remote ? null : loadedBotChatRoute(sessionId, options?.messageClientId);
   if (botRoute) return botRoute;
 
   return `/cc-agent/${sessionId}`;

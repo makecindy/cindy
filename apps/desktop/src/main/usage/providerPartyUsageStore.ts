@@ -4,7 +4,8 @@ import path from 'node:path';
 
 import { providerYears } from './recapProviderYears.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
-import { providerShareUsageRangeStart, providerUsageLocalDay as localDay } from './providerUsageDates.js';
+import { providerShareUsageRangeStart, providerShareUsageWindowStart, providerUsageLocalDay as localDay } from './providerUsageDates.js';
+import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
 import type { ProviderShareUsageRange } from '../../shared/providerShare.js';
 
@@ -14,6 +15,7 @@ const RETAIN_DAYS = 400;
 const MAX_ROWS = 20_000;
 const FLUSH_DELAY_MS = 1_000;
 const REPORT_DAY_CUSHION = 2;
+const REPORT_SOURCE_DAY_CUSHION = REPORT_DAY_CUSHION + 2;
 
 export type ProviderUsageParty =
   | { kind: 'local' }
@@ -103,12 +105,18 @@ function parseRow(value: unknown): PartyUsageRow | null {
   };
 }
 
-export function createProviderPartyUsageStore(filePath: string, options: { now?: () => number } = {}) {
+export interface ProviderPartyUsageStoreOptions {
+  now?: () => number;
+  transactionCheck?: () => void;
+}
+
+export function createProviderPartyUsageStore(filePath: string, options: ProviderPartyUsageStoreOptions = {}) {
   const now = options.now ?? Date.now;
   let rows: Map<string, PartyUsageRow> | null = null;
   let recap: { day: string; years: ReturnType<typeof providerYears> } | undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writing: Promise<void> = Promise.resolve();
+  let dirty = false;
 
   const keyOf = (row: Pick<PartyUsageRow, 'day' | 'providerId' | 'party' | 'deviceId' | 'memberKey' | 'kind' | 'model'>) =>
     JSON.stringify([row.day, row.providerId, row.party, row.deviceId, row.memberKey, row.kind, row.model]);
@@ -142,6 +150,10 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
     const map = load();
     prune(map);
     const body = JSON.stringify({ version: FILE_VERSION, rows: [...map.values()] });
+    if (options.transactionCheck) {
+      await writeAtomicJsonFile(filePath, body, { mode: 0o600, assertWritable: options.transactionCheck });
+      return;
+    }
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
     try {
@@ -154,6 +166,10 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
 
   function scheduleFlush(): void {
     recap = undefined;
+    if (options.transactionCheck) {
+      dirty = true;
+      return;
+    }
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
@@ -214,7 +230,7 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
 
     groupReport(ownerDeviceId: string, sinceDay: string | null): ProviderGroupUsageReportRow[] {
       const out: ProviderGroupUsageReportRow[] = [];
-      const reportSinceDay = sinceDay ? shiftDay(sinceDay, -REPORT_DAY_CUSHION) : null;
+      const reportSinceDay = sinceDay ? shiftDay(sinceDay, -REPORT_SOURCE_DAY_CUSHION) : null;
       for (const row of load().values()) {
         if (row.party !== 'group' || row.deviceId !== ownerDeviceId || !row.memberKey) continue;
         if (reportSinceDay && row.day < reportSinceDay) continue;
@@ -300,6 +316,28 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
       return { local: local[0] ?? null, devices: devices.sort(recent), relays: relays.sort(recent) };
     },
 
+    tokenSnapshot(providerId: string, days: number, at = now()): {
+      available: boolean; windowStart: string; windowEnd: string; nextWindowAt: number;
+      models: Array<{ model: string; tokens: number }>;
+    } {
+      const start = providerShareUsageWindowStart(days, at);
+      const end = localDay(at);
+      const date = new Date(at);
+      const models = new Map<string, number>();
+      for (const row of load().values()) {
+        if (row.providerId !== providerId || (row.party !== 'local' && row.party !== 'device') || row.day < start || row.day > end) continue;
+        const tokens = row.inputTokens + row.outputTokens;
+        models.set(row.model, (models.get(row.model) ?? 0) + tokens);
+      }
+      return {
+        available: true,
+        windowStart: start,
+        windowEnd: end,
+        nextWindowAt: new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime(),
+        models: [...models].map(([model, tokens]) => ({ model, tokens })),
+      };
+    },
+
     history(providerId: string): ProviderPartyUsageHistory {
       const self: ProviderPartyDailyUsage = { lastUsedAt: null, days: [] };
       const relays = new Map<string, ProviderPartyDailyUsage & { deviceId: string }>();
@@ -350,6 +388,19 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
     },
 
     async flush(): Promise<void> {
+      if (options.transactionCheck) {
+        if (!dirty) return;
+        dirty = false;
+        const run = writing.then(writeNow);
+        writing = run.catch(() => undefined);
+        try {
+          await run;
+        } catch (error) {
+          dirty = true;
+          throw error;
+        }
+        return;
+      }
       if (timer) {
         clearTimeout(timer);
         timer = null;

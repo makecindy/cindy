@@ -324,6 +324,20 @@ describe('createPendingWriteTracker', () => {
     release();
   });
 
+  it('compares array fields by element value so matching extraDirs echoes do not trigger reseed', () => {
+    const tracker = createPendingWriteTracker();
+    const release = tracker.track('s1', ['extraDirs']);
+    expect(tracker.filterPatch('s1', { extraDirs: ['/a', '/b'] }, { extraDirs: ['/a', '/b'] })).toEqual({});
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(false);
+    tracker.noteMaskedValue('s1', 'extraDirs', ['/a', '/b'], ['/a', '/b']);
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(false);
+    expect(tracker.filterPatch('s1', { extraDirs: ['/a', '/c'] }, { extraDirs: ['/a', '/b'] })).toEqual({});
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(true);
+    tracker.noteMaskedValue('s1', 'extraDirs', ['/a'], ['/a', '/b']);
+    expect(tracker.consumeMaskedPush('s1', ['extraDirs'])).toBe(true);
+    release();
+  });
+
   it('遮蔽标记随计数归零清除,不污染下一笔写;无遮蔽时 consume 为 false', () => {
     const tracker = createPendingWriteTracker();
     const r1 = tracker.track('s1', ['title']);
@@ -344,6 +358,23 @@ describe('createPendingWriteTracker', () => {
     expect(tracker.filterPatch('s2', { pinnedAt: null })).toEqual({ pinnedAt: null });
     r2();
     expect(tracker.filterPatch('s1', { pinnedAt: null })).toEqual({ pinnedAt: null });
+  });
+
+  it('release 仅在计数归零且仍有未消费的遮蔽标记时返回 true', () => {
+    const tracker = createPendingWriteTracker();
+    const rWide = tracker.track('s1', ['model', 'effort']);
+    const rNarrow = tracker.track('s1', ['effort']);
+    tracker.filterPatch('s1', { model: 'C', effort: 'max' });
+    expect(rWide()).toBe(true);
+    expect(rWide()).toBe(false);
+    expect(tracker.consumeMaskedPush('s1', ['effort'])).toBe(true);
+    expect(rNarrow()).toBe(false);
+
+    const r1 = tracker.track('s1', ['model']);
+    const r2 = tracker.track('s1', ['model']);
+    tracker.filterPatch('s1', { model: 'D' });
+    expect(r1()).toBe(false);
+    expect(r2()).toBe(true);
   });
 });
 

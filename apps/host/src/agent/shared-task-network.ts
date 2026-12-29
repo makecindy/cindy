@@ -19,6 +19,7 @@ export interface SharedTaskNetworkPorts {
   selection(): Selection;
   displayName(): string | null;
   member(route: Readonly<Route>, check: Check): Promise<AgentNetClient>;
+  ownsPrivateRelay?(route: Readonly<Route>, subject: string, check: Check): boolean;
   serverApi: ReturnType<typeof createHostServerApi>;
   outboundFetch(input: Parameters<typeof fetch>[0], init: RequestInit, beforeDispatch: Check): Promise<Response>;
   openSocket(...args: [...Parameters<HostSharingNetwork['createWebSocket']>, Check]): ReturnType<HostSharingNetwork['createWebSocket']>;
@@ -58,6 +59,12 @@ export function captureSharedTaskNetwork(ports: SharedTaskNetworkPorts, deviceId
     member(route) {
       check();
       return members.get(origin(route))?.() ?? null;
+    },
+    ownsPrivateRelay(route) {
+      check();
+      const owned = ports.ownsPrivateRelay?.(Object.freeze({ ...route }), subject, check) === true;
+      check();
+      return owned;
     },
     async legacyRequest(path, options) {
       const beforeDispatch = () => {

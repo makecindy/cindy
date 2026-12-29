@@ -3,12 +3,12 @@ import { createHash } from 'node:crypto';
 import type { Maker, Session, SendOrigin, AskUserQuestionImageAttachment } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice } from '../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { stampMobileClientOrigin } from './mobileClientPromptNote.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from './queuedInputOrigin.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
-import { hasChannelQuestionRoute, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { hasChannelQuestionRoute, isOwnerChannelQuestionAnswer, isOwnerDirectImOrigin, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
 
 type Input = { targetSessionId: string; message: string; persistedContent: string; clientId: string;
   meta: NonNullable<Awaited<ReturnType<Maker['getSessionMeta']>>>; inheritTargetPlanMode: true;
@@ -20,12 +20,13 @@ export function submitIpcQuestionAnswer(session: Session, requestId: string, dec
   return rendererAnswer.run(trustedRenderer ? { session, requestId } : null, () => session.submitAsyncQuestionAnswer(requestId, decision));
 }
 
-export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId }: {
+export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId, noteUserAnswer }: {
   maker: Pick<Maker, 'getSession' | 'getSessionMeta'>;
   inputCoordinator: Pick<AgentInputCoordinator, 'getProjection' | 'getGeneration' | 'getInputAbortSignal' | 'ensureQueueRestored' |
     'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume'>;
   buildSessionControlInputItem(input: Input): Promise<AgentInputQueuedMessage>;
   noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void;
+  noteUserAnswer(sessionId: string, clientId: string): void;
 }) {
   return async (session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]) => {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
@@ -69,8 +70,11 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
+    const ownDevice = rendererInput || readDeviceLinkModelSelectionOrigin() === 'owner';
+    if (!sharedTask && (ownDevice || (channelAnswer ? isOwnerChannelQuestionAnswer(origin)
+      : origin?.surface !== 'im' || isOwnerDirectImOrigin(origin)))) noteUserAnswer(session.id, item.clientId);
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
-      const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
+      const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
       });
       if (outcome === 'steered' || outcome === 'queued') {

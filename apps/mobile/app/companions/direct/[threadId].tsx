@@ -61,7 +61,7 @@ export default function CompanionDirectMessages() {
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const { subscribe, unsubscribe } = useDeviceLinkActions();
-  const { value, error, online, hostOffline, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(
+  const { value, error, online, hostOffline, refresh, settledRevision } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(
     deviceId,
     'maker:bot-direct-message-thread:get',
     [threadId, botId],
@@ -74,7 +74,7 @@ export default function CompanionDirectMessages() {
   );
   const [pulling, setPulling] = useState(false);
   const pullFallback = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => { setPulling(false); }, [value, error]);
+  useEffect(() => { setPulling(false); }, [value, error, settledRevision]);
   useEffect(() => () => clearTimeout(pullFallback.current), []);
   const pullRefresh = useCallback(() => {
     refresh();

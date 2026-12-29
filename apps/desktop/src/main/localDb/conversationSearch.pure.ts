@@ -1,13 +1,26 @@
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-import type {
-  ConversationSearchContentHit,
-  ConversationSearchResultItem,
-  ConversationSearchSessionSummary,
-  ConversationSearchSortBy,
+import {
+  foldConversationSearchCase,
+  parseConversationSearchQuery,
+} from '@cindy/maker-shared/conversation-search';
+import {
+  extractCompoundSearchTokens,
+  type ConversationSearchContentHit,
+  type ConversationSearchResultItem,
+  type ConversationSearchSessionSummary,
+  type ConversationSearchSortBy,
 } from '../../shared/conversationSearch.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import {
+  isOrcaCommunicationObject,
+  isSingleKeyTextObject,
+  isSingleTextBlockObject,
+  isStructuredAssistantContentObject,
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+} from '../../shared/messageContentShape.js';
 
 export type FuzzyTitleMatch = FuzzyMatchResult;
 
@@ -104,6 +117,11 @@ export function mergeConversationSearchResults({
       if (existing.titleScore !== null) {
         existing.matchKind = 'both';
         existing.rankScore += 50_000 + hit.score * 10;
+      } else {
+        const candidateRankScore = 1_000_000 + hit.score * 10 - i;
+        if (candidateRankScore > existing.rankScore) {
+          existing.rankScore = candidateRankScore;
+        }
       }
       continue;
     }
@@ -190,28 +208,99 @@ export function normalizeConversationContentPreview(
   query: string,
   max = 180,
   agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
 ): NormalizedConversationContentPreview {
-  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta);
-  const ranges = keywordRanges(visibleText, query);
-  const snippet = ranges.length > 0 ? visibleSnippet(visibleText, ranges[0], max) : null;
+  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta, options);
+  const anchor = primaryKeywordRange(visibleText, query);
+  const snippet = anchor ? visibleSnippet(visibleText, anchor, max) : null;
   return {
     preview: textPreview(visibleText, max),
     snippet,
-    keywordMatchedVisibleText: ranges.length > 0,
+    keywordMatchedVisibleText: anchor !== null,
   };
 }
 
-export function visibleMessageTextForConversationSearch(role: string, content: unknown, agentMeta?: string | null): string {
-  const text = visibleMessageText(role, content);
+export function visibleMessageTextForConversationSearch(
+  role: string,
+  content: unknown,
+  agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
+): string {
+  const text = visibleMessageText(role, content, options);
   const meta = tryParseJsonLike(agentMeta ?? '') as { origin?: { kind?: unknown } } | null;
   const displayText = role === 'user' && meta?.origin?.kind === 'session'
     ? forwardedRequestDisplayText(text) : text;
   return displayText.replace(/\s+/g, ' ').trim();
 }
 
-export function visibleMessageText(role: string, content: unknown, options?: { preserveWhitespace?: boolean }): string {
-  const parsed = typeof content === 'string' ? tryParseJsonLike(content) : content;
-  const rawText = roleVisibleText(role, parsed);
+function tryUnwrapSerializedJsonString(value: string): string | null {
+  if (
+    value.length < 2 ||
+    value[0] !== '"' ||
+    value[value.length - 1] !== '"' ||
+    value !== value.trim()
+  ) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return typeof parsed === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function roleVisibleTextFromParsedString(role: string, raw: string, parsed: unknown): string {
+  if (role === 'user') {
+    if (
+      isStructuredUserContentObject(parsed) ||
+      isOrcaCommunicationObject(parsed) ||
+      isSingleTextBlockObject(parsed) ||
+      isStructuredContentBlockArray(parsed)
+    ) {
+      return userVisibleText(parsed);
+    }
+    return isSyntheticTriggerText(raw) ? '' : raw;
+  }
+  if (role === 'assistant') {
+    if (isStructuredContentBlockArray(parsed)) {
+      return textBlocksText(parsed);
+    }
+    if (isSingleTextBlockObject(parsed) || isSingleKeyTextObject(parsed)) {
+      return parsed.text;
+    }
+    if (isStructuredAssistantContentObject(parsed)) {
+      return assistantVisibleText(parsed);
+    }
+    return raw;
+  }
+  return roleVisibleText(role, parsed);
+}
+
+export function visibleMessageText(
+  role: string,
+  content: unknown,
+  options?: { preserveWhitespace?: boolean; alreadyProjected?: boolean },
+): string {
+  let rawText: string;
+  if (typeof content === 'string') {
+    if (options?.alreadyProjected) {
+      rawText = roleVisibleText(role, content);
+    } else {
+      const unwrapped = tryUnwrapSerializedJsonString(content);
+      if (unwrapped !== null) {
+        rawText = role === 'user' && isSyntheticTriggerText(unwrapped) ? '' : unwrapped;
+      } else {
+        const parsed = tryParseJsonLike(content);
+        rawText =
+          parsed === content
+            ? roleVisibleText(role, content)
+            : roleVisibleTextFromParsedString(role, content, parsed);
+      }
+    }
+  } else {
+    rawText = roleVisibleText(role, content);
+  }
   const text = role === 'assistant' ? stripInternalWebCitations(rawText) : rawText;
   return options?.preserveWhitespace ? text : text.trim();
 }
@@ -311,25 +400,41 @@ function preferredObjectText(obj: Record<string, unknown>): string {
     .join(' ');
 }
 
-function keywordRanges(text: string, query: string): Array<{ start: number; end: number }> {
-  const tokens = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0)
-    .sort((a, b) => b.length - a.length);
-  if (tokens.length === 0 || !text) return [];
+function origEndLen(text: string, pos: number): number {
+  const ch = text.codePointAt(pos) ?? 0;
+  return ch > 0xffff ? 2 : 1;
+}
 
+function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
+  const foldOffsetToOrig16: number[] = [];
+  let orig16 = 0;
+  for (const ch of text) {
+    const foldedLen = foldConversationSearchCase(ch).length;
+    for (let k = 0; k < foldedLen; k += 1) {
+      foldOffsetToOrig16.push(orig16);
+    }
+    orig16 += ch.length;
+  }
+  return { lowerText: foldConversationSearchCase(text), foldOffsetToOrig16 };
+}
+
+function findRangesForTokens(
+  text: string,
+  tokens: readonly string[],
+): Array<{ start: number; end: number }> {
+  if (tokens.length === 0 || !text) return [];
   const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: Array<{ start: number; end: number }> = [];
   for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
+    const lowerToken = foldConversationSearchCase(token);
+    if (!lowerToken) continue;
     let index = lowerText.indexOf(lowerToken);
     while (index >= 0) {
-      const endUnit = index + lowerToken.length - 1;
-      if (index >= foldOffsetToOrig16.length || endUnit >= foldOffsetToOrig16.length) break;
-      const next = {
-        start: foldOffsetToOrig16[index]!,
-        end: foldOffsetToOrig16[endUnit]! + codePointLenAt(text, foldOffsetToOrig16[endUnit]!),
-      };
+      const start = foldOffsetToOrig16[index];
+      const endRaw = foldOffsetToOrig16[index + lowerToken.length - 1];
+      if (start === undefined || endRaw === undefined) break;
+      const end = endRaw + origEndLen(text, endRaw);
+      const next = { start, end };
       if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
         ranges.push(next);
       }
@@ -339,23 +444,24 @@ function keywordRanges(text: string, query: string): Array<{ start: number; end:
   return ranges.sort((a, b) => a.start - b.start);
 }
 
-function codePointLenAt(text: string, pos: number): number {
-  return (text.codePointAt(pos) ?? 0) > 0xffff ? 2 : 1;
-}
-
-function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
-  const foldOffsetToOrig16: number[] = [];
-  let lowerText = '';
-  let orig16 = 0;
-  for (const ch of text) {
-    const folded = ch.toLowerCase();
-    lowerText += folded;
-    for (let k = 0; k < folded.length; k += 1) {
-      foldOffsetToOrig16.push(orig16);
-    }
-    orig16 += ch.length;
+function primaryKeywordRange(text: string, query: string): { start: number; end: number } | null {
+  if (!text) return null;
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit) {
+    const explicitTokens = [
+      ...new Set(parsed.terms.map((term) => term.text).filter((termText) => termText.length > 0)),
+    ].sort((a, b) => b.length - a.length);
+    return findRangesForTokens(text, explicitTokens)[0] ?? null;
   }
-  return { lowerText, foldOffsetToOrig16 };
+  const tokens = extractCompoundSearchTokens(query)
+    .sort((a, b) => b.length - a.length);
+  if (tokens.length === 0) return null;
+  const trimmed = query.trim();
+  if (trimmed && !tokens.includes(trimmed)) {
+    const exactHit = findRangesForTokens(text, [trimmed])[0];
+    if (exactHit) return exactHit;
+  }
+  return findRangesForTokens(text, tokens)[0] ?? null;
 }
 
 function visibleSnippet(text: string, range: { start: number; end: number }, max: number): string {

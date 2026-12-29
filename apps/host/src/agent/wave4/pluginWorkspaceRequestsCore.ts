@@ -10,7 +10,7 @@ import { isPathInsideDir } from '../../../../desktop/src/main/cindy-brain/dirDep
 import type { GhostGrantConfirmBridge } from '../../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import {
   clampPluginTaskPermissionMode,
-  readAllPluginTaskConfigs,
+  readPluginTaskConfig,
   type PluginTaskConfig,
 } from '../../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import { GhostWorkspaceSlot } from '../../../../desktop/src/main/cindy-brain/workspaceSlot.js';
@@ -96,7 +96,7 @@ interface WorkspaceEntry {
 
 const WINDOW_UNAVAILABLE = 'PLUGIN_WORKSPACE_WINDOW_UNAVAILABLE';
 const PICK_REPLY_REJECTED = 'PLATFORM_PLUGIN_PICK_SCOPE_INVALID';
-const SOURCE_UNAVAILABLE = '无法读取发起任务的本机模型配置，请明确选择新任务的模型';
+export const SOURCE_UNAVAILABLE = '无法读取发起任务的本机模型配置，请明确选择新任务的模型';
 const LOCAL_AGENTS = new Set(['cc', 'codex', 'pi']);
 
 function notReady(message: string): GhostPipeWorkspaceResult {
@@ -113,12 +113,12 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function localAgent(value: unknown): 'cc' | 'codex' | 'pi' | undefined {
+export function localAgent(value: unknown): 'cc' | 'codex' | 'pi' | undefined {
   const agent = value === 'claude-code' || value === 'claude' ? 'cc' : value;
   return typeof agent === 'string' && LOCAL_AGENTS.has(agent) ? agent as 'cc' | 'codex' | 'pi' : undefined;
 }
 
-async function readStoredExecution(sessionId: string): Promise<HostPluginWorkspaceExecution> {
+export async function readStoredExecution(sessionId: string): Promise<HostPluginWorkspaceExecution> {
   const [row] = await getDbClient().drizzle.select({
     agentKind: sessions.agentKind,
     model: sessions.model,
@@ -133,7 +133,7 @@ async function readStoredExecution(sessionId: string): Promise<HostPluginWorkspa
   return { agentKind, model: row.model, providerId: row.providerId, effort: row.effort ?? undefined, fastMode: row.fastMode };
 }
 
-async function readHostDefaultExecution(): Promise<HostPluginWorkspaceExecution | undefined> {
+export async function readHostDefaultExecution(): Promise<HostPluginWorkspaceExecution | undefined> {
   const scope = activeOwnerScopeKey();
   await getHostNewMakerDefaultsByVendor();
   if (activeOwnerScopeKey() !== scope) throw new Error('PLUGIN_WORKSPACE_OWNER_CHANGED');
@@ -143,11 +143,11 @@ async function readHostDefaultExecution(): Promise<HostPluginWorkspaceExecution 
   return { agentKind, model: route.model, providerId: route.providerId, effort: route.effort || undefined, fastMode: route.fastMode };
 }
 
-function savedRouteNeedsDesktop(config: PluginTaskConfig): boolean {
+export function savedRouteNeedsDesktop(config: PluginTaskConfig): boolean {
   return Boolean(config.agentDeviceId || config.modelGroup || config.agentKind === 'acp');
 }
 
-function selectExecution(config: PluginTaskConfig, source: HostPluginWorkspaceExecution | undefined) {
+export function selectExecution(config: PluginTaskConfig, source: HostPluginWorkspaceExecution | undefined) {
   const agentKind = localAgent(config.agentKind) ?? source?.agentKind;
   const model = config.model ?? source?.model;
   const sameIdentity = !!source && source.agentKind === agentKind && source.model === model;
@@ -166,7 +166,7 @@ export function createHostPluginWorkspaceRequests(ports: HostPluginWorkspaceRequ
   const stop = new AbortController();
   const scope = new AsyncLocalStorage<WorkspaceEntry>();
   const entries = new Set<WorkspaceEntry>();
-  const readStoredConfig = ports.readTaskConfig ?? ((id: string) => readAllPluginTaskConfigs({ allowMigrate: false })[id] ?? {});
+  const readStoredConfig = ports.readTaskConfig ?? ((id: string) => readPluginTaskConfig(id, { allowMigrate: false }));
   const readConfig = (id: string, ghost: InstalledGhost | null): PluginTaskConfig =>
     ghost && ghost.manifest.showTaskPreferences !== false ? readStoredConfig(id) : {};
   const readSource = ports.readSourceExecution ?? readStoredExecution;

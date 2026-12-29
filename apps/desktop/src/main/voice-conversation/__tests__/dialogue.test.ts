@@ -391,9 +391,14 @@ it.each(['plain', 'json', 'numeric'] as const)('returns a completed %s-text main
   const spoken = format === 'numeric' ? '26' : '待办清单为空，日历还需要完成授权。';
   await messageStore.createMessage('main', {
     clientId: 'final', role: 'assistant',
-    content: format === 'json' ? JSON.stringify(result) : result,
+    content: result,
     agentMeta: { assistantPhase: 'final_answer', turnCompleted: true },
   });
+  if (format === 'json') {
+    h.sqlite!.prepare("UPDATE messages SET content = ? WHERE session_id = 'main' AND client_id = 'final'").run(
+      JSON.stringify(result),
+    );
+  }
   h.generate.mockResolvedValue({ ok: true, text: JSON.stringify({ say: spoken }) });
 
   await vi.advanceTimersByTimeAsync(650);
@@ -510,6 +515,7 @@ it('builds structured native context with user memory, active tasks snapshot and
     ALTER TABLE sessions ADD COLUMN workspace_kind TEXT DEFAULT 'project';
     ALTER TABLE sessions ADD COLUMN hidden_at INTEGER;
     ALTER TABLE sessions ADD COLUMN orca_role TEXT;
+    ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT;
     ALTER TABLE sessions ADD COLUMN summary TEXT;
     ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
     ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
@@ -520,9 +526,11 @@ it('builds structured native context with user memory, active tasks snapshot and
     VALUES
       ('task-voice', '#13880 实时语音转写', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', '已上线生产', 2000, 1000, 5000, 1000),
       ('task-hidden', 'Hidden background task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 6000, 1000),
-      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000);
+      ('task-worker', 'Worker task', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 7000, 1000),
+      ('remote-worker', 'Remote worker', '/Users/dash/Code/Cindy', 'project', 'active', 'desktop', NULL, NULL, NULL, 8000, 1000);
     UPDATE sessions SET hidden_at = 1 WHERE id = 'task-hidden';
     UPDATE sessions SET orca_role = 'worker' WHERE id = 'task-worker';
+    UPDATE sessions SET orca_remote_lead = '{"leadDeviceId":"other","leadSessionId":"lead","workerLabel":"developer"}' WHERE id = 'remote-worker';
   `);
   const call = new CompanionCallDialogue({
     callId: 'call',
@@ -850,6 +858,22 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
   expect(delivered).toEqual([[taskId, '日志查完了，发现静音重连循环。']]);
 });
 
+it('refuses speech before dialing and hands realtime work to the remote companion without local generation', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  await expect(start()).rejects.toThrow('The model is on another computer. Speech synthesis is not supported yet.');
+  expect(storedRecord()).toBeUndefined();
+  expect(h.emit).not.toHaveBeenCalled();
+  const call = new CompanionCallDialogue({
+    callId: 'remote-realtime', botId: 'bot', sessionId: 'main', mode: 'realtime', emit: h.emit,
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '核对测试结果', true);
+  expect(await call.nativeHandoff('u1', '核对测试结果')).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
 it('allows realtime call startup and handoff_task on ACP companions while still rejecting invalid bindings', async () => {
   h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'acp' WHERE id = 'main'").run();
   h.route = null;
@@ -900,6 +924,66 @@ it.each(['speech', 'realtime'] as const)('rechecks the companion after switching
   calls.push(call);
   await call.start();
   expect(storedRecord()?.record.callId).toBe('call');
+});
+
+it('tells only an asking caller that the companion became realtime-only during a speech call', async () => {
+  const call = await start();
+  const switchEngine = h.sqlite!.prepare("UPDATE sessions SET agent_kind = ? WHERE id = 'main'");
+  switchEngine.run('acp');
+  h.route = null;
+  await expect(call.submit('u1', '你好', false, true)).rejects.toThrow(CompanionSpeechUnsupportedError);
+  await vi.waitFor(() => expect(storedRecord()?.record.turns).toMatchObject([
+    { id: 'u1', role: 'user', text: '你好' },
+    { id: 'u1:reply', role: 'assistant', failed: true },
+  ]));
+  expect(h.generate).not.toHaveBeenCalled();
+  h.dispatch.mockImplementationOnce(async (input) => {
+    await input.authorizationGuard.validate();
+    return true;
+  });
+  expect(await call.submit('u2', '查下日志，再见', true, true)).toBe(true);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+  expect(await call.submit('u3', '还在吗', false)).toBe(true);
+  await vi.waitFor(() =>
+    expect(storedRecord()?.record.turns.at(-1)).toMatchObject({ id: 'u3:reply', failed: true }));
+  expect(h.generate).not.toHaveBeenCalled();
+
+  switchEngine.run('codex');
+  h.route = { providerId: 'selected', agentKind: 'codex', model: 'chosen' };
+  expect(await call.submit('u4', '你好', false, true)).toBe(true);
+  await vi.waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+});
+
+it('keeps a speech turn flowing when the engine check itself cannot be read', async () => {
+  const call = await start();
+  const read = h.queryOne.getMockImplementation()!;
+  h.queryOne.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('bot_session_links')) throw new Error('synthetic read failure');
+    return read(sql, params);
+  });
+  expect(await call.submit('u1', '你好', false, true)).toBe(true);
+  await vi.waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+});
+
+it.each(['codex', 'acp'] as const)('keeps the words in the record when a %s call ends during the engine check', async (kind) => {
+  const call = await start();
+  h.sqlite!.prepare("UPDATE sessions SET agent_kind = ? WHERE id = 'main'").run(kind);
+  const sent = call.submit('u1', '你好', false, true);
+  await call.end();
+  expect(await sent).toBe(true);
+  expect(storedRecord()?.record.turns).toMatchObject([{ id: 'u1', role: 'user', text: '你好' }]);
+});
+
+it('accepts a recorded turn when the engine check stalls', async () => {
+  const call = await start();
+  const read = h.queryOne.getMockImplementation()!;
+  h.queryOne.mockImplementation((sql: string, params: unknown[] = []) =>
+    sql.includes('bot_session_links') ? new Promise(() => {}) : read(sql, params));
+  const accepted = vi.fn();
+  void call.submit('u1', '你好', false, true).then(accepted);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(accepted).toHaveBeenCalledWith(true);
+  expect(storedRecord()?.record.turns[0]).toMatchObject({ id: 'u1', text: '你好' });
 });
 
 it('suppresses taskProgress for pure send_to_session forwarding milestones', async () => {

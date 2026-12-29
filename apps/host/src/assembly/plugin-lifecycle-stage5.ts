@@ -1,3 +1,4 @@
+import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createPluginCompletion } from '../agent/wave4/plugin43/lifecycle.js';
 import { installReviewedMarketPlugin, type MarketInstallAccess } from '../plugins/market-install.js';
@@ -6,15 +7,17 @@ import { bindLocalShareInstall, type LocalShareReceiver } from './plugin-local-s
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.js';
 import { selectMarketRemoval } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { marketSourceSelection, ownerMarketSources } from '../../../desktop/src/main/plugin-market/marketLifecycleCore.js';
+import type { MarketSourceSelection } from '../../../desktop/src/main/host-window-adapters/marketSourcePickWindowCore.js';
 import { MarketSourceStore } from '../../../desktop/src/main/plugin-market/sources/store.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { readConfirmedGhostUninstall, assertConfirmedGhostUninstallOwner } from '../../../desktop/src/main/cindy-brain/confirmedGhostUninstall.js';
 import { installGithubPluginRelease } from '../../../desktop/src/main/cindy-brain/githubPluginInstallCore.js';
+import { checkGithubPluginRelease, downloadGithubPluginRelease, installCheckedGithubPluginRelease } from '../../../desktop/src/main/cindy-brain/githubPluginRelease.js';
 import { inspectLocalPluginInstall, inspectLocalPluginUpdate, selectedLocalPackage, selectedUpdateTarget, type PluginReleaseTarget } from '../../../desktop/src/main/cindy-brain/localPluginPackageCore.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
 import { revokeForgeInstallAutoConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
@@ -32,9 +35,10 @@ import { recoverLegacyGhostPlugins, scopedPluginMigrationDeps, listLegacyGhostPl
 import { readPluginRecoveryStatus, settleRecoveredPlugins } from '../../../desktop/src/main/cindy-brain/legacyPluginRecoveryCore.js';
 import type { BuiltinProvisionerLogger, ProvisionIdentity } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { GhostManifest, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { LOCAL_PLUGIN_NAMESPACE, findInstalledGhostForDeliveryTarget, installedGhostPhysicalRelId, installedGhostStoragePart, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { ghostInstallApprovalToken, type GhostManifest, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import { LOCAL_PLUGIN_NAMESPACE, findInstalledGhostByInstanceId, findInstalledGhostForDeliveryTarget, installedGhostPhysicalRelId, installedGhostStoragePart, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import type { DownloadProgress } from '../../../desktop/src/shared/downloadProgress.js';
+import type { GithubPluginReleaseResult } from '../../../desktop/src/shared/githubPluginRelease.js';
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
 import { throwHostPluginInstallError } from '../plugins/remote-mutation-errors.js';
 
@@ -70,6 +74,7 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
   const { runtime } = env;
   const completion = createPluginCompletion(runtime, env.log);
   const pendingGithubInstalls = new Set<string>();
+  const pendingGithubUpdates = new Set<string>();
   function capture() {
     const lease = env.admission?.();
     if (!lease) throwIpcError('PRECONDITION_FAILED', 'Plugin profile handover is required');
@@ -152,8 +157,10 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     } finally { release(); }
   }
 
-  function changeSources<T>(run: (sources: ReturnType<typeof ownerMarketSources>) => Promise<T>) {
-    const { check, owner } = capture();
+  function changeSources<T>(run: (sources: ReturnType<typeof ownerMarketSources>) => Promise<T>, peer?: () => void) {
+    const scope = capture();
+    const { owner } = scope;
+    const check = peer ? () => { scope.check(); peer(); } : scope.check;
     const dir = runtime.root('plugin-market');
     return withGhostInstallLock('plugin-market:sources:' + dir, async () => {
       check();
@@ -221,6 +228,38 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     });
   }
 
+  async function update(scope: ReturnType<typeof capture>, file: string, options: unknown,
+    prompt: GhostInstallConsentPrompt, target?: PluginReleaseTarget) {
+    const { check } = scope;
+    const { expectedPackageSha256, selection } = selectedLocalPackage(file, options);
+    const { expectedInstalledApproval, expectedInstalledInstanceId } = selectedUpdateTarget(selection);
+    const { inspected, existingForUpdate: existing } = await inspectLocalPluginUpdate(inspection(check), file,
+      expectedPackageSha256, expectedInstalledApproval, expectedInstalledInstanceId, target);
+    check();
+    const previousReceipt = target && existing.approval.state === 'approved'
+      ? runtime.manager.readApprovedInstallReceipt(expectedInstalledInstanceId, existing.approval.revision)
+      : null;
+    const installOrigin = previousReceipt?.installOrigin === 'agent-forge' ? 'agent-forge' : undefined;
+    const reviewed = runtime.localUpdateSource(existing, inspected, installOrigin);
+    if (target && reviewed.sourceChanged) {
+      throwIpcError('PRECONDITION_FAILED', 'GitHub release cannot replace the existing installation source');
+    }
+    const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file',
+      trust: inspected.trust.level, force: reviewed.sourceChanged || (selection && 'alwaysConfirm' in selection && selection.alwaysConfirm === true),
+      target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),
+    }, existing, inspected.manifest, expectedPackageSha256);
+    check();
+    if (decision.mode === 'confirmed' && decision.grantForgeAlwaysAllow) {
+      throwIpcError('PRECONDITION_FAILED', 'Unexpected Forge auto-consent grant');
+    }
+    const ghost = await runtime.updateLocalPackage(file, existing, inspected, decision, check, {
+      reviewed,
+      assertMutationCurrent: check,
+      ...(installOrigin ? { forge: { installOrigin } } : {}),
+    });
+    return completion.finish(scope, ghost, false);
+  }
+
   return {
     restoreBuiltin,
     packages(create: Parameters<typeof completion.bindPackages>[0]) {
@@ -229,22 +268,8 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     install(file: string, options: unknown, prompt: GhostInstallConsentPrompt) {
       return install(capture(), file, options, prompt);
     },
-    async update(file: string, options: unknown, prompt: GhostInstallConsentPrompt) {
-      const scope = capture();
-      const { check } = scope;
-      const { expectedPackageSha256, selection } = selectedLocalPackage(file, options);
-      const { expectedInstalledApproval, expectedInstalledInstanceId } = selectedUpdateTarget(selection);
-      const { inspected, existingForUpdate: existing } = await inspectLocalPluginUpdate(inspection(check), file,
-        expectedPackageSha256, expectedInstalledApproval, expectedInstalledInstanceId);
-      check();
-      const reviewed = runtime.localUpdateSource(existing, inspected);
-      const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file',
-        trust: inspected.trust.level, force: reviewed.sourceChanged || (selection && 'alwaysConfirm' in selection && selection.alwaysConfirm === true),
-        target: ghostInstallTargetContext(runtime.manager.listReadOnly(), inspected.manifest.id, existing.namespace ?? null, existing, reviewed.sourceChanged),
-      }, existing, inspected.manifest, expectedPackageSha256);
-      check();
-      const ghost = await runtime.updateLocalPackage(file, existing, inspected, decision, check, { reviewed, assertMutationCurrent: check });
-      return completion.finish(scope, ghost, false);
+    update(file: string, options: unknown, prompt: GhostInstallConsentPrompt) {
+      return update(capture(), file, options, prompt);
     },
     async uninstall(id: string, target: unknown) {
       const { check } = capture();
@@ -272,6 +297,62 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
         tempRoot: tmpdir, pending: pendingGithubInstalls,
         install: (file, options, target) => install(scope, file, options, prompt, target),
         captureProgress: () => github.publish,
+      });
+    },
+    async githubRelease(action: 'check' | 'update', instanceId: string, expectedAssetId: number | undefined,
+      prompt: GhostInstallConsentPrompt, github: {
+        fetch: typeof fetch; readToken(): Promise<string | null>; publish(id: string, progress: DownloadProgress): void;
+      }): Promise<GithubPluginReleaseResult> {
+      const scope = capture();
+      const target = runtime.manager.findInstalledInstance(instanceId)
+        ?? findInstalledGhostByInstanceId(runtime.manager.listReadOnly(), instanceId);
+      const repository = target && getGhostGithubReleaseRepository(target.manifest);
+      if (!target || !repository || target.namespace !== LOCAL_PLUGIN_NAMESPACE ||
+          target.namespaceState !== 'confirmed') {
+        throwIpcError('PRECONDITION_FAILED', 'Local plugin with a GitHub release source not found');
+      }
+      if (action !== 'check' && action !== 'update') {
+        throwIpcError('INVALID_PARAMS', 'Unknown release action');
+      }
+      if (action === 'update' && (typeof expectedAssetId !== 'number' ||
+          !Number.isSafeInteger(expectedAssetId) || expectedAssetId <= 0)) {
+        throwIpcError('INVALID_PARAMS', 'Select a checked GitHub release first');
+      }
+      const token = await github.readToken();
+      scope.check();
+      const { check, authenticated } = await checkGithubPluginRelease(
+        github.fetch, token, repository, target.manifest.id, target.manifest.version,
+      );
+      scope.check();
+      if (action === 'check' || typeof expectedAssetId !== 'number') return check;
+      const instance = installedGhostStoragePart(target);
+      const approval = ghostInstallApprovalToken(target.approval);
+      return installCheckedGithubPluginRelease({
+        check,
+        expectedAssetId,
+        pending: pendingGithubUpdates,
+        updateKey: JSON.stringify([runtime.ownerId, scope.owner.generation, instance]),
+        tempRoot: tmpdir(),
+        isCurrentOwner: () => { try { scope.check(); return true; } catch { return false; } },
+        emit(progress) {
+          try {
+            scope.check();
+            github.publish(instance, progress);
+          } catch {
+          }
+        },
+        download: (file, release, callbacks) => downloadGithubPluginRelease(
+          github.fetch, authenticated ? token : null, repository,
+          { ...release, pluginId: target.manifest.id }, file, callbacks,
+        ),
+        async install(file, release) {
+          const updated = await update(scope, file, {
+            expectedPackageSha256: release.sha256,
+            expectedInstalledApproval: approval,
+            expectedInstalledInstanceId: instance,
+          }, prompt, { pluginId: target.manifest.id, version: release.version, repository });
+          return updated.ghost.manifest.version;
+        },
       });
     },
     bindLocalShare(receiver: LocalShareReceiver, prompt: GhostInstallConsentPrompt) {
@@ -312,8 +393,16 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
         ledger.removeWithInstallation(record, runtime.ownerId, lockedCheck, remove));
       return { ok: true };
     },
-    addSource(payload: unknown) {
-      return changeSources(sources => sources.addSource(marketSourceSelection(payload)));
+    addSource(payload: unknown, peer?: () => void) {
+      return changeSources(sources => sources.addSource(marketSourceSelection(payload)), peer);
+    },
+    async addPickedSource(selected: MarketSourceSelection) {
+      const verify = () => {
+        const stat = statSync(selected.path, { bigint: true, throwIfNoEntry: false });
+        if (!stat?.isDirectory() || String(stat.dev) !== selected.dev || String(stat.ino) !== selected.ino)
+          throwIpcError('PRECONDITION_FAILED', 'Plugin source folder changed; choose it again');
+      };
+      return changeSources(sources => sources.addSource({ source: selected.path }), verify);
     },
     refreshSource(name: unknown) {
       return changeSources(sources => sources.refreshSource(requireString(name, 'name')));

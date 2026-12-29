@@ -21,6 +21,7 @@ import {
   snapshotNoHooksArgs,
 } from './isolatedGitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
+import { isSameOrInside } from './pathContainment';
 import {
   buildSnapshotFilePlan,
   checkSnapshotCaptureDeadline,
@@ -50,6 +51,7 @@ const fs = operationFileSystem(nativeFs);
 const PATHSPEC_CHUNK_SIZE = 80;
 const STAGED_DIFF_TEXT_MAX_BYTES = 16_000;
 const DEFAULT_LIST_SNAPSHOTS_MAX_COUNT = 2_000;
+const GIT_DIAGNOSTIC_ENV = { LC_ALL: 'C' };
 const FIELD_SEP = '\x1f';
 const RECORD_SEP = '\x1e';
 
@@ -339,6 +341,7 @@ export async function listSnapshots(
         `--format=%H${FIELD_SEP}%P${FIELD_SEP}%cI${FIELD_SEP}%B${RECORD_SEP}`,
       ],
       repoPath,
+      { extraEnv: GIT_DIAGNOSTIC_ENV },
     ));
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) return [];
@@ -468,7 +471,7 @@ export async function createShadowSavepoint(
       continue;
     }
     const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
-    if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
+    if (!parentReal || !isSameOrInside(repoReal, parentReal)) {
       missingPaths.push(file.path);
       continue;
     }
@@ -766,6 +769,7 @@ export async function listShadowSavepoints(
         ref,
       ],
       repoPath,
+      { extraEnv: GIT_DIAGNOSTIC_ENV },
     ));
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) {
@@ -827,7 +831,7 @@ export async function writeWorktreeTreeForPaths<T>(
         continue;
       }
       const parentReal = await fs.realpath(path.dirname(abs)).catch(() => null);
-      if (!parentReal || (parentReal !== repoReal && !parentReal.startsWith(repoReal + path.sep))) {
+      if (!parentReal || !isSameOrInside(repoReal, parentReal)) {
         absent.push(rawPath);
         continue;
       }
@@ -1199,7 +1203,9 @@ async function seedTemporaryIndex(
   writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   try {
-    await isolatedGitExec(['read-tree', 'HEAD'], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
+    await isolatedGitExec(['read-tree', 'HEAD'], repoPath, {
+      ...writeOptions, extraEnv: { ...extraEnv, ...GIT_DIAGNOSTIC_ENV }, deadlineAtMs,
+    });
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) return;
     throw err;

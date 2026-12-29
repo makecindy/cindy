@@ -1,10 +1,15 @@
 export const SCHEDULE_CHANGE_MAX_TEAMMATES = 4;
 
 export type SchedulerEvent =
-  | { type: 'fired'; scheduleId: string; runId: string }
+  | { type: 'fired'; scheduleId: string; runId: string; lastFiredAt?: number }
   | { type: 'completed'; scheduleId: string; runId: string; sessionId: string }
   | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string; silenced?: boolean }
-  | { type: 'deferred'; scheduleId: string; runId: string }
+  | {
+      type: 'deferred';
+      scheduleId: string;
+      runId: string;
+      revertedFire?: { firedAt: number; lastFiredAt?: number };
+    }
   | {
       type: 'skipped';
       scheduleId: string;
@@ -57,8 +62,20 @@ export function normalizeSchedulerEvent(value: unknown): NormalizedSchedulerEven
   if (!isRecord(value)) return { type: 'unknown', rawType: null };
   const type = readString(value.type);
   switch (type) {
-    case 'fired':
-    case 'deferred':
+    case 'fired': {
+      const scheduleId = readString(value.scheduleId);
+      const runId = readString(value.runId);
+      if (!scheduleId || !runId) return unknownEvent(type);
+      const lastFiredAt = readFiniteNumber(value.lastFiredAt);
+      return { type, scheduleId, runId, ...(lastFiredAt !== undefined ? { lastFiredAt } : {}) };
+    }
+    case 'deferred': {
+      const scheduleId = readString(value.scheduleId);
+      const runId = readString(value.runId);
+      if (!scheduleId || !runId) return unknownEvent(type);
+      const revertedFire = readRevertedFire(value.revertedFire);
+      return { type, scheduleId, runId, ...(revertedFire ? { revertedFire } : {}) };
+    }
     case 'silenced':
     case 'notified': {
       const scheduleId = readString(value.scheduleId);
@@ -69,8 +86,8 @@ export function normalizeSchedulerEvent(value: unknown): NormalizedSchedulerEven
     case 'session-bound': {
       const scheduleId = readString(value.scheduleId);
       const runId = readString(value.runId);
-      const sessionId = readString(value.sessionId);
-      return scheduleId && runId && sessionId ? { type, scheduleId, runId, sessionId } : unknownEvent(type);
+      const sessionId = type === 'completed' && value.sessionId === '' ? '' : readString(value.sessionId);
+      return scheduleId && runId && sessionId !== null ? { type, scheduleId, runId, sessionId } : unknownEvent(type);
     }
     case 'failed': {
       const scheduleId = readString(value.scheduleId);
@@ -145,6 +162,14 @@ export function isPatchableSkippedScheduleEvent(
   );
 }
 
+export function isScheduleTimingOlderThanRun(
+  timing: Pick<Extract<SchedulerEvent, { type: 'skipped' }>, 'lastFinishedAt' | 'lastFiredAt'>,
+  runAt: number | undefined,
+): boolean {
+  const timingAt = timing.lastFinishedAt ?? timing.lastFiredAt;
+  return timingAt !== undefined && runAt !== undefined && timingAt < runAt;
+}
+
 export function projectScheduleEvent(value: unknown): ScheduleEventProjection {
   return projectNormalizedScheduleEvent(normalizeSchedulerEvent(value));
 }
@@ -168,14 +193,14 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
     case 'fired':
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
-        scheduleList: false,
+        scheduleList: event.lastFiredAt !== undefined,
         sessionIndex: true,
         unreadSummary: false,
       }, 'none', runPatch(event.scheduleId, event.runId, null, 'running'));
     case 'deferred':
       return projection(event, {
         runRefresh: { mode: 'schedule', scheduleId: event.scheduleId },
-        scheduleList: false,
+        scheduleList: event.revertedFire !== undefined,
         sessionIndex: false,
         unreadSummary: false,
       }, 'none', runPatch(event.scheduleId, event.runId, null, 'deferred'));
@@ -185,7 +210,7 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
         scheduleList: false,
         sessionIndex: true,
         unreadSummary: true,
-      }, 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId, 'terminal'));
+      }, 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId || null, 'terminal'));
     case 'skipped': {
       const patchable = isPatchableSkippedScheduleEvent(event);
       return projection(event, {
@@ -281,6 +306,15 @@ function readString(value: unknown): string | null {
 
 function readFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function readRevertedFire(value: unknown): { firedAt: number; lastFiredAt?: number } | undefined {
+  if (!isRecord(value)) return undefined;
+  const firedAt = readFiniteNumber(value.firedAt);
+  if (firedAt === undefined) return undefined;
+  if (value.lastFiredAt !== undefined && readFiniteNumber(value.lastFiredAt) === undefined) return undefined;
+  const lastFiredAt = readFiniteNumber(value.lastFiredAt);
+  return { firedAt, ...(lastFiredAt !== undefined ? { lastFiredAt } : {}) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

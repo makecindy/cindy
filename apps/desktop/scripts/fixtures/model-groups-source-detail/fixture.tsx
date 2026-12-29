@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { mountPage } from '../../ui-page/harness';
 import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
 import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
@@ -7,6 +8,7 @@ import { useProviderTaskHeader } from '../../../src/renderer/components/settings
 import { useProviderTasksInUse } from '../../../src/renderer/components/settings/useProviderTasksInUse';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
+import { buildModelGroupRouteNote, deviceLinkNameSources, modelGroupLocationNameFrom, routeSourceNameForSelf } from '../../../src/renderer/features/model-groups/modelGroupsClient';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
@@ -551,6 +553,22 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   );
 }
 
+function RemoteSourceNote() {
+  const { t, i18n } = useTranslation();
+  const devices = deviceLinkNameSources([
+    { deviceId: 'desk', name: '剪辑室', selfName: 'STUDIO-PC', isSelf: true, platform: 'win32' } as DeviceLinkDeviceView,
+    { deviceId: 'render', name: '渲染室', isSelf: false, platform: 'win32' } as DeviceLinkDeviceView,
+  ], routeSourceNameForSelf('render'));
+  const note = buildModelGroupRouteNote({
+    outcome: 'routed', groupName: 'Writing', modelName: 'GPT-5.4', sourceName: 'OpenAI',
+    route: { agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4', agentDeviceId: 'desk' },
+    why: 'weighted', quota: null, trace: [],
+  }, '', t, i18n.language, modelGroupLocationNameFrom(devices));
+  return <main className="mx-auto max-w-[680px] px-8 py-10">
+    {note && <SystemCard cardType="plugin-model-route" data={{ ...note }} />}
+  </main>;
+}
+
 void mountPage({
   route: '/settings?tab=model-groups',
   host: (ctx) => {
@@ -868,7 +886,8 @@ void mountPage({
       },
     };
   },
-  render: (ctx) => ctx.data.mode === 'alignment-model-route' ? <ModelRouteAlignmentDemo /> : ctx.data.mode === 'alignment-note' ? (
+  render: (ctx) => ctx.data.mode === 'remote-task-source-name' ? <RemoteSourceNote />
+    : ctx.data.mode === 'alignment-model-route' ? <ModelRouteAlignmentDemo /> : ctx.data.mode === 'alignment-note' ? (
     <main className="mx-auto max-w-[680px] px-8 py-10">
       <SystemCard cardType="plugin-model-route" data={{
         pluginName: 'OpenAI', outcome: 'routed', modelName: 'GPT-6.2-Sol', source: 'model-group',

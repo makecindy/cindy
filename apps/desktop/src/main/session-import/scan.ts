@@ -7,7 +7,8 @@ import { importExecution, importRuntime } from './sessionImportOwnership.js';
 
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
-import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isManagedDialogueRootPath, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
 import { peerEditionUserDataDirs } from './peerEditions.js';
 import { scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
@@ -56,10 +57,9 @@ export function sdkKeysFor(agentKind: string | null | undefined, sdkSessionId: s
     }
     return out;
   }
-  if (agentKind === 'acp') {
-    return [`antigravity:${id}`, `deepseek:${id}`];
-  }
-  return [`claude:${id}`, `codex:${id.toLowerCase()}`, `antigravity:${id}`];
+  const pluginEngineKeys = SOURCE_ADAPTERS.filter(adapter => adapter.preferredPluginEngine).map(adapter => candidateKey(adapter.id, id));
+  if (agentKind === 'acp') return pluginEngineKeys;
+  return [`claude:${id}`, `codex:${id.toLowerCase()}`, ...pluginEngineKeys];
 }
 
 interface ScanSnapshot {
@@ -91,6 +91,7 @@ export async function readExistingKeysFromDb(
   const importRecords = await db.query<{ sessionId: string; source: string; sourceSessionId: string; status: string }>(`
     SELECT i.session_id AS sessionId, i.source, i.source_session_id AS sourceSessionId, s.status AS status
     FROM session_imports i JOIN sessions s ON s.id = i.session_id
+    WHERE i.source != 'shared'
   `);
   const importedSessionIds = new Set<string>();
   for (const r of importRecords) {
@@ -203,10 +204,19 @@ export function mergeScannedSessions(params: {
   const sourceErrors: ImportScanResult['sourceErrors'] = [];
   const wrappers: SourceSession[] = [];
 
+  const classifySession = (scanned: SourceSession) => {
+    const normalizedCwd = normalizeWorkingDirForStorage(scanned.cwd);
+    const peerDialogue = !!normalizedCwd && isPeerEditionDialoguePath(normalizedCwd, env);
+    const cindyDialogue = peerDialogue
+      || (!!normalizedCwd && isOwnEditionDialoguePath(normalizedCwd, env))
+      || (!!normalizedCwd && isManagedDialogueRootPath(normalizedCwd, env));
+    const group = groupFor(normalizedCwd, scanned.dialogue === true || cindyDialogue, env);
+    const session = group.dialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
+    return { session, peerDialogue, group };
+  };
+
   const registerCandidate = (scanned: SourceSession, key: string) => {
-    const peerDialogue = !!scanned.cwd && isPeerEditionDialoguePath(scanned.cwd, env);
-    const cindyDialogue = peerDialogue || (!!scanned.cwd && isOwnEditionDialoguePath(scanned.cwd, env));
-    const s = cindyDialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
+    const { session: s, peerDialogue, group } = classifySession(scanned);
     sessions.set(key, s);
     if (imported.has(key)) {
       hiddenCounts.imported += 1;
@@ -217,7 +227,6 @@ export function mergeScannedSessions(params: {
     const ranByThisEdition = s.ranByCindy === true && s.peerEdition !== true && !sharedClaudeDialogue;
     const hidden = ranByThisEdition || isDeletedCindyNative ? 'cindy' : hiddenCategoryFor(s.cwd, env);
     if (hidden) hiddenCounts[hidden] += 1;
-    const group = groupFor(s.cwd, s.dialogue === true, env);
     const candidate: ImportCandidate = {
       key,
       source: s.source,
@@ -264,7 +273,7 @@ export function mergeScannedSessions(params: {
     const key = candidateKey(s.source, s.sourceSessionId);
     const nativeKey = s.underlyingNativeKey!;
     if (imported.has(key) || imported.has(nativeKey)) {
-      sessions.set(key, s);
+      sessions.set(key, classifySession(s).session);
       imported.add(key);
       hiddenCounts.imported += 1;
       continue;
@@ -310,7 +319,7 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs, ownEditionDir: paths.userData });
   const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs };
   const [settled, existing] = await Promise.all([
-    Promise.all((importExecution.getStore()?.sources ?? SOURCE_ADAPTERS).map(async (adapter) => {
+    Promise.all((importExecution.getStore()?.sources ?? (paths.readsHostHistory === false ? [] : SOURCE_ADAPTERS)).map(async (adapter) => {
       try {
         return { adapter, result: await adapter.list(ctx), error: null as string | null };
       } catch (err) {

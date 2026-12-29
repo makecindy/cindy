@@ -1,7 +1,8 @@
-import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
+import { GHOST_INSTALL_MANIFEST_MAX_BYTES, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import { isPluginMarketSourceId } from '../../shared/pluginMarket.js';
-import type { PluginMarketAuthorizationLookup, PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
+import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
+import type { PluginMarketAuthorizationLookup, PluginMarketInstallationRecord, PluginMarketLedger } from '../plugin-market/ledger.js';
 import { SOURCE_ID_KEY_ID_PATTERN } from '../plugin-market/sources/sourceId.js';
 
 function customGitRecordSourceBinding(
@@ -81,6 +82,20 @@ export function resolvePluginSessionInstallationKey(
   } catch {
     return undefined;
   }
+}
+
+export function readPluginSessionInstallationKey(
+  ghost: InstalledGhost,
+  ledger: () => Pick<PluginMarketLedger, 'lookupInstallationForAuthorization'>,
+): string | undefined {
+  return resolvePluginSessionInstallationKey(
+    ghost,
+    (target) => ledger().lookupInstallationForAuthorization(target),
+    (dir) => {
+      const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
+    },
+  );
 }
 
 export function resolvePluginSessionCleanupKey(

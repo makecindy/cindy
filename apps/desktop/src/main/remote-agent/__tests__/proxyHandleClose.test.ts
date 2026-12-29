@@ -13,7 +13,7 @@ import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
 function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
-  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence) {
+  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence, isOrcaWorker?: () => boolean) {
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
   const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
@@ -41,7 +41,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
     started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
-    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
+    recordApproval() {}, newId: randomUUID, dispose, isOrcaWorker, sharedReconnectSendEvidence, sendDiagnosticHop: 'local-to-host',
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -55,17 +55,49 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   return { controller, client, session, seen, deliver, finish, dispose, invoke, restartRecovery };
 }
 
+it('rejects a third device Worker question as a reverse-request error and allows it after release', async () => {
+  let worker = true;
+  const { controller, session } = fixture('codex', undefined, undefined, () => worker);
+  const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: {}, dismissed: true }));
+  controller.handle.setInteractionResolver(resolve);
+  const question = { type: 'interaction' as const, request: { kind: 'ask_user_question', delivery: 'async',
+    requestId: 'question-1', questions: [{ question: 'Which mode?' }] } };
+  try {
+    await expect(controller.onRequest(question)).resolves.toMatchObject({
+      type: 'error', error: { code: 'ORCA_WORKER_USER_QUESTION_NOT_ALLOWED' },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    worker = false;
+    await expect(controller.onRequest(question)).resolves.toMatchObject({ type: 'interaction', result: { dismissed: true } });
+    expect(resolve).toHaveBeenCalledOnce();
+  } finally {
+    await session.close();
+  }
+});
+
 describe('remote stream close settles the product turn', () => {
   it.each([
     new RemoteAgentRemoteError({ code: 'SUBSCRIPTION_ACCOUNT_LIMITED',
       name: 'AgentStartupStoppedError', message: 'confirmed stopped startup' }, 'start'),
     new AgentNotAuthenticatedError('codex'),
     new Error('[REMOTE_AGENT_PEER_TOO_OLD] upgrade required'),
+    Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING\nrequestedTarget=host; channel=maker:remote-agent:v1'), { code: 'IPC_ERROR' }),
   ])('preserves semantic preparation rejection identity ($message)', async error => {
     const f = fixture('codex', error);
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
       expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  it('does not retry a send when the peer returns an upgrade error', async () => {
+    const f = fixture();
+    const error = Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] CINDY_APP_UPGRADING'), { code: 'IPC_ERROR' });
+    f.invoke.mockRejectedValueOnce(error);
+    try {
+      await expect(f.controller.handle.send({ type: 'user', content: 'do not resend' })).rejects.toBe(error);
+      expect(f.invoke).toHaveBeenCalledTimes(1);
+      expect(f.invoke.mock.calls[0]?.[0][0]).toMatchObject({ op: 'call', method: 'send' });
     } finally { await f.session.close(); }
   });
 

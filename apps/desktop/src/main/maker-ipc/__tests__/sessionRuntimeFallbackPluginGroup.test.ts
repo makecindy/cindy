@@ -24,13 +24,16 @@ vi.mock('../../maker-host/rehydrateCloseSuppression.js', () => ({
 import { sessions } from '../../localDb/schema.js';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
+import { decideChannelFallbackRecovery } from '../../im/shared/overloadAutoRetry.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import {
   performSessionAgentSwitch as realPerformSessionAgentSwitch,
   type MakerSessionAgentSwitchHandlerDeps,
   type performSessionAgentSwitch as switchImplementation,
 } from '../sessionAgentSwitchHandler.js';
+import { recoveryCandidateFailure } from '../botCandidateRecovery.js';
 import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
+import { throwContextUsageUnknownError } from '../contextUsageUnknownError.js';
 import {
   FAILED_ROUTE_COOLDOWN_MS, getSessionRuntimeControlSnapshot, recordFailedSessionRuntimeFallbackCandidate,
   startSessionRuntimeFallbackTurn, type SessionRuntimeProfile,
@@ -47,7 +50,8 @@ function createMemoryDb() {
     model TEXT NOT NULL DEFAULT '',
     provider_id TEXT,
     agent_device_id TEXT,
-    effort TEXT NOT NULL DEFAULT ''
+    effort TEXT NOT NULL DEFAULT '',
+    fast_mode INTEGER
   )`);
   return { sqlite, db: drizzle(sqlite) };
 }
@@ -513,6 +517,142 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     ]);
   });
 
+  it.each([
+    { alternateFirst: false, limited: false },
+    { alternateFirst: true, limited: false },
+    { alternateFirst: true, limited: true },
+    { alternateFirst: true, limited: false, switchFails: 'unchanged' },
+    { alternateFirst: true, limited: false, switchFails: 'quota' },
+  ])('recovers ordered ACP quota failures %j', async ({ alternateFirst, limited, switchFails }) => {
+    const sessionId = `s-ordered-${alternateFirst}-${limited}-${switchFails}`;
+    const first = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
+    const alternate = { ...first, providerId: 'acp-plugin:b:b', model: 'two' };
+    const unavailable = { agentKind: 'pi' as const, providerId: 'pi', model: 'three' };
+    const last = { ...first, model: 'four' };
+    const candidates = [first, alternate, unavailable, last];
+    const profile = (candidate: ModelGroupCandidate): FallbackRouteProfile => ({
+      ...candidate, agentKind: dbToMakerEngineKind(candidate.agentKind), agentDeviceId: null, effort: 'high', fastMode: false,
+    });
+    let pickedKey = modelGroupCandidateKey(first);
+    let current = profile(first);
+    let lastAvailable = !alternateFirst;
+    const selected: string[] = [];
+    const failed: string[] = [];
+    sqlite.prepare("INSERT INTO sessions (id, agent_kind, model, provider_id, effort) VALUES (?, 'acp', ?, ?, 'high')")
+      .run(sessionId, first.model, first.providerId);
+    const offerDeps = {
+      readBinding: () => ({ selection: { type: 'route' as const, id: 'r1' }, pickedKey, at: 1 }),
+      readSession: async () => ({ ...current, effort: 'high' }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [{ id: 'r1', name: 'route', strategy: 'order' as const, candidates }] }),
+      candidateFacts: async () => candidates.map(candidate => ({
+        available: candidate !== unavailable && (candidate !== last || lastAvailable),
+        modelName: candidate.model, sourceName: candidate.providerId, effort: 'high',
+        windows: limited && candidate === last ? [{ usedPercent: 100, resetAtMs: 1000, windowMs: 1000 }] : null,
+      })),
+      now: () => 1,
+    };
+    const completeSwitch = (model: string) => {
+      const candidate = candidates.find(item => item.model === model)!;
+      current = profile(candidate);
+      pickedKey = modelGroupCandidateKey(candidate);
+      sqlite.prepare("UPDATE sessions SET model = ?, provider_id = ? WHERE id = ?")
+        .run(model, candidate.providerId, sessionId);
+      selected.push(model);
+    };
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => null,
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async (id, _current, visited, recovery, generation) => {
+        const offer = await computeModelGroupSwitchOffer(offerDeps, id, {
+          ...recovery,
+          current: { agentKind: 'acp', providerId: current.providerId!, model: current.model!, effort: current.effort },
+          visited: new Set(visited),
+          recordUnavailable: candidate => {
+            failed.push(candidate.model);
+            recordFailedSessionRuntimeFallbackCandidate(id, generation, profile(candidate));
+          },
+        });
+        return { candidate: offer ? profile(offer) : null };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: (async (_id: string, model: string) => {
+        completeSwitch(model);
+        return { deferred: false, superseded: false, persistedRoute: true,
+          effectiveModelId: model, effectiveProviderId: current.providerId };
+      }) as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: (async (_deps: unknown, { model }: { model: string }) => {
+        if (model === last.model) {
+          if (switchFails === 'quota') throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted');
+          if (switchFails === 'unchanged') return { switched: false, engineReady: false };
+        }
+        completeSwitch(model);
+        return { switched: true, engineReady: true };
+      }) as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const decide = (reason: string, message: string, sameSourceAttempt: number) => decideChannelFallbackRecovery({
+      errorData: { reason, message }, providerId: current.providerId, sameSourceAttempt,
+      hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: false, modelGroupAutoSwitch: true,
+    });
+    const recover = async (decision: ReturnType<typeof decide>, retried = false) => {
+      expect(decision.action).toBe('switch-model-group');
+      if (decision.action !== 'switch-model-group') throw new Error('Missing recovery decision');
+      expect(await fallback(sessionId, 1, 1, true, () => true, {
+        accountUnavailable: decision.accountUnavailable, hasImages: false,
+        failureReason: recoveryCandidateFailure(decision.cause, retried),
+      })).toMatchObject({ outcome: 'switched' });
+    };
+
+    await recover(decide('acp-usage-limit', 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽', 0));
+    expect(failed).toEqual(['one']);
+    expect(getSessionRuntimeControlSnapshot(sessionId).visitedRoutes).not.toContain(modelGroupCandidateKey(last));
+    if (alternateFirst) {
+      expect(selected).toEqual(['two']);
+      lastAvailable = true;
+      const transient = (attempt: number) => decide('acp-request-failed', 'Temporary upstream failure', attempt);
+      expect(transient(0)).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2 });
+      expect(transient(1)).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2 });
+      if (limited || switchFails) {
+        expect(transient(2)).toMatchObject({ action: 'switch-model-group', accountUnavailable: false });
+        const result = await fallback(sessionId, 4, 4, true, () => true, {
+          accountUnavailable: false, hasImages: false, failureReason: 'retryLimit',
+        });
+        expect(result).toEqual({ session: null, outcome: switchFails === 'quota' ? 'failed' : 'exhausted', modelGroupRecoveryStop: {
+          stop: 'candidates-exhausted',
+          candidates: [
+            { modelName: 'one', reason: 'limited' },
+            { modelName: 'two', reason: 'retryLimit' },
+            { modelName: 'three', reason: 'unavailable' },
+            { modelName: 'four', reason: switchFails === 'unchanged' ? 'failed' : 'limited' },
+          ],
+        } });
+        expect(selected).toEqual(['two']);
+        expect(failed).toEqual(switchFails ? ['one', 'two', 'two'] : ['one', 'two']);
+        startSessionRuntimeFallbackTurn(sessionId);
+        expect(await fallback(sessionId, 1, 5, true, () => true, {
+          accountUnavailable: false, hasImages: false, failureReason: 'limited',
+        })).toMatchObject({ outcome: 'switched' });
+        expect(selected).toEqual(['two', 'one']);
+        return;
+      }
+      await recover(transient(2), true);
+    }
+    expect(selected).toEqual(alternateFirst ? ['two', 'four'] : ['four']);
+    expect(failed).toEqual(alternateFirst ? ['one', 'two'] : ['one']);
+  });
+
   it('moves between local accounts of one provider through a real switch and commits the account that took over', async () => {
     sqlite.prepare(
       `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
@@ -770,6 +910,43 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     );
   });
 
+  it.each(['no-offer', 'bootstrap', 'deferred'] as const)('preserves group exhaustion when fallback stops at %s', async mode => {
+    const id = `group-exhausted-${mode}`;
+    const current: FallbackRouteProfile = {
+      agentKind: 'pi', model: 'one', providerId: 'src-a', effort: null, fastMode: false,
+    };
+    const stop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'one', reason: 'limited' }] } as const;
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => mode === 'no-offer' ? { isBot: false, candidate: null } : {
+        isBot: true, candidate: { ...current, agentKind: mode === 'bootstrap' ? 'codex' : 'pi', model: 'backup' },
+      },
+      readModelGroupFallbackCandidate: async (_id, _current, _visited, recovery) => {
+        recovery.diagnostics?.recordStop(stop);
+        return mode === 'no-offer' ? null : { candidate: null };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: async () => ({ deferred: true, superseded: false }),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: async () => ({
+        switched: true, agentKind: 'codex', model: 'backup', engineReady: false, bootstrapError: 'Cannot start',
+      }),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    expect(await fallback(id, 1, 1, true, () => true, {
+      accountUnavailable: true, hasImages: false, failureReason: 'limited',
+    })).toEqual({ session: null, outcome: mode === 'no-offer' ? 'exhausted' : 'failed', modelGroupRecoveryStop: stop });
+  });
+
   it.each(['empty-group-initially', 'exhausted-after-group-candidate-fails'] as const)(
     'falls back to companion static backup chain when Smart Routing is %s',
     async (mode) => {
@@ -994,6 +1171,74 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     );
   });
 
+  it.each([
+    ['offline remote device', '[REMOTE_AGENT_OFFLINE] remote computer offline'],
+    ['out of credit', 'HTTP 402 Payment Required: insufficient_balance'],
+    ['unreachable codex account service', '[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out'],
+    ['missing model on backup', 'model_not_found: gpt-6.2-sol unavailable'],
+  ])('advances past a recoverable bootstrap failure (%s) on Candidate #2 to Candidate #3 and notifies onCandidateFailed', async (_label, bootstrapError) => {
+    const id = `multi-hop-bootstrap-${_label.replace(/\s+/g, '-')}`;
+    sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'desktop');
+    const first: FallbackRouteProfile = {
+      agentKind: 'codex', providerId: 'openai', agentDeviceId: null, model: 'gpt-6.2-sol', effort: null, fastMode: false,
+    };
+    const second: FallbackRouteProfile = {
+      agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio-a', model: 'gpt-6.2-sol', effort: null, fastMode: false,
+    };
+    const third: FallbackRouteProfile = {
+      agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null, model: 'claude-opus-5-5', effort: null, fastMode: false,
+    };
+    const control = () => getSessionRuntimeControlSnapshot(id);
+    const eligible = () => [second, third].find((route) => !control().visitedRoutes.includes(modelGroupCandidateKey({
+      agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
+      providerId: route.providerId ?? '',
+      model: route.model,
+      agentDeviceId: route.agentDeviceId ?? undefined,
+    }))) ?? null;
+    const onCandidateFailed = vi.fn();
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: target.model === second.model ? second.agentKind : third.agentKind,
+      model: String(target.model),
+      engineReady: target.model === third.model,
+      ...(target.model === second.model ? { bootstrapError } : {}),
+    }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: first, control: control() }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({ candidate: eligible() }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn() as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      onCandidateFailed,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      accountUnavailable: true,
+      hasImages: false,
+    });
+    expect(result).toMatchObject({ outcome: 'switched' });
+    expect(switchAgent.mock.calls.map(([, target]) => [target.model, target.agentDeviceId])).toEqual([
+      ['gpt-6.2-sol', 'studio-a'],
+      ['claude-opus-5-5', null],
+    ]);
+    expect(onCandidateFailed).toHaveBeenCalledWith(
+      second,
+      expect.objectContaining({ reason: 'LAZY_CREATE_FAILED', message: bootstrapError }),
+    );
+  });
+
   it('never falls through to unfiltered companion fallback chains during safety-refusal recovery', async () => {
     const id = 'companion-safety-no-bot-fallback';
     sqlite.prepare(
@@ -1191,5 +1436,184 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       { cleanSafetyRebuild: true },
     );
     expect(bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses clean handoff rebuild when same-engine smart-route fallback hits MODEL_CONTEXT_USAGE_UNKNOWN without cooling the healthy target', async () => {
+    const id = 's-pi-window-gate';
+    sqlite.prepare(
+      `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+       VALUES (?, 'desktop', 'active', 'pi', 'broke-model', 'fallback-broke', '')`,
+    ).run(id);
+    const generation = getSessionRuntimeControlSnapshot(id).generation;
+    const onCandidateFailed = vi.fn();
+    const applySessionRuntimeSelection = vi.fn(async () => {
+      throw Object.assign(
+        new Error('[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown and the target window cannot be verified to retain it'),
+        { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
+      );
+    });
+    const closeSession = vi.fn(async () => {});
+    const applyAgentSwitchToDb = vi.fn(async () => {});
+    const setPendingHandoff = vi.fn();
+    const bootstrapSwitchedSession = vi.fn(async () => {});
+    const agentSwitchDeps = {
+      getSessionRow: async () => ({
+        id,
+        source: 'desktop',
+        status: 'active',
+        agentKind: 'pi',
+        model: 'broke-model',
+        providerId: 'fallback-broke',
+        sdkSessionId: 'pi-session-1',
+        effort: '',
+        fastMode: false,
+        permissionMode: 'default',
+        remoteHostId: null,
+        agentDeviceId: null,
+        orcaRole: null,
+        orcaRemoteLead: null,
+        contextTokens: 0,
+        scheduledModelBaseline: null,
+      }),
+      getLiveSession: () => ({ agentKind: 'pi', isTurnRunning: () => false }),
+      listMessagesForHandoff: async () => [
+        { id: 'm1', clientId: 'u1', role: 'user', content: { text: 'Reply OK' }, createdAt: '2026-12-21T00:00:00Z' },
+      ],
+      withCloseSuppressed: async <T,>(_sid: string, fn: () => Promise<T>) => fn(),
+      closeSession,
+      applyAgentSwitchToDb,
+      setSessionProvider: vi.fn(),
+      insertBoundaryMessage: vi.fn(async () => 'b1'),
+      setPendingHandoff,
+      bootstrapSwitchedSession,
+      broadcastSessionPatched: vi.fn(),
+      broadcastRuntimeProjection: vi.fn(async () => {}),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as Parameters<typeof realPerformSessionAgentSwitch>[0];
+
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => ({ agentKind: 'pi', remoteHostId: null }), closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({
+        effective: {
+          agentKind: 'pi',
+          agentDeviceId: null,
+          model: 'broke-model',
+          providerId: 'fallback-broke',
+          effort: null,
+          fastMode: false,
+        },
+        control: { pending: null, generation, visitedRoutes: [], fallbackHop: 0 },
+      }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async () => ({
+        candidate: {
+          agentKind: 'pi',
+          agentDeviceId: null,
+          model: 'healthy-model',
+          providerId: 'fallback-healthy',
+          effort: null,
+          fastMode: false,
+        },
+        labels: { from: 'broke-model · Fallback-Broke', to: 'healthy-model · Fallback-Healthy' },
+      }),
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps,
+      performSessionAgentSwitch: realPerformSessionAgentSwitch,
+      onCandidateFailed,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: true,
+      hasImages: false,
+    }, 'usage-limit');
+
+    expect(result).toMatchObject({
+      outcome: 'switched',
+      sourceSwitch: { from: 'broke-model · Fallback-Broke', to: 'healthy-model · Fallback-Healthy' },
+    });
+    expect(applySessionRuntimeSelection).toHaveBeenCalledTimes(1);
+    expect(onCandidateFailed).not.toHaveBeenCalled();
+    expect(closeSession).toHaveBeenCalledWith(id);
+    expect(applyAgentSwitchToDb).toHaveBeenCalledWith(id, expect.objectContaining({
+      agentKind: 'pi',
+      model: 'healthy-model',
+      providerId: 'fallback-healthy',
+      sdkSessionId: null,
+    }));
+    expect(setPendingHandoff).toHaveBeenCalledTimes(1);
+    expect(bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a marked context-usage-unknown fallback failure without handoff rebuild or advancing', async () => {
+    const id = 's-pi-marked-usage-unknown';
+    sqlite.prepare(
+      `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+       VALUES (?, 'bot', 'active', 'pi', 'backup-a', 'openai', '')`,
+    ).run(id);
+    const current: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'backup-a', providerId: 'openai', effort: null, fastMode: false,
+    };
+    const next: FallbackRouteProfile = {
+      agentKind: 'pi', agentDeviceId: null, model: 'backup-b', providerId: 'openai', effort: null, fastMode: false,
+    };
+    const applySessionRuntimeSelection = vi.fn(async () => {
+      throwContextUsageUnknownError(
+        'MODEL_CONTEXT_USAGE_UNKNOWN',
+        'current context usage is unknown and the target window cannot be verified to retain it',
+      );
+    });
+    const performSessionAgentSwitch = vi.fn(async () => ({ switched: true, engineReady: true }));
+    const closeSession = vi.fn(async () => {});
+    const onCandidateFailed = vi.fn();
+    const readModelGroupFallbackCandidate = vi.fn(async () => ({ candidate: next }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => ({ agentKind: 'pi', remoteHostId: null }), closeSession },
+      readSessionRuntimeProfiles: async () => ({
+        effective: current,
+        control: getSessionRuntimeControlSnapshot(id),
+      }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: performSessionAgentSwitch as never,
+      onCandidateFailed,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+
+    const result = await fallback(id, 1, 1, true, () => true, {
+      accountUnavailable: true,
+      hasImages: false,
+    });
+
+    expect(result).toMatchObject({ outcome: 'failed' });
+    expect(applySessionRuntimeSelection).toHaveBeenCalledOnce();
+    expect((applySessionRuntimeSelection.mock.calls[0] as readonly unknown[] | undefined)?.[4]).toMatchObject({
+      source: 'fallback', sessionLockHeld: true,
+    });
+    expect(performSessionAgentSwitch).not.toHaveBeenCalled();
+    expect(readModelGroupFallbackCandidate).toHaveBeenCalledOnce();
+    expect(onCandidateFailed).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
   });
 });

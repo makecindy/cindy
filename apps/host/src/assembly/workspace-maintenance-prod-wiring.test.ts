@@ -49,6 +49,11 @@ import { admitHostProfile } from '../agent/handover-admission.js';
 import { createHostWriteAdmission, createProfileHoldNotifier } from '../agent/profile-hold.js';
 import { createHostMaintenanceBridge } from '../agent/wave4/hostMaintenanceBootstrapCore.js';
 import {
+  DB_SLIMMING_MAINTENANCE_BOT_ID,
+  dbSlimmingMaintenanceReceiptKind,
+  type MaintenanceReceiptKind,
+} from '../agent/wave4/maintenanceReceiptKindsCore.js';
+import {
   capturePhysicalDirectoryIdentity,
   createMaintenanceDirectoryGrantStore,
   type MaintenanceDirectoryGrantStore,
@@ -184,6 +189,8 @@ async function createPlatformHarness(
     beforeCommitControl?: () => Promise<void>;
     afterCommitControl?: (status: number) => void;
     remoteLink?: boolean;
+    botIds?: readonly string[];
+    receiptKinds?: readonly MaintenanceReceiptKind[];
   } = {},
 ) {
   const clean = lifoCleanup(t);
@@ -244,7 +251,7 @@ async function createPlatformHarness(
   const lease = occupancy.admission;
   assert.ok(lease);
 
-  const botIds = ['bot-a', 'bot-b'];
+  const botIds = options.botIds ?? ['bot-a', 'bot-b'];
   const opened = await seedOwnerDb(profileDir, ownerId, botIds);
   const dbClient = createDbClientForHandle({
     db: opened.db,
@@ -359,6 +366,7 @@ async function createPlatformHarness(
             beforeCancelControl: options.beforeSupervisorCancelControl,
             ...(options.beforeCommitControl ? { beforeCommitControl: options.beforeCommitControl } : {}),
             ...(options.afterCommitControl ? { afterCommitControl: options.afterCommitControl } : {}),
+            receiptKinds: options.receiptKinds,
           });
         })();
 
@@ -369,6 +377,7 @@ async function createPlatformHarness(
     instanceId,
     supervised: supervisor?.session ?? null,
     drain,
+    receiptKinds: options.receiptKinds,
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isCurrentOwner: () => !held && !isAppSessionBoundaryPending(),
     stopThisInstance: () => {
@@ -2119,4 +2128,49 @@ for (const handover of [
   await r.startLink();
   await r.h.supervisor!.commitSettled();
   assert.deepEqual(await r.snapshot(), { stops: 0, commits: [], refused: [receipt], decided: [409], phase: 'pending' });
+});
+
+test('a teammate named like the reserved database id cannot schedule a workspace move under either kind order, while an ordinary teammate still restarts once', { timeout: 30000 }, async t => {
+  const orders: ReadonlyArray<readonly MaintenanceReceiptKind[]> = [
+    [workspaceMaintenanceReceiptKind, dbSlimmingMaintenanceReceiptKind],
+    [dbSlimmingMaintenanceReceiptKind, workspaceMaintenanceReceiptKind],
+  ];
+  for (const receiptKinds of orders) {
+    await t.test(receiptKinds.map(kind => kind.kind).join(' then '), async st => {
+      const h = await createPlatformHarness(st, {
+        wiring: 'production',
+        botIds: ['bot-a', DB_SLIMMING_MAINTENANCE_BOT_ID],
+        receiptKinds,
+      });
+      const win = await h.openWindow('win-reserved-id', 'main', async () => {
+        const dir = fs.mkdtempSync(path.join(h.root, 'target-'));
+        return dir;
+      });
+      async function schedule(botId: string) {
+        const pick = await win.invoke('local-db:bots:workspace-migration:choose-target', [botId, false]);
+        assert.equal(pick.status, 200, JSON.stringify(pick.body));
+        const grantId = (pick.body.result as { preview: { grantId: string } }).preview.grantId;
+        return win.invoke('local-db:bots:workspace-migration:schedule', [{ botId, grantId, restartNow: false }]);
+      }
+      const reserved = await schedule(DB_SLIMMING_MAINTENANCE_BOT_ID);
+      assert.equal(reserved.status, 409, JSON.stringify(reserved.body));
+      assert.deepEqual(h.supervisor!.registeredReceiptIds(), []);
+      assert.equal((await workspaceMoveStatus(h.ownerRoot, DB_SLIMMING_MAINTENANCE_BOT_ID)).phase, 'none');
+      const idleRestart = await win.invoke('local-db:bots:workspace-migration:restart', [DB_SLIMMING_MAINTENANCE_BOT_ID]);
+      assert.deepEqual(idleRestart.body, { ok: true, result: { relaunching: false } });
+      assert.deepEqual(h.supervisor!.commits, []);
+      assert.equal(h.stops, 0);
+      assert.equal(h.drain.closed, false);
+      const ordinary = await schedule('bot-a');
+      assert.equal(ordinary.status, 200, JSON.stringify(ordinary.body));
+      const [receiptId] = h.supervisor!.registeredReceiptIds();
+      assert.ok(receiptId);
+      const restart = await win.invoke('local-db:bots:workspace-migration:restart', ['bot-a']);
+      assert.equal(restart.status, 200, JSON.stringify(restart.body));
+      await h.firstStop;
+      await h.supervisor!.commitSettled();
+      assert.deepEqual(h.supervisor!.commits, [receiptId]);
+      assert.equal(h.stops, 1);
+    });
+  }
 });

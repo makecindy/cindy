@@ -9,6 +9,8 @@ export interface GpuCaptureStream {
   stream: MediaStream;
   stop(): void;
   refresh(): void;
+  hold(): void;
+  resume(timeoutMs?: number): Promise<boolean>;
 }
 
 export async function gpuCaptureStream(
@@ -27,9 +29,28 @@ export async function gpuCaptureStream(
   const stream = canvas.captureStream();
   const [track] = stream.getTracks() as CanvasCaptureMediaStreamTrack[];
   let stopped = false;
+  let frameCount = 0;
+  let heldFrameCount = -1;
+  let swapGeneration = 0;
+  let swapWaiter: (() => void) | null = null;
+  const settleSwapWaiter = () => {
+    const resolve = swapWaiter;
+    swapWaiter = null;
+    resolve?.();
+  };
+  const onFrame = () => {
+    frameCount++;
+    if (heldFrameCount >= 0 && frameCount > heldFrameCount && swapWaiter) {
+      settleSwapWaiter();
+    }
+  };
+  canvas.addEventListener(DESKTOP_GPU_CAPTURE_FRAME, onFrame);
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    canvas.removeEventListener(DESKTOP_GPU_CAPTURE_FRAME, onFrame);
+    swapGeneration++;
+    settleSwapWaiter();
     track?.stop();
     canvas.remove();
   };
@@ -61,5 +82,31 @@ export async function gpuCaptureStream(
     context.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
     track.requestFrame?.();
   };
-  return { stream, stop, refresh };
+  const hold = () => {
+    swapGeneration++;
+    settleSwapWaiter();
+    heldFrameCount = frameCount;
+  };
+  const resume = async (timeoutMs = 500): Promise<boolean> => {
+    const active = () =>
+      !stopped && alive() && canvas.isConnected && Boolean(track) && track.readyState !== 'ended';
+    if (!active()) return false;
+    const waitGeneration = ++swapGeneration;
+    settleSwapWaiter();
+    if (heldFrameCount >= 0 && frameCount <= heldFrameCount) {
+      await new Promise<void>((resolve) => {
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (timerId !== undefined) clearTimeout(timerId);
+          if (swapWaiter === finish) swapWaiter = null;
+          resolve();
+        };
+        swapWaiter = finish;
+        timerId = setTimeout(finish, timeoutMs);
+      });
+    }
+    if (waitGeneration === swapGeneration) heldFrameCount = -1;
+    return active();
+  };
+  return { stream, stop, refresh, hold, resume };
 }

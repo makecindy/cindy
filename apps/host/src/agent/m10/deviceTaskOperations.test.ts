@@ -28,6 +28,13 @@ import type { TaskArchiveNotice, TaskArchivePreview } from '../../../../desktop/
 import { bindDeviceArchive } from '../../assembly/device-operations-stage5.js';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { bindTaskRestoreRetention } from '../task-restore.js';
+import * as subscriptions from '../../../../desktop/src/main/device-link/subscriptions.js';
+import {
+  getHostProtectedComposerDraftSessionKeysSync,
+  mutateHostComposerDraft,
+  pinHostComposerDraftProfile,
+  resetHostComposerDraftsCacheForTest,
+} from '../composer-drafts.js';
 import { createDeviceTaskOperations, type TaskArchiveDocument } from './deviceTaskOperations.js';
 
 const OWNER = 'device-task-owner';
@@ -45,6 +52,12 @@ async function fixture(context: TestContext, ids: string[]) {
   fs.mkdirSync(path.join(root, 'app-data'), { recursive: true });
   configureUserDataDir(profile);
   configureAppDataDir(path.join(root, 'app-data'));
+  pinHostComposerDraftProfile(profile);
+  subscriptions.__testing.reset();
+  t.after(() => {
+    subscriptions.__testing.reset();
+    resetHostComposerDraftsCacheForTest();
+  });
   commitVolatileAppSession('cloud', OWNER, true);
   t.after(() => commitVolatileAppSession('signed-out', null, true));
 
@@ -95,7 +108,9 @@ async function fixture(context: TestContext, ids: string[]) {
     },
     documents: () => state.documents,
     runtime: () => ({ busy: () => false, waiting: () => false, pending: async () => false }),
-    remoteUnknown: () => false,
+    remoteProtection: () => subscriptions.getRemoteArchiveProtection(),
+    hostDrafts: () => getHostProtectedComposerDraftSessionKeysSync(),
+    onRemoteProtectionRelaxed: (listener) => subscriptions.onRemoteArchiveProtectionRelaxed(listener),
     canRun: () => true,
     notice: (value) => notices.push(value),
     changed: (owner) => changed.push(owner),
@@ -299,4 +314,91 @@ test('a draft task that has not been sent yet is never archived', async (t) => {
   for (const document of f.state.documents) f.protect(document);
   await f.operations.check(true);
   assert.deepEqual(f.statuses(), { draft: 'active', 'idle-a': 'archived' });
+});
+
+test('allows preview and auto-archive with modern sessions subscription while protecting remote-viewed sessions and host-synced drafts', async (t) => {
+  const f = await fixture(t, ['idle-ok', 'remote-viewed', 'remote-draft']);
+  const [main] = f.state.documents;
+  for (const document of f.state.documents) f.protect(document);
+
+  await mutateHostComposerDraft(
+    { op: 'setText', sessionKey: 'remote-draft', text: 'still typing on phone' },
+    { caller: 'remote', sourceDeviceId: 'phone-1' },
+  );
+
+  subscriptions.subscribe('phone-1', ['sessions', 'session:remote-viewed'], 'Phone');
+  subscriptions.subscribe('desktop-2', ['sessions'], 'Second Desktop');
+  subscriptions.clearController('phone-1');
+
+  const preview = (await f.route(main)({ operation: 'preview' })) as TaskArchivePreview;
+  assert.equal(preview.candidateCount, 1);
+  assert.equal(preview.keptCount, 2);
+
+  await f.operations.check(false);
+  assert.deepEqual(f.statuses(), {
+    'idle-ok': 'archived',
+    'remote-viewed': 'active',
+    'remote-draft': 'active',
+  });
+});
+
+test('fails closed on legacy wildcard controllers and unreadable host drafts, then resumes once protection relaxes', async (t) => {
+  const f = await fixture(t, ['idle-ok']);
+  const [main] = f.state.documents;
+  for (const document of f.state.documents) f.protect(document);
+
+  subscriptions.subscribe('legacy-1', [subscriptions.LEGACY_TOPIC], 'Legacy');
+  const blockedPreview = (await f.route(main)({ operation: 'preview' })) as TaskArchivePreview;
+  assert.equal(blockedPreview.candidateCount, 0);
+  assert.equal(blockedPreview.keptCount, 1);
+  assert.equal(blockedPreview.lastCheckAt, null);
+
+  await f.operations.check(false);
+  assert.deepEqual(f.statuses(), { 'idle-ok': 'active' });
+
+  subscriptions.subscribe('legacy-1', ['sessions'], 'Legacy');
+  subscriptions.unsubscribe('legacy-1', [subscriptions.LEGACY_TOPIC]);
+
+  const draftFile = ownerScopedPath('composer-drafts.json');
+  fs.mkdirSync(path.dirname(draftFile), { recursive: true });
+  fs.writeFileSync(draftFile, '{broken-json');
+  const corruptPreview = (await f.route(main)({ operation: 'preview' })) as TaskArchivePreview;
+  assert.equal(corruptPreview.candidateCount, 0);
+  assert.equal(corruptPreview.lastCheckAt, null);
+  await f.operations.check(false);
+  assert.deepEqual(f.statuses(), { 'idle-ok': 'active' });
+
+  fs.unlinkSync(draftFile);
+  resetHostComposerDraftsCacheForTest();
+  pinHostComposerDraftProfile(path.dirname(path.dirname(draftFile)));
+  const recoveredPreview = (await f.route(main)({ operation: 'preview' })) as TaskArchivePreview;
+  assert.equal(recoveredPreview.candidateCount, 1);
+  await f.operations.check(false);
+  assert.deepEqual(f.statuses(), { 'idle-ok': 'archived' });
+});
+
+test('triggers a non-forced follow-up check after remote unknown state relaxes past the startup grace period', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const f = await fixture(t, ['idle-a']);
+  subscriptions.subscribe('legacy-1', [subscriptions.LEGACY_TOPIC], 'Legacy');
+  for (const document of f.state.documents) await f.protect(document);
+
+  t.mock.timers.tick(30_000);
+  await Promise.resolve();
+  await f.operations.settled();
+  assert.deepEqual(f.statuses(), { 'idle-a': 'active' });
+
+  subscriptions.clearController('legacy-1');
+  t.mock.timers.tick(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS + 10);
+  t.mock.timers.tick(0);
+  await Promise.resolve();
+  await f.operations.settled();
+  assert.deepEqual(f.statuses(), { 'idle-a': 'archived' });
+
+  subscriptions.subscribe('phone-1', ['sessions', 'session:later-viewed'], 'Phone');
+  subscriptions.unsubscribe('phone-1', ['session:later-viewed']);
+  t.mock.timers.tick(0);
+  await Promise.resolve();
+  await f.operations.settled();
+  assert.equal(f.notices.length, 1);
 });

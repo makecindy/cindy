@@ -12,6 +12,7 @@ import { replyGalleryImages, type ReplyImageCache } from '../components/chat/rep
 import {
   buildMessageStreamRenderProjection,
   buildRenderItems,
+  collectSessionImageSrcs,
   collectTaskImageGallery,
   type TaskImageGalleryCache,
   type RenderItem,
@@ -232,6 +233,71 @@ describe('renderer performance regressions', () => {
     expect(galleryCache.size).toBe(180);
     expect(galleryCache.has('img-0')).toBe(false);
     expect(galleryCache.has('img-100')).toBe(true);
+  });
+
+  it('reuses gallery rows across fresh projections and refreshes edits with the same key', () => {
+    const cache: TaskImageGalleryCache = { context: undefined, entries: new Map() };
+    const replies: ReplyImageCache = new Map();
+    const options = {
+      cache: replies,
+      resolveInWorkspace: false,
+      workingDir: '/repo',
+      allowPrivilegedLinks: true,
+      remoteMediaOrigin: undefined,
+      ownershipPending: false,
+    };
+    const upload = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const original = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const edited = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const user: ChatMessage = {
+      id: 'request',
+      clientId: 'request',
+      role: 'user',
+      content: 'Compare',
+      images: [upload, upload].map((url) => ({ url, mimeType: 'image/png', originalName: 'a.png' })),
+      createdAt: '2026-12-01T10:00:00Z',
+    };
+    const reply: ChatMessage = {
+      id: 'reply',
+      clientId: 'reply',
+      role: 'assistant',
+      content: `![result](${original})`,
+      createdAt: '2026-12-01T10:00:01Z',
+    };
+    const tail: ChatMessage = {
+      id: 'tail',
+      clientId: 'tail',
+      role: 'user',
+      content: 'Continue',
+      createdAt: '2026-12-01T10:00:02Z',
+    };
+    const structured = vi.fn((item: RenderItem) => collectSessionImageSrcs([item]));
+    const collect = (items: RenderItem[]) =>
+      collectTaskImageGallery(items, structured, options, undefined, cache);
+    const first = buildRenderItems([user, reply]).items;
+    const initial = collect(first);
+    expect(initial.map((image) => image.src)).toEqual([upload, upload, original]);
+    expect(initial.slice(0, 2).map((image) => image.occurrence?.index)).toEqual([0, 1]);
+
+    const appended = buildRenderItems([user, reply, tail]).items;
+    expect(appended[0]).not.toBe(first[0]);
+    expect(appended[1]).not.toBe(first[1]);
+    structured.mockClear();
+    expect(collect(appended)).toEqual(initial);
+    expect(structured.mock.calls).toEqual([[appended[2]]]);
+    expect(replies.has(reply.clientId)).toBe(true);
+
+    const updated = buildRenderItems([
+      user,
+      { ...reply, content: `![result](${edited})` },
+      tail,
+    ]).items;
+    structured.mockClear();
+    expect(collect(updated).map((image) => image.src)).toEqual([upload, upload, edited]);
+    expect(structured.mock.calls).toEqual([[updated[1]]]);
+    expect(collect(buildRenderItems([tail]).items)).toEqual([]);
+    expect(replies.size).toBe(0);
+    expect(cache.entries.size).toBe(1);
   });
 
   it('reuses unchanged task gallery rows when a long conversation receives a new tail item', () => {

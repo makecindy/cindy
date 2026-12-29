@@ -10,7 +10,13 @@ import { runHostDatabaseScan } from './databaseScanCore.js';
 import { createDbMaintenanceCommands, type LocalDbMaintenanceIpcDeps } from '../../../../desktop/src/main/localDb/ipc/maintenance.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { DbSlimmingScanInput, DbSlimmingScheduleInput } from '../../../../desktop/src/shared/localDbMaintenance.js';
+import type {
+  DbSlimmingRestartOutcome,
+  DbSlimmingRestartOutcomeResult,
+  DbSlimmingScanInput,
+  DbSlimmingScheduleInput,
+  DbSlimmingScheduleResult,
+} from '../../../../desktop/src/shared/localDbMaintenance.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import { ownerDatabasePath } from '../../profile-path.mjs';
@@ -39,7 +45,10 @@ interface Ports {
   canSchedule?(): boolean;
   confirm(registration: DocumentRegistration, options: { active: boolean; backupEnabled: boolean }, scope: RequestDocumentScope): Promise<boolean>;
   relaunch?(scanId: string): void;
+  stopOutcome?(): Promise<DbSlimmingRestartOutcome> | undefined;
 }
+
+const MAX_TRACKED_ATTEMPTS = 8;
 
 function changed(): never {
   throwIpcError('PRECONDITION_FAILED', 'Original database maintenance scope unavailable');
@@ -117,9 +126,21 @@ export function createDatabaseScanGrants(ports: Ports) {
       assertCurrent: write, deliver };
   }
 
+  function observe(ctx: HostIpcHandlerContext) {
+    current();
+    const scope = ports.captureDocument(ctx, () => authority.isOwnerBoundaryPending() ? null : authority.readOwnerStamp(),
+      { assertCurrent: current });
+    if (!scope || !ctx.registerReplyCheck) changed();
+    const deliver = () => { current(); scope.assertCurrent(); };
+    ctx.registerReplyCheck(() => { try { deliver(); return true; } catch { return false; } });
+    deliver();
+    return { registration: scope.registration, signal: AbortSignal.any([scope.signal, lifetime.signal]), deliver };
+  }
+
   function createSession(registration: DocumentRegistration) {
     const stamp = { ownerId, scopeKey: randomUUID() };
     const grants = new Map<string, NodeJS.Timeout>();
+    const attempts = new Map<string, Promise<DbSlimmingRestartOutcome>>();
     const original = () => operation.getStore() ?? changed();
     const check = () => original().assertCurrent();
     const commands = createDbMaintenanceCommands({
@@ -152,9 +173,10 @@ export function createDatabaseScanGrants(ports: Ports) {
       sessions.delete(registration);
       for (const timer of grants.values()) clearTimeout(timer);
       grants.clear();
+      attempts.clear();
     }
     registration.signal.addEventListener('abort', retire, { once: true });
-    const session = { commands, grants, retire };
+    const session = { commands, grants, attempts, retire };
     sessions.set(registration, session);
     return session;
   }
@@ -201,9 +223,47 @@ export function createDatabaseScanGrants(ports: Ports) {
       clearTimeout(timer);
       return operation.run(scope, () => session.commands.schedule(options));
     };
-    const result = await (runtime ? runtime.schedule(scope, options, run) : run());
+    if (!runtime) {
+      const result = await run();
+      deliver();
+      return result;
+    }
+    const owner = runtime;
+    const { acceptance, ...result } = await owner.schedule(scope, options, run) as DbSlimmingScheduleResult & { acceptance?: symbol };
     deliver();
-    return result;
+    if (!acceptance) return result;
+    ctx.onReplyFinished?.((reply?: { readonly delivered?: boolean }) => {
+      if (reply?.delivered !== true) owner.withdraw(acceptance);
+    });
+    const outcome = ports.stopOutcome?.();
+    if (!outcome || !result.scheduled) return result;
+    void outcome.then(value => { if (value === 'refused') owner.withdraw(acceptance); });
+    const restartAttempt = randomUUID();
+    session.attempts.set(restartAttempt, outcome);
+    for (const key of session.attempts.keys()) {
+      if (session.attempts.size <= MAX_TRACKED_ATTEMPTS) break;
+      session.attempts.delete(key);
+    }
+    return { ...result, restartAttempt };
+  }
+
+  async function restartOutcome(attempt: unknown, ctx: HostIpcHandlerContext): Promise<DbSlimmingRestartOutcomeResult> {
+    if (typeof attempt !== 'string' || !attempt) throwIpcError('INVALID_PARAMS', 'Invalid restart attempt');
+    const scope = observe(ctx);
+    const outcome = sessions.get(scope.registration)?.attempts.get(attempt) ?? changed();
+    const aborted = Promise.withResolvers<never>();
+    const abort = () => aborted.reject(Object.assign(new Error('Original database maintenance scope unavailable'), { code: 'PRECONDITION_FAILED' }));
+    if (scope.signal.aborted) abort();
+    scope.signal.addEventListener('abort', abort, { once: true });
+    try {
+      const value = await Promise.race([outcome, aborted.promise]);
+      scope.deliver();
+      return { outcome: value };
+    } catch {
+      changed();
+    } finally {
+      scope.signal.removeEventListener('abort', abort);
+    }
   }
 
   async function cancelStartup(ctx: HostIpcHandlerContext) {
@@ -246,7 +306,8 @@ export function createDatabaseScanGrants(ports: Ports) {
     };
   }
   const schedule = track(consumeScanGrant);
-  return { chooseBackupDirectory: track(chooseBackupDirectory), scan: track(scan), consumeScanGrant: schedule, schedule, cancelStartup: track(cancelStartup), close,
+  return { chooseBackupDirectory: track(chooseBackupDirectory), scan: track(scan), consumeScanGrant: schedule, schedule, cancelStartup: track(cancelStartup),
+    restartOutcome: track(restartOutcome), close,
     async drain() {
       close();
       await Promise.allSettled(pending);

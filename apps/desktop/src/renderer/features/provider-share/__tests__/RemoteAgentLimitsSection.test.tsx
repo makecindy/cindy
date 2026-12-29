@@ -121,6 +121,24 @@ describe('RemoteAgentLimitsSection', () => {
     await waitFor(() => expect(command).toHaveBeenLastCalledWith({ action: 'set-run-limits', limits: { perDevice: 20 } }, 'old-computer'));
   });
 
+  it('explains separate limits for the owner’s own devices once they are set', async () => {
+    render(<RemoteAgentLimitsSection />);
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    expect(screen.getByText('providerShare.runLimits.description')).toBeTruthy();
+    expect(screen.queryByText('providerShare.runLimits.descriptionOwner')).toBeNull();
+    cleanup();
+    command.mockResolvedValue({
+      ...view(),
+      value: { perDevice: 16, total: 64, ownerPerDevice: 8, ownerTotal: 32 },
+      isCustomized: true,
+      customizedKeys: ['ownerPerDevice', 'ownerTotal'],
+    });
+    render(<RemoteAgentLimitsSection />);
+    await waitFor(() => expect(input('perDevice').value).toBe('16'));
+    expect(screen.getByText('providerShare.runLimits.descriptionOwner')).toBeTruthy();
+    expect(screen.queryByText('providerShare.runLimits.description')).toBeNull();
+  });
+
   it('keeps failed edits for retry and shows an unsupported remote computer', async () => {
     render(<RemoteAgentLimitsSection deviceId="old-computer" />);
     await waitFor(() => expect(input('perDevice').value).toBe('16'));

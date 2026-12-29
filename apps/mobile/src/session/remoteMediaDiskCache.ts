@@ -22,25 +22,67 @@ export interface RemoteMediaDiskCacheOptions {
   now?(): number;
 }
 
+export type RemoteMediaVersionKind = 'file' | 'inline';
+
+function validVersionKind(value: unknown): value is RemoteMediaVersionKind {
+  return value === 'file' || value === 'inline';
+}
+
 export interface RemoteMediaDiskCacheHit {
   uri: string;
   mimeType: string;
   size: number;
   version?: string;
+  sourceVersion?: string;
+  versionKind?: RemoteMediaVersionKind;
 }
+
+type RetainCacheHit = (uri: string, protect: () => () => void) => void;
 
 export interface RemoteMediaDiskCache {
   protect(sourceUrl: string, expectedUri?: string): () => void;
-  lookup(sourceUrl: string, version?: string): Promise<RemoteMediaDiskCacheHit | null>;
+  lookup(sourceUrl: string, version?: string, retain?: RetainCacheHit): Promise<RemoteMediaDiskCacheHit | null>;
   prune(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
-  remove(sourceUrl: string): Promise<void>;
-  store(sourceUrl: string, downloadUrl: string, mimeType: string, expectedSize?: number, version?: string): Promise<boolean>;
-  storeBytes(sourceUrl: string, base64: string, mimeType: string): Promise<boolean>;
+  remove(sourceUrl: string, expected?: RemoteMediaDiskCacheHit): Promise<void>;
+  store(
+    sourceUrl: string,
+    downloadUrl: string,
+    mimeType: string,
+    expectedSize?: number,
+    version?: string,
+    sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
+  ): Promise<boolean>;
+  storeBytes(
+    sourceUrl: string,
+    base64: string,
+    mimeType: string,
+    version?: string,
+    sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
+  ): Promise<boolean>;
 }
 
 const DEFAULT_MAX_BYTES = Infinity;
 const INDEX_VERSION = 1;
-const protectedFiles = new Map<string, { count: number; retired?: () => void }>();
+const ACCESS_PERSIST_DELAY_MS = 1_000;
+const protectedFiles = new Map<string, { count: number; onUnused: () => void }>();
+
+export function retainProtectedRemoteMediaFile(uri: string): (() => void) | undefined {
+  const file = protectedFiles.get(uri);
+  if (!file) return undefined;
+  file.count += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    file.count -= 1;
+    if (file.count === 0) {
+      protectedFiles.delete(uri);
+      file.onUnused();
+    }
+  };
+}
 
 interface IndexEntry {
   name: string;
@@ -48,6 +90,8 @@ interface IndexEntry {
   size: number;
   lastUsedAt: number;
   version?: string;
+  sourceVersion?: string;
+  versionKind?: RemoteMediaVersionKind;
 }
 
 interface IndexShape {
@@ -64,7 +108,10 @@ export function createRemoteMediaDiskCache(
 
   let entries: Map<string, IndexEntry> | null = null;
   let initPromise: Promise<void> | null = null;
+  let accessWriteTimer: ReturnType<typeof setTimeout> | undefined;
+  let indexWrites: Promise<unknown> = Promise.resolve();
   const downloading = new Map<string, { downloadUrl: string; task: Promise<boolean> }>();
+  const retiredFiles = new Set<string>();
 
   function init(): Promise<void> {
     return initPromise ??= (async () => {
@@ -89,18 +136,53 @@ export function createRemoteMediaDiskCache(
   }
 
   async function persistIndex(): Promise<void> {
+    if (accessWriteTimer !== undefined) {
+      clearTimeout(accessWriteTimer);
+      accessWriteTimer = undefined;
+    }
     if (!entries) return;
     const shape: IndexShape = { version: INDEX_VERSION, entries: Object.fromEntries(entries) };
-    await io.writeIndexText(JSON.stringify(shape));
+    const text = JSON.stringify(shape);
+    const write = indexWrites.then(() => io.writeIndexText(text));
+    indexWrites = write.catch(() => undefined);
+    await write;
+  }
+
+  function deferAccessWrite(): void {
+    if (accessWriteTimer !== undefined) return;
+    accessWriteTimer = setTimeout(() => {
+      accessWriteTimer = undefined;
+      void persistIndex().catch(() => undefined);
+    }, ACCESS_PERSIST_DELAY_MS);
   }
 
   async function retire(name: string) {
-    const lease = protectedFiles.get(io.fileUri(name));
-    const remove = async () => {
-      try { await io.deleteFile(name); } catch {}
-    };
-    if (lease) lease.retired = () => { void remove(); };
-    else await remove();
+    if (protectedFiles.has(io.fileUri(name))) retiredFiles.add(name);
+    else await deleteCachedFile(name);
+  }
+
+  async function deleteCachedFile(name: string): Promise<void> {
+    try { await io.deleteFile(name); } catch { }
+  }
+
+  function reclaimRetiredFile(key: string, name: string): void {
+    if (!retiredFiles.has(name) || protectedFiles.has(io.fileUri(name))) return;
+    const pending = downloading.get(key);
+    if (pending) {
+      const reclaim = () => reclaimRetiredFile(key, name);
+      void pending.task.then(reclaim, reclaim);
+      return;
+    }
+    retiredFiles.delete(name);
+    void deleteCachedFile(name);
+  }
+
+  function protectEntry(key: string, name: string): () => void {
+    const uri = io.fileUri(name);
+    if (!protectedFiles.has(uri)) {
+      protectedFiles.set(uri, { count: 0, onUnused: () => reclaimRetiredFile(key, name) });
+    }
+    return retainProtectedRemoteMediaFile(uri)!;
   }
 
   async function commitWrittenFile(
@@ -111,25 +193,34 @@ export function createRemoteMediaDiskCache(
     mimeType: string,
     version?: string,
     expectedSize?: number,
+    sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
   ): Promise<boolean> {
     if (size === null) {
-      if (!prev || prev.name !== name) {
-        await Promise.resolve(io.deleteFile(name)).catch(() => undefined);
+      if (prev?.name !== name && !retiredFiles.has(name)) {
+        await deleteCachedFile(name);
       }
       return false;
     }
     if (size < 0 || (size === 0 && expectedSize !== 0) || !entries) {
-      await Promise.resolve(io.deleteFile(name)).catch(() => undefined);
+      if (!retiredFiles.has(name)) await deleteCachedFile(name);
       if (prev && prev.name === name && entries) {
         entries.delete(key);
         await persistIndex().catch(() => undefined);
       }
       return false;
     }
+    retiredFiles.delete(name);
+    entries.set(key, {
+      name,
+      mimeType,
+      size,
+      lastUsedAt: now(),
+      ...(version ? { version } : {}),
+      ...(sourceVersion ? { sourceVersion } : {}),
+      ...(versionKind ? { versionKind } : {}),
+    });
     if (prev && prev.name !== name) await retire(prev.name);
-    const lease = protectedFiles.get(io.fileUri(name));
-    if (lease) lease.retired = undefined;
-    entries.set(key, { name, mimeType, size, lastUsedAt: now(), ...(version ? { version } : {}) });
     await evictOverBudget();
     await persistIndex().catch(() => undefined);
     return entries.get(key)?.name === name;
@@ -172,74 +263,77 @@ export function createRemoteMediaDiskCache(
 
   return {
     protect(sourceUrl, expectedUri) {
-      const entry = entries?.get(cacheKeyOf(sourceUrl));
+      const key = cacheKeyOf(sourceUrl);
+      const entry = entries?.get(key);
       if (expectedUri && (!entry || io.fileUri(entry.name) !== expectedUri)) throw new Error('MEDIA_SOURCE_CHANGED');
-      if (!entry) return () => undefined;
-      const uri = io.fileUri(entry.name);
-      const lease = protectedFiles.get(uri) ?? { count: 0 };
-      lease.count++;
-      protectedFiles.set(uri, lease);
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        if (--lease.count === 0) {
-          protectedFiles.delete(uri);
-          lease.retired?.();
-        }
-      };
+      return entry ? protectEntry(key, entry.name) : () => undefined;
     },
     prune,
-    async remove(sourceUrl) {
+    async remove(sourceUrl, expected) {
       await init();
       const key = cacheKeyOf(sourceUrl);
       await downloading.get(key)?.task.catch(() => false);
       const entry = entries?.get(key);
       if (!entry) return;
+      if (expected && (entry.version !== expected.version || entry.sourceVersion !== expected.sourceVersion
+        || entry.versionKind !== expected.versionKind || io.fileUri(entry.name) !== expected.uri)) return;
       entries!.delete(key);
       await retire(entry.name);
       await persistIndex().catch(() => undefined);
     },
-    async lookup(sourceUrl, version) {
+    async lookup(sourceUrl, version, retain) {
       if (version !== undefined && !validFileVersion(version)) return null;
       if (!await tryInit()) return null;
       const key = cacheKeyOf(sourceUrl);
-      const entry = entries?.get(key);
-      if (!entry) return null;
-      if (version !== undefined && entry.version !== version) {
-        return null;
-      }
-      const exists = await Promise.resolve(io.fileExists(entry.name)).catch(() => false);
-      const sizeMatches = !io.fileSize || await Promise.resolve(io.fileSize(entry.name)).catch(() => -1) === entry.size;
-      if (!exists || !sizeMatches) {
+      let entry = entries?.get(key);
+      if (!entry || (version !== undefined && entry.version !== version)) return null;
+      const { name } = entry;
+      for (;;) {
+        const exists = await Promise.resolve(io.fileExists(name)).catch(() => false);
+        const sizeMatches = !io.fileSize || await Promise.resolve(io.fileSize(name)).catch(() => -1) === entry.size;
+        const current = entries?.get(key);
+        if (current !== entry) {
+          if (!current || current.name !== name || current.version !== entry.version) return null;
+          entry = current;
+          continue;
+        }
+        if (exists && sizeMatches) break;
         entries?.delete(key);
         return null;
       }
+      const uri = io.fileUri(name);
+      retain?.(uri, () => protectEntry(key, name));
       entry.lastUsedAt = now();
-      if (options.persistAccess) await persistIndex().catch(() => undefined);
-      return { uri: io.fileUri(entry.name), mimeType: entry.mimeType, size: entry.size,
-        ...(entry.version ? { version: entry.version } : {}) };
+      if (options.persistAccess) deferAccessWrite();
+      return { uri, mimeType: entry.mimeType, size: entry.size,
+        ...(entry.version ? { version: entry.version } : {}),
+        ...(entry.sourceVersion ? { sourceVersion: entry.sourceVersion } : {}),
+        ...(entry.versionKind ? { versionKind: entry.versionKind } : {}) };
     },
 
-    async store(sourceUrl, downloadUrl, mimeType, expectedSize, version) {
-      if (version !== undefined && !validFileVersion(version)) return false;
+    async store(sourceUrl, downloadUrl, mimeType, expectedSize, version, sourceVersion, versionKind) {
+      if ((version !== undefined && !validFileVersion(version))
+        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))
+        || (versionKind !== undefined && !validVersionKind(versionKind))) return false;
       if (!await tryInit()) return false;
       if (expectedSize !== undefined && expectedSize > maxBytes) return false;
       if (options.availableBytes && !(await prune(expectedSize ?? 0, sourceUrl))) return false;
+      const kind = version && !sourceVersion ? versionKind : undefined;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
         const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await io.download(downloadUrl, name, expectedSize);
-        return commitWrittenFile(key, name, prev, size, mimeType, version, expectedSize);
+        return commitWrittenFile(key, name, prev, size, mimeType, version, expectedSize, sourceVersion, kind);
       };
+      const dedupeKey = `${downloadUrl}\n${version ?? ''}\n${sourceVersion ?? ''}\n${kind ?? ''}`;
       const pending = downloading.get(key);
-      if (pending && pending.downloadUrl === `${downloadUrl}\n${version ?? ''}`) return pending.task;
+      if (pending && pending.downloadUrl === dedupeKey) return pending.task;
       const base: Promise<boolean> = pending
         ? pending.task.catch(() => undefined).then(run)
         : run();
-      const entry = { downloadUrl: `${downloadUrl}\n${version ?? ''}`, task: base };
+      const entry = { downloadUrl: dedupeKey, task: base };
       entry.task = base.finally(() => {
         if (downloading.get(key) === entry) downloading.delete(key);
       });
@@ -247,16 +341,20 @@ export function createRemoteMediaDiskCache(
       return entry.task;
     },
 
-    async storeBytes(sourceUrl, base64, mimeType) {
-      if (!io.writeFileBase64 || !base64) return false;
+    async storeBytes(sourceUrl, base64, mimeType, version, sourceVersion, versionKind) {
+      if (!io.writeFileBase64 || !base64
+        || (version !== undefined && !validFileVersion(version))
+        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))
+        || (versionKind !== undefined && !validVersionKind(versionKind))) return false;
       if (!await tryInit()) return false;
+      const kind = version && !sourceVersion ? versionKind : undefined;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
-        const name = `${key}.${extOfMime(mimeType)}`;
+        const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await Promise.resolve(io.writeFileBase64!(name, base64)).catch(() => null);
-        return commitWrittenFile(key, name, prev, size, mimeType);
+        return commitWrittenFile(key, name, prev, size, mimeType, version, undefined, sourceVersion, kind);
       };
       const pending = downloading.get(key);
       const base: Promise<boolean> = pending
@@ -287,7 +385,9 @@ function parseIndex(text: string | null): Record<string, IndexEntry> {
         && typeof value.mimeType === 'string'
         && Number.isSafeInteger(value.size) && value.size >= 0
         && Number.isFinite(value.lastUsedAt)
-        && (value.version === undefined || validFileVersion(value.version))) {
+        && (value.version === undefined || validFileVersion(value.version))
+        && (value.sourceVersion === undefined || validFileVersion(value.sourceVersion))
+        && (value.versionKind === undefined || validVersionKind(value.versionKind))) {
         out[key] = value;
       }
     }

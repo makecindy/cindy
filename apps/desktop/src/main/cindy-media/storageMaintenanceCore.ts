@@ -181,11 +181,17 @@ export function createStorageMaintenance(ports: {
             verifyMemory?.();
             const protectedLive = await protection(params.draftUrls ?? []);
             const { live, complete } = protectedLive;
+            let interrupted = false;
             const assertStillValid = () => {
-              finishCleanup.assertDrained?.();
-              verifyMemory?.();
-              assertCurrent();
-              protectedLive.assertCurrent?.();
+              try {
+                finishCleanup.assertDrained?.();
+                verifyMemory?.();
+                assertCurrent();
+                protectedLive.assertCurrent?.();
+              } catch (err) {
+                interrupted = true;
+                throw err;
+              }
             };
             assertStillValid();
             const cacheEvicted = complete ? await recycler.evictCacheBlobs({
@@ -193,7 +199,17 @@ export function createStorageMaintenance(ports: {
               integration: 'remote-media', assertStillValid,
             }, db) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
             assertCurrent();
-            return { protectionComplete: complete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
+            let protectionComplete = complete && !interrupted;
+            if (protectionComplete) {
+              try {
+                finishCleanup.assertDrained?.();
+                verifyMemory?.();
+                protectedLive.assertCurrent?.();
+              } catch {
+                protectionComplete = false;
+              }
+            }
+            return { protectionComplete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
               deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0, tmpFilesSkipped: 0,
               freedBytes: cacheEvicted.freedBytes };
           } finally {
@@ -205,6 +221,11 @@ export function createStorageMaintenance(ports: {
         }
         const db = database();
         const { live, complete, assertCurrent } = await protection(params.draftUrls ?? []);
+        let tmpFiles = { removed: 0, skipped: 0, freedBytes: 0 };
+        if (params.cleanTmpFiles) {
+          if (complete) tmpFiles = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent);
+          else tmpFiles.skipped = (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length;
+        }
         const zeroRef = complete ? await recycler.deleteZeroRefBlobs(
           { hashes: params.zeroRefHashes ?? [], live, assertStillValid: assertCurrent },
           db,
@@ -216,27 +237,29 @@ export function createStorageMaintenance(ports: {
         const deadDirs = complete
           ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot(), assertCurrent)
           : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
-        const tmpFilesRemoved = complete && params.cleanTmpFiles
-          ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent)
-          : 0;
-        const tmpFilesSkipped = !complete && params.cleanTmpFiles
-          ? (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length
-          : 0;
+        let protectionComplete = complete;
+        if (protectionComplete) {
+          try {
+            assertCurrent?.();
+          } catch {
+            protectionComplete = false;
+          }
+        }
         const result: StorageCleanupResult = {
-          protectionComplete: complete,
+          protectionComplete,
           zeroRef,
           cacheEvicted,
           deadDirs,
-          tmpFilesRemoved,
-          tmpFilesSkipped,
-          freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes,
+          tmpFilesRemoved: tmpFiles.removed,
+          tmpFilesSkipped: tmpFiles.skipped,
+          freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes + tmpFiles.freedBytes,
         };
         log.info('storage cleanup done', {
           zeroRefDeleted: zeroRef.deleted,
           zeroRefSkipped: zeroRef.skipped,
           cacheEvicted: cacheEvicted.deleted,
           deadDirsRemoved: deadDirs.removed,
-          tmpFilesRemoved,
+          tmpFilesRemoved: tmpFiles.removed,
           freedBytes: result.freedBytes,
         });
         return result;

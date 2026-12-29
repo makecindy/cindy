@@ -20,6 +20,8 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'local-single-three-columns': { about: 'A local subscription in front of two remote account pools', data: { localSingle: true, withRemote: true }, viewport: { width: 1160, height: 760 } },
+    'local-single-two-columns': { about: 'A local subscription and a metered source in a two-column map', data: { localSingle: true, withRemote: false }, viewport: { width: 1160, height: 760 } },
     'remote-computer-group': { about: 'An expandable remote computer group sharing a login with a local source', data: { remoteGroup: true } },
     'recovered-source-task': { about: 'A completed retry on a source with an unread previous failure', data: { remoteCredits: true, recoveredTask: true }, viewport: { width: 1080, height: 860 } },
     'read-failed-source-task': { about: 'A source task with a read scheduled failure and no retry', data: { remoteCredits: true, recoveredTask: true, readFailedTask: true }, viewport: { width: 1080, height: 860 } },
@@ -42,6 +44,7 @@ export default {
     'alignment-hint': { about: 'Hovering a local model switch explains when existing tasks move', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 960 } },
     billing: { about: 'Connected API key on billing hold for both Codex and Pi, alongside a disabled share', data: { sourceStatus: true }, viewport: { width: 1024, height: 1080 } },
     default: { about: 'One route by model and two that combine whole providers' },
+    'fractional-quota': { about: 'Positive Gemini balances below one percent, an exhausted account and exactly one percent', data: { fractionalQuota: true }, viewport: { width: 1060, height: 960 } },
     'command-quota': { about: 'Readable and unavailable subscription balances beside a metered API key', data: { commandQuota: true }, viewport: { width: 1180, height: 760 } },
     'quota-history': { about: '#14738: current local OpenAI balance with only a historical remote reading', data: { quotaHistory: true } },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
@@ -52,6 +55,77 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.fractionalQuota) {
+      const account = (name) => page.locator('[data-model-group-node^="account:"]', { hasText: `${name}@example.com` });
+      const balance = (name) => account(name).locator('[data-model-group-node-left]').textContent();
+      await account('one').waitFor();
+      await ui.capture('accounts');
+      assert.equal(await balance('kai'), '<1%');
+      assert.equal(await balance('mo'), '<1%');
+      assert.equal(await balance('one'), '1%');
+      const reset = await balance('zero');
+      assert.ok(reset && !reset.includes('%') && (await account('zero').getAttribute('aria-label')).includes(reset));
+      for (const name of ['kai', 'mo', 'one']) {
+        assert.ok(!(await account(name).getAttribute('aria-label')).includes(reset));
+      }
+      await page.locator('[data-model-group-node^="route:standalone"]', { hasText: 'Antigravity' }).hover();
+      assert.equal(await balance('kai'), '<1%');
+      assert.equal(await balance('mo'), '<1%');
+      assert.equal(await balance('zero'), reset);
+      await account('kai').hover();
+      const row = page.locator('[data-side] > [data-model-group-tip-rows] [data-testid="quota-window"]')
+        .filter({ hasText: 'Gemini Models' });
+      await row.waitFor();
+      assert.equal(await row.getByRole('progressbar').getAttribute('aria-valuetext'), await ui.t('quotaCard.remainingPercent', { percent: '<1' }));
+      await row.getByText('<1%', { exact: true }).waitFor();
+      await ui.capture('weekly');
+      return;
+    }
+    if (ui.data.localSingle) {
+      const map = page.getByTestId('model-groups-map');
+      const sources = map.locator('[data-model-group-node^="source:"]');
+      const source = sources.first();
+      const accounts = map.locator('[data-model-group-node^="account:"]');
+      const email = 'local-demo@example.com';
+      await source.locator('[data-model-group-node-credits]').waitFor();
+      assert.match(await source.textContent(), /89%/);
+      assert.match(await sources.nth(1).textContent(), /OpenAI API/);
+      if (ui.data.withRemote) {
+        await accounts.filter({ hasText: email }).waitFor();
+        await accounts.filter({ hasText: 'demo-1-1@example.com' }).waitFor();
+        assert.equal(await accounts.count(), 5);
+        const localAccount = accounts.first();
+        assert.match(await localAccount.textContent(), /local-demo@example\.com/);
+        assert.equal(await localAccount.locator('[data-model-group-node-detail]').textContent(), await ui.t('providerGroup.member.local'));
+        assert.equal(await sources.nth(2).locator('[data-model-group-node-detail]').textContent(), '演示 Mac');
+        assert.equal(await sources.nth(3).locator('[data-model-group-node-detail]').textContent(), '演示电脑');
+        const accountRows = await accounts.evaluateAll(cells => cells.map(cell => ({
+          name: cell.textContent,
+          top: cell.getBoundingClientRect().top,
+        })));
+        assert.deepEqual(accountRows.map(row => row.name.match(/[-\w]+@example\.com/)?.[0]), [
+          email, 'demo-0-0@example.com', 'demo-0-1@example.com', 'demo-1-0@example.com', 'demo-1-1@example.com',
+        ]);
+        assert.ok(accountRows.every((row, index) => index === 0 || row.top > accountRows[index - 1].top));
+        await ui.capture('three-columns');
+        const fold = source.locator('..').locator('[data-model-group-fold]');
+        await fold.click();
+        await localAccount.getByText(email, { exact: true }).waitFor({ state: 'hidden' });
+        assert.equal(await accounts.count(), 4);
+        await fold.click();
+        await localAccount.click();
+        assert.deepEqual(await page.evaluate(() => window.overviewFixture.calls.opened), ['provider:local:openai']);
+      } else {
+        assert.equal(await accounts.count(), 0);
+        assert.equal(await sources.count(), 2);
+        assert.equal(await source.locator('[data-model-group-node-detail]').textContent(), email);
+        await ui.capture('two-columns');
+      }
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-routing-privacy')));
+      await map.getByText(email, { exact: true }).waitFor({ state: 'hidden' });
+      assert.doesNotMatch(await map.textContent(), /example\.com|演示 Mac|演示电脑/);
+      return;
+    }
     if (ui.data.remoteGroup) {
       const map = page.getByTestId('model-groups-map');
       const group = map.locator('[data-model-group-node^="source:"]').filter({ hasText: '演示电脑 A' });
@@ -687,12 +761,15 @@ export default {
     assert.match(await textOf('source:provider\u0000\u0000openai'), /37%/);
     assert.match(await textOf('source:provider\u0000\u0000anthropic'), /77%/);
     assert.equal(await cell('route:auto:openai').locator('[data-model-group-node-left]').textContent(), '44%');
-    assert.match(await page.locator('[data-model-group-node^="account:"]', { hasText: 'lin@example.com' }).locator('[data-model-group-node-left]').getAttribute('class'), /quota-bar-crit/);
+    const lowBalance = page.locator('[data-model-group-node^="account:"]', { hasText: 'lin@example.com' })
+      .locator('[data-model-group-node-left] [data-source-quota-percent]');
+    assert.equal(await lowBalance.textContent(), '8%');
+    assert.match(await lowBalance.getAttribute('class'), /quota-bar-crit/);
     const unread = 'account:anthropic\u0000computer\u0000device:studio';
     assert.match(await textOf(unread), /Studio/);
     assert.doesNotMatch(await textOf(unread), /%/);
     const remoteOnly = 'account:mini\u0000anthropic\u0000second';
-    assert.match(await textOf(remoteOnly), /ops@example\.com.*40%.*Mac mini/);
+    assert.match(await textOf(remoteOnly), /ops@example\.com.*55%.*Mac mini/);
     assert.equal((await nodes()).filter((id) => id.startsWith('account:') && id.includes('anthropic') && !id.includes('share:') && !id.includes('computer')).length, 3);
     assert.deepEqual((await page.evaluate(() => window.overviewFixture.calls.remoteReads)).sort(), ['mini:anthropic', 'studio:anthropic']);
     const adaAccounts = (await nodes()).filter((id) => id.startsWith('account:share:11111111'));
@@ -703,7 +780,7 @@ export default {
     assert.equal((await nodes()).some((id) => id.startsWith('account:share:22222222')), false);
     assert.deepEqual((await page.evaluate(() => window.overviewFixture.calls.shareReads)).sort(),
       ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']);
-    assert.match(await textOf('account:anthropic\u0000third'), /sub3@example\.com.*70%/);
+    assert.match(await textOf('account:anthropic\u0000third'), /sub3@example\.com.*80%/);
     const edges = await page.evaluate(() => [...document.querySelectorAll('[data-testid="model-groups-map"] svg path')].length);
     assert.equal(edges > 0, true);
     assert.equal(await page.locator('[data-testid="model-groups-map"] svg path[stroke-dasharray]').count() >= 1, true);

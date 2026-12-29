@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
+import { DownloadError } from '../../../desktop/src/main/downloader/types.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -30,11 +31,13 @@ import { wireWave4Credentials } from './wiring/wave4-credentials.js';
 import type { HostAssemblyContext } from './context.js';
 
 const input = { repo: 'test/repo', file: 'fixture.gguf' };
+const secondInput = { repo: 'test/repo', file: 'second.gguf' };
 const model = Buffer.from('inert fixture');
+const secondModel = Buffer.from('second inert fixture');
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const entries = HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('maker:llamacpp:') && !entry.channel.endsWith(':files'));
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, metadataError?: Error) {
   const profileDir = await fs.mkdtemp(path.join(tmpdir(), 'llama-windows-'));
   const layout = hostRuntimeLayout();
   const owner = { dataOwnerId: 'test', ownerGeneration: 1 };
@@ -44,14 +47,20 @@ async function fixture(t: TestContext) {
   const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
   setCurrentDbClient(db, 'test');
   const stored = () => opened.db.prepare('SELECT * FROM custom_providers WHERE id = ?').get(MANAGED_LLAMACPP_PROVIDER_ID);
-  const probe = createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>(resolve => probe.close(() => resolve()));
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = (reservation.address() as AddressInfo).port;
+  const releasePort = async () => {
+    if (reservation.listening) {
+      await new Promise<void>((resolve, reject) =>
+        reservation.close(error => error ? reject(error) : resolve()));
+    }
+  };
+  t.after(releasePort);
   const confirmations = createHostConfirmations({ current: () => true, onRegistered() {} });
   const state = {
-    hold: 0, held: false, publications: 0, transfers: 0, services: 0, turns: false,
+    metadataStatus: 200, hold: 0, held: false, publications: 0, transfers: 0, services: 0, turns: false,
     gate: async (_signal: AbortSignal) => {}, archive: Buffer.from('archive'),
   };
   const assertWritable = () => { if (state.held) throw Error('held'); };
@@ -77,12 +86,17 @@ async function fixture(t: TestContext) {
         if (String(url).startsWith('https://api.github.com/')) return Response.json([{ tag_name: 'b123',
           assets: [{ name, size: state.archive.length, digest: 'sha256:' + sha(state.archive), browser_download_url: assetUrl }] }]);
         assert.match(String(url), /\/api\/models\/test\/repo/);
+        if (metadataError) return new Response(new ReadableStream({
+          start(controller) { controller.error(metadataError); },
+        }));
+        if (state.metadataStatus !== 200) return new Response(null, { status: state.metadataStatus });
         return Response.json({ sha: '0'.repeat(40), siblings: [
           { rfilename: input.file, lfs: { size: model.length, sha256: sha(model) } },
+          { rfilename: secondInput.file, lfs: { size: secondModel.length, sha256: sha(secondModel) } },
         ] });
       },
       transfer: async options => {
-        const bytes = options.url === assetUrl ? state.archive : model;
+        const bytes = options.url === assetUrl ? state.archive : options.url.endsWith(secondInput.file) ? secondModel : model;
         assert.equal(options.sha256, sha(bytes));
         state.transfers++;
         await state.gate(options.signal!);
@@ -147,8 +161,45 @@ async function fixture(t: TestContext) {
   assert.equal(stored(), undefined);
   await first.call('ensure');
   assert.ok(stored());
-  return { first, window, runtime, executor, owner, state, stored, profileDir, root: path.join(profileDir, 'llamacpp-runtime') };
+  return { first, window, runtime, executor, owner, state, stored, profileDir, releasePort, root: path.join(profileDir, 'llamacpp-runtime') };
 }
+
+for (const [error, message] of [
+  [new TypeError('terminated'), /DOWNLOAD_NETWORK/],
+  [new DOMException('expired', 'TimeoutError'), /DOWNLOAD_TIMEOUT/],
+] as const) {
+  test('local model proxy preserves body error ' + error.name, async t => {
+    const { first, state } = await fixture(t, error);
+    await assert.rejects(first.call('download', input), message);
+    assert.equal(state.transfers, 0);
+  });
+}
+
+test('local model proxy preserves transfer failures across retries', async t => {
+  const { first, state } = await fixture(t);
+  for (const [error, message] of [
+    [new DownloadError('HTTP_4XX', 'missing', undefined, 404), /DOWNLOAD_NOT_FOUND/],
+    [new DownloadError('HTTP_4XX', 'gone', undefined, 410), /DOWNLOAD_NOT_FOUND/],
+    [new DownloadError('URL_POLICY', 'redirect'), /DOWNLOAD_BLOCKED/],
+    [new DownloadError('SIZE', 'mismatch'), /DOWNLOAD_SIZE/],
+    [new DownloadError('HTTP_5XX', 'unavailable', undefined, 503), /DOWNLOAD_FAILED/],
+  ] as const) {
+    state.gate = async () => { throw error; };
+    await assert.rejects(first.call('download', input), message);
+  }
+});
+
+test('local model proxy preserves metadata errors and allows retry', async t => {
+  const { first, state } = await fixture(t);
+  for (const status of [401, 403, 404]) {
+    state.metadataStatus = status;
+    await assert.rejects(first.call('download', input), status === 404 ? /MODEL_NOT_FOUND/ : /DOWNLOAD_FORBIDDEN/);
+  }
+  assert.equal(state.transfers, 0);
+  state.metadataStatus = 200;
+  await first.call('download', input);
+  assert.equal(state.transfers, 1);
+});
 
 test('local model proxy publishes once through the managed provider and polls only in the originating document', { timeout: 25_000 }, async t => {
   const { first, window, state, stored } = await fixture(t);
@@ -179,7 +230,7 @@ test('local model proxy publishes once through the managed provider and polls on
 });
 
 test('the same proxy installs a synthetic archive, starts a loopback fixture and stops it', { timeout: 25_000 }, async t => {
-  const { state, runtime, executor, first, profileDir } = await fixture(t);
+  const { state, runtime, executor, first, profileDir, releasePort } = await fixture(t);
   const script = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
   const archive = path.join(profileDir, 'synthetic.tar');
   await fs.writeFile(path.join(profileDir, script), '#!' + process.execPath +
@@ -194,6 +245,8 @@ test('the same proxy installs a synthetic archive, starts a loopback fixture and
   await assert.rejects(first.call('start'));
   if (process.platform !== 'win32') {
     executor.onExecutorAttach({ id: 'test', pid: process.pid });
+    await assert.rejects(first.call('start'), /PORT_CONFLICT/);
+    await releasePort();
     await first.call('start');
     assert.equal((await first.status()).running, true);
     await runtime.preflight({ providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null });
@@ -241,6 +294,35 @@ for (const event of ['cancel', 'close', 'disconnect', 'shutdown', 'hold', 'switc
     assert.deepEqual(await fs.readdir(path.join(root, 'models')), []);
   });
 }
+
+test('a profile hold during an active turn resolves and still cancels the suspended transfer', { timeout: 20_000 }, async t => {
+  const { state, first, root, runtime } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  state.gate = async signal => {
+    entered.resolve();
+    await once(signal, 'abort');
+    aborted.resolve();
+    signal.throwIfAborted();
+  };
+  const work = first.call('download', input);
+  await Promise.race([entered.promise, work.then(() => assert.fail())]);
+  const blocked = assert.rejects(work, /OPERATION_CANCELLED/);
+  state.turns = true;
+  try {
+    await runtime.drain();
+    await aborted.promise;
+    await blocked;
+  } finally {
+    state.turns = false;
+    state.gate = async () => {};
+  }
+  await runtime.close();
+  assert.equal(state.publications, 1);
+  const items = await fs.readdir(root);
+  assert.ok(!items.some(name => /lock|download-/.test(name)), items.join(','));
+  assert.deepEqual(await fs.readdir(path.join(root, 'models')), []);
+});
 
 for (const event of ['cancel', 'retire', 'hold-cycle', 'account'] as const) {
   test('the final model rename rejects ' + event + ' after staging metadata', { timeout: 20_000 }, async t => {
@@ -312,4 +394,81 @@ test('a late executor and retired preflight cannot start the replacement owner',
   disconnect();
   assert.equal(state.publications, 1);
   assert.equal(state.transfers, 0);
+});
+
+test('preflight reuses a healthy running server during active and paused downloads while still blocking cold starts and install', { timeout: 25_000 }, async t => {
+  const { state, runtime, executor, first, profileDir, releasePort } = await fixture(t);
+  const route = { providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null };
+  const script = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const archive = path.join(profileDir, 'synthetic-preflight.tar');
+  await fs.writeFile(path.join(profileDir, script), '#!' + process.execPath +
+    "\nrequire('node:http').createServer((_,r)=>r.end('ok')).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1')\n");
+  execFileSync(process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar', ['-cf', archive, '-C', profileDir, script]);
+  state.archive = await fs.readFile(archive);
+
+  const installEntered = Promise.withResolvers<void>();
+  const releaseInstall = Promise.withResolvers<void>();
+  state.gate = async signal => {
+    installEntered.resolve();
+    await Promise.race([releaseInstall.promise, once(signal, 'abort')]);
+    signal.throwIfAborted();
+  };
+  const installWork = first.call('install');
+  try {
+    await Promise.race([installEntered.promise, installWork.then(() => assert.fail())]);
+    await assert.rejects(runtime.preflight(route), /BUSY/);
+  } finally {
+    releaseInstall.resolve();
+  }
+  await installWork;
+
+  const coldDownloadEntered = Promise.withResolvers<void>();
+  const releaseColdDownload = Promise.withResolvers<void>();
+  state.gate = async signal => {
+    coldDownloadEntered.resolve();
+    await Promise.race([releaseColdDownload.promise, once(signal, 'abort')]);
+    signal.throwIfAborted();
+  };
+  executor.onExecutorAttach({ id: 'test', pid: process.pid });
+  const firstDownload = first.call('download', input);
+  try {
+    await Promise.race([coldDownloadEntered.promise, firstDownload.then(() => assert.fail())]);
+    await assert.rejects(runtime.preflight(route), /BUSY/);
+    assert.equal((await first.status()).running, false);
+  } finally {
+    releaseColdDownload.resolve();
+  }
+  await firstDownload;
+
+  if (process.platform !== 'win32') {
+    await releasePort();
+    await first.call('start');
+    assert.equal((await first.status()).running, true);
+
+    const downloadEntered = Promise.withResolvers<void>();
+    state.gate = async signal => {
+      downloadEntered.resolve();
+      await once(signal, 'abort');
+      signal.throwIfAborted();
+    };
+    const secondDownload = first.call('download', secondInput);
+    await Promise.race([downloadEntered.promise, secondDownload.then(() => assert.fail())]);
+    assert.equal((await first.status()).operation?.model?.file, secondInput.file);
+    await runtime.preflight(route);
+    await assert.rejects(first.call('start'), /BUSY/);
+
+    await first.call('cancel', 'pause');
+    assert.equal((await first.status()).operation?.paused, true);
+    await runtime.preflight(route);
+
+    state.gate = async () => {};
+    await first.call('cancel', 'resume');
+    await secondDownload;
+    assert.equal((await first.status()).running, true);
+    assert.equal((await first.status()).models.length, 2);
+    assert.equal(state.services, 1);
+
+    await first.call('stop');
+    assert.equal((await first.status()).running, false);
+  }
 });

@@ -410,16 +410,19 @@ describe('remote task shortcuts', () => {
     expect(restored.disabled).toBe(false);
   });
 
-  it('offers a choice for multiple games and dispatches only the selected revision', async () => {
+  it.each([2, 16])('dispatches only the last selected revision in a menu of %i games', async count => {
     const host = stub();
-    host.get.mockResolvedValue(resource([card(), card('two', 'Rally')]));
+    const middle = Array.from({ length: count - 2 }, (_, i) => card(`extra-${i}`, `Game ${i}`));
+    host.get.mockResolvedValue(resource([card(), ...middle, card('two', 'Rally')]));
     render(<Header />);
     await tick();
     fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
     await tick(20);
     expect(host.click).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('menuitem')).toHaveLength(count);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Play · Rally' }));
     await tick();
+    expect(host.click).toHaveBeenCalledTimes(1);
     expect(host.click).toHaveBeenCalledWith('mac', expect.objectContaining({
       input: { pageId: 'page', revision: 'revision-two' },
       resourceRef: expect.objectContaining({ id: '["game","two"]' }),

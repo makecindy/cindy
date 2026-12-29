@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
 import type { MessageSourceSendToSessionHint } from '@cindy/maker-shared/message-source';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { isPriorHeldInput, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import type { QuietArchiveAttempt } from '../scheduler-host/quietRunArchiveCore.js';
@@ -38,6 +38,7 @@ export interface QuietTurnArchivePolicy {
   startedAtMs: number;
   createdForSilentDispatch: boolean;
   priorArchivedAt?: number | null;
+  priorHeldClientIds?: ReadonlySet<string>;
   userActionsUnchanged?: () => boolean;
 }
 
@@ -104,9 +105,18 @@ export interface TurnNotificationRegistry {
 }
 
 export interface TurnNotificationRegistryOptions {
-  pendingQueue?: (sessionId: string) => readonly Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin'>[];
+  pendingQueue?: (sessionId: string) => readonly Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin' | 'orcaReportDelivery' | 'held'>[];
   createToken?: () => string;
   isProjectKeyMuted?: (projectKey: string) => boolean;
+}
+
+function isTrustedOrcaWorkerReport(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaReportDelivery'>,
+): boolean {
+  const senderSessionId = item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined;
+  const workerId = item.orcaReportDelivery?.workerId;
+  return typeof senderSessionId === 'string' && senderSessionId.length > 0
+    && typeof workerId === 'string' && workerId.length > 0;
 }
 
 export function createTurnNotificationRegistry(
@@ -168,6 +178,10 @@ export function createTurnNotificationRegistry(
         if (ordinaryHandoff) quietArchive = next.policy;
       } else if (!quietArchive && next?.kind === 'scheduler' && presetSilent && next.clientId === input.clientId) {
         quietArchive = next.policy;
+      }
+      if (quietArchive?.createdForSilentDispatch === false && !quietArchive.priorHeldClientIds) {
+        const held = pendingQueue?.(sessionId)?.filter(item => item.held === true);
+        if (held?.length) quietArchive = { ...quietArchive, priorHeldClientIds: new Set(held.map(item => item.clientId)) };
       }
       const canDeferQuietArchive = ordinaryHandoff && quietArchive?.createdForSilentDispatch &&
         quietArchive.priorArchivedAt == null;
@@ -321,10 +335,14 @@ export function createTurnNotificationRegistry(
       const next = continuations.get(sessionId);
       const confirmed = next?.kind === 'collaboration' && next.confirmed;
       let quietArchive = silenced ? record.quietArchive : undefined;
-      const queue = quietArchive && pendingQueue?.(sessionId);
+      const priorHeld = quietArchive?.priorHeldClientIds;
+      const pending = quietArchive && pendingQueue?.(sessionId);
+      const queue = priorHeld ? pending?.filter(item => !isPriorHeldInput(item, priorHeld)) : pending;
       if (quietArchive && queue?.length) {
         if (!confirmed && !quietArchive.userActionsUnchanged && queue.every(item => item.silent && isIndependentSchedulerOrigin(item.origin))) {
           continuations.set(sessionId, { kind: 'scheduler', clientId: queue[0].clientId, policy: quietArchive });
+        } else if (!confirmed && record.canDeferQuietArchive && queue.every(isTrustedOrcaWorkerReport)) {
+          continuations.set(sessionId, { kind: 'collaboration', confirmed: true, policy: quietArchive });
         }
         quietArchive = undefined;
       }

@@ -203,6 +203,7 @@ interface BotGroupProgressStripProps {
   onViewSession?: (sessionId: string, deviceId?: string) => void;
   canStop?: boolean;
   stopping: boolean;
+  stopAffectsSpeaker?: (speaker: BotGroupLiveSpeaker) => boolean;
   assistantEnabled?: boolean;
   readOnly?: boolean;
   onMentionMember?: (memberId: string) => void;
@@ -216,6 +217,7 @@ function BotGroupSingleProgressStrip({
   onViewSession,
   canStop = true,
   stopping,
+  stopAffectsSpeaker,
   showStop = !!onStop,
   stopPending,
   autoExpand = true,
@@ -241,8 +243,9 @@ function BotGroupSingleProgressStrip({
   const processSince = queued ? undefined : [live?.startedAtMs, lead?.startedAt].find(
     (value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0,
   );
-  const isStopping = stopping || lead?.stopping === true || (!!live?.gracefulStopState && live.gracefulStopState !== 'none');
-  const buttonPending = stopPending ?? isStopping;
+  const speakerStopping = lead?.stopping === true || (!!live?.gracefulStopState && live.gracefulStopState !== 'none');
+  const isStopping = speakerStopping || (stopping && !!lead && stopAffectsSpeaker?.(lead) === true);
+  const buttonPending = stopPending ?? (stopping || speakerStopping);
   const now = useBotGroupNow(true);
   const waiting = live?.phase === 'needs-interaction' || lead?.executionStatus === 'needs_input';
   if (!step && !lead) return null;
