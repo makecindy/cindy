@@ -12089,15 +12089,29 @@ describe('unreachable account service', () => {
     nativeSessionId?: (opts: StartSessionOptions) => string,
   ) {
     const sessions = new Map<string, Session>();
+    const setModel = vi.fn<NonNullable<AgentSessionHandle['setModel']>>(async () => {});
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const switchDeps: Partial<MakerSessionAgentSwitchHandlerDeps> = {
+      pendingSwitches, log: logger,
+      getLiveSession: (id: string) => sessions.get(id),
+      selectSameAgentModel: async (sessionId, intent) => {
+        const result = await applyRuntimeSetModelChange({
+          sessionId, model: intent.model, providerId: intent.providerId, contextWindowBudget: 128000,
+          maker: { getSession: id => sessions.get(id), listActiveSessions: () => [...sessions.values()],
+            closeSession: async () => { throw new Error('Unexpected Codex rebuild'); } },
+        });
+        return { deferred: result.status !== 'applied' };
+      },
+    };
     const completeNativeTurn = new Map<string, () => void>();
     const sent: Array<[string, unknown]> = [];
-    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
     const nativeStart = vi.fn<BaseAgent['startSession']>(async opts => {
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
       const done = new Promise<boolean>(resolve => { completeNativeTurn.set(opts.sessionId!, () => resolve(true)); });
       onNativeStart?.(opts);
-      return { id: nativeSessionId?.(opts) ?? opts.resumeSessionId ?? opts.sessionId!, agentKind: 'codex', model: opts.model!, steer: vi.fn(), getUsageSnapshot: vi.fn(),
+      return { id: nativeSessionId?.(opts) ?? opts.resumeSessionId ?? opts.sessionId!, agentKind: 'codex', model: opts.model!, setModel, steer: vi.fn(), getUsageSnapshot: vi.fn(),
         send: async message => { sent.push([opts.sessionId!, message]); },
         close: async () => finish(), abort: async () => {}, events: async function* () {
           if (await Promise.race([closed.then(() => false), done])) yield { type: 'done', data: {} };
@@ -12110,13 +12124,14 @@ describe('unreachable account service', () => {
     const persisted = vi.fn<NonNullable<Parameters<typeof sharedAccountSendTransaction>[0]['createDbMessage']>>(async () => {});
     const transaction = sharedAccountSendTransaction({
       ...(prepareSendUserMessage ? { prepareSendUserMessage } : {}),
+      applyPendingAgentSwitch: id => applyPendingAgentSwitchIfIdle(switchDeps as MakerSessionAgentSwitchHandlerDeps, id),
       getSession: id => sessions.get(id),
       bootstrapSession: async opts => {
         const id = opts.id!;
         const handle = await agent.startSession({ ...opts, sessionId: id, providerId: 'openai',
           resumeSessionId: 'native-' + id } as StartSessionOptions);
         const session = new Session({ id, agentKind: 'codex', workDir: opts.workingDir,
-          permissionMode: 'default', capabilities: {} as never, handle, logger });
+          permissionMode: 'default', capabilities: { switchModel: { supported: true } } as never, handle, logger });
         sessions.set(id, session);
         session.onEvent(event => {
           if (event.type === 'done') coordinator.onTurnEvent(id, 'done', undefined, undefined, event);
@@ -12141,7 +12156,7 @@ describe('unreachable account service', () => {
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       getTurnGeneration: () => null, emitProjection() {},
     });
-    return { coordinator, nativeStart, persisted, sent, sessions, sendToAgent, steerToAgent, createUserMessage, isTurnRunning, completeNativeTurn };
+    return { coordinator, nativeStart, persisted, sent, sessions, sendToAgent, steerToAgent, createUserMessage, isTurnRunning, completeNativeTurn, setModel, pendingSwitches };
   }
 
   function enqueueCodexRetryInput(
@@ -12158,6 +12173,111 @@ describe('unreachable account service', () => {
     coordinator.enqueue(id, item);
     return item;
   }
+
+  function bindCodexDuringCatalogOutage(task: string, thread: string) {
+    const keys = [`task:${task}`, `native:${thread}`];
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    for (const key of keys) h.bindings.set(key, { providerId: 'openai', accountId: 'second' });
+    h.tokens.mockResolvedValue({ identity: 'account', chatgptAccountId: 'second', canDispatch: () => true });
+    h.rpc.mockRejectedValue(unreachable());
+    return keys;
+  }
+
+  it.each([false, true])('sends once after stopping a resumed Codex turn during a catalog outage (pending selection=%s)', async pending => {
+    vi.useFakeTimers();
+    const id = 'resume-during-catalog-outage';
+    const { coordinator, nativeStart, sent, persisted, completeNativeTurn, sessions, setModel, pendingSwitches } = createCodexAccountRetryHarness();
+    bindCodexDuringCatalogOutage(id, 'native-' + id);
+    setSessionProvider(id, 'openai');
+    try {
+      enqueueCodexRetryInput(coordinator, id, 'original');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sent).toEqual([[id, { type: 'user', content: 'original' }]]);
+      coordinator.stop(id);
+      completeNativeTurn.get(id)!();
+      await vi.advanceTimersByTimeAsync(1);
+      if (pending) await pendingSwitches.set(id, {
+        sameAgentSelection: true, targetAgentKind: 'codex', providerId: 'openai', model: 'gpt-6',
+      });
+      enqueueCodexRetryInput(coordinator, id, 'continue');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(coordinator.getProjection(id).error).toBeFalsy();
+      expect(sent).toEqual(['original', 'continue'].map(content => [id, { type: 'user', content }]));
+      expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual(['original', 'continue']);
+      expect(nativeStart).toHaveBeenCalledOnce();
+      expect(setModel).toHaveBeenCalledTimes(pending ? 1 : 0);
+      if (pending) expect(setModel).toHaveBeenCalledWith('gpt-6', { providerId: 'openai', contextWindowBudget: 128000 });
+      expect(pendingSwitches.get(id)).toBeFalsy();
+    } finally {
+      coordinator.clearSession(id);
+      clearSessionProvider(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['different model', 'CODEX_ACCOUNT_SERVICE_UNREACHABLE'],
+    ['engine changed', 'CODEX_ACCOUNT_SERVICE_UNREACHABLE'],
+    ['thread changed', 'CODEX_ACCOUNT_SERVICE_UNREACHABLE'],
+    ['account changed', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'],
+    ['task rebound', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'],
+    ['signed out', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'],
+    ['disabled', 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'],
+    ['limited', 'SUBSCRIPTION_ACCOUNT_LIMITED'],
+  ])('does not apply an unconfirmed Codex model when %s', async (scenario, code) => {
+    const keys = bindCodexDuringCatalogOutage('resume', 'thread');
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', keys, false, { agent: 'codex', resuming: true });
+    const apply = vi.fn(async () => {});
+    const handle = { id: 'thread', model: 'gpt-6' };
+    try {
+      if (scenario === 'engine changed') handle.model = 'model-b';
+      if (scenario === 'thread changed') handle.id = 'another-thread';
+      if (scenario === 'task rebound') h.bindings.set('task:resume', { providerId: 'openai', accountId: 'default' });
+      if (scenario === 'disabled') h.pools.openai!.accounts[0]!.paused = true;
+      if (scenario === 'account changed') h.tokens.mockResolvedValue({
+        identity: 'account', chatgptAccountId: 'different', canDispatch: () => true,
+      });
+      if (scenario === 'signed out') h.tokens.mockResolvedValue({
+        identity: 'account', chatgptAccountId: 'second', canDispatch: () => false,
+      });
+      if (scenario === 'limited') lease!.observeFailure({ codexErrorInfo: 'usageLimitExceeded' }, 'gpt-6', 'run');
+      await expect(lease!.changeModel(scenario === 'different model' ? 'model-b' : 'gpt-6', apply, handle)).rejects.toThrow(code);
+      expect(apply).not.toHaveBeenCalled();
+    } finally { lease?.release(); }
+  });
+
+  it('rejects rebinding while the live Codex model settings are being applied', async () => {
+    const keys = bindCodexDuringCatalogOutage('resume', 'thread');
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', keys, false, { agent: 'codex', resuming: true });
+    const apply = vi.fn(async () => { h.bindings.delete('native:thread'); });
+    try {
+      await expect(lease!.changeModel('gpt-6', apply, { id: 'thread', model: 'gpt-6' }))
+        .rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      expect(apply).toHaveBeenCalledOnce();
+    } finally { lease?.release(); }
+  });
+
+  it('honors recovered and retained Codex membership after an unreachable catalog', async () => {
+    const keys = bindCodexDuringCatalogOutage('resume', 'thread');
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', keys, false, { agent: 'codex', resuming: true });
+    const apply = vi.fn(async () => {});
+    const handle = { id: 'thread', model: 'gpt-6' };
+    try {
+      await lease!.changeModel('gpt-6', apply, handle);
+      h.rpc.mockResolvedValueOnce({ data: [], nextCursor: null });
+      await refreshSubscriptionPoolCodexModels(true);
+      await expect(lease!.changeModel('gpt-6', apply, handle)).rejects.toThrow('does not offer this model');
+      await refreshSubscriptionPoolCodexModels(true);
+      await expect(lease!.changeModel('gpt-6', apply, handle)).rejects.toThrow('does not offer this model');
+      h.rpc.mockResolvedValueOnce({ data: [{ id: 'gpt-6' }], nextCursor: null });
+      await refreshSubscriptionPoolCodexModels(true);
+      await refreshSubscriptionPoolCodexModels(true);
+      await lease!.changeModel('gpt-6', apply, handle);
+      await expect(lease!.changeModel('model-b', apply, handle)).rejects.toThrow('does not offer this model');
+      expect(apply).toHaveBeenCalledTimes(2);
+    } finally { lease?.release(); }
+  });
 
   it.each([true, false])('preserves the batch follower account after the deferred head expires (account changed=%s)', async changed => {
     vi.useFakeTimers();

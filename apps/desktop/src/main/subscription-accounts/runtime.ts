@@ -16,7 +16,7 @@ import { getCodexHome } from '../maker-host/codex-home-path.js';
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
-import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
+import { type AgentSessionHandle, type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
 import type { AgentKind } from '@cindy/model-providers';
 import { readAccountBeforeSend } from './remotePreflight.js';
 import { matchScopedWindowForModel, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
@@ -3797,7 +3797,7 @@ export interface SubscriptionAccountLease {
   pinned: boolean;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
   observeSuccess?(model?: string): void;
-  changeModel(model: string, apply: () => Promise<void>): Promise<void>;
+  changeModel(model: string, apply: () => Promise<void>, handle?: Pick<AgentSessionHandle, 'id' | 'model'>): Promise<void>;
   bind(keys: string[], beforeWrite?: () => void): Promise<void>;
   reserveForTask(taskId: string): void;
   running(active: boolean): void;
@@ -4410,6 +4410,21 @@ export async function acquireSubscriptionAccount(
       }
     }
   };
+  const revalidateLiveCodexAccount = async (accountKey: string) => {
+    const assertBindingCurrent = () => {
+      assertDispatchable();
+      if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
+        const binding = readAccountBinding(key, provider);
+        return binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId;
+      })) throw codexAccountReadRetryIdentityChanged();
+    };
+    assertBindingCurrent();
+    const credentialCurrent = await readRetryCredentialGuard(selected, accountKey);
+    return () => {
+      assertBindingCurrent();
+      assertRetryCredential(accountKey, credentialCurrent);
+    };
+  };
   return {
     logicalModel,
     ...(scoped.find(account => account.id === selected)?.linkedLogin ? {
@@ -4442,21 +4457,9 @@ export async function acquireSubscriptionAccount(
           || identity.accountKey !== liveCodexAccountKey || !keys.includes(identity.nativeKey)) {
           throw codexAccountReadRetryIdentityChanged();
         }
-        const assertBindingCurrent = () => {
-          assertDispatchable();
-          if (released || directoryFor(provider, selected) !== accountConfigDir || keys.some(key => {
-            const binding = readAccountBinding(key, provider);
-            return binding?.accountId !== selected || (binding.via ?? provider) !== identity.providerId;
-          })) throw codexAccountReadRetryIdentityChanged();
-        };
-        assertBindingCurrent();
-        const credentialCurrent = await readRetryCredentialGuard(selected, identity.accountKey);
-        const assertDispatchableRetry = () => {
-          assertBindingCurrent();
-          assertRetryCredential(identity.accountKey, credentialCurrent);
-        };
-        assertDispatchableRetry();
-        return assertDispatchableRetry;
+        const assertLive = await revalidateLiveCodexAccount(identity.accountKey);
+        assertLive();
+        return assertLive;
       },
     } : {}),
     accountId: selected,
@@ -4597,18 +4600,43 @@ export async function acquireSubscriptionAccount(
           }
         : {}),
     } }),
-    changeModel: async (nextModel, apply) => {
+    changeModel: async (nextModel, apply, handle) => {
+      let assertReapplication: (() => void) | undefined;
       if (provider === 'openai' && !api && !control && !readLegacyCodexProviderId(selected)) {
         await snapshot(state, provider, selected);
         await refreshSubscriptionPoolCodexModels(false, undefined, new Set([selected]));
-        if (!codexAccountSupportsModel(state, selected, nextModel))
-          throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+        if (!codexAccountSupportsModel(state, selected, nextModel)) {
+          const catalog = state.codexModels.get(selected);
+          const localResume = agent === 'codex' && !options.remote && options.resuming && ref.providerId === 'openai';
+          if (!localResume || !catalog?.unreachable || catalog.confirmedAt !== undefined)
+            throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+          const sameLiveModel = () => currentModel === nextModel && handle?.model === nextModel
+            && keys.includes(`native:${handle.id}`);
+          if (!liveCodexAccountKey || binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId
+            || !keys.some(id => id.startsWith('task:')) || !sameLiveModel())
+            throw new CodexAccountReadDeferred(undefined);
+          const assertLive = await revalidateLiveCodexAccount(liveCodexAccountKey);
+          assertReapplication = () => {
+            assertLive();
+            if (catalog.accountKey !== liveCodexAccountKey || state.invalidated.has(key)
+              || accountProviderId(provider, selected) !== ref.providerId) throw codexAccountReadRetryIdentityChanged();
+            if (!sameLiveModel() || (state.codexModels.get(selected) !== catalog && !codexAccountSupportsModel(state, selected, nextModel)))
+              throw new CodexAccountReadDeferred(undefined);
+            const cooling = accountCooling(state, provider, selected, nextModel);
+            const usage = providerGroupMemberUsageState(state.cache.get(key)?.usage ?? {}, nextModel, Date.now(), 'codex');
+            if (cooling?.modelLimited || usage.limited)
+              throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset');
+            if (cooling) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+          };
+          assertReapplication();
+        }
       }
       assertCurrent(nextModel, true);
       const previous = currentModel;
       currentModel = nextModel;
       try {
         await apply();
+        assertReapplication?.();
       } catch (error) {
         currentModel = previous;
         throw error;

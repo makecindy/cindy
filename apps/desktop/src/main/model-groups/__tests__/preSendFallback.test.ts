@@ -235,6 +235,84 @@ describe('smart routing pre-send fallback', () => {
     expect(evalCalls).toEqual([[], [modelGroupCandidateKey(flakyB)]]);
   });
 
+  it('does not poison healthy candidates when pre-send switch hits SESSION_RUNNING', async () => {
+    const deadA: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:dead-a',
+    };
+    const healthyB: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic-sub-b',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:healthy-b',
+    };
+    const healthyC: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic-sub-c',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:healthy-c',
+    };
+    const route: ModelGroupRoute = {
+      id: 'src:opus-merged',
+      name: 'Opus 5.6',
+      strategy: 'order',
+      candidates: [deadA, healthyB, healthyC],
+    };
+    const config: ModelGroupsConfig = { routes: [route] };
+    bindingsState.binding = {
+      selection: { type: 'route', id: route.id },
+      pickedKey: modelGroupCandidateKey(deadA),
+      at: 1_000,
+    };
+    const facts: ModelGroupCandidateFacts[] = [
+      { available: false, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Dead A', windows: [] },
+      { available: true, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Healthy B', windows: [] },
+      { available: true, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Healthy C', windows: [] },
+    ];
+    const onSwitchCandidateFailed = vi.fn();
+    const performCrossSwitch = vi.fn(async () => {
+      throw Object.assign(new Error('[SESSION_RUNNING] Session has an active turn'), { code: 'SESSION_RUNNING' });
+    });
+
+    const result = await runModelGroupBeforeSend(
+      {
+        commitRoutePick: () => {},
+        onSwitchCandidateFailed,
+        readSession: async () => ({
+          source: 'desktop',
+          agentKind: 'cc',
+          providerId: deadA.providerId,
+          model: deadA.model,
+          agentDeviceId: deadA.agentDeviceId ?? null,
+          effort: 'high',
+          fastMode: false,
+        }),
+        evaluateTurnRouting: async (sid, current, turn) =>
+          evaluateModelGroupBeforeSend(
+            {
+              readBinding: () => bindingsState.binding,
+              config: () => config,
+              candidateFacts: async () => facts,
+              now: () => 2_000,
+            },
+            sid,
+            current,
+            turn,
+          ),
+        applySameEngineRoute: vi.fn(async () => ({})),
+        performCrossSwitch,
+      },
+      'sess-busy-race',
+      { bootstrapAfterSwitch: false },
+    );
+
+    expect(result.switched).toBe(false);
+    expect(performCrossSwitch).toHaveBeenCalledOnce();
+    expect(onSwitchCandidateFailed).not.toHaveBeenCalled();
+  });
+
   it.each([{ deferred: true }, { superseded: true }])(
     'stops trying image candidates when the first selection is %o',
     async (routeOutcome) => {

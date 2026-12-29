@@ -1174,6 +1174,10 @@ export async function runModelGroupBeforeSend(
         }
       } catch (error) {
         if (bindingBlocked || hardBlocked || error instanceof ScheduledModelSelectionBusyError) throw error;
+        if (isIpcError(error) && error.code === 'SESSION_RUNNING') {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          return { switched: false };
+        }
         if (!canRetryNextCandidate) {
           if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
           throw error;

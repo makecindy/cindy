@@ -219,6 +219,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/model-access/mediaModelsCore.ts#configureMediaModelServerAccess': { status: 'bound', where: 'apps/host/src/agent/media-invocation-runtime.ts#installHostMediaInvocationRuntime' },
   'apps/desktop/src/main/model-groups/sessionBindings.ts#bindModelGroupSession': { status: 'internal', reason: 'Not a port: persists a task smart-routing binding in the owner bindings file and refreshes the in-memory dispatch index; the Host calls it through handlersCore.ts, sessionStart.ts, applyTurnRouting.ts and agent/model-groups.ts' },
   'apps/desktop/src/main/model-groups/sessionBindings.ts#setModelGroupAlignment': { status: 'internal', reason: 'Persists pending alignment in existing owner-scoped task bindings; alignmentSessionCore.ts calls it when applying a plan.' },
+  'apps/desktop/src/main/model-groups/startBridge.ts#registerActiveModelGroupBindingReader': { status: 'bound', where: 'apps/host/src/agent/model-groups.ts' },
   'apps/desktop/src/main/model-groups/startBridge.ts#registerModelGroupStartBridge': { status: 'bound', where: 'apps/host/src/agent/model-groups.ts' },
   'apps/desktop/src/main/model-groups/store.ts#setModelGroupSourceCatalog': { status: 'internal', reason: 'Called by model-groups/runtimeCore.ts publishCatalog whenever the Host refreshes local provider views' },
   'apps/desktop/src/main/ownerContext.ts#configureOwnerContext': { status: 'bound', where: 'apps/host/src/agent/claude-auth.mjs' },
