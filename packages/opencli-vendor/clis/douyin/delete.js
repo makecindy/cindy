@@ -95,6 +95,19 @@ async function deleteViaCreatorManage(page, workId) {
         return candidates.filter((candidate) => !candidates.some((other) => other !== candidate && other.contains(candidate)));
       }
 
+      const isTitleElement = (element) => {
+        const tag = String(element.tagName || '').toUpperCase();
+        if (/^H[1-6]$/.test(tag)) return true;
+        const className = typeof element.getAttribute === 'function'
+          ? String(element.getAttribute('class') || '')
+          : String(element.className || '');
+        const testId = typeof element.getAttribute === 'function'
+          ? String(element.getAttribute('data-testid') || '')
+          : '';
+        const combined = className + ' ' + testId;
+        return /(?:^|[^a-z])(?:title|caption|desc(?:ription)?)(?:$|[^a-z])|(?:Title|Caption|Desc(?:ription)?)(?:$|[^a-z])/.test(combined);
+      };
+
       function cardTitleValues(card) {
         const values = [];
         const addValue = (raw) => {
@@ -102,14 +115,10 @@ async function deleteViaCreatorManage(page, workId) {
           if (normalized) values.push(normalized);
         };
         if (card && typeof card.getAttribute === 'function') {
-          addValue(card.getAttribute('title'));
-          addValue(card.getAttribute('aria-label'));
+          addValue(card.getAttribute('data-title'));
         }
-        const childNodes = card && card.childNodes ? Array.from(card.childNodes) : [];
-        for (const node of childNodes) {
-          if (node && node.nodeType === 3) {
-            addValue(node.nodeValue);
-          }
+        if (card && card.dataset) {
+          addValue(card.dataset.title);
         }
         const elements = card && typeof card.querySelectorAll === 'function'
           ? Array.from(card.querySelectorAll('*'))
@@ -123,18 +132,16 @@ async function deleteViaCreatorManage(page, workId) {
             || Boolean(closestButton && closestButton !== card && (typeof card.contains !== 'function' || card.contains(closestButton)));
           if (isButton) continue;
           if (typeof element.getAttribute === 'function') {
+            addValue(element.getAttribute('data-title'));
+          }
+          if (element.dataset) {
+            addValue(element.dataset.title);
+          }
+          if (!isTitleElement(element)) continue;
+          if (typeof element.getAttribute === 'function') {
             addValue(element.getAttribute('title'));
-            addValue(element.getAttribute('alt'));
           }
-          const text = normalize(textOf(element));
-          if (!text) continue;
-          const className = typeof element.getAttribute === 'function'
-            ? String(element.getAttribute('class') || '')
-            : String(element.className || '');
-          if ((text === '删除作品' || text === '继续编辑') && !/title|caption|desc/i.test(className)) {
-            continue;
-          }
-          values.push(text);
+          addValue(textOf(element));
         }
         return values;
       }
@@ -145,12 +152,12 @@ async function deleteViaCreatorManage(page, workId) {
         let matchedTargetId = false;
         let matchedOtherId = false;
 
-        const checkExplicitId = (raw, numericOnlyMismatch) => {
+        const checkExplicitId = (raw) => {
           const value = String(raw ?? '').trim();
           if (!value) return;
           if (targetIdSet.has(value)) {
             matchedTargetId = true;
-          } else if (otherIdSet.has(value) || (numericOnlyMismatch && /^[0-9]+$/.test(value))) {
+          } else {
             matchedOtherId = true;
           }
         };
@@ -164,9 +171,18 @@ async function deleteViaCreatorManage(page, workId) {
           } catch {
             return;
           }
-          for (const key of ['aweme_id', 'item_id', 'work_id', 'video_id', 'group_id', 'id']) {
+          for (const key of ['aweme_id', 'item_id', 'work_id', 'video_id', 'group_id']) {
             for (const paramValue of parsed.searchParams.getAll(key)) {
-              checkExplicitId(paramValue, key === 'aweme_id' || key === 'video_id' || key === 'work_id');
+              checkExplicitId(paramValue);
+            }
+          }
+          for (const paramValue of parsed.searchParams.getAll('id')) {
+            const idValue = String(paramValue ?? '').trim();
+            if (!idValue) continue;
+            if (targetIdSet.has(idValue)) {
+              matchedTargetId = true;
+            } else if (otherIdSet.has(idValue)) {
+              matchedOtherId = true;
             }
           }
           const pathAndHash = parsed.pathname + (parsed.hash || '');
@@ -176,7 +192,7 @@ async function deleteViaCreatorManage(page, workId) {
           } catch {}
           const videoPathMatch = decoded.match(/\\/(?:video|note)\\/([0-9]+)(?:$|[/?#])/);
           if (videoPathMatch) {
-            checkExplicitId(videoPathMatch[1], true);
+            checkExplicitId(videoPathMatch[1]);
           }
           for (const id of targetIdSet) {
             if (hasBoundedToken(pathAndHash, id) || (decoded !== pathAndHash && hasBoundedToken(decoded, id))) {
@@ -194,10 +210,11 @@ async function deleteViaCreatorManage(page, workId) {
         for (const el of nodes) {
           if (!el) continue;
           if (typeof el.getAttribute === 'function') {
-            checkExplicitId(el.getAttribute('data-aweme-id'), true);
-            checkExplicitId(el.getAttribute('data-video-id'), true);
-            checkExplicitId(el.getAttribute('data-work-id'), true);
-            checkExplicitId(el.getAttribute('data-item-id'), false);
+            checkExplicitId(el.getAttribute('data-aweme-id'));
+            checkExplicitId(el.getAttribute('data-video-id'));
+            checkExplicitId(el.getAttribute('data-work-id'));
+            checkExplicitId(el.getAttribute('data-item-id'));
+            checkExplicitId(el.getAttribute('data-group-id'));
             checkUrl(el.getAttribute('href'));
             checkUrl(el.getAttribute('src'));
             checkUrl(el.getAttribute('data-src'));
@@ -205,10 +222,11 @@ async function deleteViaCreatorManage(page, workId) {
             for (const url of extractStyleUrls(el.getAttribute('style'))) checkUrl(url);
           }
           if (el.dataset) {
-            checkExplicitId(el.dataset.awemeId, true);
-            checkExplicitId(el.dataset.videoId, true);
-            checkExplicitId(el.dataset.workId, true);
-            checkExplicitId(el.dataset.itemId, false);
+            checkExplicitId(el.dataset.awemeId);
+            checkExplicitId(el.dataset.videoId);
+            checkExplicitId(el.dataset.workId);
+            checkExplicitId(el.dataset.itemId);
+            checkExplicitId(el.dataset.groupId);
           }
           if (typeof el.href === 'string') checkUrl(el.href);
           if (typeof el.src === 'string') checkUrl(el.src);

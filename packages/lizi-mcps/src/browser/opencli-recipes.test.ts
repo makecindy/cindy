@@ -240,6 +240,8 @@ describe("bundled OpenCLI recipes", () => {
       title: string;
       href?: string;
       coverSrc?: string;
+      dataItemId?: string;
+      playCount?: string;
     }
     interface FakeWorkSpec {
       aweme_id: string;
@@ -337,10 +339,13 @@ describe("bundled OpenCLI recipes", () => {
       const root = createNode('div');
       append(root, createNode('button', {}, '全部作品'));
       for (const spec of cards) {
-        const card = append(root, createNode('div', { class: 'video-card-item' }));
+        const cardAttrs: Record<string, string> = { class: 'video-card-item' };
+        if (spec.dataItemId) cardAttrs['data-item-id'] = spec.dataItemId;
+        const card = append(root, createNode('div', cardAttrs));
         if (spec.href) append(card, createNode('a', { href: spec.href }, '查看'));
         if (spec.coverSrc) append(card, createNode('img', { src: spec.coverSrc }));
         append(card, createNode('div', { class: 'info-title' }, spec.title));
+        if (spec.playCount !== undefined) append(card, createNode('span', { class: 'play-count' }, spec.playCount));
         append(card, createNode('button', {}, '继续编辑'));
         append(card, createNode('button', {}, '删除作品', () => {
           clickedCards.push(spec.id);
@@ -484,6 +489,57 @@ describe("bundled OpenCLI recipes", () => {
     );
     expect(fewerCardsOnPage.clickedCards).toEqual(['1001']);
     expect(fewerCardsOnPage.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
+
+    const outsideDataItemId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [{ id: '9999', title: '甲', dataItemId: '9999' }],
+      '1001',
+    );
+    expect(outsideDataItemId.clickedCards).toEqual([]);
+    expect(outsideDataItemId.fallbackPosted).toBe(false);
+    expect(outsideDataItemId.outcome.ok).toBe(false);
+    if (!outsideDataItemId.outcome.ok) expect(String(outsideDataItemId.outcome.error)).toContain('card_not_found');
+
+    const outsideUrlItemId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [{ id: '9999', title: '甲', href: 'https://creator.douyin.com/creator-micro/content/publish?item_id=9999' }],
+      '1001',
+    );
+    expect(outsideUrlItemId.clickedCards).toEqual([]);
+    expect(outsideUrlItemId.fallbackPosted).toBe(false);
+    expect(outsideUrlItemId.outcome.ok).toBe(false);
+    if (!outsideUrlItemId.outcome.ok) expect(String(outsideUrlItemId.outcome.error)).toContain('card_not_found');
+
+    const outsideEncryptedItemId = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '甲' }, { aweme_id: '1002', desc: '乙' }],
+      [{ id: '9999', title: '甲', dataItemId: '@other-work-id' }],
+      '1001',
+    );
+    expect(outsideEncryptedItemId.clickedCards).toEqual([]);
+    expect(outsideEncryptedItemId.fallbackPosted).toBe(false);
+    expect(outsideEncryptedItemId.outcome.ok).toBe(false);
+    if (!outsideEncryptedItemId.outcome.ok) expect(String(outsideEncryptedItemId.outcome.error)).toContain('card_not_found');
+
+    const playCountZeroNotTitle = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '0' }, { aweme_id: '1002', desc: '另一个作品' }],
+      [{ id: '1002', title: '另一个作品', playCount: '0' }],
+      '1001',
+    );
+    expect(playCountZeroNotTitle.clickedCards).toEqual([]);
+    expect(playCountZeroNotTitle.fallbackPosted).toBe(false);
+    expect(playCountZeroNotTitle.outcome.ok).toBe(false);
+    if (!playCountZeroNotTitle.outcome.ok) expect(String(playCountZeroNotTitle.outcome.error)).toContain('card_not_found');
+
+    const titleZeroIgnoresSiblingPlayCount = await runDeleteScenario(
+      [{ aweme_id: '1001', desc: '0' }, { aweme_id: '1002', desc: '另一个作品' }],
+      [
+        { id: '1002', title: '另一个作品', playCount: '0' },
+        { id: '1001', title: '0', playCount: '12' },
+      ],
+      '1001',
+    );
+    expect(titleZeroIgnoresSiblingPlayCount.clickedCards).toEqual(['1001']);
+    expect(titleZeroIgnoresSiblingPlayCount.outcome).toEqual({ ok: true, result: [{ status: '✅ 已通过后台管理删除 1001' }] });
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
