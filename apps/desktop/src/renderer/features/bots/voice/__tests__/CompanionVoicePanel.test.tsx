@@ -922,3 +922,62 @@ it('starts a remote desktop voice call without reading local voice settings and 
   );
   expect(screen.getByText('Dash Mac Studio · Cindy')).toBeTruthy();
 });
+
+it('renders every handoff status and progress link for a single turn with multiple handoffs', () => {
+  const openTask = vi.fn();
+  const partialFailureRecord: VoiceCallRecord = {
+    version: 1,
+    callId: 'multi-partial',
+    startedAt: 1000,
+    turns: [
+      {
+        id: 'u1',
+        role: 'user',
+        text: '查一下明天的天气，再给小王发消息说会议改到三点',
+        createdAt: 1100,
+        complete: true,
+      },
+    ],
+    handoffs: [
+      { id: 'voice-task:multi-partial:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+      {
+        id: 'voice-task:multi-partial:2:u1',
+        inputId: 'u1',
+        text: '给小王发消息说会议改到三点',
+        state: 'failed',
+      },
+    ],
+  };
+  const view = render(<VoiceCallTranscript record={partialFailureRecord} onOpenTask={openTask} />);
+  const partialButtons = screen.getAllByRole('button', { name: 'bots.voiceMode.viewTaskProgress' });
+  expect(partialButtons).toHaveLength(1);
+  expect(partialButtons[0].textContent).toContain('查一下明天的天气');
+  expect(partialButtons[0].textContent).toContain('bots.voiceMode.handoff.accepted');
+  fireEvent.click(partialButtons[0]);
+  expect(openTask).toHaveBeenCalledWith('voice-task:multi-partial:u1');
+  expect(
+    screen.getByText('给小王发消息说会议改到三点 · bots.voiceMode.handoff.failed'),
+  ).toBeTruthy();
+
+  const allAcceptedRecord: VoiceCallRecord = {
+    ...partialFailureRecord,
+    handoffs: [
+      { id: 'voice-task:multi-partial:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+      {
+        id: 'voice-task:multi-partial:2:u1',
+        inputId: 'u1',
+        text: '给小王发消息说会议改到三点',
+        state: 'completed',
+      },
+    ],
+  };
+  view.rerender(<VoiceCallTranscript record={allAcceptedRecord} onOpenTask={openTask} />);
+  const allButtons = screen.getAllByRole('button', { name: 'bots.voiceMode.viewTaskProgress' });
+  expect(allButtons).toHaveLength(2);
+  expect(allButtons[0].textContent).toContain('查一下明天的天气');
+  expect(allButtons[0].textContent).toContain('bots.voiceMode.handoff.accepted');
+  expect(allButtons[1].textContent).toContain('给小王发消息说会议改到三点');
+  expect(allButtons[1].textContent).toContain('bots.voiceMode.handoff.completed');
+  fireEvent.click(allButtons[1]);
+  expect(openTask).toHaveBeenLastCalledWith('voice-task:multi-partial:2:u1');
+});

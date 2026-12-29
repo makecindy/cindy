@@ -55,12 +55,17 @@ function VoiceCallTranscript({
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const handoffs = new Map(record.handoffs.map(handoff => [handoff.inputId, handoff]));
+  const handoffsByInput = new Map<string, VoiceCallRecord['handoffs']>();
+  for (const handoff of record.handoffs) {
+    const list = handoffsByInput.get(handoff.inputId);
+    if (list) list.push(handoff);
+    else handoffsByInput.set(handoff.inputId, [handoff]);
+  }
   const entries = record.turns.map(turn => {
-    const handoff = handoffs.get(turn.id);
-    handoffs.delete(turn.id);
-    const text = turn.text.trim() ? turn.text : handoff?.text;
-    if (!text?.trim() && !handoff) return null;
+    const turnHandoffs = handoffsByInput.get(turn.id) ?? [];
+    handoffsByInput.delete(turn.id);
+    const text = turn.text.trim() ? turn.text : turnHandoffs[0]?.text;
+    if (!text?.trim() && turnHandoffs.length === 0) return null;
     return (
       <View key={turn.id} style={styles.turn}>
         <Text style={styles.speaker}>
@@ -69,7 +74,19 @@ function VoiceCallTranscript({
             : assistantLabel || t('message.voiceCall.companion')}
         </Text>
         {!!text && <Text selectable style={styles.body}>{text}</Text>}
-        {handoff ? <Text style={styles.speaker}>{t('message.voiceCall.handoff.' + handoff.state)}</Text>
+        {turnHandoffs.length > 0
+          ? turnHandoffs.map(handoff => {
+              const showTaskText =
+                turnHandoffs.length > 1 &&
+                handoff.text.trim() !== '' &&
+                handoff.text.trim() !== text?.trim();
+              return (
+                <Text key={handoff.id} style={styles.speaker}>
+                  {showTaskText ? `${handoff.text} · ` : ''}
+                  {t('message.voiceCall.handoff.' + handoff.state)}
+                </Text>
+              );
+            })
           : turn.failed && turn.role === 'user' && <Text style={styles.speaker}>{t('message.voiceCall.sendFailed')}</Text>}
       </View>
     );
@@ -77,13 +94,15 @@ function VoiceCallTranscript({
   return (
     <View style={styles.transcript}>
       {entries}
-      {Array.from(handoffs.values(), handoff => (
-        <View key={handoff.id} style={styles.turn}>
-          <Text style={styles.speaker}>{t('message.voiceCall.you')}</Text>
-          <Text selectable style={styles.body}>{handoff.text}</Text>
-          <Text style={styles.speaker}>{t('message.voiceCall.handoff.' + handoff.state)}</Text>
-        </View>
-      ))}
+      {Array.from(handoffsByInput.values()).flatMap(list =>
+        list.map(handoff => (
+          <View key={handoff.id} style={styles.turn}>
+            <Text style={styles.speaker}>{t('message.voiceCall.you')}</Text>
+            <Text selectable style={styles.body}>{handoff.text}</Text>
+            <Text style={styles.speaker}>{t('message.voiceCall.handoff.' + handoff.state)}</Text>
+          </View>
+        )),
+      )}
     </View>
   );
 }

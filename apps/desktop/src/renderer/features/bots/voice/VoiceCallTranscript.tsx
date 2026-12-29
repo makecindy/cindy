@@ -89,7 +89,7 @@ export function VoiceCallTranscript({
           <p className="text-[var(--text-tertiary)]">{t('bots.voiceMode.transcriptEmpty')}</p>
         )}
         {record?.turns.map((turn) => {
-          const handoff = record.handoffs.find((item) => item.inputId === turn.id);
+          const handoffs = record.handoffs.filter((item) => item.inputId === turn.id);
           return (
             <div key={turn.id} className="voice-call-turn" data-role={turn.role}>
               <p className="sr-only">
@@ -100,36 +100,45 @@ export function VoiceCallTranscript({
               <p className="voice-call-turn-body whitespace-pre-wrap text-[var(--text-primary)]">
                 {turn.text}
               </p>
-              {turn.role === 'user' && turn.failed && !handoff && (
+              {turn.role === 'user' && turn.failed && handoffs.length === 0 && (
                 <p className="mt-1 text-12 text-[var(--text-secondary)]">
                   {t('bots.voiceMode.callSendFailed')}
                 </p>
               )}
-              {handoff && (
-                <div className="mt-2 text-12 text-[var(--text-secondary)]">
-                  {onOpenTask && (handoff.state === 'accepted' || handoff.state === 'completed') ? (
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      compact
-                      className="voice-call-task-link"
-                      aria-label={t('bots.voiceMode.viewTaskProgress')}
-                      onClick={() => onOpenTask(handoff.id)}
-                    >
-                      <ListTodo size={14} aria-hidden="true" />
-                      <span className="min-w-0 whitespace-normal text-left text-12 font-normal">
-                        {t('bots.voiceMode.viewTaskProgress')}
-                        <span className="ml-2 text-11 text-[var(--text-secondary)]">
-                          {t(`bots.voiceMode.handoff.${handoff.state}`)}
+              {handoffs.map((handoff) => {
+                const showTaskText =
+                  handoffs.length > 1 &&
+                  handoff.text.trim() !== '' &&
+                  handoff.text.trim() !== turn.text.trim();
+                return (
+                  <div key={handoff.id} className="mt-2 text-12 text-[var(--text-secondary)]">
+                    {onOpenTask && (handoff.state === 'accepted' || handoff.state === 'completed') ? (
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        compact
+                        className="voice-call-task-link"
+                        aria-label={t('bots.voiceMode.viewTaskProgress')}
+                        onClick={() => onOpenTask(handoff.id)}
+                      >
+                        <ListTodo size={14} aria-hidden="true" />
+                        <span className="min-w-0 whitespace-normal text-left text-12 font-normal">
+                          {showTaskText ? handoff.text : t('bots.voiceMode.viewTaskProgress')}
+                          <span className="ml-2 text-11 text-[var(--text-secondary)]">
+                            {t(`bots.voiceMode.handoff.${handoff.state}`)}
+                          </span>
                         </span>
-                      </span>
-                      <ArrowUpRight size={14} aria-hidden="true" />
-                    </Button>
-                  ) : (
-                    <p>{t(`bots.voiceMode.handoff.${handoff.state}`)}</p>
-                  )}
-                </div>
-              )}
+                        <ArrowUpRight size={14} aria-hidden="true" />
+                      </Button>
+                    ) : (
+                      <p>
+                        {showTaskText ? `${handoff.text} · ` : ''}
+                        {t(`bots.voiceMode.handoff.${handoff.state}`)}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           );
         })}
