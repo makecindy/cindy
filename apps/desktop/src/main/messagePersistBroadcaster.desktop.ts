@@ -77,6 +77,7 @@ export const {
   consumeLastTopLevelAssistantPersistId,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markSilentHandoffCompleted,
   isSuccessfulCodexDoneEventData,
   markAutoResumeOutcome,
   enqueueDurableWrite,

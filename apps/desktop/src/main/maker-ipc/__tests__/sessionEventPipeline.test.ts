@@ -210,6 +210,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   flushOrphanToolResults: effects.fn('flushOrphanToolResults'),
   isSuccessfulCodexDoneEventData: effects.fn('isSuccessfulCodexDoneEventData'),
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
+  markSilentHandoffCompleted: effects.fn('markSilentHandoffCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
   persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
@@ -1011,6 +1012,39 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
+  it.each(['success', 'error', 'temporary', 'notify'] as const)('records idle activity only for successful silent handoffs to existing tasks (%s)', async scenario => {
+    const current = harness();
+    const registry = createTurnNotificationRegistry();
+    Object.assign(current.deps, { turnNotificationRegistry: registry });
+    Object.assign(current.deps.agentInputCoordinatorHolder, {
+      getActiveTurnDeliveredInputs: () => ({ inputs: [{ clientId: 'handoff', delivery: 'turn', sourceKind: 'session' }] }),
+    });
+    current.deps.redactEventForRenderer.mockImplementation(value => value);
+    const silent = scenario !== 'notify';
+    registry.beginTurn('task', {
+      mode: silent ? 'silent' : 'notify',
+      presetSilent: silent,
+      ...(scenario === 'temporary' ? { quietArchive: { startedAtMs: 5_000, createdForSilentDispatch: true } } : {}),
+    });
+    try {
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(10_000);
+      current.emit(scenario === 'error'
+        ? event('error', { message: 'failed', isTerminal: true }, { sessionTurnGeneration: 1 })
+        : event('done', { result: 'finished' }, { sessionTurnGeneration: 1 }));
+      const mark = effects.fn('markSilentHandoffCompleted');
+      if (scenario === 'success') {
+        expect(mark).toHaveBeenCalledExactlyOnceWith('task', 'handoff', 10_000);
+        ordered('markSilentHandoffCompleted', 'turn-drain');
+        expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+      } else {
+        expect(mark).not.toHaveBeenCalled();
+      }
+    } finally {
+      await current.dispose();
+    }
+  });
+
   it('delivers coordination progress and final text through the ordinary message pipeline', async () => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);

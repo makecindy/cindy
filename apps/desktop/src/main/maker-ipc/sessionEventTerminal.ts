@@ -20,6 +20,7 @@ import {
   isSuccessfulCodexDoneEventData,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markSilentHandoffCompleted,
   clearCodexPlanRowsForSession,
   persistAcpPlanTerminal,
   persistCodexPlanOnDone,
@@ -452,6 +453,14 @@ export function finishSessionTerminalEvent(
       );
     }
     if (!isContinuationBoundary) {
+      const isSilentStopDone =
+        event.type === 'done' && (event.data as { silentStop?: boolean } | null)?.silentStop === true;
+      const isSuccessfulDone =
+        event.type === 'done' &&
+        !isPairedFailedTurnDone &&
+        !isTerminalTurnErrorEvent(event) &&
+        isSuccessfulAssistantReplyDoneData(event.data) &&
+        (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data));
       const holdTurnEndForAutoResume =
         event.turnScope !== 'background' &&
         (deps.hasPendingInMemoryAutoResumeRecovery
@@ -464,26 +473,29 @@ export function finishSessionTerminalEvent(
         deps.noteTurnEndHeldForAutoResume?.(session.id, event);
       } else {
         deps.clearHeldTurnEndForAutoResume?.(session.id);
+        if (isSuccessfulDone && !isSilentStopDone && !stoppedTurnSettled &&
+          !recoveryOwnsUnsuccessfulBoundary && !autoResumeSuppressesPersist &&
+          productTerminalOutcome.status === 'done' &&
+          eventAgentMeta?.silentCompletion === true && !eventAgentMeta.quietArchivePending) {
+          const completedAt = Date.now();
+          for (const input of prepared.terminalDeliveredTurn?.inputs ?? []) {
+            if (input.sourceKind === 'session') {
+              markSilentHandoffCompleted(session.id, input.clientId, completedAt);
+            }
+          }
+        }
         deps.markTurnEndedAfterPersistDrain(session.id, event);
       }
       if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
         deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
       }
       if (event.turnScope !== 'background') {
-        const isSilentStopDone =
-          event.type === 'done' && (event.data as { silentStop?: boolean } | null)?.silentStop === true;
         const holdForResume =
           autoResumeSuppressesPersist ||
           recoveryOwnsUnsuccessfulBoundary ||
           deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) ||
           deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) ||
           isSilentStopDone;
-        const isSuccessfulDone =
-          event.type === 'done' &&
-          !isPairedFailedTurnDone &&
-          !isTerminalTurnErrorEvent(event) &&
-          isSuccessfulAssistantReplyDoneData(event.data) &&
-          (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data));
         if (event.turnOrigin?.kind !== 'goal') {
           const turnSilenced =
             isSuccessfulDone &&

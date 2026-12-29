@@ -187,7 +187,16 @@ export function safeArchiveSkipReason(
 }
 
 export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS updatedAt,
-  COALESCE(s.last_activity_at, s.user_send_at, s.updated_at, s.created_at) AS lastActivityAt,
+  MAX(COALESCE(s.last_activity_at, s.user_send_at, s.updated_at, s.created_at),
+    CASE WHEN s.source = 'desktop' THEN COALESCE((
+      SELECT MAX(CASE WHEN json_valid(m.agent_meta) THEN CASE
+        WHEN json_type(m.agent_meta, '$.silentInput') = 'true'
+          AND json_extract(m.agent_meta, '$.origin.kind') = 'session'
+          AND json_type(m.agent_meta, '$.silentHandoffCompletedAt') = 'integer'
+        THEN json_extract(m.agent_meta, '$.silentHandoffCompletedAt') END END)
+      FROM messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.rewind_at IS NULL
+        AND m.created_at >= COALESCE(s.cleared_at, 0)
+    ), 0) ELSE 0 END) AS lastActivityAt,
   s.pinned_at AS pinnedAt, s.snoozed_until AS snoozedUntil, s.snoozed_at AS snoozedAt,
   s.user_send_at AS userSendAt, s.hidden_at AS hiddenAt, s.source, s.worktree_path AS worktreePath,
   s.remote_host_id AS remoteHostId, s.agent_device_id AS agentDeviceId, s.orca_role AS orcaRole,
