@@ -1,3 +1,5 @@
+import { timedStallWork } from '@/debug/stallWork';
+
 export type CodeTokenKind =
   | 'plain'
   | 'keyword'
@@ -161,7 +163,7 @@ function plainOnly(source: string): CodeToken[] {
   return source ? [{ text: source, kind: 'plain' }] : [];
 }
 
-export function tokenizeCode(source: string, language?: string): CodeToken[] {
+export const tokenizeCode = timedStallWork('code_lex', function (source: string, language?: string): CodeToken[] {
   if (source.length > CODE_HIGHLIGHT_LIMITS.maxSource) return plainOnly(source);
 
   const spec = resolveSpec(language);
@@ -276,7 +278,7 @@ export function tokenizeCode(source: string, language?: string): CodeToken[] {
   }
   flush();
   return out;
-}
+});
 
 function isCallSite(source: string, from: number): boolean {
   let k = from;

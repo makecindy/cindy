@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   resolveMobileCollapsedGroupStatus,
   resolveMobileSessionRightStatus,
+  resolveMobileSessionRowStatus,
   resolveMobileSessionRowRightSlots,
   type MobileSessionRightStatus,
 } from '../session/sessionRightStatus';
@@ -125,6 +126,27 @@ describe('resolveMobileCollapsedGroupStatus(收起项目 / 对话组组头,对�
   const completedUnread = { liveActivity: { sessionId: '', phase: 'completed', compactDetail: '', attention: true } } as const;
   const errorUnread = { liveActivity: { sessionId: '', phase: 'error', compactDetail: '', attention: true } } as const;
   const notRunning = () => false;
+
+  it('shows only this interrupted turn as awaiting, without a live interaction or a running turn', () => {
+    const session = {
+      ...row('asking').session, activeTurnStartedAt: 1000, interruptedTurnStartedAt: 1000,
+      interruptedAwaitingAnswerAt: 1000, lastTurnEndedAt: 900,
+    };
+    const asking = row('asking', { session });
+    expect(resolveMobileSessionRowStatus(asking, false).status).toBe('awaiting');
+    expect(resolveMobileCollapsedGroupStatus([asking], notRunning)).toEqual({ running: false, dot: 'awaiting' });
+    expect(resolveMobileSessionRowStatus({ ...asking, ...errorUnread }, false).status).toBe('error');
+    for (const [patch, status] of [
+      [{ interruptedAwaitingAnswerAt: null }, 'error'],
+      [{ interruptedAwaitingAnswerAt: 900 }, 'error'],
+      [{ activeTurnStartedAt: 2000, interruptedTurnStartedAt: 2000 }, 'error'],
+      [{ lastTurnEndedAt: 1000 }, 'time'],
+      [{ clearedAt: new Date(1000).toISOString() }, 'time'],
+      [{ activeTurnStartedAt: 2000 }, 'running'],
+    ] as const) {
+      expect(resolveMobileSessionRowStatus({ ...asking, session: { ...session, ...patch } }, status === 'running').status).toBe(status);
+    }
+  });
 
   it('空闲 / 已读的组头无点、不呼吸', () => {
     expect(resolveMobileCollapsedGroupStatus([row('a'), row('b')], notRunning)).toEqual({ running: false, dot: null });

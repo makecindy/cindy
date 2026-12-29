@@ -14,7 +14,7 @@ import type {
   GhostSetupEnsureRequest,
   GhostSetupEnsureResult,
 } from '../../cindy-brain/ghostSetupCoordinator';
-import { t } from '../../i18n.desktop';
+import { getResolvedMainLocale, setMainLocale, t } from '../../i18n.desktop';
 import { Session } from '@cindy/maker-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -315,9 +315,12 @@ vi.mock('../ghostAttachmentResolve.js', () => ({
 
 const communityReadMock = vi.fn();
 const communitySubmitMock = vi.fn();
+const communityDelistMock = vi.fn();
 const communityPreparedMock = vi.fn();
 vi.mock('../../plugin-contributions/host.js', () => ({
   listMyPlugins: (...args: unknown[]) => communityReadMock(...args),
+  myPluginDetail: (...args: unknown[]) => communityReadMock(...args),
+  delistPlugin: (...args: unknown[]) => communityDelistMock(...args),
   submitContribution: (...args: unknown[]) => communitySubmitMock(...args),
   mapContributionError: (error: unknown) => { throw error; },
 }));
@@ -4748,6 +4751,22 @@ describe('personal contribution account surface', () => {
     await expect(check()).rejects.toThrow('PERMISSION_DENIED');
   });
 
+  it.each(['allow', 'deny'] as const)('requires an owner confirmation even for a security report (%s)', async behavior => {
+    communityDelistMock.mockReset();
+    communityReadMock.mockResolvedValue({ plugin: { name: 'Pending name', pluginId: 'p', market: { name: 'Listed name', version: '1.0.0' }, listingRevision: 'a'.repeat(64) } });
+    const permission = vi.fn().mockResolvedValue({ kind: 'permission', behavior });
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null,
+      isCurrent: () => true, contributionAccountAllowed: async () => true });
+    await makeDeps('codex', 'author', 'author-instance', {}, undefined, permission).communityContribution!({
+      action: 'delist', pluginId: 'p', reason: '发现安全隐患', expectedListingRevision: 'a'.repeat(64),
+    });
+    expect(permission).toHaveBeenCalledWith('author', 'author-instance', expect.objectContaining({
+      toolName: 'ghost_delist_plugin', description: expect.stringContaining('Listed name\np\n1.0.0'),
+      metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+    }), expect.any(AbortSignal));
+    expect(communityDelistMock).toHaveBeenCalledTimes(behavior === 'allow' ? 1 : 0);
+  });
+
   it.each(['allow', 'block'] as const)('honors Auto %s for the exact public bytes', async (verdict) => {
     const permission = vi.fn();
     const reviewAction = vi.fn<(action: { description: string }) => Promise<{ verdict: typeof verdict; reason: string }>>()
@@ -5114,9 +5133,45 @@ describe('local Agent plugin uninstall', () => {
     });
     expect(f.requestHostPermission).toHaveBeenLastCalledWith('uninstall-task', 'uninstall-instance', expect.objectContaining({
       metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+      description: t('settings.ghosts.uninstallConfirm.description'),
       input: { ghost_id: target.ghostId, instance_id: target.instanceId, installed_version: '1.0.0', device: 'desktop-a' },
     }), expect.any(AbortSignal));
     expect(f.commit).toHaveBeenCalledOnce();
+  });
+
+  it('includes permanent data deletion and Library preservation warning in host uninstall confirmation', async () => {
+    const previousLocale = getResolvedMainLocale();
+    try {
+      const f = fixture();
+      liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', isCurrent: () => true });
+      const target = { ghostId: f.ghost.manifest.id, instanceId: installedGhostStoragePart(f.ghost) };
+
+      setMainLocale('zh-CN');
+      f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+      await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+      const zhRequest = f.requestHostPermission.mock.calls.at(-1)?.[2];
+      expect(zhRequest?.description).toContain('永久删除');
+      expect(zhRequest?.description).toContain('设置');
+      expect(zhRequest?.description).toContain('登录信息');
+      expect(zhRequest?.description).toContain('文件');
+      expect(zhRequest?.description).toMatch(/无法撤销|不可撤销|不能撤销/);
+      expect(zhRequest?.description).toContain('作品库');
+      expect(zhRequest?.description).not.toContain('原位复活');
+
+      setMainLocale('en');
+      f.requestHostPermission.mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' });
+      await expect(f.deps.uninstallPlugin!(target)).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+      const enRequest = f.requestHostPermission.mock.calls.at(-1)?.[2];
+      expect(enRequest?.description).toMatch(/permanently deleted/i);
+      expect(enRequest?.description).toMatch(/settings/i);
+      expect(enRequest?.description).toMatch(/sign-in/i);
+      expect(enRequest?.description).toMatch(/files/i);
+      expect(enRequest?.description).toMatch(/cannot be undone/i);
+      expect(enRequest?.description).toContain('Library');
+      expect(enRequest?.description).not.toContain('restored if you install it again');
+    } finally {
+      setMainLocale(previousLocale);
+    }
   });
 
   it('rejects Plan mode and revocation while waiting for confirmation before commit', async () => {

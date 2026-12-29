@@ -456,6 +456,58 @@ describe('ContextWindowBudgetChip', () => {
     expect(screen.getByText('—')).toBeTruthy();
     expect(screen.queryByText('20%')).toBeNull();
   });
+
+  it('keeps draft ContextCapacityRing capped on Provider Share custom user providers while showing the peer override', () => {
+    const providers = {
+      providers: [{
+        id: 'basalt',
+        name: 'Basalt',
+        source: 'user',
+        agents: ['pi'],
+        auth: { method: 'apiKey' },
+        routing: { pi: {} },
+        models: {
+          pi: [{
+            id: 'Qwen3.8-FN-NVFP4-DQ6_K',
+            name: 'Qwen3.8',
+            contextWindow: 262_144,
+            contextWindowMax: 262_144,
+            contextWindowOverride: 524_288,
+            contextWindowVerified: true,
+            efforts: [],
+            defaultEffort: null,
+          }],
+        },
+      }],
+    } as unknown as React.ComponentProps<typeof ContextWindowBudgetChip>['providers'];
+
+    const shareView = render(
+      <ContextCapacityRing
+        contextTokens={262_144}
+        model="Qwen3.8-FN-NVFP4-DQ6_K"
+        providerId="basalt"
+        vendorKey="pi"
+        sdkContextWindow={0}
+        agentDeviceId="share:team"
+        providers={providers}
+      />,
+    );
+    expect(shareView.getByText('100%')).toBeTruthy();
+    shareView.unmount();
+
+    const peerView = render(
+      <ContextCapacityRing
+        contextTokens={262_144}
+        model="Qwen3.8-FN-NVFP4-DQ6_K"
+        providerId="basalt"
+        vendorKey="pi"
+        sdkContextWindow={0}
+        agentDeviceId="device-b"
+        providers={providers}
+      />,
+    );
+    expect(peerView.getByText('50%')).toBeTruthy();
+  });
   it('opens the current model settings from the expanded window controls without changing the task budget', async () => {
     renderChip({ providerId: 'xd', agentKind: 'cc' });
     await openTierCard();

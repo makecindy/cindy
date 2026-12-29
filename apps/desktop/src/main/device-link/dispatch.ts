@@ -295,6 +295,7 @@ export interface RemoteAgentHandler {
   handle(controller: string, raw: unknown): Promise<unknown>;
   abortAll(reason: RemoteAgentTeardownReason): void;
   abortControllers?(match: (controller: string) => boolean): Promise<void>;
+  abortSessions?(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void>;
   abortReshare?(match: (controller: string) => boolean, reshareKey: string): Promise<void>;
   purgeControllers?(match: (controller: string) => boolean, requireComplete?: boolean): Promise<void>;
   activeControllers?(): string[];
@@ -7594,6 +7595,11 @@ async function revokeProviderShareControllers(
   await (purge ? handler?.purgeControllers?.(guarded, requireComplete) : handler?.abortControllers?.(guarded));
 }
 
+async function abortProviderShareSessions(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+  const guests = new Map([...sessions].filter(([controller]) => isProviderSharePeer(controller)));
+  if (guests.size) await remoteAgentHandler?.abortSessions?.(guests);
+}
+
 async function abortProviderShareReshareRuns(
   match: (controller: string) => boolean,
   reshareKey: string,
@@ -8416,7 +8422,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     await timing.measure('persist', () => persistRemoteSetting(payload.channel, payload.args ?? [], result));
     const projected = await timing.measure('project', async () => projectInvokeResultForTunnel(
         payload.channel,
-        await projectRemoteSessionResult(payload.channel, result),
+        await projectRemoteSessionResult(payload.channel, result, getDeviceLinkInvokeContext()?.sharedTask ? undefined : src),
         subscriptions.controllerSupports(
           src,
           CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
@@ -8762,6 +8768,7 @@ return {
   providerShareActiveControllers,
   revokeProviderShareControllers,
   abortProviderShareReshareRuns,
+  abortProviderShareSessions,
   __testing,
   remoteAgentLimitUsage
 };
