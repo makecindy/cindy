@@ -2300,7 +2300,7 @@ interface ElectronAPI {
     ) => () => void;
     claimGlobalShortcutTrigger: (id: string) => void;
     onGlobalOverlayCommand: (
-      callback: (command: { type: 'start' | 'submit' | 'cancel' }) => void,
+      callback: (command: { type: 'start' | 'submit' } | { type: 'cancel'; restorePasteTarget?: boolean }) => void,
     ) => () => void;
     adviseDictionaryLearning: (payload: VoiceInputDictionaryAdviceInput) => Promise<
       | {
@@ -2327,7 +2327,9 @@ interface ElectronAPI {
       rawTranscriptText?: string,
     ) => Promise<VoiceInputGlobalResult>;
     restoreGlobalPasteTargetFocus: () => Promise<VoiceInputGlobalResult>;
-    closeGlobalOverlay: (options?: { preservePasteTarget?: boolean }) => Promise<{ ok: true }>;
+    closeGlobalOverlay: (
+      options?: { preservePasteTarget?: boolean; restorePasteTarget?: boolean },
+    ) => Promise<{ ok: true }>;
     showGlobalOverlay: () => Promise<VoiceInputGlobalResult>;
     beginGlobalOverlayDrag: () => void;
     moveGlobalOverlayDrag: () => void;

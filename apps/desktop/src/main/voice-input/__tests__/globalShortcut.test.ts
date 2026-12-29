@@ -3891,6 +3891,7 @@ describe('voice input global shortcut registration', () => {
         mocks.listenerOptions.onTrigger?.('cancel');
         expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
           type: 'cancel',
+          restorePasteTarget: false,
         });
         expect(overlay.webContents.send).not.toHaveBeenCalledWith(
           'voice-input:global-overlay-command',
@@ -4005,6 +4006,78 @@ describe('voice input global shortcut registration', () => {
       } finally {
         if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
       }
+    });
+
+    it('delivers cancel to the original claimed window when focus leaves before inline recording registers', async () => {
+      setPlatform('darwin');
+      const { BrowserWindow } = await import('electron');
+      const getFocusedWindow = vi.mocked(BrowserWindow.getFocusedWindow);
+      const previousFocus = getFocusedWindow.getMockImplementation();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+
+        mocks.listenerOptions.onTrigger?.('start');
+        const startCall = mocks.focusedWindow.webContents.send.mock.calls.find(
+          ([channel]) => channel === 'voice-input:global-shortcut-trigger',
+        );
+        const startPayload = startCall?.[1] as { id?: string; phase?: string } | undefined;
+        expect(startPayload?.id).toEqual(expect.any(String));
+
+        mocks.onHandlers.get('voice-input:global-shortcut-claim')?.(
+          { sender: mocks.focusedWindow.webContents },
+          { id: startPayload?.id },
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+
+        getFocusedWindow.mockReturnValue(null);
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'cancel' },
+        );
+
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.listenerOptions.onTrigger?.('cancel');
+        expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalled();
+
+        getFocusedWindow.mockReturnValue(mocks.focusedWindow as unknown as BrowserWindow);
+        mocks.listenerOptions.onTrigger?.('start');
+        const secondStartCall = mocks.focusedWindow.webContents.send.mock.calls.find(
+          ([channel]) => channel === 'voice-input:global-shortcut-trigger',
+        );
+        const secondStartPayload = secondStartCall?.[1] as { id?: string; phase?: string } | undefined;
+        mocks.onHandlers.get('voice-input:global-shortcut-claim')?.(
+          { sender: mocks.focusedWindow.webContents },
+          { id: secondStartPayload?.id },
+        );
+        mocks.focusedWindow.webContents.send.mockClear();
+        getFocusedWindow.mockReturnValue(null);
+        mocks.listenerOptions.onTrigger?.('end');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          { phase: 'end' },
+        );
+      } finally {
+        if (previousFocus) getFocusedWindow.mockImplementation(previousFocus);
+      }
+    });
+
+    it('preserves restorePasteTarget false through global overlay close options while keeping Esc default restore', async () => {
+      const { normalizeGlobalOverlayCloseOptions, shouldRestoreOverlayPasteTarget } = await import('../global.js');
+
+      expect(
+        shouldRestoreOverlayPasteTarget(
+          normalizeGlobalOverlayCloseOptions({ restorePasteTarget: false }),
+          'darwin',
+        ),
+      ).toBe(false);
+      expect(
+        shouldRestoreOverlayPasteTarget(
+          normalizeGlobalOverlayCloseOptions(undefined),
+          'darwin',
+        ),
+      ).toBe(true);
     });
   });
 });
