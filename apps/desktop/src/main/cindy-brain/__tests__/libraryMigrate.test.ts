@@ -120,6 +120,7 @@ describe('migrateGhostLibrary', () => {
       deps.copySqlite = async (from, to) => {
         const source = new Database(from, { readonly: true });
         try { await source.backup(to); } finally { source.close(); }
+        if (from === dbPath && db.open) db.close();
       };
       deps.checkSqliteHealthy = async (file) => {
         const copied = new Database(file, { readonly: true });
@@ -127,6 +128,7 @@ describe('migrateGhostLibrary', () => {
       };
       const first = await run();
       expect(first.ok).toBe(true);
+      expect(fs.existsSync(fromRoot)).toBe(false);
       const migrated = path.join(candidate, GHOST_ID);
       const back = await migrateGhostLibrary({
         ghostId: GHOST_ID, fromRoot: migrated, candidate: path.dirname(fromRoot), deps,
@@ -136,7 +138,7 @@ describe('migrateGhostLibrary', () => {
       const restored = new Database(dbPath, { readonly: true });
       try { expect(restored.prepare('SELECT value FROM items').all()).toEqual([{ value: 'preserved' }]); }
       finally { restored.close(); }
-    } finally { db.close(); }
+    } finally { if (db.open) db.close(); }
   });
 
   it('目标已存在同名目录 → precheck 拒,不动原位置', async () => {
