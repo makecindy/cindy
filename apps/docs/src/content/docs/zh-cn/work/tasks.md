@@ -14,6 +14,7 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
   - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/components/chat/BotStartedTasks.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
@@ -91,11 +92,15 @@ sources:
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
+  - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
+  - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
@@ -134,7 +139,9 @@ verifiedRevision: 17006babea663abfd66985e8e5c1c86dc7d8bc48
 
 本机 Claude Code、Codex 和 Pi 可以在原任务里申请检出。例如，直接说“用插件查询本机请求历史”或“点击已打开的计算器里的数字 7”。外部只读查询会优先使用获准的项目查询。如果快照无法完成请求，可以直接说“请检出独立副本并继续刚才的请求”，无需修改文件或提交代码。切换到自动模式不会检出副本。
 
-本机 Claude Code 和 Codex 会先请你确认检出。确认只允许准备副本，拒绝或取消会保留只读快照。检出后，Cindy 在同一提交上继续原请求。命令、联网、插件调用和桌面操作仍须遵守工具和操作系统的权限设置。
+本机 Claude Code 或 Codex 任务需要用 SSH 等工具查询外部信息时，如果待检出提示中显示 **填入检出请求**，点击它。检查草稿，按需补充查询内容后发送。
+
+本机 Claude Code 和 Codex 会先请你确认检出。确认只允许准备副本，拒绝或取消会保留只读快照。检出后，Cindy 在同一提交上继续原任务，保留项目绑定和聊天记录。命令、联网、插件调用和桌面操作仍须遵守工具和操作系统的权限设置。
 
 如果 Claude Code、Codex 或 Pi 提示 GitHub 查询不可用，请检查查询参数，并确认 cindy-github 插件已安装、启用并获得授权。
 
@@ -167,6 +174,16 @@ verifiedRevision: 17006babea663abfd66985e8e5c1c86dc7d8bc48
 归档跨电脑 Worker 时，如果无法确认同账号供应电脑上的运行已停止，Worker 会继续占用团队名额。若提示 Worker 所在电脑已关闭控制，请在这台电脑的 **设置 → 远程连接 → 我的设备** 中找到提示里的供应电脑，检查 **我可以 → 控制它**。若提示未获准访问，请在供应电脑上检查远程控制权限。若提示 Worker 所在电脑的账号已变更，请确认两台电脑登录同一账号。恢复访问后重试归档。如果 Worker 正在启动或仍在运行，请稍后重试。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
+
+### 自动准备依赖
+
+新的独立副本不会复制或共享主目录里的 `node_modules`。项目根目录有 `package.json` 和 pnpm、npm、Yarn 或 Bun 的锁文件时，Cindy 可以在后台安装依赖，任务不用等它完成。
+
+第一次为某个项目准备依赖前，输入框上方会显示要运行的命令和项目安装脚本。点 **允许并准备** 后才会运行；点 **这次不用** 则跳过。允许的记录只保存在这台电脑的当前账号下。之后的副本如果命令、锁文件、包管理器配置、安装脚本和脚本直接调用的文件都没变，会自动准备；有变化就再次询问。这些文件再引用的其他文件不在检查范围内。
+
+准备过程中可以点 **取消**。失败或取消后，副本会保留，任务可以继续，也可以点 **重试**。自动化任务和从手机、聊天发起的任务只会使用已有的允许记录；没有记录时不安装，直接继续。
+
+有多种包管理器的锁文件，且 `package.json` 没有用 `packageManager` 指明时，Cindy 不会猜测。使用稀疏检出配置的副本也不会自动准备。
 
 ## 从审查面板请求修改
 
@@ -315,6 +332,8 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 想换个好认的名字，在话题列表里右键点话题，选择 **重命名**；在手机上长按话题，选择 **重命名话题**。电脑和手机会显示同一个名字，消息和排序不变。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
+
+如果伙伴把工作交给了另一个任务，点击 **交给任务** 后面的任务标题，或展开回信后点击 **打开任务**。任务会在新窗口打开，原来的话题仍留在侧栏。也可以按 Tab 选中标题，再按 Enter 打开。
 
 ## 更换伙伴的主力电脑
 

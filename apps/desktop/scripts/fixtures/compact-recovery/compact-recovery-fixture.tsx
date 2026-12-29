@@ -1,5 +1,8 @@
 import { useState } from 'react';
-import { PI_CONTEXT_PREFLIGHT_MESSAGE } from '@cindy/maker-shared/context-overflow-error';
+import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+} from '@cindy/maker-shared/context-overflow-error';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
@@ -11,15 +14,18 @@ function Fixture({ kind }: { kind: string }) {
   const [retries, setRetries] = useState(0);
   const [continues, setContinues] = useState(0);
   if (kind === 'pi-preflight' || kind === 'pi-preflight-history') {
-    const message = `${PI_CONTEXT_PREFLIGHT_MESSAGE} The request was not sent to the model. Estimated input: 275010 tokens. Available input budget: 267904 tokens.`;
+    const message = `${PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE} The request was not sent to the model. Estimated input: 275010 tokens. Available input budget: 267904 tokens.`;
     return (
       <div className="p-4">
         {kind === 'pi-preflight-history' ? (
-          <ErrorMessageCard message={PI_CONTEXT_PREFLIGHT_MESSAGE} reason="context-overflow" />
+          <ErrorMessageCard
+            message={PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE}
+            reason={CONTEXT_OVERFLOW_REASON}
+          />
         ) : (
           <ErrorBanner
             error={message}
-            errorReason="context-overflow"
+            errorReason={CONTEXT_OVERFLOW_REASON}
             agentKind="pi"
             onRetry={() => setRetries((value) => value + 1)}
           />
@@ -43,6 +49,10 @@ function Fixture({ kind }: { kind: string }) {
       <ErrorTailErrorBanner errorText="API Error: 400 Invalid input: Maximum of 256 items allowed in input."
         agentKind="pi" onContinue={() => setRetries(retries + 1)} onDismiss={() => {}} />
     </div>;
+  }
+  if (kind === 'pi-estimate') {
+    return <div className="p-4"><ErrorTailErrorBanner errorText={PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE}
+      errorReason={CONTEXT_OVERFLOW_REASON} agentKind="pi" onContinue={() => setRetries(retries + 1)} onDismiss={() => {}} /></div>;
   }
   if (kind === 'overflow-tail') {
     return <div className="p-4"><ErrorTailErrorBanner errorText="API Error: 400 maximum context length exceeded"

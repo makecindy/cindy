@@ -2074,6 +2074,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
+      authorizeOrdinarySessionSend: (target, caller) =>
+        orca ? orca.peerCollabHub.authorizeOrdinarySessionSend(target, caller) : Promise.resolve({ allowed: true as const }),
     }),
     listActiveSessionIds: () => {
       const running = [...listHostInTurnSessionIds(), ...inputQueue.listSessionsPreparingHandoffFirstInput()];
@@ -3926,6 +3928,8 @@ const hostSessionControl = createHostSessionControl({
   },
   detachSessionModelGroup: async (id, beforeMutation) =>
     (await hostModelGroups.handlers.unbindSession({ sessionId: id }, undefined, beforeMutation)).unbound,
+  authorizeSessionQueueRead: (id, caller) =>
+    orca ? orca.peerCollabHub.authorizeSessionQueueRead(id, caller) : Promise.resolve({ allowed: true as const }),
   assertLocalOrcaExecution: async (id, row) => {
     if (!orca) throw new Error('Collaboration runtime is unavailable');
     await orca.assertLocalExecution(id, row);
@@ -6911,6 +6915,7 @@ function startDeviceLink(): void {
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
+    unattended: !!unattended,
     maintenance,
     remotePluginCalls: () => pluginGateway,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },

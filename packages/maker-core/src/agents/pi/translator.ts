@@ -1,4 +1,3 @@
-import { PI_CONTEXT_PREFLIGHT_MESSAGE } from '@cindy/maker-shared/context-overflow-error';
 import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
@@ -44,9 +43,10 @@ import {
 } from '../shared/overload-error.js';
 import {
   CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
   isContextOverflowErrorMessage,
   llamaContextSizeRejection,
-} from '../shared/context-overflow-error.js';
+} from '@cindy/maker-shared/context-overflow-error';
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
   isStreamInterruptedErrorMessage,
@@ -1767,10 +1767,10 @@ function translatePiEventInternal(
       const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx);
       const estimate = ctx.requestWindowEstimate;
       const estimateDetail = estimate
-        ? ` Estimated input: ${estimate.estimatedInput} tokens. Available input budget: ${estimate.inputBudget} tokens.`
+        ? ` The request was not sent to the model. Estimated input: ${estimate.estimatedInput} tokens. Available input budget: ${estimate.inputBudget} tokens.`
         : '';
       const pendingAssistantError = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
-        message: PI_CONTEXT_PREFLIGHT_MESSAGE + ' The request was not sent to the model.' + estimateDetail,
+        message: PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE + estimateDetail,
         sdkError: 'Pi estimated context overflow before sending the request',
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;

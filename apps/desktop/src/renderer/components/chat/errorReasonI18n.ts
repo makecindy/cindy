@@ -1,7 +1,13 @@
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import type { TFunction } from 'i18next';
-import { CONTEXT_OVERFLOW_REASON, PI_CONTEXT_PREFLIGHT_MESSAGE, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
+import {
+  CONTEXT_OVERFLOW_REASON,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
+  isContextOverflowErrorMessage,
+  isContextOverflowReason,
+} from '@cindy/maker-shared/context-overflow-error';
 import { providerErrorExplanation } from '@/utils/streamInterruptError';
 import { isInputItemLimitError } from '@/utils/upstreamStatusError';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
@@ -98,7 +104,7 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 
 export function isInputLimitGuidance(key: string | undefined): boolean {
   return key === 'chat.errorBanner.contextOverflow'
-    || key === 'chat.errorBanner.piContextPreflight'
+    || key === 'chat.errorBanner.piContextWindowEstimate'
     || key === 'chat.errorBanner.inputItemLimit';
 }
 
@@ -143,6 +149,15 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (message.startsWith('provider-rejected-before-dispatch: Provider rejected the Session send before dispatch: ')) {
     return 'chat.errorBanner.messageNotSent';
   }
+  if (
+    (!reason || reason === CONTEXT_OVERFLOW_REASON) &&
+    (message === PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE ||
+      message.startsWith(
+        PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE + ' The request was not sent to the model.',
+      ))
+  ) {
+    return 'chat.errorBanner.piContextWindowEstimate';
+  }
   if ((!reason || isContextOverflowReason(reason)) && isRemoteCompactEncryptedContentError(message, reason)) {
     return 'chat.errorBanner.remoteCompactEncryptedContent';
   }
@@ -163,10 +178,6 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   }
   if ((!reason || reason === 'invalid_request' || reason === 'invalid-request') && isInputItemLimitError(message)) {
     return 'chat.errorBanner.inputItemLimit';
-  }
-  if ((!reason || reason === CONTEXT_OVERFLOW_REASON)
-    && (message === PI_CONTEXT_PREFLIGHT_MESSAGE || message.startsWith(PI_CONTEXT_PREFLIGHT_MESSAGE + ' The request was not sent to the model.'))) {
-    return 'chat.errorBanner.piContextPreflight';
   }
   if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   if ((!reason || reason === 'turn-failed' || reason === 'invalid_request' || reason === 'invalid-request')

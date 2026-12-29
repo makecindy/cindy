@@ -14,6 +14,7 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
   - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/components/chat/BotStartedTasks.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
@@ -91,11 +92,15 @@ sources:
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
+  - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
+  - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
@@ -134,7 +139,9 @@ If Git checkout fails in the background, Cindy blocks the next local turn in the
 
 In local Claude Code, Codex and Pi tasks, you can ask Cindy to “use the plugin to look up local request history” or “click 7 in the open Calculator app.” For external reads, Cindy tries approved project queries first. If the snapshot can’t handle your request, ask Cindy to “check out an isolated copy and continue” in the same task. No file edit or Git commit is required. Switching to Auto leaves the snapshot in place.
 
-Local Claude Code and Codex tasks ask you to confirm checkout. Confirmation only prepares the copy. Declining or cancelling keeps the snapshot read-only. After checkout, Cindy continues the request at the same commit. Commands, network access, plugin calls and desktop actions still follow tool and operating system permissions.
+For an external query over SSH or another tool in a local Claude Code or Codex task, select **Insert checkout request** when it appears in the pending checkout notice. Review the draft, add the query if needed, and send it.
+
+Local Claude Code and Codex tasks ask you to confirm checkout. Confirmation only prepares the copy. Declining or cancelling keeps the snapshot read-only. After checkout, Cindy continues the request at the same commit in the same task, with the same project and chat history. Commands, network access, plugin calls and desktop actions still follow tool and operating system permissions.
 
 If Claude Code, Codex or Pi reports that a GitHub query is unavailable, check the query arguments and make sure the cindy-github plugin is installed, enabled and authorized.
 
@@ -167,6 +174,16 @@ On the computer you assign work from, open **Settings → General → Collaborat
 When you archive a remote Worker, it keeps its team slot until Cindy can confirm that the run has stopped on the computer providing the model under the same account. If the computer running the Worker has turned off control, open **Settings → Remote Connection → My devices** there. Find the provider computer named in the message and check **I can → Control it**. If access was denied, check remote control permissions on the provider computer. If the account changed on the computer running the Worker, check that both computers use the same account. Retry archiving once access is restored. If the Worker is starting or still running, try again later.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+### Set up dependencies automatically
+
+A new separate copy never copies or shares `node_modules` from the main directory. If the project root has a `package.json` and a pnpm, npm, Yarn or Bun lockfile, Cindy can install dependencies in the background. Your task doesn’t wait for it.
+
+Before the first setup for a project, a card above the input shows the command and the project’s install scripts. Nothing runs until you select **Allow and set up**. Select **Not this time** to skip it. Your approval is stored only on this computer, under the current account. Later copies are set up automatically while the command, lockfile, package manager configuration, install scripts and files those scripts call directly stay the same. If any of them change, Cindy asks again. Other files that those files load aren’t checked.
+
+You can select **Cancel** during setup. If setup fails or is canceled, the copy stays, your task can continue, and you can select **Retry**. Automations and tasks started from a phone or chat only use an existing approval. Without one, they continue without installing.
+
+Cindy doesn’t guess when a project has lockfiles for several package managers and `packageManager` in `package.json` doesn’t name one. Copies that use a sparse checkout profile aren’t set up automatically either.
 
 ## Request changes from Review
 
@@ -315,6 +332,8 @@ In a desktop chat with a buddy, hover over your message or your buddy’s reply 
 To give a thread a clearer name, right-click it in the thread list and choose **Rename**. On your phone, touch and hold it and choose **Rename topic**. Both devices show the same name, and its messages and position stay the same.
 
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
+
+If your buddy hands work to another session, click the title after **Handed to**, or expand the reply and click **Open session**. The session opens in a new window and your thread stays in the sidebar. You can also press Tab to focus the title, then press Enter to open it.
 
 ## Change a buddy’s main computer
 
