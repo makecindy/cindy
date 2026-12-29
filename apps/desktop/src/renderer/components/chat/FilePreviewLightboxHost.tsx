@@ -43,6 +43,7 @@ export type FilePreviewRequest =
       sessionId: string | undefined;
       filePath: string;
       fileName?: string;
+      initialLine?: number;
       triggerRef?: RefObject<HTMLElement | null>;
     }
   | {
@@ -80,26 +81,32 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
   const [changed, setChanged] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const changeGen = useRef(0);
-  const refreshGen = useRef(0);
+  const refreshAttempt = useRef<{ token: number; changeGen: number | null }>({ token: 0, changeGen: null });
 
   const open = useCallback((request: FilePreviewRequest) => {
+    refreshAttempt.current.changeGen = null;
     setPreview(request);
     setChanged(false);
     setRefreshToken(0);
   }, []);
 
   const close = useCallback(() => {
+    refreshAttempt.current.changeGen = null;
     setPreview(null);
     setChanged(false);
   }, []);
 
   const refresh = useCallback(() => {
-    refreshGen.current = changeGen.current;
-    setRefreshToken((token) => token + 1);
+    const token = refreshAttempt.current.token + 1;
+    refreshAttempt.current = { token, changeGen: changeGen.current };
+    setRefreshToken(token);
   }, []);
 
-  const handleRefreshed = useCallback((fresh: boolean) => {
-    if (fresh && changeGen.current === refreshGen.current) setChanged(false);
+  const handleRefreshed = useCallback((fresh: boolean, token?: number) => {
+    const attempt = refreshAttempt.current;
+    if (fresh && (token === undefined || token === attempt.token) && changeGen.current === attempt.changeGen) {
+      setChanged(false);
+    }
   }, []);
 
   const documentPath = preview?.kind === 'document' ? preview.filePath : null;
@@ -175,6 +182,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
         <TextLightbox
           filePath={preview.filePath}
           fileName={preview.fileName}
+          initialLine={preview.initialLine}
           triggerRef={preview.triggerRef}
           onClose={close}
           refreshToken={refreshToken}
