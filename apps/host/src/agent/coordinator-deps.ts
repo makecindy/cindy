@@ -566,6 +566,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     describeQueueBehindDispatch: undefined,
     onQueueEmptied: undefined,
+    onStoppedTurnRelease: undefined,
     previewQueuedUserTurn: undefined,
     onOwnerMessage: undefined,
     noteSessionClearBoundary: undefined,

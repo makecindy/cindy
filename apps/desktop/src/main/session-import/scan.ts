@@ -57,10 +57,9 @@ export function sdkKeysFor(agentKind: string | null | undefined, sdkSessionId: s
     }
     return out;
   }
-  if (agentKind === 'acp') {
-    return [`antigravity:${id}`, `deepseek:${id}`];
-  }
-  return [`claude:${id}`, `codex:${id.toLowerCase()}`, `antigravity:${id}`];
+  const pluginEngineKeys = SOURCE_ADAPTERS.filter(adapter => adapter.preferredPluginEngine).map(adapter => candidateKey(adapter.id, id));
+  if (agentKind === 'acp') return pluginEngineKeys;
+  return [`claude:${id}`, `codex:${id.toLowerCase()}`, ...pluginEngineKeys];
 }
 
 interface ScanSnapshot {
