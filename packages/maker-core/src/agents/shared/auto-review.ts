@@ -5901,6 +5901,7 @@ function checkSingleCatastrophicTarget(
   opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
 ): CatastrophicDeleteMatch | null {
   let candidate = toForwardSlashes(candidateInput);
+  if (candidate.includes('*')) candidate = trimTrailingSlashes(candidate);
   if (/^\/(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {
     candidate = '/';
   } else if (/^[A-Za-z]:\/(?:\*\*?|\.\*|\*\.\*)$/.test(candidate)) {
