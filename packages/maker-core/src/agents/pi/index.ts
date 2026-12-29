@@ -5179,84 +5179,10 @@ export class PiAgent extends BaseAgent {
       provider !== PI_PROVIDER_ID
         ? resolveSourceProvider(provider)
         : opts.providerId ?? (model.startsWith('chatgpt/') ? 'openai' : model.startsWith('xai/') ? 'xai' : null);
-    const reconcileObservedPiModel = (observed: ObservedPiModel): boolean => {
-      if (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel) return false;
-      const previous = { model: mutableModel, wireModel: mutableWireModel, provider: mutablePiProviderId };
-      const model = catalogModelForObservedWire(observed.provider, observed.wireModel);
-      mutableModel = model;
-      mutableWireModel = observed.wireModel;
-      mutablePiProviderId = observed.provider;
-      if (observed.provider !== previous.provider) {
-        mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
-      }
-      activeEffortSnapshot = resolveAppliedEffortSnapshot(observed.provider, model);
-      setPiTranslateModel(ctx, observed.wireModel);
-      if (observed.contextWindow !== undefined) {
-        ctx.contextWindow = observed.contextWindow;
-        ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, model);
-      }
-      ctx.maxOutputTokens = observed.maxTokens;
-      if (subagentRoutingEnabled) {
-        void writeSubagentRuntimeFile({ model: observed.wireModel, provider: observed.provider })
-          .catch(() => false)
-          .then((written) => {
-            if (!written) {
-              deps.logger.warn('pi: model reconciliation could not refresh subagent routing snapshot', {
-                model, provider: observed.provider,
-              });
-            }
-          });
-      }
-      deps.logger.warn('pi: reconciled model shadow state with the live runtime model', {
-        previous, model, wireModel: observed.wireModel, provider: observed.provider,
-      });
-      return true;
-    };
-    const readObservedLiveModel = async (): Promise<ObservedPiModel | undefined> => {
-      try {
-        const state = await proc.request({ type: 'get_state' });
-        return state.success ? parseObservedPiModel(state.data) : undefined;
-      } catch (error) {
-        deps.logger.debug('pi: live model state probe failed', {
-          message: error instanceof Error ? error.message : String(error),
-        });
-        return undefined;
-      }
-    };
-    const reconcileObservedPiModelFromLiveState = (): void => {
-      if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
-      void runExclusivePiRpc(async () => {
-        if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
-        const observed = await readObservedLiveModel();
-        if (observed) reconcileObservedPiModel(observed);
-      }).catch((error: unknown) => {
-        deps.logger.warn('pi: live model reconciliation failed', {
-          message: error instanceof Error ? error.message : String(error),
-        });
-      });
-    };
-    const observePiMessageModel = (message: unknown): void => {
-      if (activeModelRequestControl || ctx.activeCompaction) return;
-      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown } | undefined;
-      if (!candidate || candidate.role !== 'assistant' ||
-          typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') return;
-      const observed = parseObservedPiModel({ model: { provider: candidate.provider, id: candidate.model } });
-      if (observed) reconcileObservedPiModel(observed);
-    };
-    const resolvePiModelLimits = (
-      provider: string | undefined,
-      wireModel: string | undefined,
-    ): PiRequestModelLimits | undefined => {
-      if (!provider || !wireModel) return undefined;
-      if (provider === mutablePiProviderId && wireModel === mutableWireModel) {
-        return {
-          provider,
-          model: wireModel,
-          contextWindow: ctx.contextWindow,
-          workingContextWindow: ctx.workingContextWindow,
-          maxOutputTokens: ctx.maxOutputTokens,
-        };
-      }
+    const resolveCatalogPiModelLimits = (
+      provider: string,
+      wireModel: string,
+    ): PiRequestModelLimits => {
       if (provider === PI_PROVIDER_ID) {
         const gatewaySource = isExplicitPiGatewayProviderId(mutableProviderId) ? mutableProviderId : 'xd';
         const runtimeModel = this.deps.resolvePiGatewayModelDescriptor?.(gatewaySource, wireModel)
@@ -5312,6 +5238,106 @@ export class PiAgent extends BaseAgent {
           ? runtimeFallback.maxOutputTokens
           : piMaxTokensFallback(contextWindow);
       return { provider, model: wireModel, contextWindow, workingContextWindow, maxOutputTokens };
+    };
+    let sessionModelLimitsReconciled = true;
+    const reconcileObservedPiModel = (observed: ObservedPiModel): boolean => {
+      if (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel) {
+        if (!sessionModelLimitsReconciled && observed.contextWindow !== undefined) {
+          const catalogLimits = resolveCatalogPiModelLimits(observed.provider, observed.wireModel);
+          ctx.contextWindow = observed.contextWindow;
+          ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, mutableModel);
+          ctx.maxOutputTokens = observed.maxTokens ?? catalogLimits.maxOutputTokens;
+          sessionModelLimitsReconciled = true;
+        }
+        return false;
+      }
+      const previous = { model: mutableModel, wireModel: mutableWireModel, provider: mutablePiProviderId };
+      const model = catalogModelForObservedWire(observed.provider, observed.wireModel);
+      mutableModel = model;
+      mutableWireModel = observed.wireModel;
+      mutablePiProviderId = observed.provider;
+      if (observed.provider !== previous.provider) {
+        mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
+      }
+      activeEffortSnapshot = resolveAppliedEffortSnapshot(observed.provider, model);
+      setPiTranslateModel(ctx, observed.wireModel);
+      const catalogLimits = resolveCatalogPiModelLimits(observed.provider, observed.wireModel);
+      if (observed.contextWindow !== undefined) {
+        ctx.contextWindow = observed.contextWindow;
+        ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, model);
+        ctx.maxOutputTokens = observed.maxTokens ?? catalogLimits.maxOutputTokens;
+        sessionModelLimitsReconciled = true;
+      } else if (catalogLimits.contextWindow && catalogLimits.contextWindow > 0) {
+        ctx.contextWindow = catalogLimits.contextWindow;
+        ctx.workingContextWindow = catalogLimits.workingContextWindow;
+        ctx.maxOutputTokens = catalogLimits.maxOutputTokens;
+        sessionModelLimitsReconciled = true;
+      } else {
+        ctx.maxOutputTokens = undefined;
+        sessionModelLimitsReconciled = false;
+      }
+      if (subagentRoutingEnabled) {
+        void writeSubagentRuntimeFile({ model: observed.wireModel, provider: observed.provider })
+          .catch(() => false)
+          .then((written) => {
+            if (!written) {
+              deps.logger.warn('pi: model reconciliation could not refresh subagent routing snapshot', {
+                model, provider: observed.provider,
+              });
+            }
+          });
+      }
+      deps.logger.warn('pi: reconciled model shadow state with the live runtime model', {
+        previous, model, wireModel: observed.wireModel, provider: observed.provider,
+      });
+      return true;
+    };
+    const readObservedLiveModel = async (): Promise<ObservedPiModel | undefined> => {
+      try {
+        const state = await proc.request({ type: 'get_state' });
+        return state.success ? parseObservedPiModel(state.data) : undefined;
+      } catch (error) {
+        deps.logger.debug('pi: live model state probe failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      }
+    };
+    const reconcileObservedPiModelFromLiveState = (): void => {
+      if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
+      void runExclusivePiRpc(async () => {
+        if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
+        const observed = await readObservedLiveModel();
+        if (observed) reconcileObservedPiModel(observed);
+      }).catch((error: unknown) => {
+        deps.logger.warn('pi: live model reconciliation failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
+    const observePiMessageModel = (message: unknown): void => {
+      if (activeModelRequestControl || ctx.activeCompaction) return;
+      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown } | undefined;
+      if (!candidate || candidate.role !== 'assistant' ||
+          typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') return;
+      const observed = parseObservedPiModel({ model: { provider: candidate.provider, id: candidate.model } });
+      if (observed) reconcileObservedPiModel(observed);
+    };
+    const resolvePiModelLimits = (
+      provider: string | undefined,
+      wireModel: string | undefined,
+    ): PiRequestModelLimits | undefined => {
+      if (!provider || !wireModel) return undefined;
+      if (sessionModelLimitsReconciled && provider === mutablePiProviderId && wireModel === mutableWireModel) {
+        return {
+          provider,
+          model: wireModel,
+          contextWindow: ctx.contextWindow,
+          workingContextWindow: ctx.workingContextWindow,
+          maxOutputTokens: ctx.maxOutputTokens,
+        };
+      }
+      return resolveCatalogPiModelLimits(provider, wireModel);
     };
     ctx.resolveRequestModelLimits = resolvePiModelLimits;
     const requestPiCompact = async (instructions?: string): Promise<ManualCompactResult> => {
@@ -6823,6 +6849,7 @@ export class PiAgent extends BaseAgent {
       };
       if (typeof stateData.model?.contextWindow === 'number' && stateData.model.contextWindow > 0) {
         ctx.contextWindow = stateData.model.contextWindow;
+        sessionModelLimitsReconciled = true;
       }
       if (typeof stateData.model?.maxTokens === 'number' && Number.isSafeInteger(stateData.model.maxTokens) && stateData.model.maxTokens > 0) {
         ctx.maxOutputTokens = stateData.model.maxTokens;
@@ -7710,6 +7737,7 @@ export class PiAgent extends BaseAgent {
           && verifiedModel.maxTokens > 0
           ? verifiedModel.maxTokens
           : undefined;
+        sessionModelLimitsReconciled = true;
       } catch (error) {
         await terminateUnconfirmedCatalogReload(error);
       }
