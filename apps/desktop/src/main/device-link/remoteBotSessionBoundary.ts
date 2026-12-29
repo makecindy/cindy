@@ -3,6 +3,8 @@ import { isPluginObserveTaskStatus, parseSessionStatusIds, SESSION_STATUS_PROJEC
 import { DL_HISTORY_QUERY_CHANNEL, isScopedPeer, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT, topicForPush } from '@cindy/device-link';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { findInterruptedAwaitingAnswerCards } from '../localDb/interruptedResumeCandidates.js';
+import { listInterruptedPendingRows } from '../localDb/sessionActiveTurn.js';
 import { isBotDeletionReceipt } from '../localDb/ipc/botRemoteSettingsResource.js';
 import { TEAMMATES_REMOTE_COLLECTION_ID } from '../localDb/ipc/botRemoteResourceProjection.js';
 import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb/client/rpcAdmission.js';
@@ -255,8 +257,6 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     if (!owner || getCurrentDbClientSnapshot() !== owner) throw new Error('[PRECONDITION_FAILED] Session owner changed');
   };
   if (!owner) throw new Error('[HOST_NOT_READY] Session owner is not ready');
-  const { listInterruptedPendingRows } = await import('../localDb/sessionActiveTurn.js');
-  const { findInterruptedAwaitingAnswerCards } = await import('../localDb/interruptedResumeCandidates.js');
   assertCurrent();
   const pending = await listInterruptedPendingRows({ client: owner.client, includeBotTasks: true, ids: [...turns.keys()] });
   assertCurrent();
