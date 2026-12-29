@@ -1,5 +1,5 @@
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import {
   evaluateMessageSourcePolicy,
   resolveHostExecutionSubject,
@@ -27182,7 +27182,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         return;
       }
-      if (inputCoordinator.getProjection(sessionId).errorReason === ACP_ACTION_REQUIRED_REASON) return;
+      const projectionErrorReason = inputCoordinator.getProjection(sessionId).errorReason;
+      if (projectionErrorReason === ACP_ACTION_REQUIRED_REASON || projectionErrorReason === ACP_POLICY_REFUSAL_REASON) return;
       const failureKind = classifyChildTaskTerminalFailure(error);
       if (!failureKind) return;
       const db = getCurrentDbClientSnapshot();

@@ -84,6 +84,7 @@ import { WORKTREE_PROVISIONING_LOCK_ID } from '../../shared/worktreeProvisioning
 import {
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   PROVIDER_SAFETY_REFUSAL_REASON,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
@@ -1260,6 +1261,7 @@ function isSafetyRefusalTurnFailure(
   message: string | null | undefined,
   signals?: Omit<InterruptedTurnErrorSignals, 'message'> & { stopReason?: string },
 ): boolean {
+  if (signals?.reason === ACP_POLICY_REFUSAL_REASON) return false;
   return isSafetyRefusalStopReason(signals?.stopReason)
     || signals?.sdkError === 'content_filter'
     || signals?.codexErrorInfo === 'cyberPolicy'
@@ -7874,7 +7876,7 @@ export class AgentInputCoordinator {
     const id = known && known.epoch === epoch && known.queueHead === queueHead && known.detached === detached
       && known.error === error ? known.id : crypto.randomUUID();
     if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, detached, error, id });
-    if (!turnError) return { id, action: 'dismiss' };
+    if (!turnError || state.errorReason === ACP_POLICY_REFUSAL_REASON) return { id, action: 'dismiss' };
     const requiresChange = state.errorReason !== ACP_ACTION_REQUIRED_REASON && requiresTailRecoveryChange(turnError);
     if (recovery && errorRetryText !== null) {
       return requiresChange

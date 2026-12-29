@@ -17450,7 +17450,8 @@
       "you": "君",
       "rootNotLoaded": "原訊不在已載之錄中",
       "rootUnavailable": "原訊已不在私聊中，不能開話題",
-      "openFailed": "話題未開，請再試"
+      "openFailed": "話題未開，請再試",
+      "empty": "尚無話題"
     },
     "projects": {
       "title": "關聯之案",
@@ -20686,7 +20687,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 帳號已屆用量上限，計於 {{resetAt}} 復。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 帳號已屆用量上限。請俟限復，或更他型再試。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 未能讀部分密誌。可歸原供方，或另起新事以續。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 未能讀部分密誌。可歸原供方，或另起新事以續。",
+      "acpPolicyRefusal": "引擎依其准入之規，拒此一輪之請。"
     },
     "backgroundActivity": {
       "status": "後臺子差事方行，模型耗用未止…",
