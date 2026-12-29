@@ -125,17 +125,19 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
   const stateRef = useRef(state);
   stateRef.current = state;
   const mounted = useRef(false);
-  const checkPending = useRef(false);
+  const pendingCheck = useRef<symbol | null>(null);
+  const localProbe = useRef(0);
 
   const check = useCallback(() => {
-    if (checkPending.current) return;
-    checkPending.current = true;
+    if (pendingCheck.current) return;
+    const request = Symbol();
+    pendingCheck.current = request;
     setState((prev) => ({ ...prev, checking: true }));
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind, { checkLatest: true })
       .then(
         (latest) => {
-          if (!mounted.current) return;
+          if (!mounted.current || pendingCheck.current !== request) return;
           if (latest.error === 'engine_disabled') {
             setState({
               ...INITIAL,
@@ -162,7 +164,7 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
           });
         },
         () => {
-          if (mounted.current) {
+          if (mounted.current && pendingCheck.current === request) {
             setState((prev) => ({
               ...prev,
               checking: false,
@@ -173,15 +175,17 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
         },
       )
       .finally(() => {
-        checkPending.current = false;
+        if (pendingCheck.current === request) pendingCheck.current = null;
       });
   }, [kind]);
 
   const refresh = useCallback(async (checkLatest = false, preserveUpdateState = false) => {
+    const probe = ++localProbe.current;
     try {
       const res = await window.electronAPI.maker.agent.getBinaryVersion(kind);
-      if (!mounted.current) return;
+      if (!mounted.current || localProbe.current !== probe) return;
       if (res.error === 'engine_disabled') {
+        pendingCheck.current = null;
         setState({
           ...INITIAL,
           loading: false,
@@ -191,6 +195,9 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       }
       const wasDisabled = stateRef.current.error === 'engine_disabled';
       const versionChanged = stateRef.current.version !== res.version;
+      const errorChanged = stateRef.current.error !== res.error;
+      const invalidateCheck = !preserveUpdateState || versionChanged || errorChanged;
+      if (invalidateCheck) pendingCheck.current = null;
       setState((prev) => {
         const keepDiscoveredUpdate =
           preserveUpdateState &&
@@ -203,6 +210,7 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
             loading: false,
             version: res.version,
             error: res.error,
+            checking: !invalidateCheck && prev.checking,
           };
         }
         return {
@@ -214,13 +222,14 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
           updateAvailable: false,
           checkFailed: false,
           checkedAt: null,
+          checking: !invalidateCheck && prev.checking,
         };
       });
       if (checkLatest || (preserveUpdateState && (wasDisabled || versionChanged) && checkOnMount)) {
         check();
       }
     } catch (err: unknown) {
-      if (!mounted.current) return;
+      if (!mounted.current || localProbe.current !== probe) return;
       const message = err instanceof Error ? err.message : String(err);
       setState((prev) => ({ ...prev, loading: false, version: null, error: message }));
     }
@@ -228,27 +237,28 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
 
   useEffect(() => {
     mounted.current = true;
-    let cancelled = false;
+    const probe = ++localProbe.current;
+    const isCurrent = () => mounted.current && localProbe.current === probe;
     let disabled = false;
     void window.electronAPI.maker.agent
       .getBinaryVersion(kind)
       .then(
         (res) => {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           disabled = res.error === 'engine_disabled';
           setState((prev) => ({ ...prev, loading: false, version: res.version, error: res.error }));
         },
         (err: unknown) => {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           const message = err instanceof Error ? err.message : String(err);
           setState((prev) => ({ ...prev, loading: false, version: null, error: message }));
         },
       )
       .then(() => {
-        if (!cancelled && !disabled && checkOnMount) check();
+        if (isCurrent() && !disabled && checkOnMount) check();
       });
     return () => {
-      cancelled = true;
+      pendingCheck.current = null;
       mounted.current = false;
     };
   }, [kind, check, checkOnMount]);

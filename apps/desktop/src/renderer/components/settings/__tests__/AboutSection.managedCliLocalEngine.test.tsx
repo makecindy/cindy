@@ -281,6 +281,46 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
     });
   });
 
+  it('keeps Codex uninstalled when a version check started before the uninstall completes late', async () => {
+    const staleVersion = {
+      kind: 'codex',
+      binaryPath: 'C:\\managed\\codex.exe',
+      version: '1.0.0',
+      latestVersion: '1.1.0',
+      updateAvailable: true,
+      latestCheckFailed: false,
+    };
+    const pendingCheck = Promise.withResolvers<typeof staleVersion>();
+    const probeLocal = getBinaryVersion.getMockImplementation()!;
+    getBinaryVersion.mockImplementation((kind: ManagedKind, options?: { checkLatest?: boolean }) =>
+      kind === 'codex' && options?.checkLatest ? pendingCheck.promise : probeLocal(kind),
+    );
+
+    renderAbout();
+
+    await screen.findByText('settings.about.harnessChecking');
+    const chooseCodexBtn = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    });
+
+    disabledByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+    expect(chooseCodexBtn.disabled).toBe(true);
+    expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+
+    await act(async () => {
+      pendingCheck.resolve(staleVersion);
+    });
+    expect(chooseCodexBtn.disabled).toBe(true);
+    expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+    expect(screen.queryByText('settings.about.harnessUpdateAvailable')).toBeNull();
+  });
+
   it('preserves a discovered CLI update when an auth-state broadcast arrives without changing the installed binary', async () => {
     getBinaryVersion.mockImplementation((kind: ManagedKind, options?: { checkLatest?: boolean }) => {
       const local = {
