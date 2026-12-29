@@ -189,13 +189,21 @@ export async function listHostedPluginEngineSkills(
   }
 
   const seenNames = new Set<string>();
-  const seenIdentities = new Set<string>();
+  const slotByIdentity = new Map<string, number>();
   const skills: PluginEngineBriefingSkill[] = [];
   for (const entry of [...managedSkills, ...customSkills]) {
     const key = entry.skill.name.toLowerCase();
-    if (seenNames.has(key) || seenIdentities.has(entry.identity)) continue;
+    if (seenNames.has(key)) continue;
+    const existingIndex = slotByIdentity.get(entry.identity);
+    if (existingIndex !== undefined) {
+      const existing = skills[existingIndex]!;
+      if (!existing.aliases?.some((alias) => alias.toLowerCase() === key)) {
+        skills[existingIndex] = { ...existing, aliases: [...(existing.aliases ?? []), entry.skill.name] };
+      }
+      continue;
+    }
     seenNames.add(key);
-    seenIdentities.add(entry.identity);
+    slotByIdentity.set(entry.identity, skills.length);
     skills.push(entry.skill);
   }
   return skills;

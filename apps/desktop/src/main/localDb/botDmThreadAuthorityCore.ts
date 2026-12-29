@@ -10,10 +10,11 @@ export function botDmThreadAnchorVisibleSql(alias: string): string {
       CASE WHEN json_valid(${alias}.agent_meta) THEN json_extract(${alias}.agent_meta, '$.failedSamplingAttempt') IS NULL ELSE 0 END)`;
 }
 
-const botDmThreadAuthorityFromSql = `
+function botDmThreadFromSql(profileStatusSql: string): string {
+  return `
   FROM sessions caller
   JOIN bot_session_links link ON link.session_id = caller.id AND link.archived_at IS NULL
-  JOIN bot_profiles profile ON profile.id = link.bot_id AND profile.status = 'active'
+  JOIN bot_profiles profile ON profile.id = link.bot_id${profileStatusSql}
   JOIN sessions root ON root.id = profile.canonical_session_id
   JOIN bot_session_links canonical ON canonical.session_id = root.id AND canonical.bot_id = profile.id
     AND canonical.role = 'canonical' AND canonical.archived_at IS NULL
@@ -27,11 +28,19 @@ const botDmThreadAuthorityFromSql = `
          AND ${botDmThreadAnchorVisibleSql('anchor')}
          AND (root.cleared_at IS NULL OR anchor.created_at > root.cleared_at))))
   `;
+}
+
+const botDmThreadAuthorityFromSql = botDmThreadFromSql(` AND profile.status = 'active'`);
+const botDmThreadVisibleFromSql = botDmThreadFromSql('');
 
 export const botDmThreadAuthoritySql = `
   SELECT profile.id AS botId, root.id AS rootSessionId, root.cleared_at AS clearedAt
   ${botDmThreadAuthorityFromSql} AND caller.id = ? LIMIT 1`;
 
+export const botDmThreadVisibleAuthoritySql = `
+  SELECT profile.id AS botId, root.id AS rootSessionId, root.cleared_at AS clearedAt
+  ${botDmThreadVisibleFromSql} AND caller.id = ? LIMIT 1`;
+
 export const botDmThreadActiveIdsSql = `
-  SELECT caller.id AS sessionId ${botDmThreadAuthorityFromSql}
+  SELECT caller.id AS sessionId ${botDmThreadVisibleFromSql}
   AND profile.id = ? AND link.role = 'thread'`;

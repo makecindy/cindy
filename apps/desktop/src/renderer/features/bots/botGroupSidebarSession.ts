@@ -12,6 +12,8 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupOwnWords,
+  groupPluginSummary,
+  stripBotGroupAttachmentLinks,
   type BotGroupMemberView,
   type BotGroupMessageView,
   type BotGroupThreadRootKind,
@@ -44,7 +46,6 @@ export interface GroupThreadTabState {
   focusMessageId?: string;
   focusNonce?: number;
   focusMentionNonce?: number;
-  focusReadingIntent?: number;
 }
 
 export interface GroupThreadListTabState {
@@ -53,11 +54,16 @@ export interface GroupThreadListTabState {
 }
 
 export interface DmThreadTabState {
+  focusMessageId?: string;
+  focusNonce?: number;
   botId: string;
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
+  deviceId?: string;
+  deviceName?: string;
+  botName?: string;
 }
 
 export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
@@ -74,7 +80,6 @@ export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
       ? { focusNonce: obj.focusNonce }
       : {}),
     ...(typeof obj.focusMentionNonce === 'number' && Number.isFinite(obj.focusMentionNonce) ? { focusMentionNonce: obj.focusMentionNonce } : {}),
-    ...(typeof obj.focusReadingIntent === 'number' && Number.isSafeInteger(obj.focusReadingIntent) ? { focusReadingIntent: obj.focusReadingIntent } : {}),
   };
 }
 
@@ -96,11 +101,16 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
   return {
     botId: typeof obj.botId === 'string' ? obj.botId : '',
     rootSessionId: typeof obj.rootSessionId === 'string' ? obj.rootSessionId : '',
+    ...(typeof obj.focusMessageId === 'string' && obj.focusMessageId && typeof obj.focusNonce === 'number'
+      ? { focusMessageId: obj.focusMessageId, focusNonce: obj.focusNonce } : {}),
     rootClientId: typeof obj.rootClientId === 'string' ? obj.rootClientId : '',
     ...(typeof obj.threadSessionId === 'string' && obj.threadSessionId
       ? { threadSessionId: obj.threadSessionId }
       : {}),
     ...(typeof obj.title === 'string' && obj.title ? { title: obj.title } : {}),
+    ...(typeof obj.deviceId === 'string' && obj.deviceId ? { deviceId: obj.deviceId } : {}),
+    ...(typeof obj.deviceName === 'string' && obj.deviceName ? { deviceName: obj.deviceName } : {}),
+    ...(typeof obj.botName === 'string' && obj.botName ? { botName: obj.botName } : {}),
   };
 }
 
@@ -112,7 +122,8 @@ export function groupThreadListTopicKey(groupId: string): string {
   return `group-thread-list:${groupId}`;
 }
 
-export function dmThreadTopicKey(rootSessionId: string, rootClientId: string): string {
+export function dmThreadTopicKey(rootSessionId: string, rootClientId: string, deviceId?: string): string {
+  if (deviceId) return `remote-dm-thread:${JSON.stringify([deviceId, rootSessionId, rootClientId])}`;
   return `dm-thread:${rootSessionId}:${rootClientId}`;
 }
 
@@ -134,7 +145,7 @@ export function topicKeyForTab(
     const state = hydrateDmThreadTabState(tab.state);
     const rootSessionId = state.rootSessionId || (typeof sessionId === 'string' ? sessionId : '');
     return rootSessionId && state.rootClientId
-      ? dmThreadTopicKey(rootSessionId, state.rootClientId)
+      ? dmThreadTopicKey(rootSessionId, state.rootClientId, state.deviceId)
       : undefined;
   }
   return undefined;
@@ -175,7 +186,7 @@ function clipAuthorName(raw: string, maxWeight = AUTHOR_WEIGHT_LIMIT): string {
 
 function cleanTopicTitleText(text: string | undefined): string {
   if (!text) return '';
-  return text
+  return stripBotGroupAttachmentLinks(text)
     .replace(MARKDOWN_LINK_RE, '$1')
     .replace(INLINE_BOLD_RE, '$1')
     .replace(/\s+/g, ' ')
@@ -337,6 +348,7 @@ export function formatGroupThreadTabTitle({
 
   if (!body) return undefined;
 
+  body = groupPluginSummary(body, translatedOrEmpty(t, 'settings.tabs.ghosts') || 'Plugin');
   const author = resolveGroupThreadAuthorName(root, summary, members, t);
   if (!author) return clipText(body, TITLE_LIMIT);
 

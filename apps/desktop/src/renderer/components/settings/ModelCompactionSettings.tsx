@@ -8,6 +8,7 @@ import {
 import { Slider } from '@/components/ui/slider';
 import { SETTINGS_HINT } from '@/components/ui/settings-rows';
 import {
+  CODEX_MAX_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
   type ModelContextLimitView,
@@ -20,10 +21,12 @@ const COMMIT_DEBOUNCE_MS = 300;
 
 export function ModelCompactionSettings({
   policy,
+  includesCodex,
   disabled,
   onChange,
 }: {
   policy: NonNullable<ModelContextLimitView['compaction']>;
+  includesCodex: boolean;
   disabled: boolean;
   onChange: (pct: number | null) => Promise<void>;
 }) {
@@ -35,15 +38,18 @@ export function ModelCompactionSettings({
   const [draft, setDraft] = useState<number | null>(null);
   const pending = useRef<{
     pct: number;
-    owner: ReturnType<typeof getDataOwnerGeneration>;
+    save: () => void;
     timer: ReturnType<typeof setTimeout>;
   } | null>(null);
   const writing = useRef<{ seq: number; pct: number } | null>(null);
+  const savedPct = useRef<number | null>(null);
+  const [settledSeq, setSettledSeq] = useState(0);
   const writeSeq = useRef(0);
   const lastWriteAt = useRef(0);
   const cancelling = useRef(false);
   const value = draft ?? policy.pct;
-  const displayValue = policy.isCustomized || draft !== null
+  const customized = policy.isCustomized || draft !== null;
+  const displayValue = customized
     ? `${value}%`
     : t(`${key}.nativeValue`);
 
@@ -55,9 +61,21 @@ export function ModelCompactionSettings({
     );
   }, [policy.pct, policy.isCustomized]);
 
+  useEffect(() => {
+    savedPct.current = policy.isCustomized ? policy.pct : null;
+  }, [policy.pct, policy.isCustomized]);
+
+  useEffect(() => {
+    if (writing.current?.seq === settledSeq) writing.current = null;
+  }, [settledSeq]);
+
   useEffect(
     () => () => {
-      if (pending.current) clearTimeout(pending.current.timer);
+      const queued = pending.current;
+      if (queued) {
+        clearTimeout(queued.timer);
+        if (queued.pct !== (writing.current?.pct ?? savedPct.current)) queued.save();
+      }
       pending.current = null;
       setDraft(null);
     },
@@ -70,7 +88,7 @@ export function ModelCompactionSettings({
     lastWriteAt.current = Date.now();
     await onChange(pct);
     if (writing.current?.seq === seq) {
-      writing.current = null;
+      setSettledSeq(seq);
       setDraft((current) => (current === pct ? null : current));
     }
   };
@@ -83,19 +101,18 @@ export function ModelCompactionSettings({
       return;
     }
     const owner = getDataOwnerGeneration();
-    pending.current = {
-      pct,
-      owner,
-      timer: setTimeout(() => {
-        pending.current = null;
-        if (!isDataOwnerGenerationCurrent(owner)) return;
-        void write(pct);
-      }, COMMIT_DEBOUNCE_MS - since),
+    const save = () => {
+      pending.current = null;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      void write(pct);
     };
+    pending.current = { pct, save, timer: setTimeout(save, COMMIT_DEBOUNCE_MS - since) };
   };
   const restoreDefault = () => {
     if (pending.current) clearTimeout(pending.current.timer);
     pending.current = null;
+    writing.current = null;
+    savedPct.current = null;
     setDraft(null);
     void onChange(null);
   };
@@ -128,7 +145,9 @@ export function ModelCompactionSettings({
           </div>
         </div>
         <p id={hintId} className={SETTINGS_HINT}>
-          {t(`${key}.hint`)}
+          {includesCodex && customized && value > CODEX_MAX_COMPACTION_PCT
+            ? t(`${key}.codexCeiling`, { max: CODEX_MAX_COMPACTION_PCT })
+            : t(`${key}.hint`)}
         </p>
         <div className="pt-0.5">
           <Slider

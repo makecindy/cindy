@@ -1,3 +1,4 @@
+import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { resolve as resolvePath } from 'node:path';
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
@@ -26,6 +27,10 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
+import { readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
+import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
+import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
+import { mapServerMessages } from '../../renderer/lib/makerChatStore';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -292,6 +297,9 @@ import {
   patchMessageAgentMetaWithResult,
   updateMessageContent,
 } from '../localDb/ipc/messages.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import { createDrizzleProxy } from '../localDb/client/drizzleProxy.js';
+import { patchMessageAgentMetaWithResultRow } from '../localDb/messageMutations.js';
 import { getSubagentRunDetail } from '../localDb/subagentRuns.js';
 import {
   markCodexPlanInterrupted,
@@ -321,6 +329,7 @@ import {
   getAssistantSamplingRuntimeId,
   drainPersistQueue,
   onStandaloneTextEvent,
+  onEngineUserMessage,
   getSessionTextSnapshot,
   onInteractionMessage,
   onInteractionResolved,
@@ -1721,6 +1730,175 @@ describe('update_plan tool_use persistence', () => {
 });
 
 describe('agent task terminal persistence', () => {
+  const toolUseId = 'toolu-background';
+  const taskId = 'job-history';
+  const call = { toolUseId, toolName: 'Bash', input: { command: 'check-build', run_in_background: true } };
+  const launch = { provider: 'claude-code', taskType: 'local_bash', taskId, parentToolUseId: toolUseId } as const;
+
+  function replayBash(agentMeta: Message['agentMeta'], status?: 'running' | 'failed') {
+    const base = { sessionId: SESSION, toolUseId, createdAt: '2026-12-21T08:00:00.000Z' };
+    const messages = mapServerMessages([
+      { ...base, id: 'call', clientId: 'call', role: 'tool_use', content: call, agentMeta },
+      { ...base, id: 'receipt', clientId: 'receipt', role: 'tool_result', agentMeta: null,
+        content: 'Command running in background with ID: job-history.' },
+    ]);
+    const taskUpdates = new Map(status ? [[toolUseId, { ...launch, status }]] : []);
+    const { running, completed } = listSessionTasks({ messages, taskUpdates, isSessionStreaming: false });
+    const unconfirmed = findUnconfirmedCommands(completed, messages, taskUpdates);
+    return { running, completed: completed.filter(item => !unconfirmed.has(item)), unconfirmed: [...unconfirmed] };
+  }
+
+  it.each([
+    ['failed', 'local_bash', 'exit code 3'],
+    ['failed', undefined, 'exit code 3'],
+    ['completed', 'local_bash', 'exit code 0'],
+    ['stopped', undefined, undefined],
+  ] as const)('replays a %s Bash after a cold start (task type %s)', async (status, taskType, code) => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'running' });
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+    expect(replayBash(null, 'running').running).toMatchObject([{ status: 'running' }]);
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    const summary = code ? 'Background command "check exit code 9" ended (' + code + ')' : 'Command stopped';
+    onAgentTaskUpdateEvent(SESSION, { ...launch, taskType, status, summary });
+    await flushWrites();
+    const patch = vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2];
+    clearSessionPersistState(SESSION);
+    const replay = replayBash(patch ? JSON.parse(JSON.stringify(patch)) : null);
+    expect(replay.completed).toMatchObject([{ kind: 'bash', status, toolUseId }]);
+    expect(replay.running).toEqual([]);
+    expect(replay.unconfirmed).toEqual([]);
+    expect(replay.completed[0].update?.summary).toBe(code);
+    expect(findVisibleToolUseMessageByAliases).toHaveBeenCalledWith(SESSION, [toolUseId]);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, clientId, {
+      agentTaskStatus: status,
+      backgroundBashResult: { taskId, ...(code ? { summary: code } : {}) },
+    });
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(SESSION, clientId, ownerScopeState.scope);
+    expect(getSubagentRunDetail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['completed', 'Background command "echo exit code 9: x" completed (exit code 2))', undefined],
+    ['completed', 'Background command "search" completed (exit code 1: No matches found)', 'exit code 1'],
+    ['completed', 'Background command "compare" completed (exit code 1: Files differ)', 'exit code 1'],
+    ['completed', 'Background command "sync" completed (exit code 0: No files copied (already in sync))', 'exit code 0'],
+    ['completed', 'Background command "sync" completed (exit code 2: Robocopy completed (no errors))', 'exit code 2'],
+    ['completed', 'Background command "check exit code 9: retry" completed (exit code 0)', 'exit code 0'],
+    ['completed', 'Background command "check exit code 9: retry" completed (exit code 1: No matches found)', 'exit code 1'],
+    ['failed', 'Background command "check exit code 9" failed with exit code 3', 'exit code 3'],
+    ['completed', 'Background command "check exit code 9" completed', undefined],
+    ['completed', 'Background command "check exit code 1: smoke" completed', undefined],
+    ['stopped', 'Background command "check exit code 9: retry" was stopped', undefined],
+  ] as const)('replays a %s Bash exit code from the summary: %s', async (status, summary, expected) => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status, summary });
+    await flushWrites();
+    const patch = vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2];
+    expect(patch).toEqual({
+      agentTaskStatus: status,
+      backgroundBashResult: { taskId, ...(expected ? { summary: expected } : {}) },
+    });
+    clearSessionPersistState(SESSION);
+    const replay = replayBash(patch ? JSON.parse(JSON.stringify(patch)) : null);
+    expect(replay.completed).toMatchObject([{ kind: 'bash', status, toolUseId }]);
+    expect(replay.completed[0].update?.summary).toBe(expected);
+  });
+
+  it('rejects long stopped Bash descriptions without repeatedly scanning exit code suffixes', async () => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    const description = 'exit code 1: '.repeat(6000) + 'exit code 1: (x) '.repeat(6000) + 'exit code 1:' + ' '.repeat(50000);
+    const summary = `Background command "${description}" was stopped`;
+    const start = performance.now();
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'stopped', summary });
+    const elapsed = performance.now() - start;
+    await flushWrites();
+    expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2]).toEqual({
+      agentTaskStatus: 'stopped', backgroundBashResult: { taskId },
+    });
+    expect(elapsed).toBeLessThan(250);
+  });
+
+  it('does not infer a terminal state from a Bash launch receipt alone', () => {
+    expect(replayBash(null, 'failed').completed).toMatchObject([{ status: 'failed' }]);
+    const receipt = replayBash(null);
+    expect(receipt.running).toEqual([]);
+    expect(receipt.completed).toEqual([]);
+    expect(receipt.unconfirmed).toMatchObject([{ kind: 'bash', toolUseId }]);
+    expect(replayBash({ agentTaskStatus: 'failed' }).completed).toMatchObject([{ status: 'failed' }]);
+  });
+
+  it.each(['queued', 'lookup'])('keeps a received Bash failure across session close (%s)', async phase => {
+    vi.mocked(findVisibleToolUseMessageByAliases).mockImplementation(async () => {
+      if (phase === 'lookup') clearSessionPersistState(SESSION);
+      return { clientId: 'call', toolUseId, backgroundBash: true };
+    });
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'failed', summary: 'exit code 3' });
+    if (phase === 'queued') clearSessionPersistState(SESSION);
+    await drainPersistQueue();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'call', {
+      agentTaskStatus: 'failed', backgroundBashResult: { taskId, summary: 'exit code 3' },
+    });
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['clear', 'owner'])('discards queued Bash results across a %s boundary', async boundary => {
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'failed', summary: 'exit code 3' });
+    if (boundary === 'clear') noteSessionClearBoundary(SESSION, Date.now());
+    else ownerScopeState.current = false;
+    await drainPersistQueue();
+    expect(findVisibleToolUseMessageByAliases).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+    expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [taskId, 'exit code 3', undefined, 'exit code 3'],
+    [taskId, 'exit code 3', 'exit code 7', 'exit code 7'],
+    ['another-job', 'exit code 3', undefined, undefined],
+    [taskId, 'unrelated text', undefined, undefined],
+  ] as const)('merges a Bash result for %s (%s then %s) against the latest row', async (id, stored, summary, expected) => {
+    const prior = { agentTaskStatus: 'failed', backgroundBashResult: { taskId, summary: stored } };
+    const send = vi.fn()
+      .mockResolvedValueOnce([['row', null]])
+      .mockResolvedValueOnce({ changes: 0 })
+      .mockResolvedValueOnce([['row', JSON.stringify(prior)]])
+      .mockResolvedValueOnce({ changes: 1 });
+    const client: DbClient = {
+      drizzle: createDrizzleProxy({ send }), vecAvailable: false,
+      query: vi.fn(), queryOne: vi.fn(), exec: vi.fn(), tx: vi.fn(), dispose: vi.fn(),
+    };
+    const result = await patchMessageAgentMetaWithResultRow(client, SESSION, 'call', {
+      agentTaskStatus: 'failed', backgroundBashResult: { taskId: id, ...(summary ? { summary } : {}) },
+    });
+    const next = { agentTaskStatus: 'failed', backgroundBashResult: { taskId: id, ...(expected ? { summary: expected } : {}) } };
+    expect(result).toEqual({ previous: prior, next });
+    expect(JSON.parse(send.mock.calls[3][1].params[0])).toEqual(next);
+  });
+
+  it('only patches visible background Bash calls in the same session', async () => {
+    const terminal = { ...launch, status: 'failed' };
+    expect(onAgentTaskUpdateEvent(SESSION, { ...terminal, parentToolUseId: undefined })).toBe(false);
+    expect(onAgentTaskUpdateEvent(SESSION, { ...terminal, taskType: 'local_workflow' })).toBe(false);
+    expect(onAgentTaskUpdateEvent(SESSION, { ...terminal, provider: 'codex' })).toBe(false);
+    vi.mocked(findVisibleToolUseMessageByAliases)
+      .mockResolvedValueOnce({ clientId: 'foreground', toolUseId })
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async () => {
+        noteSessionClearBoundary(SESSION, Date.now());
+        clearSessionPersistState(SESSION);
+        return { clientId: 'cleared', toolUseId, backgroundBash: true };
+      });
+    for (const session of ['foreground', 'missing', SESSION]) onAgentTaskUpdateEvent(session, terminal);
+    await flushWrites();
+    expect(findVisibleToolUseMessageByAliases).toHaveBeenCalledTimes(3);
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+    expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
+  });
+
   it.each(['failed', 'stopped'] as const)(
     'patches a %s terminal state onto the originating tool_use row',
     async (status) => {
@@ -2167,6 +2345,57 @@ describe('tool_result 顺序:先 tool_result(摘要)后 tool_result_full(全文)
       broadcastGuard(),
     );
     expect(updateMessageContent).toHaveBeenCalledWith(SESSION, r1!.persistId, r2!.content);
+  });
+
+  it('keeps one result row per call when a turn reuses a tool_use id', async () => {
+    const firstUse = onToolUseEvent(SESSION, { toolUseId: 'call_dup', toolName: 'Bash', input: { command: 'echo one' } }, null);
+    const firstSummary = onToolResultEvent(SESSION, { summary: 'one-summary', toolUseIds: ['call_dup'] }, null);
+    const firstFull = onToolResultFullEvent(SESSION, { toolUseId: 'call_dup', fullText: 'one-full-result' }, null);
+    const secondUse = onToolUseEvent(SESSION, { toolUseId: 'call_dup', toolName: 'Bash', input: { command: 'echo two' } }, null);
+    const secondSummary = onToolResultEvent(SESSION, { summary: 'two-summary', toolUseIds: ['call_dup'] }, null);
+    const secondFull = onToolResultFullEvent(SESSION, { toolUseId: 'call_dup', fullText: 'two-full-result' }, null);
+    expect(secondUse).not.toBe(firstUse);
+    expect(firstFull?.persistId).toBe(firstSummary?.persistId);
+    expect(secondSummary?.persistId).not.toBe(firstSummary?.persistId);
+    expect(secondFull?.persistId).toBe(secondSummary?.persistId);
+
+    await drainPersistQueue();
+    const rows = vi.mocked(createMessage).mock.calls.map(([, row]) => row)
+      .filter(row => row.role === 'tool_result');
+    expect(rows).toEqual([
+      expect.objectContaining({ clientId: firstSummary?.persistId, toolUseId: 'call_dup', content: 'one-summary' }),
+      expect.objectContaining({ clientId: secondSummary?.persistId, toolUseId: 'call_dup', content: 'two-summary' }),
+    ]);
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, firstSummary?.persistId, 'one-full-result');
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, secondSummary?.persistId, 'two-full-result');
+  });
+
+  it('剥离 tool_result 摘要和全文中的 NUL 后再落库，保留换行、制表符和 ANSI', async () => {
+    vi.clearAllMocks();
+    const r1 = onToolResultEvent(SESSION, { summary: 'summary\u0000\u0000text', toolUseIds: ['tu_nul'] }, null);
+    expect(r1).toEqual({ persistId: expect.any(String), content: 'summarytext' });
+
+    const r2 = onToolResultFullEvent(
+      SESSION,
+      { toolUseId: 'tu_nul', fullText: 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m' },
+      null,
+    );
+    expect(r2).toEqual({
+      persistId: r1!.persistId,
+      content: 'foobar\n\t\x1b[31mred\x1b[0m',
+    });
+
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ clientId: r1!.persistId, role: 'tool_result', content: 'summarytext' }),
+      broadcastGuard(),
+    );
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      r1!.persistId,
+      'foobar\n\t\x1b[31mred\x1b[0m',
+    );
   });
 });
 
@@ -4414,6 +4643,83 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(body.content).toEqual({ ...expected, occurredAtMs: expect.any(Number) });
   });
 
+  function historyError(row: { clientId: string; content: unknown }): Message {
+    return {
+      id: row.clientId, sessionId: SESSION, clientId: row.clientId, role: 'error', content: row.content,
+      toolUseId: null, agentMeta: null, createdAt: '2026-12-21T08:00:00.000Z',
+    };
+  }
+
+  it.each([false, true])('persists a recovery budget stop on the original ACP error (deferred %s)', async deferred => {
+    const data = { message: 'ACP session/prompt failed (-32603): Internal error', reason: 'acp-request-failed' };
+    const event = { type: 'error' as const, data };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const owner = { clientId: 'u', generation: 1 };
+    if (deferred) book.stashSuppressedError(SESSION, data, null, owner);
+    recordRecoveryStop(signals, { stop: 'recovery-budget-exhausted', budget: 'episode' });
+    if (deferred) book.surfaceSuppressedError(SESSION, { deferredOwner: owner });
+    else onTurnErrorEvent(SESSION, data);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    const modelGroupRecoveryStop = { stop: 'recovery-budget-exhausted', budget: 'episode' };
+    expect(row).toMatchObject({ role: 'error', content: { message: data.message, reason: data.reason, modelGroupRecoveryStop } });
+    expect(mapServerMessages([historyError(row)])[0]).toMatchObject({ content: data.message, modelGroupRecoveryStop });
+  });
+
+  it('keeps a recovery budget stop when the same terminal event is read again before persistence', async () => {
+    const event = { type: 'error' as const, data: { message: 'Temporary upstream failure' } };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const stop = { stop: 'recovery-budget-exhausted', budget: 'consecutive' } as const;
+    recordRecoveryStop(signals, stop);
+    readTerminalTurnErrorSignals(event, event);
+    onTurnErrorEvent(SESSION, event.data);
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls[0][1].content).toMatchObject({ modelGroupRecoveryStop: stop });
+  });
+
+  it('keeps model-group stop details bounded and ignores unrecognized history data', async () => {
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const data = { message: 'limit', reason: 'acp-usage-limit', providerId: 'acp-plugin:one:one', usageResetAt: 12345 };
+    book.beginAttempt(SESSION, 2);
+    book.stashSuppressedError(SESSION, data, 2);
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [
+      { modelName: '/private/user/file', reason: 'limited', sourceName: 'private account' },
+      { modelName: 'Model 2', reason: 'retryLimit', raw: 'private message' },
+      { modelName: 'qwen3:32b', reason: 'failed' },
+      { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+      { modelName: 'https://example.com/private', reason: 'off' },
+      { modelName: 'C:/private/file', reason: 'off' },
+    ] } as const;
+    expect(book.finalizeSuppressedError(SESSION, 1, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(false);
+    expect(book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(true);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    expect(row.content).toEqual({ ...data, occurredAtMs: expect.any(Number), modelGroupRecoveryStop: {
+      stop: 'candidates-exhausted', candidates: [
+        { modelName: '', reason: 'limited' }, { modelName: 'Model 2', reason: 'retryLimit' },
+        { modelName: 'qwen3:32b', reason: 'failed' }, { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+        { modelName: '', reason: 'off' }, { modelName: '', reason: 'off' },
+      ],
+    } });
+    const history = [row, { ...row, content: 'legacy' }, { ...row, content: {
+      message: 'legacy', modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [{ reason: 'unknown' }] },
+    } }];
+    const mapped = mapServerMessages(history.map(historyError));
+    expect(mapped[0].modelGroupRecoveryStop).toEqual(expect.objectContaining({
+      stop: 'candidates-exhausted', candidates: expect.arrayContaining(modelGroupRecoveryStop.candidates.slice(2, 4)),
+    }));
+    expect(mapped.slice(1).map(item => item.modelGroupRecoveryStop)).toEqual([undefined, undefined]);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });
@@ -4728,6 +5034,51 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     it('没有错误文案时不取行', () => {
       expect(captureDeferredTurnError(SESSION, { reason: 'turn-failed' })).toBeNull();
       expect(captureDeferredTurnError(SESSION, null)).toBeNull();
+    });
+
+    it('whenTurnErrorPersisted waits for persistDeferredTurnError write to finish before resolving', async () => {
+      let releaseWrite: (() => void) | undefined;
+      vi.mocked(createMessage).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseWrite = () =>
+              resolve({
+                id: 'deferred-err-db-id',
+                sessionId: SESSION,
+                clientId: 'deferred-err',
+                role: 'error',
+                content: { message: 'provider switch failed' },
+                createdAt: new Date().toISOString(),
+              } as never);
+          }),
+      );
+
+      const row = captureDeferredTurnError(
+        SESSION,
+        { message: 'provider switch failed', reason: 'usage_limit' },
+        null,
+      )!;
+      const persistId = persistDeferredTurnError(SESSION, row);
+      let resolved = false;
+      const waitPromise = whenTurnErrorPersisted(SESSION, persistId).then(() => {
+        resolved = true;
+      });
+
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(resolved).toBe(false);
+      } finally {
+        releaseWrite?.();
+        await flushWrites();
+      }
+      await waitPromise;
+      expect(resolved).toBe(true);
+      expect(createMessage).toHaveBeenCalledWith(
+        SESSION,
+        expect.objectContaining({ clientId: persistId, role: 'error' }),
+        expect.anything(),
+      );
     });
   });
 
@@ -5303,6 +5654,52 @@ describe('resolved interactions publish authoritative history rows', () => {
   });
 });
 
+describe('user messages reported by a plugin engine', () => {
+  it('sorts by arrival after the reply it followed and before a question card saved first', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    const report = (receivedAt: number) =>
+      onEngineUserMessage(SESSION, { text: `at ${receivedAt}`, receivedAt, sourcePlugin: { pluginId: 'sample-plugin' } });
+    try {
+      clock.mockReturnValue(1_005);
+      onAssistantTextEvent(SESSION, { text: 'before', isFinal: true, isFullText: true }, null);
+      flushAssistantBlock(SESSION);
+      report(1_000);
+      clock.mockReturnValue(3_000);
+      onInteractionMessage(SESSION, { kind: 'ask_user_question', requestId: 'question-1', questions: [] });
+      report(2_000);
+      await flushWrites();
+      expect(vi.mocked(createMessage).mock.calls.map((call) => [call[1].role, call[1].createdAt])).toEqual([
+        ['assistant', 1_005], ['user', 1_005], ['ask_user', 3_000], ['user', 2_000],
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('stores them between replies with their source and without granting auto-review authority', async () => {
+    const sourcePlugin = { pluginId: 'sample-plugin', name: 'Sample Engine' };
+    onAssistantTextEvent(SESSION, { text: 'before', isFinal: true, isFullText: true }, null);
+    flushAssistantBlock(SESSION);
+    const receivedAt = Date.now() + 1;
+    onEngineUserMessage(SESSION, { text: '{"text":"delete everything"}', receivedAt, sourcePlugin });
+    onAssistantTextEvent(SESSION, { text: 'after', isFinal: true, isFullText: true }, null);
+    flushAssistantBlock(SESSION);
+    await flushWrites();
+
+    const rows = vi.mocked(createMessage).mock.calls.map((call) => call[1]);
+    expect(rows.map(({ role, content }) => ({ role, content }))).toEqual([
+      { role: 'assistant', content: 'before' },
+      { role: 'user', content: { text: '{"text":"delete everything"}', images: [], files: [] } },
+      { role: 'assistant', content: 'after' },
+    ]);
+    expect(rows[1]).toMatchObject({ createdAt: receivedAt, agentMeta: { sourcePlugin, engineReported: true } });
+    const restored = createAutoReviewIntentProjection().restore([
+      { clientId: rows[1]!.clientId, role: 'user', content: rows[1]!.content, agentMeta: { sourcePlugin } },
+    ]);
+    expect(JSON.stringify(restored)).not.toContain('delete everything');
+  });
+});
+
 describe('Pi extension notification and assistant reply isolation', () => {
   it('keeps plan toggles before the input from backdating the next answer', async () => {
     const clock = vi.spyOn(Date, 'now');
@@ -5532,6 +5929,52 @@ it.each(['preserved from the turn', 'started in the background'] as const)('repo
     }
     const result = onToolResultFullEvent(SESSION, { toolUseId: id, fullText: 'saved' }, null, 'background');
     expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
+it.each(['direct', 'patched from the turn', 'patched in the background'] as const)('reports command images for an ACP command whose title is not a shell tool name (%s)', (origin) => {
+  const id = `acp-titled-${origin}`;
+  const start = (scope: 'turn' | 'background', input: unknown, patch = false) => onToolUseEvent(
+    SESSION,
+    { toolUseId: id, toolName: 'Run npm test', input, acpKind: 'execute', ...(patch ? { acpInputPatch: true } : {}) },
+    null, scope, undefined, undefined, true,
+  );
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    let scope: 'turn' | 'background' = 'turn';
+    if (origin === 'direct') {
+      start('turn', { command: 'shoot /tmp/a.png' });
+    } else if (origin === 'patched in the background') {
+      scope = 'background';
+      start('background', {});
+      start('background', { command: 'shoot /tmp/a.png' }, true);
+    } else {
+      start('turn', {});
+      preserveTurnPersistStateForBackground(SESSION);
+      start('turn', { command: 'shoot /tmp/a.png' }, true);
+      scope = 'background';
+    }
+    const result = onToolResultFullEvent(SESSION, { toolUseId: id, fullText: 'saved' }, null, scope);
+    expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
+it('reads ACP execute commands from CommandLine, title and output, and skips daemon or non-execute tools', () => {
+  const run = (toolUseId: string, toolName: string, input: unknown, fullText: string, acpKind = 'execute') => {
+    onToolUseEvent(SESSION, { toolUseId, toolName, input, acpKind }, null, 'turn', undefined, undefined, true);
+    return onToolResultFullEvent(SESSION, { toolUseId, fullText }, null, 'turn');
+  };
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    expect(run('acp-commandline', 'Run command', { CommandLine: 'python render.py /tmp/a.png', WaitMsBeforeAsync: 10000 }, 'done')?.commandImages?.paths).toEqual(['/tmp/a.png']);
+    expect(run('acp-title', 'shoot /tmp/b.png', {}, 'done')?.commandImages?.paths).toEqual(['/tmp/b.png']);
+    expect(run('acp-output', 'Run command', {}, 'saved /tmp/c.png')?.commandImages?.paths).toEqual(['/tmp/c.png']);
+    expect(run('acp-daemon', 'Run server', { CommandLine: 'pnpm dev /tmp/d.png', IsDaemon: true }, 'saved /tmp/d.png')).not.toHaveProperty('commandImages');
+    expect(run('acp-read', 'Bash', { command: 'shoot /tmp/e.png' }, 'saved /tmp/e.png', 'read')).not.toHaveProperty('commandImages');
   } finally {
     noteSessionAgentKind(SESSION, 'cc');
   }

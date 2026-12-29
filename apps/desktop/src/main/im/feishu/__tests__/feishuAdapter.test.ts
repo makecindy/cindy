@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 
 import os from 'node:os';
 import path from 'node:path';
@@ -87,7 +88,9 @@ const sendMarkdownText = vi.fn<(_userId: string, _text: string) => Promise<{ mes
 const getChatName = vi.fn<(chatId: string) => Promise<string | null>>(async () => null);
 const getStatus = vi.fn<() => IMStatus>(() => ({ kind: 'connected', appId: 'cli_abc' }));
 const getBotAppId = vi.fn<() => string | null>(() => 'cli_abc');
+const resolveTopicVideo = vi.fn<FeishuIM['resolveTopicVideo']>();
 const fakeIm = {
+  resolveTopicVideo,
   getBotAppId,
   getService,
   fetchChatHistoryPage,
@@ -158,17 +161,17 @@ describe('feishu ImChannelAdapter characterization', () => {
     expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
   });
 
-  it('keeps private topics separate and restores only the original owner topic', () => {
-    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
-    const scope = 'feishu-topic:om_root:omt_private:oc_private';
-    expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
-    expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
-    expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
+  it.each(['feishu-topic:om_root:omt_private:oc_private', 'feishu-root:om_root:oc_private'])(
+    'keeps private topics separate and restores only the original owner topic %s', (scope) => {
+      const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+      expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
+      expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
+      expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
   });
 
   it('channel / source 恒为 feishu', () => {
@@ -362,6 +365,51 @@ describe('feishu group lane adapter hooks', () => {
     expect(adapter.sessions.permissionModeFor?.('g/oc_chat1/omt_t1')).toBe('auto');
   });
 
+  it('only prioritizes an explicitly quoted topic video in an opted-in group and never downloads it twice', async () => {
+    const previous = scopeMocks.root;
+    scopeMocks.root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-video-'));
+    const event = groupEvent({ senderId: 'g/oc_chat1/omt_topic', invoked: true, feishuTopicParentId: 'om_clip' });
+    const ref = { kind: 'file' as const, fileName: 'clip.mp4', fileKey: 'file_clip', messageId: 'om_clip', video: true };
+    const video = { kind: 'file' as const, originalName: ref.fileName, absPath: '/fixtures/clip.mp4', mimeType: 'video/mp4' };
+    const prepare = () => adapter.prepareAgentTurnText!(event);
+    try {
+      downloadMessageAttachments.mockClear();
+      writeImChatSettings('feishu', 'cli_abc', 'oc_chat1', { members: false }, null);
+      expect(await prepare()).toBeNull();
+      writeImChatSettings('feishu', 'cli_abc', 'oc_chat1', { receiveTopicVideos: true }, null);
+      await adapter.prepareAgentTurnText!({ ...event, invoked: false });
+      await adapter.prepareAgentTurnText!({ ...event, protectedContent: true });
+      await adapter.prepareAgentTurnText!({ ...event, senderId: 'g/oc_other/omt_topic', chatId: 'oc_other' });
+      expect(resolveTopicVideo).not.toHaveBeenCalled();
+      resolveTopicVideo.mockResolvedValue({
+        replyContext: { messageId: 'om_clip', author: 'user', text: '[文件: clip.mp4]' }, attachments: [ref],
+      });
+      downloadMessageAttachments.mockResolvedValueOnce({ attachments: [video], unsupported: [] });
+      fetchChatHistoryPage.mockResolvedValueOnce(historyPage([
+        historyEntry({ threadId: 'omt_topic', messageId: 'om_clip', attachments: [ref] }),
+      ]));
+      const result = await prepare();
+      expect(resolveTopicVideo).toHaveBeenCalledExactlyOnceWith('om_clip', 'oc_chat1', 'omt_topic');
+      expect(downloadMessageAttachments).toHaveBeenCalledExactlyOnceWith('om_clip', [ref]);
+      expect(result?.contextAttachments).toEqual([video]);
+      expect(result?.replyContext?.attachmentCount).toBe(1);
+      for (const type of ['oversize', 'download_failed:file']) {
+        downloadMessageAttachments.mockResolvedValueOnce({ attachments: [], unsupported: [{ type, label: 'private detail' }] });
+        const failed = await prepare();
+        expect(failed?.agentText).toContain(type === 'oversize' ? '超过 30' : '没有下载权限');
+        expect(failed?.agentText).not.toContain('private detail');
+        expect(failed?.contextAttachments).toBeUndefined();
+      }
+      writeImChatSettings('feishu', 'cli_abc', 'oc_chat1', { receiveTopicVideos: false }, null);
+      expect(await prepare()).toBeNull();
+      expect(resolveTopicVideo).toHaveBeenCalledTimes(3);
+    } finally {
+      const root = scopeMocks.root;
+      scopeMocks.root = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('按群设置: 只作用于该群的主线与话题; 私聊、别的群与伙伴连接仍按渠道设置', async () => {
     const chats = withImChatOverrides('feishu', adapter.sessions, () => false);
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-group-settings-'));
@@ -462,14 +510,14 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  it('turnPolicyOptionalForMode: 本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
+  it('本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
     const policy = adapter.turnPermissionPolicyFor?.(groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }));
     expect(policy).toBeUndefined();
     const guest = adapter.turnPermissionPolicyFor?.(
       groupEvent({ messageId: 'om_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
     expect(guest?.autoReviewContext?.requesterAuthority).toBe('guest');
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guest!)).toBe(false);
+    expect(guestPolicySkipped(adapter, 'feishu', 'bypassPermissions')).toBe(false);
   });
 
   it('伙伴自有 bot: 本人轮次不挂策略, 成员轮次只对破坏性动作强确认, 完全访问取缔策略', () => {
@@ -493,8 +541,8 @@ describe('feishu group lane adapter hooks', () => {
       groupEvent({ messageId: 'om_personal_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
     expect(personalGuest!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
-    expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
-    expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
+    expect(guestPolicySkipped(teammate, 'feishu', 'bypassPermissions')).toBe(true);
+    expect(guestPolicySkipped(teammate, 'feishu', 'auto')).toBe(false);
   });
 
   it('prepareAgentTurnText: 群 lane 拉历史拼上下文前缀(带时间标注), 剔除触发消息', async () => {
@@ -608,6 +656,23 @@ describe('feishu group lane adapter hooks', () => {
     expect(result?.contextAttachments).toEqual([image]);
     expect(result?.replyContext?.attachmentCount).toBe(1);
     expect(downloadMessageAttachments).toHaveBeenCalledWith('om_child', [{ kind: 'image', imageKey: 'img_child', messageId: 'om_child' }]);
+  });
+
+  it('delivers the quoted attachment but leaves other history attachments for on-demand reading', async () => {
+    downloadMessageAttachments.mockClear();
+    const quoted = { kind: 'file' as const, absPath: '/test/quoted.wav', originalName: 'quoted.wav', mimeType: 'audio/wav' };
+    downloadMessageAttachments.mockResolvedValueOnce({ attachments: [quoted], unsupported: [] });
+    fetchChatHistoryPage.mockResolvedValueOnce(historyPage([historyEntry({
+      messageId: 'om_old', text: '旧素材', attachments: [{ kind: 'file', fileKey: 'fk_old', fileName: 'old.wav' }],
+    })]));
+    const result = await adapter.prepareAgentTurnText?.(groupEvent({
+      text: '按这个音色来',
+      replyContext: { author: 'Alice', text: '[文件: quoted.wav]' },
+      feishuReplyAttachments: [{ kind: 'file', fileKey: 'fk_q', fileName: 'quoted.wav', messageId: 'om_quoted' }],
+    }));
+    expect(result?.contextAttachments).toEqual([quoted]);
+    expect(downloadMessageAttachments).toHaveBeenCalledOnce();
+    expect(result?.agentText).toContain('历史消息 om_old：文件 old.wav 未自动附上');
   });
 
   it('treats a merged forward sent without text as the request being handed over', async () => {

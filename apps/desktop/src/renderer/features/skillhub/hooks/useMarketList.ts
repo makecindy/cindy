@@ -140,10 +140,12 @@ export function formatMarketRelativeTime(iso: string, translate: TFunction, nowM
   const day = Math.floor(hr / 24);
   if (day === 1) return translate('skillhub.marketCard.relativeTime.yesterday');
   if (day < 7) return translate('skillhub.marketCard.relativeTime.days', { count: day });
-  const week = Math.floor(day / 7);
-  if (week < 4) return translate('skillhub.marketCard.relativeTime.weeks', { count: week });
+  if (day < 30) {
+    const week = Math.floor(day / 7);
+    return translate('skillhub.marketCard.relativeTime.weeks', { count: week });
+  }
   const month = Math.floor(day / 30);
-  if (month < 12) return translate('skillhub.marketCard.relativeTime.months', { count: month });
+  if (day < 365) return translate('skillhub.marketCard.relativeTime.months', { count: month });
   const year = Math.floor(day / 365);
   return translate('skillhub.marketCard.relativeTime.years', { count: year });
 }

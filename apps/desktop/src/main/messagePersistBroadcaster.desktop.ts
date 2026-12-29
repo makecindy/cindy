@@ -14,6 +14,7 @@ import {
   createMessage as createDbMessage,
   findVisibleToolUseMessageByAliases,
   patchMessageAgentMetaWithResult,
+  reconcilePendingAsyncAskUserByRequestId,
   updateMessageContent as updateDbMessageContent,
 } from './localDb/ipc/messages.js';
 
@@ -29,6 +30,7 @@ const persistence = createMessagePersistence({
   findVisibleToolUseMessageByAliases: (...args) => findVisibleToolUseMessageByAliases(...args),
   patchMessageAgentMetaWithResult: (...args) => patchMessageAgentMetaWithResult(...args),
   updateDbMessageContent: (...args) => updateDbMessageContent(...args),
+  reconcilePendingAsyncQuestionInDb: (...args) => reconcilePendingAsyncAskUserByRequestId(...args),
   materializeToolProcessMedia: (...args) => materializeToolProcessMedia(...args),
   onErrorPersisted(sessionId, persistId, ownerScope) {
     const ownerStamp = ownerScope ? ownerScope.ownerStamp : broadcastTap.getSafeDataOwnerPushStamp?.();
@@ -56,6 +58,7 @@ export const {
   hasFailedWrites,
   redactToolInputForUntrustedBoundary,
   getAssistantSamplingRuntimeId,
+  getPendingAssistantSamplingItemIds,
   flushAssistantSamplingMetadata,
   onAssistantSamplingAccepted,
   onAssistantAttemptFailure,
@@ -94,9 +97,11 @@ export const {
   onInteractionMessage,
   onInteractionResolved,
   reconcileAsyncQuestionNotPending,
+  pendingAsyncQuestionPersistId,
   flushOrphanToolResults,
   resetTurnPersistState,
   onStandaloneTextEvent,
+  onEngineUserMessage,
   onAssistantTextEvent,
   promotePluginProgress,
   flushAssistantBlock,

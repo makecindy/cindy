@@ -36,4 +36,22 @@ describe('resolveNativeVoiceActivation', () => {
       deliver: false,
     });
   });
+
+  it('pairs start and cancel on the same source and ignores cancel from another or empty owner', () => {
+    const started = resolveNativeVoiceActivation(null, 'start', 'shortcut', false);
+    expect(started).toEqual({ owner: 'shortcut', deliver: true });
+
+    expect(resolveNativeVoiceActivation(started.owner, 'cancel', 'hardware', false)).toEqual({
+      owner: 'shortcut',
+      deliver: false,
+    });
+    expect(resolveNativeVoiceActivation(started.owner, 'cancel', 'shortcut', true)).toEqual({
+      owner: null,
+      deliver: true,
+    });
+    expect(resolveNativeVoiceActivation(null, 'cancel', 'shortcut', false)).toEqual({
+      owner: null,
+      deliver: false,
+    });
+  });
 });

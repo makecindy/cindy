@@ -46,6 +46,7 @@ export const mediaGuideChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('get'), source: z.enum(['auto', 'official']).optional() }),
   z.strictObject({ action: z.literal('validate'), guide: z.record(z.string(), z.unknown()) }),
   z.strictObject({ action: z.literal('save'), guide: z.record(z.string(), z.unknown()), expectedRevision: z.string().min(1).max(128).nullable(), evidence: guideEvidence.optional() }),
+  z.strictObject({ action: z.literal('clear'), expectedRevision: z.string().min(1).max(128).describe('get 返回的非空 customRevision。') }),
 ]);
 const quote = z.strictObject({ currency: z.enum(['USD', 'CNY']), inputPerMtok: z.number().nonnegative(),
   outputPerMtok: z.number().nonnegative(), cacheReadPerMtok: z.number().nonnegative().nullable().optional(),
@@ -201,7 +202,7 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
     description: '读取某个供应商、引擎与模型的选择器显示开关、上下文窗口覆盖、压缩阈值、图片输入、推理强度档位与价格覆盖。先从 list_model_providers 取准确身份。',
     inputShape: { target }, handler: input => invoke({ operation: 'get', ...input }) });
   registry.register({ name: 'manage_media_guide', category: 'settings',
-    description: '按需获取或补齐媒体调用 Guide。内置媒体来源也支持自定义覆盖，按供应商和型号保存、与聊天引擎无关；沿用原执行器，覆盖其输入参数和说明，不替换托管地址、鉴权或图片传输格式，也不要求 configure_model_connection。Cindy AI（providerId=xd）只能 get 官方 Guide，不允许 validate/save 覆盖。用户自带 HTTP 连接仍按 provider/引擎/model 隔离。每次需要时 get：自定义优先，没有则官方；source=official 明确尝试官方说明，执行连接、账号与计费不变。缺失时根据用户给的文档链接、cURL、示例或提示补齐；自带连接使用声明式 HTTP Guide，内置图片使用原图片适配器的输入格式；缺关键资料再请用户协助，不要让用户编写 JSON。validate 只检查不调用；save 按现有任务权限保存，expectedRevision 使用 get 的 customRevision（首次为 null），evidence 仅填 kind，不传资料原文或凭据，不能伪造 officialDocs。保存后再次 get 自然生效；prepare 固定快照，换 Guide 重新 prepare。实际生成只能通过 cindy.media 并经过当前权限及附件交接，不得用 shell/raw HTTP 绕过。只有真实媒体交付才算验证成功；pending、提交结果未知或已生成但交付失败时恢复原 invocation，不能重复生成。Guide 不得含 host、凭证或执行脚本。',
+    description: '按需获取或补齐媒体调用 Guide。内置媒体来源也支持自定义覆盖，按供应商和型号保存、与聊天引擎无关；沿用原执行器，覆盖其输入参数和说明，不替换托管地址、鉴权或图片传输格式，也不要求 configure_model_connection。Cindy AI（providerId=xd）只能 get 官方 Guide，不允许 validate/save/clear 覆盖。用户自带 HTTP 连接仍按 provider/引擎/model 隔离。每次需要时 get：自定义优先，没有则官方；source=official 明确尝试官方说明，执行连接、账号与计费不变。缺失时根据用户给的文档链接、cURL、示例或提示补齐；自带连接使用声明式 HTTP Guide，内置图片使用原图片适配器的输入格式；缺关键资料再请用户协助，不要让用户编写 JSON。validate 只检查不调用；save 按现有任务权限保存，expectedRevision 使用 get 的 customRevision（首次为 null），evidence 仅填 kind，不传资料原文或凭据，不能伪造 officialDocs。clear 按现有任务权限移除当前连接下这个型号的自定义覆盖，expectedRevision 使用 get 返回的非空 customRevision，只影响目标型号，不影响其他型号或已有调用快照；清除后再次 get/prepare 默认按官方 Guide 解析。保存或清除后再次 get 自然生效；prepare 固定快照，换 Guide 重新 prepare。实际生成只能通过 cindy.media 并经过当前权限及附件交接，不得用 shell/raw HTTP 绕过。只有真实媒体交付才算验证成功；pending、提交结果未知或已生成但交付失败时恢复原 invocation，不能重复生成。Guide 不得含 host、凭证或执行脚本。',
     inputShape: { target, change: mediaGuideChange }, handler: (input, signal) => invoke({ operation: 'mediaGuide', ...input }, signal) });
   registry.register({ name: 'set_model_configuration', category: 'settings',
     description: '修改用户指定模型的一项高级配置；visible 控制是否在选择器显示，不等于停用；value=null 删除该项覆盖并跟随默认，不影响其它配置。reasoning 仅用于自定义对话模型，未识别档位且确认服务支持时可设 low-high 或 low-medium-high，omit 表示不指定推理强度，null 恢复自动识别。价格只影响本地用量估算，不改供应商实际账单。复用设置页校验与生效逻辑。',

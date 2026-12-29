@@ -25,6 +25,14 @@ describe("attachment upload failure copy", () => {
     expect(attachmentUploadFailureKey(error)).toBe("composer.upload.timeout");
   });
 
+  it("keeps local copy paths in the original diagnostic only", () => {
+    const error = Object.assign(new Error("file:///cache/DocumentPicker/report.xlsx"), {
+      code: "E_FILE_NOT_COPIED",
+    });
+    expect(attachmentUploadFailureKey(error)).toBe("composer.upload.copyFailed");
+    expect(attachmentFailureDiagnostic(error, key => key)).toEqual({ report: true, error });
+  });
+
   it("recognizes an iOS copy failure whose message contains sandbox paths", () => {
     const error = Object.assign(
       new Error("[E_FILE_NOT_COPIED] Could not copy file at file:///private/var/mobile/Containers/Data/Application/abc/tmp/report.xlsx to file:///cache/device-link-upload-1"),

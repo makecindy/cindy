@@ -198,6 +198,7 @@ function FirstRunGuideBody({
   );
   const step = steps?.[index] ?? null;
   const stepRef = useRef(step);
+  const startedInGuideRef = useRef(false);
   useEffect(() => {
     stepRef.current = step;
   }, [step]);
@@ -208,7 +209,7 @@ function FirstRunGuideBody({
     if (!resumed || stepRef.current !== 'import') return;
     const controller = new AbortController();
     const sessionImportApi = window.electronAPI?.localDb?.sessionImport;
-    void loadImportJob({ signal: controller.signal }).catch(() => undefined);
+    void loadImportJob({ signal: controller.signal, restoreLatest: !startedInGuideRef.current }).catch(() => undefined);
     void sessionImportApi?.scan?.({ force: true }).then((result) => {
       if (controller.signal.aborted || !result) return;
       setScan(result);
@@ -345,6 +346,7 @@ function FirstRunGuideBody({
     setStartState('starting');
     try {
       await loadImportJob({ keys: selectedKeys });
+      startedInGuideRef.current = true;
       setStartState('idle');
     } catch {
       setStartState('failed');
@@ -502,7 +504,7 @@ function FirstRunGuideBody({
           <p className="text-14 leading-relaxed text-[var(--confirm-desc)]">
             {detectedSource
               ? t('firstRunGuide.migration.readyBody', { name: detectedSource.name })
-              : hasUnavailableDesktops
+              : hasUnavailableDesktops && otherDesktops.every(desktop => desktop.unavailable)
                 ? t('firstRunGuide.migration.unavailableBody')
                 : t(context.migration ? 'firstRunGuide.migration.body' : 'firstRunGuide.migration.manualBody')}
           </p>

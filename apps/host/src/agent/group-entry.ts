@@ -21,7 +21,7 @@ import {
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
 import { chatMigrationReceipts } from '../../../desktop/src/main/maker-ipc/chatMigrationReceipts.js';
-import { createChatServerAgentTools, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupAvatarPorts, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, missingGroupCode, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
@@ -130,7 +130,7 @@ function desktopGroupSummary(
   mainChat: readonly Message[],
   assistantSessionIds?: readonly string[],
 ) {
-  const { avatarUrl: _avatarUrl, supportsGroupAvatar: _supportsGroupAvatar, ...summary } = projection.summary(snapshot, false, capabilities, mainChat);
+  const summary = projection.summary(snapshot, false, capabilities, mainChat);
   return {
     ...summary,
     ...(assistantSessionIds?.length ? { assistantSessionIds: [...assistantSessionIds] } : {}),
@@ -155,6 +155,7 @@ export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
     beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void,
     beforeDispatch?: () => void, singleDispatch?: boolean): Promise<T>;
+  uploadGroupAvatar?: GroupAvatarPorts['upload'];
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -341,7 +342,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return () => endpoint === ports.endpoint?.() && !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
       && db === getCurrentDbClientSnapshot() && (!checkHold || generation === ports.profileHoldGeneration()) && auth === authGeneration;
   };
-  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
+  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false, preparingReply = false): Promise<T> => {
     const current = captureScope();
     const authority = writeAuthority.getStore();
     if (method !== 'GET' && !authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
@@ -366,13 +367,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (authority?.native && dispatched) {
         dispatched = false;
         commit?.();
-        authority.native.committed = true;
-        authority.native.assertReceipt();
+        if (preparingReply) assertCurrent();
+        else {
+          authority.native.committed = true;
+          authority.native.assertReceipt();
+        }
       } else if (authority?.native || !beforeDispatch || authority?.preserveWriteError) assertCurrent();
       return result;
     } catch (error) {
       if (error instanceof RequestNotSentError) throw error.cause ?? error;
-      if (dispatched && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+      if (dispatched && !preparingReply && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         if (authority?.native) authority.native.uncertain = true;
         throwIpcError('RESULT_UNKNOWN', 'The group write was dispatched without a receipt');
       }
@@ -468,6 +472,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const projection = createChatGroupProjection({
       selfId: () => self, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistant,
       canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
+      supportsTopicLock: () => capabilities.supportsTopicLock === true,
+      supportsTopicRename: () => capabilities.supportsTopicRename === true,
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
@@ -710,11 +716,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const page = summaryOnly ? [] : roomCache ? await roomCache.page<Message>(id, query) : await readChatMessages(request, id, query);
     if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
     const visible = projection.shownMessages(page, s.members, assistantDevice);
-    const messages = projection.messageViews(id, visible, s.members, direct ? [] : s.members, assistantDevice)
+    const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(member => !projection.isAssistant(member)) : s.members;
+    const messages = projection.messageViews(id, visible, s.members, ownerMembers, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode)
       .filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     const sourceRead = !summaryOnly && roomCache ? await roomCache.projection<Message>(id, [...window.sourceMessageIds ?? []]) : undefined;
     const sourceVisible = sourceRead ? projection.shownMessages(sourceRead.messages, s.members, assistantDevice) : [];
-    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, direct ? [] : s.members, assistantDevice) : undefined;
+    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, ownerMembers, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode) : undefined;
     if (!summaryOnly) receipts.mark([...messages, ...messageUpdates ?? []],
       receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s, [...visible, ...sourceRead?.messages ?? []]));
     const g2 = includeExecution && !direct ? activeExecution() : undefined;
@@ -731,8 +740,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const decorated = summaryOnly || direct ? undefined : threadDecorations.decorate(person.self, id, {
       views: [...messages, ...messageUpdates ?? []], page: [...visible, ...sourceVisible], snapshot: s.messages,
       complete: value.messages.length < MAX_MESSAGES, shownShares: window.shownShares, versioned: window.shareVersions === true,
-      view: message => projection.messageView(message, s.members),
-      shareable: rows => projection.messageViews(id, projection.shownMessages(rows, s.members, assistantDevice), s.members),
+      view: message => projection.messageView(message, s.members, ownerMembers),
+      shareable: rows => projection.messageViews(id, projection.shownMessages(rows, s.members, assistantDevice), s.members, ownerMembers),
       sharer: sharerId => [...person.directory.values()].find(actor => actor.externalId === sharerId)?.id ?? sharerId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
     });
@@ -1028,8 +1037,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const s = projection.shownSnapshot(live);
     const previous = saved?.historyRevision === live.cacheGeneration ? saved : null;
     const assistantDevice = s.room.assistant_device_id ?? null;
+    const ownerMembers = s.room.assistant === false ? s.members.filter(member => !projection.isAssistant(member)) : s.members;
     const visible = projection.shownMessages(s.messages, s.members, assistantDevice);
-    const projected = projection.messageViews(id, visible, s.members, s.members, assistantDevice);
+    const projected = projection.messageViews(id, visible, s.members, ownerMembers, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode);
     const messages = projected.filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     receipts.mark(messages, receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s));
     const reads = s.reads
@@ -1039,7 +1050,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if ((view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, person.self, s.mentionReadIds);
     }
     const sources = new Map<string, Message | null>(s.messages.map(message => [message.id, message]));
-    const shareable = new Map(projection.messageViews(id, projection.shownMessages(s.messages.filter(isShareableThreadReply), s.members, assistantDevice), s.members)
+    const shareable = new Map(projection.messageViews(id, projection.shownMessages(s.messages.filter(isShareableThreadReply), s.members, assistantDevice), s.members, ownerMembers)
       .map(view => [view.id, view]));
     const byId = new Map(messages.map(message => [message.id, message]));
     for (const message of visible) {
@@ -1189,7 +1200,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (message.id !== id || (message.conversationId !== undefined && message.conversationId !== room)) throw new Error('INVALID_CHAT_RESPONSE');
       return message;
     };
-    const media = createHostCompanionMedia(request, () => { assertController(); return active.current(); }, endpoint,
+    const media = createHostCompanionMedia(
+      (route, method, body, actorId) => request(route, method, body, actorId, false, true),
+      () => { assertController(); return active.current(); }, endpoint,
       (url, init) => hostOutbound.outboundFetch(url, init, assertController));
     const thread = createGroupThreadWrites({
       self: () => person.self, groupRoom: resolve, resolveGroup: resolve,
@@ -1205,14 +1218,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       },
       publicMemberName: person.projection.publicMemberName,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
-      async resolveReply(room, selection, rootId, info, quoteId) {
+      async resolveReply(room, selection, rootId, info, quoteId, skipRootAuthorInference) {
         const { members, messages } = await roomSnapshot(room);
         if (quoteId) {
           const quote = await createChatGroupQuote(request, person.projection)(room, quoteId, Promise.resolve(members), false, rootId);
           const recipients = mentions.resolveMentions(members, mentions.withReplyRecipient(members, selection, quote.recipientActorId));
           return { recipients, quote };
         }
-        const infer = mentions.namesNobody(selection);
+        const infer = !skipRootAuthorInference && mentions.namesNobody(selection);
         if (infer && info?.chat_mode === 'topic') return { recipients: [] };
         const root = infer ? messages.find(row => row.id === rootId) ?? await readMessage(room, rootId) : undefined;
         const recipient = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
@@ -1363,6 +1376,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             await operations.manage(id, action);
             emitChanged(id);
             break;
+          case 'lockTopic':
+          case 'renameTopic':
+            await operations.manage(id, action);
+            emitChanged(id);
+            break;
           case 'listJoinRequests': {
             const listed = await operations.manage(id, action) as { joinRequests?: import('@cindy/maker-shared/botGroupChat').ChatJoinRequestPage };
             return listed.joinRequests ? { joinRequests: listed.joinRequests } : {};
@@ -1472,6 +1490,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }
   }
   const agentTools = createChatServerAgentTools({
+    ...(ports.uploadGroupAvatar && { groupAvatar: {
+      upload: (image, check, signal) => {
+        const current = captureScope();
+        return ports.uploadGroupAvatar!(image, () => {
+          if (!current() || ports.profileHeld()) throw new Error('OWNER_CHANGED');
+          check();
+        }, signal);
+      },
+      patch: agentRequest,
+    } }),
     ensureReady: ensureAgentToolsReady,
     selfId: () => latestIdentity?.self ?? '',
     supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
@@ -1549,6 +1577,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
+    topicLockManagement: true,
+    topicRenameManagement: true,
   });
   const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');

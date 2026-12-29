@@ -491,6 +491,52 @@ describe('write-safe legacy portrait signature', () => {
     return { animated, still };
   }
 
+  async function matchingGifFrames() {
+    const first = await sharp(await storedPortrait()).ensureAlpha().raw().toBuffer();
+    const animated = await sharp(Buffer.concat([first, Buffer.alloc(first.length, 255)]), {
+      raw: { width: STORED_SIZE, height: STORED_SIZE * 2, pageHeight: STORED_SIZE, channels: 4 },
+    }).gif({ loop: 0, delay: [100, 100] }).toBuffer();
+    const still = await sharp(animated).png().toBuffer();
+    const signature = await signatureOf(still);
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(signature, await displaySample(still)));
+    return { animated, still };
+  }
+
+  it.each(['managed', 'blob'])('keeps a %s GIF animation when its first frame matches a preset', async (source) => {
+    const { animated } = await matchingGifFrames();
+    const pages = (await sharp(animated, { animated: true }).metadata()).pages;
+    expect(pages).toBe(2);
+    const close = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: pages } };
+      close = close;
+    });
+    const fetchBlob = vi.fn(async () => new Response(new Uint8Array(animated)));
+    vi.stubGlobal('fetch', fetchBlob);
+    const url = source === 'managed' ? await register(animated, 51) : 'blob:gif-portrait';
+    const results = await Promise.all([identifyCompanionPortrait(url), identifyLegacyPortraitSignature(url)]);
+    expect(results).toEqual([null, null]);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(source === 'managed' ? readsOf(url) : fetchBlob.mock.calls.length).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.getImageDataCalls).toBe(0);
+    expect(h.decodeCalls).toBe(0);
+  });
+
+  it('still recognises a single-frame GIF portrait as a static image', async () => {
+    const still = await sharp({ create: { width: STORED_SIZE, height: STORED_SIZE, channels: 4, background: { r: 100, g: 120, b: 140, alpha: 1 } } }).gif().toBuffer();
+    const close = vi.fn();
+    vi.stubGlobal('ImageDecoder', class {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: 1 } };
+      close = close;
+    });
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(await signatureOf(await sharp(still).png().toBuffer()), await displaySample(await sharp(still).png().toBuffer())));
+    const url = await register(still, 52);
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.getImageDataCalls).toBeGreaterThan(0);
+  });
+
   it.each(['managed', 'blob'])('keeps a %s animation when its first frame matches a preset', async (source) => {
     const { animated } = await matchingWebpFrames();
     const frameCount = (await sharp(animated, { animated: true }).metadata()).pages;

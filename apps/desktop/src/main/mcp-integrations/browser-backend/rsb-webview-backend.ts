@@ -1234,6 +1234,7 @@ export class RsbWebviewBackend implements BrowserBackend {
 
   private async tryObservePageSignals(wc: WebContents, tabId: string): Promise<void> {
     if (this.disposing) return;
+    ensureConsoleBuffer(wc, this.opts.logger);
     await this.tryObserveNetwork(wc, tabId);
     if (this.disposing) return;
     try {
@@ -1506,9 +1507,11 @@ function ensureConsoleBuffer(
       logger.warn('console-message handler threw', err);
     }
   };
-  (wc as unknown as { on: (event: string, fn: (...args: unknown[]) => void) => void }).on(
-    'console-message',
-    handler,
-  );
+  const emitter = wc as unknown as {
+    on?: (event: string, fn: (...args: unknown[]) => void) => void;
+  };
+  if (typeof emitter.on === 'function') {
+    emitter.on('console-message', handler);
+  }
   return buf;
 }

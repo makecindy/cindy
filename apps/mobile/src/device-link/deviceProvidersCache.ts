@@ -462,7 +462,11 @@ function notifyDeviceProvidersGen(
 const autoRefreshInflight = new Map<string, Promise<void>>();
 const autoRefreshNextAllowedAt = new Map<string, number>();
 const autoRefreshUnsupportedEpoch = new Map<string, number>();
-let autoRefreshGeneration = 0;
+
+export function clearRemoteProviderAutoRefreshUnsupported(deviceId: string): void {
+  autoRefreshUnsupportedEpoch.delete(deviceId);
+  autoRefreshInflight.delete(deviceId);
+}
 
 export function isRemoteProviderAutoRefreshEligibleDevice(deviceId: string | undefined): deviceId is string {
   return Boolean(deviceId && !isScopedPeer(deviceId) && !deviceId.startsWith('share:'));
@@ -479,19 +483,18 @@ export async function requestRemoteProviderModelsAutoRefresh(
   if (autoRefreshInflight.has(deviceId)) return false;
   const startedAt = now();
   if ((autoRefreshNextAllowedAt.get(deviceId) ?? 0) > startedAt) return false;
-  const generation = autoRefreshGeneration;
   let completed = false;
   const flight = Promise.resolve()
     .then(() => trigger())
     .then(
       () => {
         completed = true;
-        if (generation === autoRefreshGeneration) {
+        if (autoRefreshInflight.get(deviceId) === flight) {
           autoRefreshNextAllowedAt.set(deviceId, now() + REMOTE_PROVIDER_AUTO_REFRESH_MIN_INTERVAL_MS);
         }
       },
       (error: unknown) => {
-        if (generation !== autoRefreshGeneration) return;
+        if (autoRefreshInflight.get(deviceId) !== flight) return;
         if (isDeviceProvidersUnsupportedError(error)) {
           autoRefreshUnsupportedEpoch.set(deviceId, connectionEpoch);
           return;
@@ -521,7 +524,6 @@ export function clearAllDeviceProviders(): void {
   inflight.clear();
   freshInflight.clear();
   deviceFetchEpoch.clear();
-  autoRefreshGeneration += 1;
   autoRefreshInflight.clear();
   autoRefreshNextAllowedAt.clear();
   autoRefreshUnsupportedEpoch.clear();

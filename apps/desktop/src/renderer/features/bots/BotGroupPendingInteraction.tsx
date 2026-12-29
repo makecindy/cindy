@@ -59,18 +59,23 @@ export function BotGroupPendingInteraction({
     makerChatStore.ensureInitialMessages(sessionId);
   }, [missedCard, sessionId]);
 
-  if (light.pendingPermission) {
+  const permission = light.pendingPermission;
+  if (permission) {
     return (
       <PermissionPrompt
-        permission={light.pendingPermission}
+        permission={permission}
         companion={bot}
-        onRespond={(result) => makerChatStore.respondToPermission(sessionId, result)}
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
+        onRespond={(result) => makerChatStore.respondToPermission(sessionId, result, { requestId: permission.requestId })}
       />
     );
   }
   if (light.pendingAskUser) {
     return (
       <AskUserQuestionPrompt
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
         sessionId={sessionId}
         workingDir={currentQuestionFiles?.workingDir ?? ''}
         remoteHostId={currentQuestionFiles?.remoteHostId}

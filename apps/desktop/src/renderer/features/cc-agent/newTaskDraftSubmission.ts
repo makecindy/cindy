@@ -5,13 +5,15 @@ import {
   hasPendingDraftAttachments,
   subscribeDraftContent,
   tiptapDocHasContent,
+  withRecordedImageMigration,
   type ComposerDraft,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { rewriteToRemoteMedia } from '../../../shared/remoteMediaUrl';
 
-function sameSubmittedAttachment(file: AttachedFile, current: AttachedFile): boolean {
-  if (file === current) return true;
+function sameSubmittedAttachment(submitted: AttachedFile, current: AttachedFile): boolean {
+  if (submitted === current) return true;
+  const file = current.url === submitted.url ? submitted : withRecordedImageMigration(submitted);
   if (file.mcpAppResourceKey !== current.mcpAppResourceKey ||
       JSON.stringify([file.annotationRegions, file.annotationCrop]) !==
         JSON.stringify([current.annotationRegions, current.annotationCrop])) return false;
@@ -39,20 +41,46 @@ function sameSubmittedContent(submitted: ComposerDraft | undefined, current: Com
     submitted.attachments.every((file, index) => sameSubmittedAttachment(file, current.attachments[index]!));
 }
 
+type DraftSelectionTarget = {
+  generation: number;
+  sshHostId?: string | null;
+  deviceId?: string | null;
+  workingDir?: string | null;
+};
+const pendingDraftSelections = new Set<(key: string, target: DraftSelectionTarget) => void>();
+
+export function markDraftSelectionEdited(key: string, target: DraftSelectionTarget) {
+  for (const notify of pendingDraftSelections) notify(key, target);
+}
+
 export function captureNewTaskDraftSubmission(
   key: string,
   isCurrentOwner: () => boolean,
   clear: () => void,
+  selection?: DraftSelectionTarget,
 ) {
   flushDraft(key);
   const draft = getDraft(key);
   let changed = false;
-  const dispose = subscribeDraftContent(key, () => {
+  const onSelectionEdit = (editedKey: string, target: DraftSelectionTarget) => {
+    if (key === editedKey && selection?.generation === target.generation &&
+        selection.sshHostId === target.sshHostId && selection.deviceId === target.deviceId &&
+        (target.workingDir === undefined || selection.workingDir === target.workingDir)) {
+      changed = true;
+      dispose();
+    }
+  };
+  if (selection) pendingDraftSelections.add(onSelectionEdit);
+  const unsubscribe = subscribeDraftContent(key, () => {
     if (!sameSubmittedContent(draft, getDraft(key))) {
       changed = true;
       dispose();
     }
   });
+  function dispose() {
+    pendingDraftSelections.delete(onSelectionEdit);
+    unsubscribe();
+  }
   return {
     draft,
     clearIfUnchanged() {
