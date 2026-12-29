@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/remote-daemon/src/edge/daemonServer.ts"
   - "packages/lizi-mcps/src/xdt-helper/host_diagnostics.ts"
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -19,6 +21,8 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/main/maker-ipc/companionRequestTooLargeRecovery.ts"
+  - "packages/maker-shared/src/contextOverflowError.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -28,8 +32,8 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-26
-verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
+verified: 2026-12-27
+verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
@@ -41,6 +45,7 @@ Copy the code from the message and search this site, or open the [error code ref
 - **Pi or a plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, try again after the budget is adjusted or resets, or manually select a model connection with available budget.
 - **Codex says your account does not have access to this model.** Check which account the task uses. Verify model access with the provider or switch to a model that account can use and retry. HTTP 403 alone cannot tell you whether the provider has removed a model.
+- **A Pi buddy hits the local request size limit after reading images.** On the computer running the buddy, open the original conversation and select **Compact and resume buddy**. Cindy compacts the context or rebuilds it from text if needed. You keep the same buddy and queued messages. If the request is still too large, shorten your message or remove large attachments before trying again.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)
@@ -66,6 +71,12 @@ If a teammate you mentioned hits a remote task limit, open the failure notice be
 4. Once the main app reconnects, load tasks from that device again. Confirm recovery with a successful new read. A disappearing banner, an offline device or a change after a restart cannot establish recovery or the cause.
 
 When asking AI for help, use `list_machines` to check device responsiveness. With authorization, `read_host_logs` returns the redacted tail of the main log on this computer or an online computer on the same account. It does not provide a complete record of the independent standby service. Share only relevant timestamps and error codes. Remove credentials, account details, paths and task content.
+
+## Cindy exited unexpectedly on Windows
+
+Open **Windows Logs → Application** in Event Viewer. Check the time when Cindy froze or disappeared. A matching Application Hang or AppHangB1 record for Cindy means the app stopped responding. The last heartbeat alone cannot tell you why.
+
+Select **Diagnose problem** in the startup dialog to review the exit details and redacted logs. You can add the time of the freeze and what you were doing before deciding whether to send the draft.
 
 ## Report a problem
 

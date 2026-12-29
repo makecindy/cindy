@@ -266,6 +266,13 @@ export class PiByomRouteAbsentError extends Error {
   }
 }
 
+export class PiByomModelAbsentError extends Error {
+  constructor(readonly providerId: string, readonly modelId: string, message: string) {
+    super(message);
+    this.name = 'PiByomModelAbsentError';
+  }
+}
+
 export class PiLocalSignInRequiredError extends Error {
   constructor() {
     super('[REMOTE_PROVIDER_UNSUPPORTED] This Pi provider requires a local sign-in. Choose another provider or start a local task.');
@@ -1664,6 +1671,8 @@ export interface AgentSessionHandle {
   steer(message: UserMessage, opts?: SendOptions): Promise<void>;
 
   abort(): Promise<void>;
+
+  wasStopRejected?(): boolean;
 
   requestGracefulStop?(opts?: { signal?: AbortSignal }): Promise<void>;
 

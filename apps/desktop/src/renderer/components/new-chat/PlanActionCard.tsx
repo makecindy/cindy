@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, Pencil } from 'lucide-react';
 
@@ -23,6 +23,8 @@ interface PlanActionCardProps {
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   onCancel?: (requestId: string) => void;
   annotations?: PlanAnnotation[];
+  hasNewComment?: boolean;
+  commitAnnotations?: () => PlanAnnotation[] | null;
 }
 
 const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
@@ -31,21 +33,22 @@ export function PlanActionCard({
   requestId, submitting: submitted = false, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   inputDeviceActionsEnabled = false,
   annotations: annotationsProp,
+  hasNewComment = false,
+  commitAnnotations,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
   const annotations = annotationsProp ?? EMPTY_PLAN_ANNOTATIONS;
-  const feedbackAnnotations = useMemo(
-    () => annotations.filter((annotation) => annotation.comment.trim().length > 0),
-    [annotations],
-  );
-  const hasAnnotations = feedbackAnnotations.length > 0;
-  const buildFeedbackText = useCallback(
-    (overall: string) =>
-      formatPlanReviewFeedback(feedbackAnnotations, overall, {
+  const hasAnnotations = hasNewComment || annotations.some((item) => item.comment.trim());
+  const prepareFeedbackText = useCallback(
+    (overall: string) => {
+      const current = commitAnnotations ? commitAnnotations() : annotations;
+      if (!current) return '';
+      return formatPlanReviewFeedback(current, overall, {
         quoteLabel: t('newChat.planReview.feedbackQuoteLabel'),
         commentLabel: t('newChat.planReview.feedbackCommentLabel'),
-      }),
-    [feedbackAnnotations, t],
+      });
+    },
+    [commitAnnotations, annotations, t],
   );
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
@@ -109,7 +112,7 @@ export function PlanActionCard({
       try {
         const finalText = await voiceRef.current.stop();
         if (!mountedRef.current || finalText === null) return;
-        const formatted = buildFeedbackText(finalText);
+        const formatted = prepareFeedbackText(finalText);
         if (!formatted) return;
         onRespond(requestId, false, formatted);
       } finally {
@@ -118,10 +121,10 @@ export function PlanActionCard({
       }
       return;
     }
-    const formatted = buildFeedbackText(feedbackRef.current);
+    const formatted = prepareFeedbackText(feedbackRef.current);
     if (!formatted) return;
     onRespond(requestId, false, formatted);
-  }, [buildFeedbackText, requestId, onRespond, submitted]);
+  }, [prepareFeedbackText, requestId, onRespond, submitted]);
 
   const handleCancel = useCallback(() => {
     if (submitted || !onCancel || voiceSubmitRef.current) return;

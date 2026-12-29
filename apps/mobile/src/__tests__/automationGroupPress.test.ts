@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { pendingSessionInterruptionKind } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import { resolveMobileSessionRowStatus } from '../session/sessionRightStatus';
 
@@ -10,27 +11,34 @@ const start = source.indexOf('  const openGroupPrimary = () => {');
 const accessibility = source.indexOf('  const accessibilityTitle', start);
 const press = source.indexOf('  const handlePress', accessibility);
 const body = source.slice(start, accessibility) + source.slice(press, source.indexOf('  return (', press));
-const handler = new Function('group', 'statusTarget', 'attention', 'rightStatus', 'groupExpanded',
+const handler = new Function('pendingSessionInterruptionKind', 'group', 'statusTarget', 'attention', 'rightStatus', 'groupExpanded',
   'selectionMode', 'onPressSelection', 'onOpenSession', 'onToggleAutomationGroup', 'item',
   ts.transpileModule(`${body}\nreturn handlePress;`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText);
+  }).outputText).bind(null, pendingSessionInterruptionKind);
 const row = (id: string, time: number): RemoteSessionListItem => ({
   session: { id, status: 'active', createdAt: new Date(time).toISOString(), updatedAt: new Date(time).toISOString() },
   pendingInteractionCount: 0,
 } as RemoteSessionListItem);
 
 describe('automation group row press', () => {
-  it.each([false, true])('opens the persisted interruption only while collapsed (expanded=%s)', (expanded) => {
+  it.each([
+    { expanded: false, awaiting: false },
+    { expanded: true, awaiting: false },
+    { expanded: false, awaiting: true },
+    { expanded: true, awaiting: true },
+  ])('opens the persisted interruption only while collapsed (expanded=$expanded, awaiting=$awaiting)', ({ expanded, awaiting }) => {
     const interrupted = row('interrupted', 1000);
     Object.assign(interrupted.session, { activeTurnStartedAt: 1000, interruptedTurnStartedAt: 1000, lastTurnEndedAt: 900 });
+    if (awaiting) interrupted.session.interruptedAwaitingAnswerAt = 1000;
     const latest = row('latest', 2000);
     const item = { ...latest, automationGroup: { key: 'group', items: [interrupted, latest], sessionCount: 2 } } as RemoteSessionListItem;
     const { status, target } = resolveMobileSessionRowStatus(item, false, expanded);
+    expect(status).toBe(expanded ? 'time' : awaiting ? 'awaiting' : 'error');
     const open = vi.fn(); const toggle = vi.fn();
     handler(item.automationGroup, target, false, status, expanded, false, undefined, open, toggle, item)();
     if (expanded) { expect(toggle).toHaveBeenCalledWith('group'); expect(open).not.toHaveBeenCalled(); }
-    else { expect(open).toHaveBeenCalledWith(interrupted); expect(toggle).not.toHaveBeenCalled(); }
+    else { expect(open).toHaveBeenCalledExactlyOnceWith(interrupted); expect(toggle).not.toHaveBeenCalled(); }
     Object.assign(interrupted.session, { lastTurnEndedAt: 1000 });
     const resolved = resolveMobileSessionRowStatus(item, false, false);
     open.mockClear(); toggle.mockClear();

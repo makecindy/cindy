@@ -103,6 +103,7 @@ describe('executionPolicyBridgeCore wire compatibility and 4-engine invariants',
       [feishuGuest, 'channel-mutating', true],
       [telegramGuest, 'channel', true],
       [sharedGuest, 'memory-only', true],
+      [peerInboxGuest, 'channel', true],
     ] as const) {
       const encoded = await encodeSendOptions({ turnPermissionPolicy: policy }, async () => Buffer.alloc(0));
       expect(encoded.wire.turnPolicy?.forceConfirm).toBe(expectedKind);
@@ -181,6 +182,7 @@ describe('executionPolicyBridgeCore wire compatibility and 4-engine invariants',
     expect(peerInboxPolicy.origin).toEqual({ kind: 'im', channel: 'cindy', taskId: 'peer-msg-wire' });
     expect(peerInboxPolicy.forceConfirmToolCall).toBe(channelGuestForceConfirmToolCall);
     expect(peerInboxPolicy.confirmationSurface).toBe('desktop');
+    cases.push(peerInboxPolicy);
 
     const stateChanges: string[] = [];
     const callbacks = {

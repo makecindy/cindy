@@ -104,6 +104,7 @@ import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
 import { createHibernateTaskWorktreeHost } from './hibernateTaskWorktree.js';
 import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
+import { readRecycleRecord } from '../worktree/recycleJournal.js';
 import { WorktreeManager } from '../worktree/index.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
@@ -342,7 +343,7 @@ import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
 import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
-import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { getActiveModelGroupBindingReader, getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
 export interface DesktopMcpProvidersDeps {
   getWorkerBatchStore?: OrcaMcpDeps['getWorkerBatchStore'];
@@ -1047,6 +1048,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           };
         },
         assertActionCurrent: () => assertTaskActionCurrent(),
+        readRecycleRecord: (worktreePath, sessionId) => readRecycleRecord(worktreePath, sessionId),
         worktree: {
           getForSession: WorktreeManager.getForSession,
           listAll: WorktreeManager.listAll,
@@ -1066,6 +1068,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         modelGroupStart: {
           prepare: (...args) => getModelGroupStartBridge()?.prepare(...args) ?? Promise.resolve(null),
           attach: (...args) => { getModelGroupStartBridge()?.attach(...args); },
+          readSourceBinding: (...args) => getActiveModelGroupBindingReader()?.(...args) ?? Promise.resolve(null),
         },
         broadcastCreated: broadcastSessionCreated,
       }),
@@ -1704,7 +1707,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             return runRemoteControl(callerSessionId, (remote) =>
               remote.listSessionQueue(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionQueue']>['listSessionQueue']>;
           }
-          return wrap((service, id: string) => service.listSessionQueue(id))(target.sessionId);
+          return callerSessionId !== undefined
+            ? wrap((service, id: string, caller: string) => service.listSessionQueue(id, caller))(target.sessionId, callerSessionId)
+            : wrap((service, id: string) => service.listSessionQueue(id))(target.sessionId);
         },
         listSessionQueuedCounts: wrap((service, sessionIds: string[]) =>
           service.listSessionQueuedCounts(sessionIds)),

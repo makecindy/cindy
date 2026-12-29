@@ -835,6 +835,13 @@ test('real loopback positive path wires controller -> Host Device Link -> invoke
   await assert.rejects(readInsights('share:share-a', PROVIDER_SHARE_INSIGHTS_CHANNEL, insightsRequest), /PERMISSION_DENIED/);
   receivedHosts.set('share-a', 'peer-desk');
   assert.equal(sharePeer.invoked.length, 2);
+  const reshare = { version: 1, includeUsage: false, reshareKey: 'ab'.repeat(16) };
+  for (const invalid of [{ ...reshare, includeUsage: true }, { ...reshare, reshareKey: 'not-a-key' }, { ...reshare, extra: true }]) {
+    await assert.rejects(readInsights('share:share-a', PROVIDER_SHARE_INSIGHTS_CHANNEL, [invalid]), /INVALID_PARAMS/);
+  }
+  assert.equal(sharePeer.invoked.length, 2);
+  assert.deepEqual(await readInsights('share:share-a', PROVIDER_SHARE_INSIGHTS_CHANNEL, [reshare]), sharePeer.state.reply);
+  assert.deepEqual(sharePeer.invoked[2]!.args, [reshare]);
   sharePeer.state.hold = true;
   const revokedInsights = readInsights('share:share-a', PROVIDER_SHARE_INSIGHTS_CHANNEL, insightsRequest);
   await until(() => sharePeer.held.length === 1);
