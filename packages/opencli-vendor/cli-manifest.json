@@ -2648,6 +2648,7 @@
       "bvid",
       "oid",
       "message",
+      "mentions",
       "url"
     ],
     "type": "js",

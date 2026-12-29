@@ -448,6 +448,7 @@ export interface LocalBackgroundTaskLifecycleUpdate {
 }
 
 interface BackgroundJob {
+  owner: ShellSession;
   id: string;
   command: string;
   label?: string;
@@ -644,6 +645,7 @@ export class ShellSession {
       ? this.resolveBackgroundWorkTimeoutMs(timeoutMs)
       : undefined;
     const job: BackgroundJob = {
+      owner: this,
       id,
       command,
       ...(label ? { label } : {}),
@@ -676,9 +678,9 @@ export class ShellSession {
       }
     };
     const emitExit = (exitCode: number | null, errored: boolean): void => {
-      if (job.exitNotified || this.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
+      if (job.exitNotified || job.owner.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
       job.exitNotified = true;
-      this.opts.onBackgroundJobExit?.(
+      job.owner.opts.onBackgroundJobExit?.(
         { id, exitCode, errored, ...(job.timedOut ? { timedOut: true } : {}) },
         job.startedEpoch,
       );
@@ -698,12 +700,12 @@ export class ShellSession {
         } catch {
         }
       }
-      this.syncBackgroundWork();
+      job.owner.syncBackgroundWork();
       if (!job.killed) {
         const terminalStatus = errored || job.timedOut || (exitCode !== null && exitCode !== 0)
           ? 'failed'
           : 'completed';
-        this.emitBackgroundTaskUpdate(job, terminalStatus);
+        job.owner.emitBackgroundTaskUpdate(job, terminalStatus);
       }
       emitExit(exitCode, errored);
     };
@@ -724,7 +726,7 @@ export class ShellSession {
     if (workTimeoutMs !== undefined) {
       job.timeoutTimer = setTimeout(() => {
         job.timeoutTimer = undefined;
-        if (this.closed || job.done || job.killed) return;
+        if (job.owner.closed || job.done || job.killed) return;
         job.timedOut = true;
         void stopBackgroundChild(job);
         job.timeoutFallbackTimer = setTimeout(() => {
@@ -793,7 +795,7 @@ export class ShellSession {
     const status = job.killed ? 'killed' : !job.done ? 'running' : job.timedOut ? 'timed_out' : 'completed';
     if (job.done && !job.completedObserved) {
       job.completedObserved = true;
-      this.opts.onBackgroundJobObserved?.(id);
+      job.owner.opts.onBackgroundJobObserved?.(id);
     }
     const lines = [
       `<status>${status}</status>`,
@@ -906,6 +908,29 @@ export class ShellSession {
       });
     }
     return items;
+  }
+
+  transferBackgroundJobsTo(target: ShellSession): void {
+    if (this.closed || target.closed) throw new Error('The shell session has ended.');
+    if (target === this || !this.jobs.size) return;
+    for (const id of this.jobs.keys()) {
+      if (target.jobs.has(id)) throw new Error('Background command ID is already in use.');
+    }
+    const epoch = this.opts.backgroundNotificationEpoch?.();
+    const nextEpoch = target.opts.backgroundNotificationEpoch?.() ?? 0;
+    for (const [id, job] of this.jobs) {
+      if (epoch !== undefined && epoch !== job.startedEpoch) {
+        job.notifyOnExit = false;
+        job.startedEpoch = -1;
+      } else {
+        job.startedEpoch = nextEpoch;
+      }
+      job.owner = target;
+      target.jobs.set(id, job);
+    }
+    this.jobs.clear();
+    target.syncBackgroundWork();
+    this.syncBackgroundWork();
   }
 
   syncBackgroundWork(): void {
