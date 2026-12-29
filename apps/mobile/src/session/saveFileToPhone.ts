@@ -5,6 +5,8 @@ import { errorText, sanitizeDiagnosticText } from '@/debug/fileDiagnostics';
 import { nativeFileSave, safeSaveFileName, type NativeFileSaveOutcome } from './nativeFileSave';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 
+const INLINE_IMAGE_URL = /^data:image\/[\w.+-]+(?:;[^,]*)?;base64,/i;
+
 export function removeShareTempFile(uri: string | null) {
   if (!uri) return;
   try {
@@ -35,6 +37,15 @@ export async function saveMediaUrlToPhone(
     if (owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('FILE_SAVE_CANCELLED');
   };
   checkOwner();
+  if (INLINE_IMAGE_URL.test(url)) {
+    const { savePreviewImage } = await import('./savePreviewImage');
+    if (signal.aborted) return 'cancelled';
+    checkOwner();
+    const saved = await savePreviewImage(url, mimeType, fileName);
+    if (signal.aborted) return 'cancelled';
+    checkOwner();
+    return saved ? 'saved' : 'cancelled';
+  }
   const name = safeSaveFileName(fileName);
   const mime = mimeType?.trim() || 'application/octet-stream';
   let localUri: string | null = null;
