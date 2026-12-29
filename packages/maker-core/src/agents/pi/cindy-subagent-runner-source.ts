@@ -445,6 +445,7 @@ function main() {
     receiptCount: 0,
     lastReceiptSweepAt: 0,
     statusTimer: undefined,
+    statusFlushImmediate: undefined,
     heartbeatTimer: undefined,
     controlTimer: undefined,
     timeoutTimer: undefined,
@@ -613,6 +614,10 @@ function main() {
       clearTimeout(state.statusTimer);
       state.statusTimer = undefined;
     }
+    if (state.statusFlushImmediate) {
+      clearImmediate(state.statusFlushImmediate);
+      state.statusFlushImmediate = undefined;
+    }
     if (state.terminal) return;
     if (state.transcriptRemainder || state.transcriptBuffer.length > 0) flushTranscriptNow(state, false);
     const payload = statusPayload();
@@ -679,6 +684,18 @@ function main() {
     if (state.statusTimer || state.terminal) return;
     state.statusTimer = setTimeout(flushStatusNow, STATUS_FLUSH_MS);
     if (state.statusTimer && typeof state.statusTimer.unref === 'function') state.statusTimer.unref();
+  }
+
+  // A parallel tool wave raises one request per tool in the same turn, and the
+  // Host answers a batch of controls within one poll. Publishing on the next
+  // event-loop turn keeps approvals prompt while folding the whole burst into a
+  // single fsynced status write.
+  function scheduleStatusFlushAfterTurn() {
+    if (state.statusFlushImmediate || state.terminal) return;
+    state.statusFlushImmediate = setImmediate(function () {
+      state.statusFlushImmediate = undefined;
+      flushStatusNow();
+    });
   }
 
   function send(childTask, command) {
@@ -783,7 +800,7 @@ function main() {
         state.stopRequested = true;
       }
       for (const task of selected) requestStop(task);
-      flushStatusNow();
+      scheduleStatusFlushAfterTurn();
       return complete({ accepted: true });
     }
     if (
@@ -823,7 +840,7 @@ function main() {
           task.pendingApprovals.splice(pendingIndex, 1);
         }
       }
-      if (accepted) flushStatusNow();
+      if (accepted) scheduleStatusFlushAfterTurn();
       else scheduleStatus();
       return complete({ accepted: accepted, reason: accepted ? undefined : 'approval-unavailable' });
     }
@@ -1269,7 +1286,7 @@ function main() {
           });
           if (existing >= 0) task.pendingApprovals[existing] = pending;
           else task.pendingApprovals.push(pending);
-          flushStatusNow();
+          scheduleStatusFlushAfterTurn();
           return;
         }
         if (event.type === 'agent_start') {
@@ -1598,12 +1615,14 @@ function main() {
   // through these two helpers first — kill and disarm, then publish.
   function clearRunnerTimers() {
     if (state.statusTimer) clearTimeout(state.statusTimer);
+    if (state.statusFlushImmediate) clearImmediate(state.statusFlushImmediate);
     if (state.controlTimer) clearInterval(state.controlTimer);
     if (state.heartbeatTimer) clearTimeout(state.heartbeatTimer);
     if (state.parentWatchdogTimer) clearInterval(state.parentWatchdogTimer);
     if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
     if (state.transcriptFlushTimer) clearTimeout(state.transcriptFlushTimer);
     state.statusTimer = undefined;
+    state.statusFlushImmediate = undefined;
     state.controlTimer = undefined;
     state.heartbeatTimer = undefined;
     state.parentWatchdogTimer = undefined;

@@ -198,6 +198,7 @@ async function makeFixture(options: {
   instrumentFs?: boolean;
   transcriptWriteFault?: 'partial' | 'zero' | 'open' | 'control' | 'partial-control' | 'idle-result';
   burstToolWaves?: { waves: number; perWave: number; intervalMs: number; toolNamePrefix?: string };
+  toolLifecycleBurst?: number;
   sigtermBufferedBurst?: number;
   maxTranscriptBytesOverride?: number;
   heartbeatMsOverride?: number;
@@ -582,6 +583,16 @@ process.stdin.on('data', (chunk) => {
           }
         }, burst.intervalMs);
       }`
+    : options.toolLifecycleBurst
+    ? `const lifecycleRequests = [];
+      for (let i = 1; i <= ${options.toolLifecycleBurst}; i += 1) {
+        lifecycleRequests.push(JSON.stringify({
+          type: 'extension_ui_request', id: 'lifecycle-' + i, method: 'input',
+          title: 'cindy:tool-lifecycle',
+          placeholder: JSON.stringify({ phase: 'call', toolName: 'read', toolCallId: 'call-' + i, input: { path: 'file-' + i + '.txt' } }),
+        }) + '\\n');
+      }
+      process.stdout.write(lifecycleRequests.join(''));`
     : approvalIds.length > 0
     ? `for (const id of expectedApprovals) {
         process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: ${JSON.stringify(options.approvalTitle ?? 'cindy:permission')}, ${approvalMethod === 'input' ? 'placeholder' : 'message'}: ${JSON.stringify(JSON.stringify(options.approvalPayload ?? { toolName: 'write', input: { path: 'a.txt' } }))} }) + '\\n');
@@ -2654,6 +2665,69 @@ describe('Cindy durable PI Subagent runner', () => {
       expect(burstToolNames[0]).toBe('burst-tool-1');
       expect(burstToolNames[59]).toBe('burst-tool-60');
       expect(transcriptLines.some((entry) => entry.event?.type === 'agent_settled')).toBe(true);
+    });
+
+    it('coalesces a parallel wave of tool lifecycle requests into one status write', async () => {
+      const fixture = await makeFixture({
+        instrumentFs: true,
+        toolLifecycleBurst: 60,
+      });
+      const pending = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        const requests = run?.tasks[0]?.pendingInternalRequests;
+        return run?.state === 'running' && requests?.length === 60 ? requests : null;
+      }, undefined, 'all lifecycle requests to be published in one batch');
+      expect(new Set(pending.map((request) => request.id)).size).toBe(60);
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(4);
+      expect(statusFsyncs).toBe(statusRenames);
+
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+    });
+
+    it('coalesces a batch of tool lifecycle answers into one status write', async () => {
+      const fixture = await makeFixture({
+        instrumentFs: true,
+        toolLifecycleBurst: 60,
+      });
+      const pending = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        const requests = run?.tasks[0]?.pendingInternalRequests;
+        return run?.state === 'running' && requests?.length === 60 ? run : null;
+      }, undefined, 'all lifecycle requests to be published before answering');
+      const before = await readFsMetrics(fixture.fsMetricsFile);
+      const renamesBefore = before
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+
+      await publishControlsAtomically(fixture.runDir, pending.tasks[0]!.pendingInternalRequests!.map((request) => ({
+        action: 'approval',
+        childId: pending.tasks[0]!.childId,
+        approvalId: request.id,
+        value: JSON.stringify({ decision: 'allow' }),
+      })));
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.tasks[0] && !run.tasks[0].pendingInternalRequests ? run : null;
+      }, undefined, 'the batch of lifecycle answers to clear the pending requests');
+
+      const after = await readFsMetrics(fixture.fsMetricsFile);
+      const renamesDelta = after
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length - renamesBefore;
+      expect(renamesDelta).toBe(1);
+
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
     });
 
     it.each(['partial', 'zero', 'open'] as const)('keeps complete transcript lines after a transient %s write fault', async (fault) => {
