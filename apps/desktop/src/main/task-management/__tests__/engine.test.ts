@@ -545,6 +545,22 @@ describe('idle archive lifecycle', () => {
     expect(f.rows.get('user-task')!.status).toBe('active');
   });
 
+  it.each(['dev-b', 'share:team'])('distinguishes provider %s from managed tasks during safe archive', (agentDeviceId) => {
+    const f = fixture();
+    const row = f.add('ordinary', { agentDeviceId, lastTurnEndedAt: DAY });
+    const opts = { protection: f.protection, busy: false };
+    expect(safeArchiveSkipReason(row, opts)).toBeNull();
+    expect(safeArchiveSkipReason({ ...row, orcaRole: 'worker' }, opts)).toBe('managed');
+    expect(safeArchiveSkipReason({ ...row, remoteHostId: 'ssh' }, opts)).toBe('managed');
+    expect(safeArchiveSkipReason({ ...row, attached: 1 }, opts)).toBe('managed');
+    expect(safeArchiveSkipReason({ ...row, shared: 1 }, opts)).toBe('shared');
+    expect(safeArchiveSkipReason({ ...row, queued: 1 }, opts)).toBe('pending');
+    expect(safeArchiveSkipReason({ ...row, automation: 1 }, opts)).toBe('automation');
+    expect(safeArchiveSkipReason({ ...row, pinnedAt: DAY }, opts)).toBe('pinned');
+    expect(safeArchiveSkipReason(row, { ...opts, busy: true })).toBe('running');
+    expect(taskArchiveKeepReason(row, { ...opts, now: 40 * DAY, days: 7 })).toBe('unknown');
+  });
+
   it('protects active, worktree, error-tail and user-taken-over handoff tasks in safeArchiveSkipReason', () => {
     const f = fixture();
     const clean = f.add('clean');

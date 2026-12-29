@@ -425,6 +425,104 @@ class ChatNotificationLifecycleTest {
     )
   }
 
+  private class FakeServiceManager {
+    val queuedStarts = ArrayDeque<Pair<Int, Long>>()
+    var lastStartId = 0
+    var awaitingForeground = false
+    var alive = false
+    var crashed = false
+
+    fun startForegroundService(generation: Long) {
+      alive = true
+      awaitingForeground = true
+      queuedStarts.add(++lastStartId to generation)
+    }
+
+    fun stopSelf(startId: Int) {
+      if (startId != lastStartId) return
+      if (awaitingForeground) crashed = true
+      alive = false
+    }
+
+    fun deliverStart(state: ChatConnectionServiceState, onRefresh: () -> Unit = {}) {
+      val (startId, generation) = queuedStarts.removeFirst()
+      state.handleStartCommand(
+        isStopAction = false,
+        intentGeneration = generation,
+        isPaused = false,
+        promoteForeground = { awaitingForeground = false; true },
+        markPaused = { fail("Unexpected pause") },
+        stopCleanly = { stopSelf(startId) },
+        startRefresh = onRefresh,
+      )
+      state.onStartDelivered { stopSelf(startId) }
+    }
+  }
+
+  private fun ChatConnectionServiceState.requestStart(system: FakeServiceManager) =
+    startForegroundServiceIfNeeded(
+      isPaused = false,
+      hasWindowFocus = true,
+      startService = system::startForegroundService,
+      onStartFailure = { fail("Unexpected failure: $it") },
+    )
+
+  @Test
+  fun stopBeforeTheStartIsDeliveredLetsTheServicePromoteBeforeItEnds() {
+    val system = FakeServiceManager()
+    val state = ChatConnectionServiceState()
+    state.configure(sampleConfig())
+    assertTrue(state.requestStart(system))
+    state.onServiceCreated {}
+
+    state.stop()
+    state.stopIfStartDelivered()
+
+    assertTrue(system.alive)
+    assertNull(state.configuration)
+    system.deliverStart(state) { fail("A stopped connection must not refresh") }
+    assertFalse(system.alive)
+    assertFalse(system.crashed)
+    assertFalse(state.running)
+  }
+
+  @Test
+  fun stopEndsADeliveredServiceImmediately() {
+    val system = FakeServiceManager()
+    val state = ChatConnectionServiceState()
+    state.configure(sampleConfig())
+    assertTrue(state.requestStart(system))
+    state.onServiceCreated {}
+    system.deliverStart(state)
+    assertTrue(state.running)
+
+    state.stop()
+
+    assertFalse(system.alive)
+    assertFalse(system.crashed)
+    assertFalse(state.running)
+  }
+
+  @Test
+  fun stopWhileANewerStartIsQueuedWaitsForThatStart() {
+    val system = FakeServiceManager()
+    val state = ChatConnectionServiceState()
+    state.configure(sampleConfig("owner-a"))
+    assertTrue(state.requestStart(system))
+    state.configure(sampleConfig("owner-b"))
+    assertTrue(state.requestStart(system))
+    state.onServiceCreated {}
+    system.deliverStart(state)
+    system.awaitingForeground = true
+
+    state.stop()
+
+    assertTrue(system.alive)
+    system.deliverStart(state)
+    assertFalse(system.alive)
+    assertFalse(system.crashed)
+  }
+
   @Test
   fun startForegroundServiceIfNeededSkipsPausedOrRunningAndCatchesOsExceptions() {
     val state = ChatConnectionServiceState()
