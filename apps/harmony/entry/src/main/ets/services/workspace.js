@@ -468,8 +468,9 @@ export class Workspace {
     this.ticket = this.verificationTicket = this.signupTicket = this.bindTicket = undefined;
     this.newRegistration = false;
     this.cancelPoll?.();
+    clearTimeout(this.captchaTimer);
     this.show({ ssoMethods: [], error: '', accounts: [], verification: '', verificationChannel: '',
-      binding: '', bindContact: '', signup: false, signupTarget: '', captcha: '', qrWaiting: false });
+      binding: '', bindContact: '', signup: false, signupTarget: '', captcha: '', captchaFailed: false, qrWaiting: false });
   }
   async discover(org) {
     const epoch = this.loginEpoch = (this.loginEpoch || 0) + 1;
@@ -542,18 +543,29 @@ export class Workspace {
   authLocale() {
     return /^zh(?:-|$)/i.test(this.locale) ? 'zh-CN' : 'en';
   }
+  startCaptcha() {
+    clearTimeout(this.captchaTimer);
+    this.challengeNumber = (this.challengeNumber || 0) + 1;
+    const address = accountUrl + '/captcha/turnstile?action=phone_request_code&lang=' + this.authLocale() + '&attempt=' + this.challengeNumber;
+    this.show({ captcha: address, captchaFailed: false });
+    this.captchaTimer = setTimeout(() => this.failCaptcha(address), 120000);
+    return false;
+  }
+  failCaptcha(address) {
+    if (!address || this.state.captcha !== address) return;
+    clearTimeout(this.captchaTimer);
+    this.show({ captchaFailed: true });
+  }
+  retryCaptcha(address) {
+    if (address && this.state.captcha === address && this.state.captchaFailed) this.startCaptcha();
+  }
   async code(phone, token) {
     const epoch = this.loginEpoch;
-    const challenge = () => {
-      this.challengeNumber = (this.challengeNumber || 0) + 1;
-      this.show({ captcha: accountUrl + '/captcha/turnstile?action=phone_request_code&lang=' + this.authLocale() + '&attempt=' + this.challengeNumber });
-      return false;
-    };
     if (!token) {
       const config = await this.loginRequest('/providers', undefined, epoch);
       if (!config) return false;
       if (config.region !== 'cn' || !config.phone) throw feedbackError('login_phone_disabled');
-      if (config.captcha?.requiredFor?.includes('phone_request_code')) return challenge();
+      if (config.captcha?.requiredFor?.includes('phone_request_code')) return this.startCaptcha();
     }
     try {
       const response = await this.loginRequest('/phone/request-code', { phone, locale: this.authLocale(), ...(token ? { captchaToken: token } : {}) }, epoch);
@@ -561,15 +573,20 @@ export class Workspace {
       if (response.status !== 'sent') throw feedbackError('login_no_code');
       return true;
     } catch (error) {
-      if (['CAPTCHA_REQUIRED','CAPTCHA_INVALID'].includes(error.code)) return challenge();
+      if (['CAPTCHA_REQUIRED','CAPTCHA_INVALID'].includes(error.code)) return this.startCaptcha();
       throw error;
     }
   }
   async captchaResult(phone, challenge, message) {
-    if (!this.state.captcha || this.state.captcha !== challenge) return false;
+    if (!this.state.captcha || this.state.captcha !== challenge || this.state.captchaFailed) return false;
     const result = parseCaptchaWebViewMessage(message);
-    if (!result?.ok) throw feedbackError('login_captcha');
-    this.show({ captcha: '' });
+    if (!result?.ok) {
+      this.failCaptcha(challenge);
+      if (!result) throw feedbackError('login_captcha');
+      return false;
+    }
+    clearTimeout(this.captchaTimer);
+    this.show({ captcha: '', captchaFailed: false });
     return this.code(phone, result.token);
   }
   async login(phone, code) {
@@ -620,13 +637,24 @@ export class Workspace {
       const until = Math.min(Date.parse(claim.expiresAt), Date.now() + 120000);
       if (claim.status !== 'claimed') throw feedbackError('login_verify');
       while (epoch === this.loginEpoch && Date.now() < until) {
-        const result = await this.loginRequest(path + '/poll', { pollSecret: verifier, deviceId: this.id }, epoch);
-        if (!result) return;
-        if (result.status === 'approved') return await this.completeLogin(result.outcome);
-        if (result.status !== 'pending') break;
+        let result;
+        let delay = 2000;
+        try {
+          result = await this.loginRequest(path + '/poll', { pollSecret: verifier, deviceId: this.id }, epoch);
+        } catch (error) {
+          if (epoch !== this.loginEpoch || this.session) return;
+          const status = error.httpStatus;
+          if (error.code === 'INVALID_QR_LOGIN' || (status && status < 500 && status !== 429 && status !== 408)) throw error;
+          if (error.retryAt >= until) break;
+          if (Number.isFinite(error.retryAt)) delay = Math.max(delay, error.retryAt - Date.now());
+        }
+        if (epoch !== this.loginEpoch || this.session) return;
+        if (Date.now() >= until) break;
+        if (result?.status === 'approved') return await this.completeLogin(result.outcome);
+        if (result && result.status !== 'pending') break;
         await new Promise(resolve => {
           const done = () => { clearTimeout(timer); this.cancelPoll = undefined; resolve(); };
-          const timer = setTimeout(done, 1500);
+          const timer = setTimeout(done, Math.min(delay, until - Date.now()));
           this.cancelPoll = done;
         });
       }

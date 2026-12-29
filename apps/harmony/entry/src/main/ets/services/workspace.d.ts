@@ -129,7 +129,7 @@ export interface ViewState {
   creationHosts?:CreationHost[]; companions?: Companion[]; companionError?: boolean; taskCompanion?: Companion; cloudCompanion?: Companion; cloudProfile?: GroupProfile; cloudMessages?: Row[]; cloudOlder?: boolean; cloudLoading?: boolean; cloudError?: boolean;
   liveHosts?: string[]; uploadPending?: boolean; legacyPicker?: boolean; homeIndex?: Row[]; attachments: Attachment[]; transfer: string; voice: string; pushEnabled: boolean; pushPreview?: boolean; selfName?: string; pushStatus: string; pushDetail?: string; shareLabel: string;
   verificationChannel?: string; binding?: string; bindContact?: string; signup?: boolean; signupTarget?: string;
-  captcha?: string; qrWaiting?: boolean; social?: string[]; onboarding?: boolean; loginSaving?: boolean;
+  captcha?: string; captchaFailed?: boolean; qrWaiting?: boolean; social?: string[]; onboarding?: boolean; loginSaving?: boolean;
   ssoWaiting: boolean; ssoMethods: Row[]; verification: string; accounts: Row[]; account: string; accountEmail?: string; accountAvatar?: string; accountOrg?: string; accountOrgLogo?: string; avatarConnection?: string; drawerBadgeRevision?: number; relay: string; devices: Row[]; tasks: Row[]; messages: Row[];
   linked: boolean; moreTasks: boolean; hasOlder: boolean; paused: boolean; running: boolean;
   retryable: boolean; activity: string; draft: string; delivery: string; pendingLabel?: string; agent?: string; model?: string; provider?: string; permission?: string; modelInfo?: PreferenceOption; modelWarning?: string; agentDeviceId?: string; modelGroupId?: string; modelGroupName?: string; effort?: string; fastMode?: ModelSpeed; voicePreview?: string; voiceCaret?: number; pendingUploads?: PendingUpload[]; pickingFiles?: boolean; waitingToCreate?: boolean; failedFile?: string; shareVersion?: number; shareFiles?: string[]; shareText?: string; cards: Card[];
@@ -160,6 +160,8 @@ export class Workspace {
   setLocale(locale: string): void;
   init(context: common.UIAbilityContext, locale?: string): Promise<void>;
   code(phone: string): Promise<boolean>;
+  failCaptcha(address: string): void;
+  retryCaptcha(address: string): void;
   captchaResult(phone: string, challenge: string, message: string): Promise<boolean>;
   signup(): Promise<void>;
   bindingCode(contact: string): Promise<void>;

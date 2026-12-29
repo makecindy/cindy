@@ -96,6 +96,8 @@ export function decodeQrLoginUrl(raw) {
     const wire = JSON.parse(util.TextDecoder.create('utf-8').decodeWithStream(bytes));
     if (wire?.v !== 1 || wire.k !== 'h' || !['cn','global'].includes(wire.r) ||
         typeof wire.i !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(wire.i) ||
+        (wire.n !== undefined && (typeof wire.n !== 'string' || wire.n.length > 64)) ||
+        (wire.p !== undefined && (typeof wire.p !== 'string' || wire.p.length > 16)) ||
         typeof wire.t !== 'string' || !/^[A-Za-z0-9_-]{32,256}$/.test(wire.t)) return;
     return { region: wire.r, id: wire.i, scanToken: wire.t };
   } catch { return; }

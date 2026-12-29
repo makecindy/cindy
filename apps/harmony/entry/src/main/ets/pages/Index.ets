@@ -1647,9 +1647,12 @@ struct Index {
             Text($r('app.string.sso_wait')).sectionTitle(this.uiScale)
             PillAction({ label: $r('app.string.sso_cancel'), onTap: () => { this.onBackPress(); } })
           } else if (this.view.captcha) {
-            LoginChallenge({ address: this.view.captcha, result: (address: string, message: string) => {
-              this.run(async () => { if (await this.workspace.captchaResult('+86' + this.phone, address, message)) this.sentCode(); })
-            } })
+            LoginChallenge({ address: this.view.captcha, failed: !!this.view.captchaFailed,
+              fail: (address: string) => this.workspace.failCaptcha(address),
+              retry: (address: string) => this.workspace.retryCaptcha(address),
+              result: (address: string, message: string) => {
+                this.run(async () => { if (await this.workspace.captchaResult('+86' + this.phone, address, message)) this.sentCode(); })
+              } })
           } else if (this.view.qrWaiting) {
             LoadingProgress().width(28).height(28)
             Text($r('app.string.auth_qr_waiting_title')).sectionTitle(this.uiScale)

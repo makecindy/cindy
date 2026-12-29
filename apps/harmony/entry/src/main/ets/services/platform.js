@@ -11,6 +11,18 @@ export const relayUrl = deviceLinkApiBaseUrl.replace(/^https:/, 'wss:') + '/api/
 export const accountUrl = authApiBaseUrl;
 export const directoryUrl = deviceLinkApiBaseUrl + '/api/device-link/devices';
 
+function retryDeadline(header) {
+  const fields = new Map(Object.entries(header || {}).map(([name, value]) => [name.toLowerCase(), String(value)]));
+  const value = fields.get('retry-after')?.trim();
+  if (!value) return;
+  const now = Date.now();
+  const server = Date.parse(fields.get('date') || '');
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000
+    : /[A-Za-z]{3}/.test(value) ? Date.parse(value) - (Number.isFinite(server) ? server : now) : NaN;
+  const deadline = now + Math.max(0, delay);
+  if (Number.isSafeInteger(deadline) && deadline <= 8.64e15) return deadline;
+}
+
 export async function request(url, body, token, method, chatActor) {
   const client = http.createHttp();
   try {
@@ -28,6 +40,9 @@ export async function request(url, body, token, method, chatActor) {
     if (response.responseCode < 200 || response.responseCode >= 300) {
       const error = feedbackError('http_error', String(response.responseCode));
       error.httpStatus = response.responseCode;
+      if (error.httpStatus === 429 || error.httpStatus === 503) {
+        error.retryAt = retryDeadline(response.header);
+      }
       try {
         const body = JSON.parse(response.result);
         const code = body?.error?.code ?? body?.code;
