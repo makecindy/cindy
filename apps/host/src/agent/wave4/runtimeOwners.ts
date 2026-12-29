@@ -1640,9 +1640,19 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     team?.retire();
     writable?.retire();
     const drain = drafts?.retire();
-    if (bound) { await Promise.all([drain, drainRegional()]); return; }
+    const copyJobs = [...copies].map(job => job.catch(() => {}));
+    if (bound) {
+      await settleCloseSteps([
+        () => queue,
+        () => drain,
+        () => sharing?.close(),
+        ...copyJobs.map(job => () => job),
+        () => drainRegional(),
+      ]);
+      return;
+    }
     try {
-      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...copyJobs, teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }

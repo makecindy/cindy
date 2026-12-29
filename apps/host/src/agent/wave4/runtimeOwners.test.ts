@@ -65,6 +65,10 @@ import { announceHostWindowKey } from '../../../../desktop/src/main/host-delegat
 import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
 import { createWave4RuntimeOwners, createWave4WindowRegistrar, createHostWindowKeyBinding, receiveHostWindowKey, settleCloseSteps, type Wave4OwnerSources } from './runtimeOwners.js';
+import Database from 'better-sqlite3';
+import { SHARED_TASK_CAPABILITY } from '@cindy/device-link';
+import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+import { createDeviceLinkSettingsStore } from '../../../../desktop/src/main/device-link/settings-store.js';
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } };
@@ -2045,4 +2049,176 @@ test('closing batch three runs every step once and drains the rest when one thro
   release();
   await assert.rejects(closing, error => error === first);
   assert.deepEqual(calls, ['maintenance', 'publisher', 'project', 'imports', 'plugin', 'traffic']);
+});
+
+async function runSharedTaskRetirementScenario(t: TestContext, bindRegional: boolean) {
+  const f = await secondFixture(t);
+  const unexpected = (): never => assert.fail('unexpected external access');
+  const routes = createHostFeishuCompanionRoutes({
+    root: ownerScopedUserDataPath(), captureHome: async () => null,
+    owner: getCurrentDbClientSnapshot()!, maker: f.services.agentGraph!.maker, created: unexpected, patch: unexpected,
+    cardHome: unexpected, canRun: unexpected, ensureCanonical: unexpected, primaryRoute: unexpected, check: unexpected,
+  });
+  t.after(bindImRuntimePorts({
+    companionRoutes: routes.personal, translate: (key: string) => key,
+  } as unknown as Parameters<typeof bindImRuntimePorts>[0]));
+  const settings = createDeviceLinkSettingsStore({
+    getUserDataDir: () => f.profile, preserveUnreadable: true,
+    withAvailabilityPolicyMutation: async (_scope, run) => run(),
+  });
+  const counters = { binds: 0, unbinds: 0, closes: 0, drainRegistrations: 0, linkEpoch: 1 };
+  const crossAccount = {
+    getConnectionEpoch: () => counters.linkEpoch,
+    getStatus: () => 'online',
+    getSelfDeviceId: () => 'host-self',
+    hasServerCapability: (cap: string) => cap === SHARED_TASK_CAPABILITY,
+  };
+  const transport = {
+    links: { crossAccountConnection: () => crossAccount, closeLink() {} } as never,
+    dispatch: {
+      captureInboundController: () => () => true,
+      purgeRevokedController() {},
+      forgetControllerInvokeState() {},
+    },
+    settings,
+    getHello: () => ({
+      platform: process.platform, deviceName: 'Host', appVersion: '1.0.0',
+      remoteControlEnabled: true, remoteDesktopEnabled: false, busy: false,
+      capabilities: [SHARED_TASK_CAPABILITY],
+    }),
+    deviceId: () => 'host-self',
+    generation: () => counters.linkEpoch,
+    hasCapability: (cap: string) => cap === SHARED_TASK_CAPABILITY,
+    isOnline: () => true,
+    closeConnection() { counters.closes++; },
+    assertCurrent() { if (!f.state.current) throw new Error('Host account changed'); },
+    bindSharedTaskHandler: () => {
+      counters.binds++;
+      return () => { counters.unbinds++; };
+    },
+  };
+  f.second.taskSharing = {
+    sharedTasks: {
+      deviceId: () => 'host-self',
+      realm: () => 'global',
+      credentials: () => ({
+        encrypt: value => `enc:${Buffer.from(value, 'utf8').toString('base64url')}`,
+        decrypt: value => Buffer.from(value.slice(4), 'base64url').toString('utf8'),
+      }),
+      network: {
+        selection: () => ({
+          subject: f.readOwner().dataOwnerId,
+          realm: 'global',
+          app: 'cindy',
+          serverRoot: 'https://fixture.invalid',
+          authApiBaseUrl: 'https://auth.invalid',
+          encryptedActive: false,
+          allowLegacy: true,
+          service: null,
+        }),
+        displayName: () => 'Fixture',
+        member: unexpected,
+        serverApi: (async (route: string, opts: { method?: string; beforeDispatch?: () => void }) => {
+          opts.beforeDispatch?.();
+          if (route === '/api/device-link/shared-tasks' && (!opts.method || opts.method === 'GET')) {
+            return { sharedTasks: [] };
+          }
+          return unexpected();
+        }) as never,
+        outboundFetch: unexpected,
+        openSocket: unexpected,
+      },
+      transport: () => transport,
+      queue: () => undefined,
+      interaction: () => undefined,
+      changed() {},
+      refreshFailed: unexpected,
+    },
+  };
+  const lockFile = path.join(f.profile, 'device-link-ownership-fixture.lock.db');
+  const isAccountLockFree = () => {
+    const probe = createSqliteExclusiveFileLock(lockFile, file => new Database(file, { timeout: 0 }));
+    if (!probe.tryAcquire()) return false;
+    probe.release();
+    return true;
+  };
+  const termLife = new AbortController();
+  const term = {
+    signal: termLife.signal,
+    assertCurrent() { termLife.signal.throwIfAborted(); },
+    assertDeliveryCurrent() { termLife.signal.throwIfAborted(); },
+    onDrain() { counters.drainRegistrations++; },
+  };
+  const regional = {
+    ...(bindRegional ? { captureTerm: () => term } : {}),
+    runtime: {
+      archiveLanes: unexpected, directDeliveryDirectory: unexpected, clearDirectDeliveries: unexpected,
+      readWechatChannelSettings: unexpected, writeWechatBinding: unexpected, assertWritable: unexpected,
+      onConnectionsChanged: unexpected, onWechatSettingsChanged: unexpected, updateRoutingIdentity: unexpected,
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    },
+    transports: {
+      media: unexpected, files: unexpected, reportDeliveryFailure: unexpected,
+      personalFeishuIm: unexpected, wechat: unexpected, fetch: unexpected, socket: unexpected, stream: unexpected,
+    },
+    registration: { postForm: unexpected, getJson: unexpected, feishuStatus: unexpected, wecomStatus: unexpected },
+    personal: {
+      channel: { switchReplyTarget: unexpected, emitChanged: unexpected },
+      get authDeps(): never { return unexpected(); },
+      pluginEngineName: unexpected, telegramContextId: unexpected, feishuRegistration: unexpected,
+    },
+    adopt: unexpected,
+  };
+  f.owners.registerOwnerPorts(f.readOwner(), f.lease, { regional });
+  const firstWindow = f.page('sharing-first');
+  await firstWindow.captureWave4().teammate()!.start();
+  assert.equal(counters.drainRegistrations, bindRegional ? 1 : 0);
+
+  const initialList = await firstWindow.captureWave4().operation('taskSharing', 'shared-task:account')!({ action: 'list' });
+  assert.deepEqual(initialList, []);
+  assert.equal(counters.binds, 1);
+  assert.equal(counters.closes, 0);
+  assert.equal(counters.unbinds, 0);
+  assert.equal(isAccountLockFree(), false);
+
+  const enteredQueue = Promise.withResolvers<void>();
+  const releaseQueue = Promise.withResolvers<void>();
+  f.channel.beforeWrite = async () => { enteredQueue.resolve(); await releaseQueue.promise; };
+  const queuedOp = assert.rejects(firstWindow.captureWave4().operation('im', 'telegramBot:set-online')!({ online: true }));
+  await enteredQueue.promise;
+  let retired = false;
+  const retiring = f.owners.retire().then(() => { retired = true; });
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(retired, false);
+  } finally {
+    f.channel.beforeWrite = async () => {};
+    releaseQueue.resolve();
+  }
+  await Promise.all([queuedOp, retiring]);
+  assert.equal(retired, true);
+  assert.equal(counters.closes, 1);
+  assert.equal(counters.unbinds, 1);
+  assert.equal(isAccountLockFree(), true);
+
+  configureHostOwner({ userDataDir: f.profile, ownerId: 'fixture' });
+  await f.start();
+  const reloginWindow = f.page('sharing-relogin');
+  const reloginList = await reloginWindow.captureWave4().operation('taskSharing', 'shared-task:account')!({ action: 'list' });
+  assert.deepEqual(reloginList, []);
+  assert.equal(counters.binds, 2);
+  assert.equal(isAccountLockFree(), false);
+
+  await f.owners.retire();
+  assert.equal(counters.closes, 2);
+  assert.equal(counters.unbinds, 2);
+  assert.equal(isAccountLockFree(), true);
+}
+
+test('batch two closes shared tasks and releases the account lock on retirement when regional IM is bound', async t => {
+  await runSharedTaskRetirementScenario(t, true);
+});
+
+test('batch two closes shared tasks and releases the account lock on retirement without regional IM binding', async t => {
+  await runSharedTaskRetirementScenario(t, false);
 });
