@@ -538,4 +538,89 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       expect(screen.queryByText('settings.about.version.uninstalled')).toBeNull();
     });
   });
+
+  it('drops a pending initial reconciliation probe when an external uninstall refresh arrives', async () => {
+    disabledByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+    const initialManagedCliGet = Promise.withResolvers<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete: boolean;
+      hasResidualFiles: boolean;
+    }>();
+    const pendingReconcileVersion = Promise.withResolvers<{
+      kind: ManagedKind;
+      binaryPath: string;
+      version: string;
+      latestVersion: null;
+      updateAvailable: boolean;
+      latestCheckFailed: boolean;
+    }>();
+    let interceptedFirstManagedCli = false;
+    let codexVersionCalls = 0;
+    const baseManagedCli = managedCli.getMockImplementation()!;
+    managedCli.mockImplementation((kind: ManagedKind, action: 'get' | 'uninstall' | 'install') => {
+      if (kind === 'codex' && action === 'get' && !interceptedFirstManagedCli) {
+        interceptedFirstManagedCli = true;
+        return initialManagedCliGet.promise;
+      }
+      return baseManagedCli(kind, action);
+    });
+    const baseGetBinaryVersion = getBinaryVersion.getMockImplementation()!;
+    getBinaryVersion.mockImplementation((kind: ManagedKind, options?: { checkLatest?: boolean }) => {
+      if (kind === 'codex' && !options?.checkLatest) {
+        codexVersionCalls += 1;
+        if (codexVersionCalls === 2) {
+          return pendingReconcileVersion.promise;
+        }
+      }
+      return baseGetBinaryVersion(kind, options);
+    });
+
+    renderAbout();
+
+    const chooseCodexBtn = (await screen.findByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    })) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(interceptedFirstManagedCli).toBe(true);
+      expect(chooseCodexBtn.disabled).toBe(true);
+    });
+
+    await act(async () => {
+      initialManagedCliGet.resolve({
+        disabled: false,
+        lockedByEnv: false,
+        cleanupIncomplete: false,
+        hasResidualFiles: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(codexVersionCalls).toBe(2);
+    });
+
+    disabledByKind.codex = true;
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+
+    await act(async () => {
+      pendingReconcileVersion.resolve({
+        kind: 'codex',
+        binaryPath: 'C:\\managed\\codex.exe',
+        version: '1.0.0',
+        latestVersion: null,
+        updateAvailable: false,
+        latestCheckFailed: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(true);
+      expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+    });
+  });
 });

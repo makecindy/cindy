@@ -365,6 +365,7 @@ function AgentVersionRow({
   const [hasResidualFiles, setHasResidualFiles] = useState(false);
   const preparingRef = useRef(false);
   const prevExternalRefreshTick = useRef(externalRefresh?.tick ?? 0);
+  const wasDisabledRef = useRef(false);
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -372,6 +373,7 @@ function AgentVersionRow({
   }, []);
   const managedCliApi = !hostClient && kind !== 'pi' ? window.electronAPI.engineRoot?.managedCli : undefined;
   const isDisabled = state.error === 'engine_disabled';
+  const externalRefreshTick = externalRefresh?.tick ?? 0;
   useEffect(() => {
     if (hostClient || kind === 'pi' || !externalRefresh) return;
     if (externalRefresh.tick === prevExternalRefreshTick.current) return;
@@ -381,11 +383,14 @@ function AgentVersionRow({
   useEffect(() => {
     if (hostClient || kind === 'pi' || state.loading) return;
     if (!isDisabled) {
+      const recoveredFromDisabled = wasDisabledRef.current;
+      wasDisabledRef.current = false;
       setLockedByEnv(false);
       setHasResidualFiles(false);
-      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, false);
+      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, recoveredFromDisabled);
       return;
     }
+    wasDisabledRef.current = true;
     if (!managedCliApi) {
       setLockedByEnv(false);
       setHasResidualFiles(false);
@@ -400,9 +405,6 @@ function AgentVersionRow({
           const versionRes = await window.electronAPI.maker?.agent?.getBinaryVersion(kind).catch(() => null);
           if (cancelled) return;
           if (versionRes && versionRes.error !== 'engine_disabled' && versionRes.error !== 'binary_not_ready') {
-            setLockedByEnv(false);
-            setHasResidualFiles(false);
-            onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
             void onRefresh(!hostClient);
             return;
           }
@@ -420,7 +422,7 @@ function AgentVersionRow({
       },
     );
     return () => { cancelled = true; };
-  }, [hostClient, isDisabled, kind, managedCliApi, onManagedCliStatusChange, onRefresh, state.loading]);
+  }, [externalRefreshTick, hostClient, isDisabled, kind, managedCliApi, onManagedCliStatusChange, onRefresh, state.loading]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;
