@@ -367,7 +367,7 @@ function scanMarkdown(
 type DegradedAnswerPart =
   | { kind: 'plain'; key: number; source: string; startLine: number }
   | { kind: 'rich'; key: number; source: string; complete: true }
-  | { kind: 'rich-overflow'; key: number };
+  | { kind: 'rich-overflow' };
 
 export function degradedAnswerParts(source: string, renderRichAnswers = false, emitSourceLines = false): DegradedAnswerPart[] {
   if (!renderRichAnswers || !/cindy-ui/i.test(source)) {
@@ -427,7 +427,7 @@ export function degradedAnswerParts(source: string, renderRichAnswers = false, e
   });
   if (pending) addBlock(pending.key, source.length);
   flush(source.length);
-  if (hasRichOverflow) result.push({ kind: 'rich-overflow', key: source.length });
+  if (hasRichOverflow) result.push({ kind: 'rich-overflow' });
   return result;
 }
 

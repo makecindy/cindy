@@ -142,7 +142,7 @@ describe('markdownGuard', () => {
     expect(view.container.querySelectorAll('[data-markdown-plain-fallback]')).toHaveLength(2);
   });
 
-  it('offers the full original reply after the ninth complete block exceeds the budget', async () => {
+  it('keeps the copy action focused and copies the latest reply after the ninth block exceeds the budget', async () => {
     const eightBlocks = [deepQuote, ...Array<string>(8).fill(button)].join('\n');
     const content = [eightBlocks, button.replace('Next', 'Ninth result'), 'tail'].join('\n');
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -151,14 +151,20 @@ describe('markdownGuard', () => {
       const view = render(<MarkdownRenderer workingDir="" content={eightBlocks} renderRichAnswers />);
       expect(view.queryByRole('status')).toBeNull();
 
-      view.rerender(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+      view.rerender(<MarkdownRenderer workingDir="" content={content} renderRichAnswers isStreaming />);
       expect(view.getAllByRole('button', { name: 'Next' })).toHaveLength(8);
       expect(view.queryByRole('button', { name: 'Ninth result' })).toBeNull();
       expect(view.getByRole('status').textContent).toBe('richAnswer.incomplete');
       expect(writeText).not.toHaveBeenCalled();
 
-      fireEvent.click(view.getByRole('button', { name: 'chat.messageActionBar.copy' }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(content));
+      const copy = view.getByRole('button', { name: 'chat.messageActionBar.copy' });
+      copy.focus();
+      const updated = `${content}\nmore text`;
+      view.rerender(<MarkdownRenderer workingDir="" content={updated} renderRichAnswers isStreaming />);
+      expect(document.activeElement).toBe(copy);
+      expect(view.getByRole('button', { name: 'chat.messageActionBar.copy' })).toBe(copy);
+      fireEvent.click(copy);
+      await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(updated));
     } finally {
       vi.unstubAllGlobals();
     }

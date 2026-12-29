@@ -2379,7 +2379,7 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     ? <PlainTextMarkdownFallback key={part.key} content={part.source} startLine={part.startLine}
         emitSourceLines={props.emitSourceLines} sourceLineAnchor={props.sourceLineAnchor} />
     : part.kind === 'rich-overflow'
-    ? <div key={part.key} className="rich-answer-caption" data-chat-copy-exclude>
+    ? <div key={part.kind} className="rich-answer-caption" data-chat-copy-exclude>
         <span role="status">{t('richAnswer.incomplete')}</span>{' '}
         <button type="button" className="underline" onClick={async () => {
           try {
