@@ -23,6 +23,12 @@ const publication = createMediaPublicationLock(() => resolveBusinessUserDataDir(
 const { withRootLock, revisionPath } = publication;
 export const withOutboxMediaLock = publication.withMediaLock;
 
+let activeWriterFenceCheck: (() => void) | undefined;
+
+export function assertActiveOutboxWriterFence(): void {
+  activeWriterFenceCheck?.();
+}
+
 async function readRevision(): Promise<string | undefined> {
   try {
     const bytes = await readBoundedFileNoFollow(revisionPath(), 36, { nonBlocking: true, rejectHardLinks: true });
@@ -114,16 +120,52 @@ export async function filterOutboxCandidates(
           previous = before;
         }
         if (!sameSources(before, await sources())) continue;
+        let abortedByFence = false;
         completed = await withRootLock(async () => {
           if (revision !== await readRevision()) return false;
           assertEnrolledRoot(getBlobsRoot());
           if (captureOutboxWriterFence(profile) !== writerFence) return false;
-          for (const hash of batch) {
-            if (protectedHashes.has(hash)) skipped++;
-            else await consume(hash);
+          let fenceChanged = false;
+          const assertWriterFence = () => {
+            if (fenceChanged) throw new Error('Outbox writer fence changed');
+            let currentFence: string;
+            try {
+              currentFence = captureOutboxWriterFence(profile);
+            } catch (error) {
+              fenceChanged = true;
+              throw error;
+            }
+            if (currentFence !== writerFence) {
+              fenceChanged = true;
+              throw new Error('Outbox writer fence changed');
+            }
+          };
+          activeWriterFenceCheck = assertWriterFence;
+          try {
+            for (let j = 0; j < batch.length; j++) {
+              const hash = batch[j];
+              if (protectedHashes.has(hash)) {
+                skipped++;
+                continue;
+              }
+              if (fenceChanged || captureOutboxWriterFence(profile) !== writerFence) {
+                skipped += hashes.length - i - j;
+                abortedByFence = true;
+                return true;
+              }
+              await consume(hash);
+              if (fenceChanged) {
+                skipped += hashes.length - i - j - 1;
+                abortedByFence = true;
+                return true;
+              }
+            }
+          } finally {
+            activeWriterFenceCheck = undefined;
           }
           return true;
         });
+        if (abortedByFence) return skipped;
       } catch {
         return skipped + hashes.length - i;
       }

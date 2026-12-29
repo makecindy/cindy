@@ -3,7 +3,7 @@ import { createLogger } from '../logger';
 import { withBlobDeleteExclusive } from './blobIngestGate.js';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
-import { filterOutboxCandidates, getEnrolledOutboxRootAssertion } from './outboxProtection.js';
+import { assertActiveOutboxWriterFence, filterOutboxCandidates, getEnrolledOutboxRootAssertion } from './outboxProtection.js';
 import type { LedgerDb } from './ledger';
 import { reconcileBlobs, type ReconcileReport } from './storageReadCore';
 export type { ReconcileReport } from './storageReadCore';
@@ -104,7 +104,10 @@ async function deleteZeroRefBefore(
       check();
       assertEnrolled?.(blobStore.getBlobsRoot());
     }, true),
-  }, hashes, live, { cutoff }, assertStillValid ?? (() => {}));
+  }, hashes, live, { cutoff }, () => {
+    assertStillValid?.();
+    assertActiveOutboxWriterFence();
+  });
 }
 
 export interface CacheScan {
@@ -133,7 +136,10 @@ export async function evictCacheBlobs(
       check();
       assertEnrolled?.(blobStore.getBlobsRoot());
     }, true),
-  }, params.hashes, params.live, { integration: params.integration }, params.assertStillValid ?? (() => {}));
+  }, params.hashes, params.live, { integration: params.integration }, () => {
+    params.assertStillValid?.();
+    assertActiveOutboxWriterFence();
+  });
 }
 
 export function reconcile(db?: LedgerDb): Promise<ReconcileReport> {

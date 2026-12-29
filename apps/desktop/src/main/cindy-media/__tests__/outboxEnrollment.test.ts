@@ -665,4 +665,98 @@ describe('desktop outbox root enrollment without isolatedOutboxRoot patch', () =
       fs.rmSync(linkedEntry, { force: true });
     }
   });
+
+  it('aborts the batch fail-closed when the writer fence changes before unlink or while waiting on the ingest gate', async () => {
+    revokeEnrollment = enrollOutboxBlobRoot(harness.userData);
+    const first = await seedAgedBlob('fence-race-first');
+    const second = await seedAgedBlob('fence-race-second');
+    const firstPath = blobStore.resolveHashRef(first.hash, first.ext).absPath;
+    const secondPath = blobStore.resolveHashRef(second.hash, second.ext).absPath;
+    const instancesDir = path.join(harness.userData, '.dev-instances');
+    const peerRecord = path.join(instancesDir, `${process.pid + 10000}.json`);
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    let injected = false;
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      const target = String(args[0]);
+      if (!injected && target.endsWith(path.sep + first.hash + first.ext)) {
+        injected = true;
+        fs.mkdirSync(instancesDir, { recursive: true });
+        fs.writeFileSync(peerRecord, JSON.stringify({ pid: process.pid + 10000, userData: harness.userData }));
+      }
+      return realLstat(...args);
+    });
+    try {
+      const cleaned = await makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [first.hash, second.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      expect(injected).toBe(true);
+      expect(cleaned.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 2 });
+      expect(fs.existsSync(firstPath)).toBe(true);
+      expect(fs.existsSync(secondPath)).toBe(true);
+      expect(await ledger.getBlobInfo(second.hash, db)).not.toBeNull();
+    } finally {
+      lstatSpy.mockRestore();
+      fs.rmSync(peerRecord, { force: true });
+    }
+
+    const third = await seedAgedBlob('fence-race-while-gated');
+    const thirdPath = blobStore.resolveHashRef(third.hash, third.ext).absPath;
+    const gateEntered = Promise.withResolvers<void>();
+    const releaseIngest = Promise.withResolvers<void>();
+    const lockEntered = Promise.withResolvers<void>();
+    const realWrite = blobStore.writeBlob;
+    const writeSpy = vi.spyOn(blobStore, 'writeBlob').mockImplementationOnce(async (params) => {
+      const result = await realWrite(params);
+      gateEntered.resolve();
+      await releaseIngest.promise;
+      return result;
+    });
+    const realReaddirSync = fs.readdirSync.bind(fs);
+    let fenceReads = 0;
+    const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation(((...args: Parameters<typeof fs.readdirSync>) => {
+      if (String(args[0]) === instancesDir && ++fenceReads === 4) {
+        lockEntered.resolve();
+      }
+      return realReaddirSync(...args);
+    }) as typeof fs.readdirSync);
+    const peerWhileGated = path.join(instancesDir, `${process.pid + 10001}.json`);
+    let pendingIngest: Promise<unknown> | undefined;
+    try {
+      pendingIngest = ingestMedia(
+        {
+          buffer: Buffer.from('unrelated-gated-upload'),
+          mimeType: 'image/png',
+          refs: [{ refKind: 'session-attachment', refId: 'gate-session' }],
+        },
+        db,
+      );
+      await gateEntered.promise;
+      const cleanupPromise = makeHandlers().cleanup({
+        draftUrls: [],
+        zeroRefHashes: [third.hash],
+        evictCacheHashes: [],
+        deadDirNames: [],
+        cleanTmpFiles: false,
+      });
+      await lockEntered.promise;
+      await new Promise((resolve) => setImmediate(resolve));
+      fs.mkdirSync(instancesDir, { recursive: true });
+      fs.writeFileSync(peerWhileGated, JSON.stringify({ pid: process.pid + 10001, userData: harness.userData }));
+      releaseIngest.resolve();
+      const [cleanedGated] = await Promise.all([cleanupPromise, pendingIngest]);
+      expect(cleanedGated.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(fs.existsSync(thirdPath)).toBe(true);
+      expect(await ledger.getBlobInfo(third.hash, db)).not.toBeNull();
+    } finally {
+      releaseIngest.resolve();
+      await pendingIngest?.catch(() => {});
+      writeSpy.mockRestore();
+      readdirSpy.mockRestore();
+      fs.rmSync(peerWhileGated, { force: true });
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { nativeImage } from 'electron';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
+import { withBlobIngestShared } from '../cindy-media/blobIngestGate.js';
 import { resolveSafe, writeBlob } from '../cindy-media/blobStore.desktop.js';
 import { recordBlob, type LedgerDb } from '../cindy-media/ledger.js';
 
@@ -70,18 +71,21 @@ export async function finishBotInvitationAvatar(
     .resize({ width: 256, height: 256, quality: 'best' })
     .toPNG();
   assertOwner();
-  const written = await writeBlob({ buffer, mimeType: 'image/png' });
-  assertOwner();
-  await recordBlob(
-    {
-      hash: written.hash,
-      ext: written.ext,
-      mimeType: written.mimeType,
-      bytes: written.bytes,
-      isCache: false,
-    },
-    db,
-  );
-  assertOwner();
-  return { url: written.url, hash: written.hash };
+  return withBlobIngestShared(async () => {
+    assertOwner();
+    const written = await writeBlob({ buffer, mimeType: 'image/png' });
+    assertOwner();
+    await recordBlob(
+      {
+        hash: written.hash,
+        ext: written.ext,
+        mimeType: written.mimeType,
+        bytes: written.bytes,
+        isCache: false,
+      },
+      db,
+    );
+    assertOwner();
+    return { url: written.url, hash: written.hash };
+  });
 }
