@@ -41,6 +41,7 @@ export function createHostGroupTaskTool(ports: {
   deviceId(): string | null;
   readSource(sessionId: string): Promise<{ title: string; projectDir?: string | null; workingDir?: string | null;
     workspaceKind?: string | null; permissionMode?: string | null; agentKind?: string | null; model?: string | null } | null | undefined>;
+  authorizeOrdinarySessionSend?(targetSessionId: string, callerSessionId?: string): Promise<{ allowed: true } | { allowed: false; errorCode: 'NOT_AUTHORIZED'; message: string }>;
 }): Send {
   return async ({
     dispatcherSessionId,
@@ -69,6 +70,12 @@ export function createHostGroupTaskTool(ports: {
     const input = ports.activeInput(dispatcherSessionId);
     const handoff = ports.handoff();
     if (!handoff || target === dispatcherSessionId) return unavailable;
+    if (target && ports.authorizeOrdinarySessionSend) {
+      const auth = await ports.authorizeOrdinarySessionSend(target, dispatcherSessionId);
+      if (!auth.allowed) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: auth.message } as const;
+      }
+    }
     const returningResult = !input && Boolean(target && ports.isTaskCardOpener(dispatcherSessionId, target));
     const taskAction = captureTaskActionDeliveryGuard();
     const privateCallerCurrent = () => ports.isActiveInputAccountScoped?.(dispatcherSessionId) === true &&

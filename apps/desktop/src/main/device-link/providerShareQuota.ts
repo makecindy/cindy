@@ -27,7 +27,7 @@ import {
 } from '../maker-ipc/usage.js';
 import { remoteBackgroundInvoke } from './index.js';
 import { createProviderShareQuotaAccounts } from './providerShareQuotaAccountCore.js';
-import { createProviderShareGroupQuotaReader } from './providerShareGroupQuotaCore.js';
+import { createProviderShareGroupQuotaReader, type ProviderShareGroupQuotaSources } from './providerShareGroupQuotaCore.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 
 function pluginEngineSuspended(providerId: string): boolean {
@@ -88,18 +88,21 @@ export function readProviderShareQuotaAccountResult(providerId: string): Promise
   return quotaAccounts.result(providerId);
 }
 
-export const readProviderShareQuota = createProviderShareGroupQuotaReader({
-  quotaAccounts,
-  readGroup: providerId => readProviderGroup(providerId),
-  remoteAccounts: async (deviceId, providerId) => await invokeProviderManagement(
-    remoteBackgroundInvoke,
-    deviceId,
-    { action: 'manage-share', command: { action: 'quota-account', providerId } },
-  ) as ProviderShareQuotaAccountResult,
-  pluginEngineQuotaConfig: providerId =>
-    JSON.stringify([readPluginEngineQuotaCacheKey(providerId), pluginEngineSuspended(providerId)]),
-  isPluginEngineQuotaConfigCompatible,
-});
+export function createDesktopShareQuotaReader(readReshare: ProviderShareGroupQuotaSources['readReshare']) {
+  return createProviderShareGroupQuotaReader({
+    quotaAccounts,
+    readReshare,
+    readGroup: providerId => readProviderGroup(providerId),
+    remoteAccounts: async (deviceId, providerId) => await invokeProviderManagement(
+      remoteBackgroundInvoke,
+      deviceId,
+      { action: 'manage-share', command: { action: 'quota-account', providerId } },
+    ) as ProviderShareQuotaAccountResult,
+    pluginEngineQuotaConfig: providerId =>
+      JSON.stringify([readPluginEngineQuotaCacheKey(providerId), pluginEngineSuspended(providerId)]),
+    isPluginEngineQuotaConfigCompatible,
+  });
+}
 
 export function invalidateProviderShareQuotaCache(): void {
   quotaAccounts.reader.clear();

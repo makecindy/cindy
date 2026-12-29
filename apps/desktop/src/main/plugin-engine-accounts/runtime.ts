@@ -83,6 +83,7 @@ import {
   MAX_SUBSCRIPTION_ACCOUNTS,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   isPluginEngineProviderIdShape,
+  isSwitchableAccountIdentity,
   parsePluginEngineSessionAccountView,
   type PluginEngineSessionAccountView,
   type SubscriptionAccountCommand,
@@ -3624,11 +3625,11 @@ async function runLogin(
   created: boolean,
   methodId: string,
   secret: string | undefined,
-  beforeLogin?: () => Promise<void>,
+  beforeLogin?: () => Promise<boolean | void>,
   afterLogin?: (isCancelled: () => boolean, markCommitted: () => void) => Promise<void>,
   onLoginStart?: () => void,
   onFailure?: (isCurrentLogin: () => boolean) => Promise<void>,
-): Promise<void> {
+): Promise<boolean> {
   const fullKey = `${ref.engineKey}|${loginKey}`;
   if (state.logins.has(fullKey) || hasActiveLogin(state, ref.engineKey, accountId))
     throw new Error('login_in_progress');
@@ -3638,7 +3639,10 @@ async function runLogin(
   changed(ref.engineKey);
   try {
     if (dir) await ensurePluginEngineAccountDir(dir);
-    await beforeLogin?.();
+    if (await beforeLogin?.() === false) {
+      if (login.cancelled) throw new Error('login_cancelled');
+      return false;
+    }
     assertOwner(state);
     if (login.cancelled) throw new Error('login_cancelled');
     login.started = true;
@@ -3677,6 +3681,7 @@ async function runLogin(
     if (state.logins.get(fullKey) === login) state.logins.delete(fullKey);
     changed(ref.engineKey);
   }
+  return true;
 }
 
 async function refreshAccountUsage(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
@@ -4036,7 +4041,7 @@ export async function runPluginEngineAccountCommand(
       let previousIdentity: Pick<PluginEngineAccountConfig, 'lastConfirmedIdentity' | 'lastConfirmedAccountKey' | 'lastConfirmedIdentityKind'> = {};
       let enteredPluginLogin = false;
       let afterLoginReached = false;
-      await runLogin(
+      const started = await runLogin(
         state,
         ref,
         command.loginKey,
@@ -4047,6 +4052,25 @@ export async function runPluginEngineAccountCommand(
         async () => {
           if (!verifiableIdentity) {
             assertOwner(state);
+            if (original) {
+              await withPool(state, ref, current => {
+                if (ref.suffix !== null && !current.providers?.[ref.suffix]) throw new Error('Account not found');
+                requireAccount(current, ref, account.id);
+                assertRemoteExposureConfirmed(options, ref.providerId, command.allowRemoteExposure);
+                return {
+                  ...current,
+                  accounts: current.accounts.map(entry => entry.id === account.id ? { ...entry, reloginIdentity: original } : entry),
+                };
+              });
+              const before = await readStatus(state, ref, account.id, true);
+              assertOwner(state);
+              if (before.status?.state === 'signed-in') {
+                const currentIdentity = displayIdentity(before.status);
+                if (currentIdentity && currentIdentity.toLowerCase() !== original.toLowerCase()) {
+                  throw new Error('account_signed_in_elsewhere');
+                }
+              }
+            }
             if (guardExposure) {
               let flippedToPaused = false;
               let capturedIdentity: typeof previousIdentity = {};
@@ -4078,17 +4102,7 @@ export async function runPluginEngineAccountCommand(
               });
               didPrePause = flippedToPaused;
               previousIdentity = capturedIdentity;
-            } else if (original) {
-              await withPool(state, ref, current => {
-                if (ref.suffix !== null && !current.providers?.[ref.suffix]) throw new Error('Account not found');
-                requireAccount(current, ref, account.id);
-                assertRemoteExposureConfirmed(options, ref.providerId, command.allowRemoteExposure);
-                return {
-                  ...current,
-                  accounts: current.accounts.map(entry => entry.id === account.id ? { ...entry, reloginIdentity: original } : entry),
-                };
-              });
-            } else {
+            } else if (!original) {
               const current = effectivePluginEnginePool(ref.engineKey);
               if (ref.suffix !== null && !current.providers?.[ref.suffix]) throw new Error('Account not found');
               requireAccount(current, ref, account.id);
@@ -4117,6 +4131,11 @@ export async function runPluginEngineAccountCommand(
             if ((original && currentIdentity && currentIdentity.toLowerCase() !== original.toLowerCase())
               || (expectedKey && currentKey !== expectedKey)
               || (expectedHasEmail && Boolean(currentIdentity) && !before.status.identity?.email?.trim())) {
+              const email = before.status.identity?.email;
+              if (account.id === 'default' && isAntigravityProviderId(command.providerId)
+                && command.canConfirmSignIn !== false
+                && isSwitchableAccountIdentity(original)
+                && isSwitchableAccountIdentity(email) && email === currentIdentity) return false;
               throw new Error('account_signed_in_elsewhere');
             }
           }
@@ -4260,6 +4279,7 @@ export async function runPluginEngineAccountCommand(
           }).catch(() => {});
         },
       );
+      if (!started) return readPluginEnginePoolView(command.providerId);
       state.cooling.delete(accountKey(ref.engineKey, account.id));
       state.coolingRecordedAt.delete(accountKey(ref.engineKey, account.id));
       void clearPluginEngineAccountCooling(ref.engineKey, account.id);

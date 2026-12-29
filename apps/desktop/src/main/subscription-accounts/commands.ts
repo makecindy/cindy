@@ -178,6 +178,7 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     return {
       action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId),
       ...(value.allowRemoteExposure === true ? { allowRemoteExposure: true } : {}),
+      ...(localSettings ? {} : { canConfirmSignIn: false }),
     };
   }
   if (value.action === 'token-login' && accountIdValid(accountId) && validLoginKey)

@@ -1,6 +1,7 @@
 import { scrubSharedQuotaLabel } from '@cindy/device-link';
 import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS, PROVIDER_SHARE_CAPACITY_TIER } from '../../shared/providerShareInsights.js';
 import type {
+  ProviderShareInsights,
   ProviderShareQuotaAccount,
   ProviderShareQuotaAccountResult,
 } from '../../shared/providerShareInsights.js';
@@ -18,6 +19,7 @@ import {
 } from './providerShareQuotaAccountCore.js';
 
 const GROUP_FRESH_MS = 15_000;
+type QuotaViewer = { shareId: string; memberId: string };
 
 export interface ProviderShareGroupQuotaSources {
   quotaAccounts: Pick<ProviderShareQuotaAccounts, 'accounts' | 'captureScope' | 'reader'>;
@@ -25,6 +27,15 @@ export interface ProviderShareGroupQuotaSources {
   remoteAccounts(deviceId: string, providerId: string): Promise<ProviderShareQuotaAccountResult>;
   pluginEngineQuotaConfig?(providerId: string): string;
   isPluginEngineQuotaConfigCompatible?(before: string, after: string): boolean;
+  readReshare?(agentDeviceId: string, viewer: QuotaViewer): Promise<ProviderShareInsights>;
+}
+
+function failedAccount(error: unknown): ProviderShareQuotaAccount {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
+  const message = `${code} ${error instanceof Error ? error.message : ''}`;
+  if (/UNSUPPORTED_CAPABILITY|CHANNEL_NOT_ALLOWED/.test(message)) return empty('needs-update');
+  if (/OFFLINE|NOT_CONNECTED|LINK_NOT_OPEN/.test(message)) return empty('offline');
+  return empty('unavailable');
 }
 
 function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuotaAccount {
@@ -95,11 +106,11 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
     return pluginEngineKeyFromProviderId(providerId) ? null : sources.readGroup(providerId);
   }
 
-  function readQuotaConfigKey(providerId: string): string {
+  function readQuotaConfigKey(providerId: string, group = readShareGroup(providerId)): string {
     if (pluginEngineKeyFromProviderId(providerId) && sources.pluginEngineQuotaConfig) {
       return sources.pluginEngineQuotaConfig(providerId);
     }
-    return JSON.stringify(readShareGroup(providerId));
+    return JSON.stringify(group);
   }
 
   function isQuotaConfigCompatible(providerId: string, before: string, after: string): boolean {
@@ -108,7 +119,7 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
     return sources.isPluginEngineQuotaConfigCompatible?.(before, after) ?? false;
   }
 
-  async function readGroupQuota(providerId: string, assertCurrent: () => void) {
+  async function readOwnQuota(providerId: string, assertCurrent: () => void) {
     assertCurrent();
     const group = readShareGroup(providerId);
     if (!group) {
@@ -122,24 +133,16 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
       accounts.push(
         ...(await Promise.all(
           ownMembers.slice(offset, offset + 3).map(async (member) => {
-            if (member.kind === 'local' || !member.agentDeviceId)
-              return quotaAccounts.accounts(member.providerId);
             try {
+              if (member.kind === 'local' || !member.agentDeviceId)
+                return await quotaAccounts.accounts(member.providerId);
               const raw = await sources.remoteAccounts(member.agentDeviceId, member.providerId);
               return Array.isArray(raw?.accounts) && raw.accounts.length > 0
                 ? raw.accounts.slice(0, MAX_SUBSCRIPTION_ACCOUNTS).map(sanitizeQuotaAccount)
                 : [sanitizeQuotaAccount(raw)];
             } catch (error) {
-              const message = error instanceof Error ? error.message : '';
-              return [
-                empty(
-                  /UNSUPPORTED_CAPABILITY|CHANNEL_NOT_ALLOWED/.test(message)
-                    ? 'needs-update'
-                    : /OFFLINE|NOT_CONNECTED|LINK_NOT_OPEN/.test(message)
-                      ? 'offline'
-                      : 'unavailable',
-                ),
-              ];
+              assertCurrent();
+              return [failedAccount(error)];
             }
           }),
         )).flat(),
@@ -150,19 +153,45 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
       throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
     return {
       group: true,
-      partial:
-        ownMembers.length !== group.members.length ||
-        accounts.length > MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS,
+      partial: accounts.length > MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS,
       accounts: accounts.slice(0, MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS),
     };
   }
 
-  return async function readProviderShareQuota(providerId: string) {
+  async function readReshares(members: ProviderGroupConfig['members'], viewer: QuotaViewer | undefined, assertCurrent: () => void) {
+    const { readReshare } = sources;
+    const accounts: ProviderShareQuotaAccount[] = [];
+    if (!viewer || !readReshare) return { partial: members.length > 0, accounts };
+    let partial = false;
+    for (let offset = 0; offset < members.length; offset += 3) {
+      assertCurrent();
+      const batch = await Promise.all(members.slice(offset, offset + 3).map(async member => {
+        try {
+          const view = member.agentDeviceId ? await readReshare(member.agentDeviceId, viewer) : null;
+          const quota = view?.capabilities.quota && view.status.quota === 'ready' ? view.quota : null;
+          if (!quota?.accounts.length) {
+            partial = true;
+            return [];
+          }
+          if (quota.partial || quota.accounts.length > MAX_SUBSCRIPTION_ACCOUNTS) partial = true;
+          return quota.accounts.slice(0, MAX_SUBSCRIPTION_ACCOUNTS).map(sanitizeQuotaAccount);
+        } catch (error) {
+          partial = true;
+          return [failedAccount(error)];
+        }
+      }));
+      accounts.push(...batch.flat());
+    }
+    return { partial, accounts };
+  }
+
+  return async function readProviderShareQuota(providerId: string, viewer?: QuotaViewer) {
     const scope = quotaAccounts.captureScope();
     const { assertCurrent } = scope;
-    const config = readQuotaConfigKey(providerId);
+    const group = readShareGroup(providerId);
+    const config = readQuotaConfigKey(providerId, group);
     const key = JSON.stringify([providerId, config]);
-    const { value: result } = await quotaAccounts.reader.read(
+    const own = quotaAccounts.reader.read(
       {
         ...scope,
         freshForMs: GROUP_FRESH_MS,
@@ -175,14 +204,24 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
             : GROUP_FRESH_MS,
       },
       `group:${key}`,
-      () => readGroupQuota(providerId, assertCurrent),
-    ).catch((error) => {
+      () => readOwnQuota(providerId, assertCurrent),
+    );
+    const [{ value: result }, shared] = await Promise.all([
+      own,
+      readReshares(group?.members.filter(member => member.kind === 'share') ?? [], viewer, assertCurrent),
+    ]).catch((error) => {
       assertCurrent();
       throw error;
     });
     assertCurrent();
     if (!isQuotaConfigCompatible(providerId, config, readQuotaConfigKey(providerId)))
       throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
-    return result;
+    if (!group) return result;
+    const accounts = [...result.accounts, ...shared.accounts];
+    return {
+      group: true,
+      partial: result.partial || shared.partial || accounts.length > MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS,
+      accounts: accounts.slice(0, MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS),
+    };
   };
 }

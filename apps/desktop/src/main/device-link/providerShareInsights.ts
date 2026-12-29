@@ -5,9 +5,9 @@ import type {
   ProviderShareMemberTokenLimitStatus,
 } from '../../shared/providerShareBudget.js';
 import type { ProviderUsageHistoryView } from '../../shared/providerShare.js';
+import { parseProviderShareInsightsRequest } from '../../shared/providerShareInsights.js';
 import type {
   ProviderShareInsights,
-  ProviderShareQuotaAccount,
   ProviderShareUsageDay,
   ProviderShareUsageDetails,
   ProviderShareVisibility,
@@ -26,11 +26,11 @@ export interface ProviderShareInsightsDeps {
   budget?(providerId: string, memberId: string): Promise<ProviderShareBudgetStatus | null>;
   tokenLimit?(providerId: string, memberId: string): Promise<ProviderShareMemberTokenLimitStatus | null>;
   history(providerId: string): Promise<ProviderUsageHistoryView>;
-  quota(
-    providerId: string,
-  ): Promise<{ group: boolean; partial: boolean; accounts: ProviderShareQuotaAccount[] }>;
+  quota(providerId: string, viewer?: Pick<ProviderShareGuestAccess, 'shareId' | 'memberId'>): Promise<NonNullable<ProviderShareInsights['quota']>>;
   quotaVersion?(providerId: string): string;
   isQuotaVersionCompatible?(before: string, after: string): boolean;
+  reshareAllows?(peer: string, key: string): boolean;
+  reshareQuota?(providerId: string): Promise<NonNullable<ProviderShareInsights['quota']>>;
 }
 
 function publicDays(days: ProviderUsageHistoryView['self']['days']): ProviderShareUsageDay[] {
@@ -192,17 +192,11 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
     }
   >();
   const read = async (peer: string, raw: unknown): Promise<ProviderShareInsights> => {
-    if (
-      !raw ||
-      typeof raw !== 'object' ||
-      Array.isArray(raw) ||
-      Object.keys(raw).length !== 2 ||
-      typeof (raw as { includeUsage?: unknown }).includeUsage !== 'boolean' ||
-      (raw as { version?: unknown }).version !== 1
-    ) {
+    const request = parseProviderShareInsightsRequest(raw);
+    if (!request) {
       throwIpcError('INVALID_PARAMS', 'Invalid provider share insights request');
     }
-    const includeUsage = (raw as { includeUsage: boolean }).includeUsage;
+    const { includeUsage, reshareKey } = request;
     const assertOwner = deps.captureScope();
     const owner = deps.scopeKey();
     const access = deps.access(peer);
@@ -219,6 +213,7 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
         latest.providerId !== access.providerId ||
         latest.memberId !== access.memberId ||
         latest.shareId !== access.shareId ||
+        (reshareKey && !deps.reshareAllows?.(peer, reshareKey)) ||
         deps.revision() !== revision ||
         deps.visibility(access.providerId).revision !== visibility.revision
       ) {
@@ -262,14 +257,18 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
     let settledQuotaVersion: string | undefined;
     const [historyResult, quotaResult, budgetResult, tokenLimitResult] = await Promise.allSettled([
       visibility.usage && includeUsage ? cached!.read : null,
-      visibility.quota
-        ? Promise.resolve(deps.quota(access.providerId)).then((value) => {
+      !visibility.quota
+        ? null
+        : Promise.resolve(
+          reshareKey
+            ? deps.reshareQuota?.(access.providerId) ?? null
+            : deps.quota(access.providerId, { shareId: access.shareId, memberId: access.memberId }),
+        ).then((value) => {
           if (quotaVersion !== undefined) settledQuotaVersion = deps.quotaVersion?.(access.providerId);
           return value;
-        })
-        : null,
-      deps.budget?.(access.providerId, access.memberId) ?? null,
-      deps.tokenLimit?.(access.providerId, access.memberId) ?? null,
+        }),
+      reshareKey ? null : deps.budget?.(access.providerId, access.memberId) ?? null,
+      reshareKey ? null : deps.tokenLimit?.(access.providerId, access.memberId) ?? null,
     ]);
     assertCurrent(true);
     if (visibility.quota && quotaVersion !== undefined) {
@@ -296,8 +295,8 @@ export function createProviderShareInsightsReader(deps: ProviderShareInsightsDep
     const { modelUsage: _modelUsage, ...publicBudget } = budget ?? {};
     const result: ProviderShareInsights = {
       version: 1,
-      ...(deps.budget ? { memberBudget: budget ? publicBudget as ProviderShareBudgetStatus : null } : {}),
-      ...(deps.tokenLimit ? { memberTokenLimit: tokenLimit?.enabled ? tokenLimit : null } : {}),
+      ...(deps.budget && !reshareKey ? { memberBudget: budget ? publicBudget as ProviderShareBudgetStatus : null } : {}),
+      ...(deps.tokenLimit && !reshareKey ? { memberTokenLimit: tokenLimit?.enabled ? tokenLimit : null } : {}),
       capabilities: { quota: visibility.quota, usage: visibility.usage },
       status: {
         quota: !visibility.quota ? 'disabled' : quota ? 'ready' : 'unavailable',

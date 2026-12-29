@@ -191,7 +191,7 @@ export type SubscriptionAccountCommand =
   | { action: 'merge'; providerId: string; target: string; allowRemoteExposure?: boolean }
   | { action: 'remove-provider'; providerId: string }
   | { action: 'accept-sign-in'; providerId: string; accountId: string; previousIdentity: string; signedInIdentity: string }
-  | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string; allowRemoteExposure?: boolean }
+  | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string; allowRemoteExposure?: boolean; canConfirmSignIn?: boolean }
   | { action: 'cancel'; providerId: string; loginKey: string }
   | { action: 'token-login'; providerId: string; accountId: string; loginKey: string }
   | { action: 'token-remove'; providerId: string; accountId: string }
