@@ -10,6 +10,7 @@ export interface InstructionsRegistry {
 export interface InstructionsSeededHistory {
   stage(reqId: number, productInstructions: string, conversationKey: string | null): void;
   accept(reqId: number, responseId: string | null): void;
+  acceptVerified(reqId: number, responseId: string | null, dispatchedBody: unknown): void;
   discard(reqId: number): void;
   hasConversationSeed(conversationKey: string, productInstructions: string): boolean;
   hasResponseSeed(responseId: string, productInstructions: string): boolean;
@@ -150,7 +151,14 @@ export function createInstructionsSeededHistory(): InstructionsSeededHistory {
   const conversations = new Map<string, string>();
   const responses = new Map<string, string>();
   const pending = new Map<number, PendingSeed>();
-  return {
+  const commitSeed = (seed: PendingSeed, responseId: string | null): void => {
+    if (seed.conversationKey) {
+      rememberSeededHistory(conversations, seed.conversationKey, seed.productInstructions);
+    }
+    const id = responseId?.trim();
+    if (id) rememberSeededHistory(responses, id, seed.productInstructions);
+  };
+  const history: InstructionsSeededHistory = {
     stage(reqId, productInstructions, conversationKey) {
       if (!productInstructions) return;
       pending.set(reqId, { productInstructions, conversationKey });
@@ -159,11 +167,17 @@ export function createInstructionsSeededHistory(): InstructionsSeededHistory {
       const seed = pending.get(reqId);
       if (!seed) return;
       pending.delete(reqId);
-      if (seed.conversationKey) {
-        rememberSeededHistory(conversations, seed.conversationKey, seed.productInstructions);
-      }
-      const id = responseId?.trim();
-      if (id) rememberSeededHistory(responses, id, seed.productInstructions);
+      commitSeed(seed, responseId);
+    },
+    acceptVerified(reqId, responseId, dispatchedBody) {
+      const seed = pending.get(reqId);
+      if (!seed) return;
+      pending.delete(reqId);
+      if (!isPlainObject(dispatchedBody)) return;
+      const dispatchedKeepsInstructions = inputHasDeveloperInstructions(dispatchedBody, seed.productInstructions);
+      const referencesSeededHistory = historyWasSeeded(history, dispatchedBody, seed.productInstructions);
+      if (!dispatchedKeepsInstructions && !referencesSeededHistory) return;
+      commitSeed(seed, responseId);
     },
     discard(reqId) {
       pending.delete(reqId);
@@ -175,6 +189,7 @@ export function createInstructionsSeededHistory(): InstructionsSeededHistory {
       return responses.get(responseId) === productInstructions;
     },
   };
+  return history;
 }
 
 function historyWasSeeded(

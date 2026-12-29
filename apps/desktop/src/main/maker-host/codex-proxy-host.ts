@@ -86,6 +86,7 @@ import {
   type ProxyHandle,
   type ResponseObserver,
   type ResponseObserverCtx,
+  type ResponseObserverSink,
   type RequestTransform,
   type RequestTransformCtx,
   type RoutingDecision,
@@ -914,7 +915,6 @@ let dumpSeq = 0;
 
 const CODEX_RESPONSE_OBSERVER_MAX_BYTES = 2 * 1024 * 1024;
 const CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS = 16 * 1024;
-const CODEX_RESPONSE_OBSERVER_SEED_RESPONSE_ID_MAX_CHARS = 2048;
 
 const isSilentEncryptedRetryEnabled = () => readSilentEncryptedRetrySettings().enabled;
 const encryptedContentRecoveryRule = createEncryptedContentRecoveryRule({
@@ -3109,11 +3109,14 @@ function readSseSeedSignal(head: string): { terminalEvent: string | null; respon
   const terminalEvent = eventLabel && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(eventLabel)
     ? eventLabel
     : typeLabel && CODEX_RESPONSES_TERMINAL_SSE_EVENTS.has(typeLabel) ? typeLabel : null;
-  const responsePattern = new RegExp(
-    `"response"\\s*:\\s*\\{[\\s\\S]{0,${CODEX_RESPONSE_OBSERVER_SEED_RESPONSE_ID_MAX_CHARS}}?"id"\\s*:\\s*"([^"]+)"`,
-  );
-  const responseId = responsePattern.exec(head)?.[1] ?? null;
+  const responseId = /"response"\s*:\s*\{\s*"id"\s*:\s*"([^"]+)"/.exec(head)?.[1] ?? null;
   return { terminalEvent, responseId };
+}
+
+function readJsonHeadResponseId(head: string): string | null {
+  const ownId = /^\s*\{\s*"id"\s*:\s*"([^"]+)"/.exec(head)?.[1] ?? null;
+  if (ownId) return ownId;
+  return /"id"\s*:\s*"(resp_[^"]*)"/.exec(head)?.[1] ?? null;
 }
 
 function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
@@ -3138,7 +3141,9 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     const isJson = contentType.includes('application/json');
     if (!isSse && !isJson) return null;
     const contentEncoding = headerValue(ctx.responseHeaders, 'content-encoding').toLowerCase();
-    if (contentEncoding !== '' && contentEncoding !== 'identity') {
+    const responseEncoding = parseContentEncoding(contentEncoding);
+    const isCompressed = responseEncoding !== 'identity';
+    if (isCompressed && responseEncoding === 'unsupported') {
       const upstreamOrigin = sanitizeUpstreamOriginForLog(ctx.upstreamBase);
       const skipKey = `${upstreamOrigin}\0${contentEncoding}`;
       if (!loggedCompressedEncodings.has(skipKey) && loggedCompressedEncodings.size < 32) {
@@ -3171,6 +3176,16 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     let lastEventType: string | null = null;
     let lastFrameBytes: number | null = null;
     let lastFrameKeys: string[] | null = null;
+    let oversizedJson = false;
+    let jsonHead = '';
+    let dispatchedBodyCache: Record<string, unknown> | null | undefined;
+
+    const acceptSeed = (responseId: string | null): void => {
+      if (dispatchedBodyCache === undefined) {
+        dispatchedBodyCache = parseJsonObject(ctx.requestBody.toString('utf8'));
+      }
+      seededHistory.acceptVerified(ctx.reqId, responseId, dispatchedBodyCache);
+    };
 
     const buildSseDiagnosticFields = () => {
       const request = readRequestMeta(ctx.requestBody);
@@ -3242,7 +3257,7 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
       if (terminalEvent) {
         seenTerminalEvent = true;
         if (terminalEvent === 'response.completed' || terminalEvent === 'response.incomplete') {
-          seededHistory.accept(ctx.reqId, responseId ?? observedResponseId);
+          acceptSeed(responseId ?? observedResponseId);
         }
         if (terminalEvent === 'response.completed') {
           done = logProviderServiceTier(ctx, evt.data);
@@ -3290,11 +3305,11 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     const acceptOversizedFrameSeed = () => {
       if (!frameHead) return;
       const signal = readSseSeedSignal(frameHead);
-      if (signal.responseId) observedResponseId = signal.responseId;
+      if (signal.responseId && !observedResponseId) observedResponseId = signal.responseId;
       if (!signal.terminalEvent) return;
       seenTerminalEvent = true;
       if (signal.terminalEvent === 'response.completed' || signal.terminalEvent === 'response.incomplete') {
-        seededHistory.accept(ctx.reqId, observedResponseId);
+        acceptSeed(observedResponseId);
       }
       done = true;
     };
@@ -3335,7 +3350,7 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
     };
 
     const ingest = (chunk: Buffer) => {
-      if (done) return;
+      if (done || oversizedJson) return;
       total += chunk.length;
       if (isSse) {
         for (let offset = 0; offset < chunk.length && !done; offset += CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
@@ -3343,15 +3358,19 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         }
         return;
       }
+      const decoded = utf8Decoder.write(chunk);
+      if (jsonHead.length < CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS) {
+        jsonHead += decoded.slice(0, CODEX_RESPONSE_OBSERVER_SEED_HEAD_MAX_CHARS - jsonHead.length);
+      }
       if (total > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
-        done = true;
+        oversizedJson = true;
         warnOversized();
         return;
       }
-      text += utf8Decoder.write(chunk);
+      text += decoded;
     };
 
-    return {
+    const sink: ResponseObserverSink = {
       onData: ingest,
       onEnd: () => {
         if (done) return;
@@ -3372,9 +3391,13 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
           }
           return;
         }
+        if (oversizedJson) {
+          acceptSeed(readJsonHeadResponseId(jsonHead));
+          return;
+        }
         const body = parseJsonObject(text + utf8Decoder.end());
         if (!body) return;
-        seededHistory.accept(ctx.reqId, readProviderResponseMeta(body).responseId ?? null);
+        acceptSeed(readProviderResponseMeta(body).responseId ?? null);
         done = logProviderServiceTier(ctx, body);
       },
       onError: (err) => {
@@ -3386,6 +3409,56 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
         });
       },
     };
+    if (isCompressed) {
+      const upstreamOrigin = sanitizeUpstreamOriginForLog(ctx.upstreamBase);
+      const skipKey = `${upstreamOrigin}\0${contentEncoding}`;
+      if (!loggedCompressedEncodings.has(skipKey) && loggedCompressedEncodings.size < 32) {
+        loggedCompressedEncodings.add(skipKey);
+        log.info('codex response observer decompressed response', { upstreamOrigin, contentEncoding });
+      }
+      const decompressor = createStreamingDecompressor(responseEncoding);
+      let failed = false;
+      const stopDecompressor = () => {
+        if (failed) return;
+        failed = true;
+        decompressor.destroy();
+      };
+      decompressor.on('data', (chunk: Buffer) => {
+        if (done || failed) return;
+        ingest(chunk);
+      });
+      decompressor.on('end', () => {
+        if (done || failed) return;
+        sink.onEnd?.();
+      });
+      decompressor.on('error', () => {
+        stopDecompressor();
+      });
+      return {
+        onData: (chunk: Buffer) => {
+          if (done || failed) return;
+          if (decompressor.writableLength + chunk.length > CODEX_RESPONSE_OBSERVER_MAX_BYTES) {
+            stopDecompressor();
+            return;
+          }
+          try {
+            decompressor.write(chunk);
+          } catch {
+            stopDecompressor();
+          }
+        },
+        onEnd: () => {
+          if (done || failed) return;
+          try {
+            decompressor.end();
+          } catch {
+            stopDecompressor();
+          }
+        },
+        onError: sink.onError,
+      };
+    }
+    return sink;
   };
 } function decideCodexRoute(opts: {
   model: string;

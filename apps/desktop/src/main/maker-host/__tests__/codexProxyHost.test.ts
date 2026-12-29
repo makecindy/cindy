@@ -10275,51 +10275,80 @@ describe('codex proxy host', () => {
     expect(mockState.logger.info).not.toHaveBeenCalledWith(expect.stringContaining('service tier observed'));
   });
 
-  it('accepts seed history for oversized SSE terminal frames with or without a prior response.created frame', async () => {
+  it('accepts seed history for oversized SSE terminal frames with validated dispatched bodies', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
       dispose: vi.fn(async () => undefined),
     });
     await host.ensureCodexProxyReady();
-    const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
-    const seededHistory = mockState.capturedSeededHistory;
-    expect(seededHistory).not.toBeNull();
-    const request = {
-      method: 'POST',
-      url: '/v1/responses',
-      upstreamBase: 'https://api.openai.com/v1',
-      status: 200,
-      requestHeaders: { 'thread-id': 'thread-seeded' },
-      responseHeaders: { 'content-type': 'text/event-stream' },
-      requestBody: Buffer.from('{}'),
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+    const seededHistory = mockState.capturedSeededHistory!;
+    const createdFrame = (responseId: string) =>
+      Buffer.from(`event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: responseId } })}\n\n`);
+    const paddedCompletedFrame = (responseId: string) =>
+      Buffer.from(`event: response.completed\ndata: ${JSON.stringify({
+        type: 'response.completed',
+        response: { id: responseId, output: [{ type: 'message', id: 'msg_output', content: 'x'.repeat(2 * 1024 * 1024) }] },
+      })}\n\n`);
+    const injectedBody = Buffer.from(JSON.stringify({
+      model: 'gpt-6.2',
+      input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] }],
+    }));
+    const strippedBody = Buffer.from(JSON.stringify({
+      model: 'gpt-6.2',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'USER_TURN' }] }],
+    }));
+    const startSink = (reqId: number, body: Buffer, threadId: string) => {
+      const sink = observer({
+        reqId, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test', status: 200,
+        requestHeaders: { 'thread-id': threadId },
+        responseHeaders: { 'content-type': 'text/event-stream' },
+        requestBody: body,
+      });
+      seededHistory.stage(reqId, 'PRODUCT_PROMPT', `conversation:conv-${reqId}`);
+      return sink;
     };
-    const padding = 'x'.repeat(2 * 1024 * 1024 + 32);
-    try {
-      seededHistory!.stage(61, 'PRODUCT_PROMPT', 'conversation:conv-created');
-      const createdSink = proxy.responseObserver({ ...request, reqId: 61 });
-      createdSink?.onData?.(Buffer.from('data: {"type":"response.created","response":{"id":"resp_created"}}\n\n'));
-      createdSink?.onData?.(Buffer.from(`data: {"type":"response.completed","response":{"id":"resp_created","output":[{"type":"image_generation_call","result":"${padding}"}]}}\n\n`));
-      createdSink?.onEnd?.();
-      expect(seededHistory!.hasResponseSeed('resp_created', 'PRODUCT_PROMPT')).toBe(true);
-      expect(seededHistory!.hasConversationSeed('conversation:conv-created', 'PRODUCT_PROMPT')).toBe(true);
 
-      seededHistory!.stage(62, 'PRODUCT_PROMPT', 'conversation:conv-raw');
-      const rawSink = proxy.responseObserver({ ...request, reqId: 62 });
-      rawSink?.onData?.(Buffer.from(`event: response.completed\ndata: {"response":{"id":"resp_raw","output":[{"type":"image_generation_call","result":"${padding}"}]}}\n\n`));
-      rawSink?.onEnd?.();
-      expect(seededHistory!.hasResponseSeed('resp_raw', 'PRODUCT_PROMPT')).toBe(true);
-      expect(seededHistory!.hasConversationSeed('conversation:conv-raw', 'PRODUCT_PROMPT')).toBe(true);
+    const sinkCreated = startSink(61, injectedBody, 'thread-seed-61');
+    sinkCreated?.onData?.(createdFrame('resp_created'));
+    sinkCreated?.onData?.(paddedCompletedFrame('resp_created'));
+    sinkCreated?.onEnd?.();
+    expect(seededHistory.hasConversationSeed('conversation:conv-61', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasResponseSeed('resp_created', 'PRODUCT_PROMPT')).toBe(true);
 
-      seededHistory!.stage(63, 'PRODUCT_PROMPT', 'conversation:conv-rejected');
-      const rejectedSink = proxy.responseObserver({ ...request, reqId: 63 });
-      rejectedSink?.onData?.(Buffer.from(`event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_failed","error":{"code":"server_error","message":"${padding}"}}}\n\n`));
-      rejectedSink?.onEnd?.();
-      expect(seededHistory!.hasResponseSeed('resp_failed', 'PRODUCT_PROMPT')).toBe(false);
-      expect(seededHistory!.hasConversationSeed('conversation:conv-rejected', 'PRODUCT_PROMPT')).toBe(false);
-    } finally {
-      await host.disposeCodexProxy();
-    }
+    mockState.logger.warn.mockClear();
+    const sinkRaw = startSink(62, injectedBody, 'thread-seed-62');
+    sinkRaw?.onData?.(Buffer.from(
+      'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_raw","output":"' + 'x'.repeat(2 * 1024 * 1024) + '"}}\n\n',
+    ));
+    sinkRaw?.onEnd?.();
+    expect(mockState.logger.warn).toHaveBeenCalledWith(expect.stringContaining('codex provider service tier observer skipped oversized response'));
+    expect(seededHistory.hasConversationSeed('conversation:conv-62', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasResponseSeed('resp_raw', 'PRODUCT_PROMPT')).toBe(true);
+
+    const sinkFailed = startSink(63, injectedBody, 'thread-seed-63');
+    sinkFailed?.onData?.(Buffer.from(
+      'event: response.failed\ndata: {"type":"response.failed","response":{"error":{"code":"server_error"}},' + '"pad":"' + 'x'.repeat(2 * 1024 * 1024) + '"}\n\n',
+    ));
+    sinkFailed?.onEnd?.();
+    expect(seededHistory.hasConversationSeed('conversation:conv-63', 'PRODUCT_PROMPT')).toBe(false);
+
+    const sinkStripped = startSink(64, strippedBody, 'thread-seed-64');
+    sinkStripped?.onData?.(createdFrame('resp_stripped'));
+    sinkStripped?.onData?.(paddedCompletedFrame('resp_stripped'));
+    sinkStripped?.onEnd?.();
+    expect(seededHistory.hasConversationSeed('conversation:conv-64', 'PRODUCT_PROMPT')).toBe(false);
+    expect(seededHistory.hasResponseSeed('resp_stripped', 'PRODUCT_PROMPT')).toBe(false);
+
+    const sinkNested = startSink(65, injectedBody, 'thread-seed-65');
+    sinkNested?.onData?.(createdFrame('resp_nested'));
+    sinkNested?.onData?.(Buffer.from(
+      'event: response.completed\ndata: {"type":"response.completed","response":{"output":[{"id":"msg_output","content":"' + 'y'.repeat(2 * 1024 * 1024) + '"}],"id":"resp_nested"}}\n\n',
+    ));
+    sinkNested?.onEnd?.();
+    expect(seededHistory.hasResponseSeed('resp_nested', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasResponseSeed('msg_output', 'PRODUCT_PROMPT')).toBe(false);
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {
@@ -12842,14 +12871,15 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
       });
     });
     expect(pushed).toHaveLength(3);
-    const compressedSkipLogs = mockState.logger.info.mock.calls
+    const decompressedLogs = mockState.logger.info.mock.calls
       .map(args => String(args[0] ?? ''))
-      .filter(msg => msg.includes('codex response observer skipped compressed response'));
-    expect(compressedSkipLogs).toHaveLength(1);
-    expect(compressedSkipLogs[0]).toContain('https://custom.example.com:8443');
-    expect(compressedSkipLogs[0]).not.toContain('sk-secret-query');
-    expect(compressedSkipLogs[0]).not.toContain('secret-path');
-    expect(compressedSkipLogs[0]).not.toContain('user:pass');
+      .filter(msg => msg.includes('codex response observer decompressed response'));
+    expect(decompressedLogs).toHaveLength(1);
+    expect(decompressedLogs[0]).toContain('https://custom.example.com:8443');
+    expect(decompressedLogs[0]).toContain('contentEncoding : gzip');
+    expect(decompressedLogs[0]).not.toContain('sk-secret-query');
+    expect(decompressedLogs[0]).not.toContain('secret-path');
+    expect(decompressedLogs[0]).not.toContain('user:pass');
 
     const compressed503Obs = proxy.responseObserver({
       status: 503,
