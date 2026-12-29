@@ -127,10 +127,11 @@ describe('mobile session page async controls', () => {
       messageAppActiveRef: { current: false },
       remoteHistoryAvailable: false,
       sessionSyncBlocked: true,
+      messageReloadRevision: 0,
       latchOutboxTransportHold: vi.fn(),
       load: vi.fn(),
     };
-    const run = () => effect(['appStateActive', 'connectionEpoch', 'deviceId', 'latchOutboxTransportHold', 'load', 'remoteHistoryAvailable', 'sessionSyncBlocked', 'status', 'targetAvailableForDispatch'], bindings)();
+    const run = () => effect(['appStateActive', 'connectionEpoch', 'latchOutboxTransportHold', 'load', 'messageReloadRevision', 'remoteHistoryAvailable', 'sessionSyncBlocked', 'status'], bindings)();
     const runPresence = () => effect(['deviceId', 'latchOutboxTransportHold', 'load', 'status', 'targetAvailableForDispatch'], bindings)();
     run();
     bindings.connectionEpoch = 2; bindings.status = 'offline'; run();
