@@ -276,6 +276,40 @@ describe("bundled OpenCLI recipes", () => {
     expect(mixed).toHaveLength(5);
     expect(new Set(mixed.map(row => row.id))).toEqual(new Set(['n1', 'null', 'undef', 'nan', 'n2']));
 
+    const numbersWithEmpty = await stepSort(null, { by: 'value' }, [
+      { id: 'n1', value: -2.5 },
+      { id: 'null', value: null },
+      { id: 'n2', value: -35.2 },
+      { id: 'undef', value: undefined },
+    ], {}) as Array<{ id: string; value: number | null | undefined }>;
+    expect(numbersWithEmpty.slice(2).map(row => row.value)).toEqual([-35.2, -2.5]);
+
+    const mixedOrderA = await stepSort(null, { by: 'value' }, [
+      { value: 12.9 },
+      { value: '12.10' },
+      { value: 12.15 },
+    ], {}) as Array<{ value: number | string }>;
+    const mixedOrderB = await stepSort(null, { by: 'value' }, [
+      { value: 12.15 },
+      { value: 12.9 },
+      { value: '12.10' },
+    ], {}) as Array<{ value: number | string }>;
+    expect(mixedOrderA.map(row => row.value)).toEqual([12.9, '12.10', 12.15]);
+    expect(mixedOrderB.map(row => row.value)).toEqual(mixedOrderA.map(row => row.value));
+
+    const mixedDescA = await stepSort(null, { by: 'value', order: 'desc' }, [
+      { value: 12.9 },
+      { value: '12.10' },
+      { value: 12.15 },
+    ], {}) as Array<{ value: number | string }>;
+    const mixedDescB = await stepSort(null, { by: 'value', order: 'desc' }, [
+      { value: 12.15 },
+      { value: 12.9 },
+      { value: '12.10' },
+    ], {}) as Array<{ value: number | string }>;
+    expect(mixedDescA.map(row => row.value)).toEqual([12.15, '12.10', 12.9]);
+    expect(mixedDescB.map(row => row.value)).toEqual(mixedDescA.map(row => row.value));
+
     const binanceFixture = [
       { symbol: 'SMALLDROP', lastPrice: '1', priceChangePercent: '-0.01', quoteVolume: '100' },
       { symbol: 'BIGDROP', lastPrice: '2', priceChangePercent: '-35.2', quoteVolume: '200' },

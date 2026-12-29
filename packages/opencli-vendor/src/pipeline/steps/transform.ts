@@ -57,12 +57,24 @@ export async function stepSort(_page: IPage | null, params: unknown, data: unkno
   if (!Array.isArray(data)) return data;
   const key = isRecord(params) ? String(params.by ?? '') : String(params);
   const reverse = isRecord(params) ? params.order === 'desc' : false;
+  const numericMode = data.every(item => {
+    const value = isRecord(item) ? item[key] : undefined;
+    return value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));
+  });
   return [...data].sort((a, b) => {
     const left = isRecord(a) ? a[key] : undefined;
     const right = isRecord(b) ? b[key] : undefined;
-    const cmp = typeof left === 'number' && typeof right === 'number' && Number.isFinite(left) && Number.isFinite(right)
-      ? (left < right ? -1 : left > right ? 1 : 0)
-      : String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });
+    let cmp: number;
+    if (numericMode) {
+      const leftEmpty = left === undefined || left === null;
+      const rightEmpty = right === undefined || right === null;
+      if (leftEmpty && rightEmpty) cmp = 0;
+      else if (leftEmpty) cmp = -1;
+      else if (rightEmpty) cmp = 1;
+      else cmp = (left as number) < (right as number) ? -1 : (left as number) > (right as number) ? 1 : 0;
+    } else {
+      cmp = String(left ?? '').localeCompare(String(right ?? ''), undefined, { numeric: true });
+    }
     return reverse ? -cmp : cmp;
   });
 }
