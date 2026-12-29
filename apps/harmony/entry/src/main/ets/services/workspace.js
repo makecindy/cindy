@@ -35,6 +35,7 @@ import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
+import { normalizeBotGroupTopicTitle } from './protocol.generated';
 import { TaskTextStream } from './taskTextStream';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, consumeRemoteSessionSync, ambiguousBotGroupMentionLabels, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, patchSessionWithDeleteTarget, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, actualSourceIdForModel, nativeDefaultSourceId, modelKey, modelNeedsReselection, mobileQuotaSource, MODEL_FAVORITES_GET, MODEL_FAVORITES_APPLY, parseModelFavorites, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, permissionModeOrAsk, isTurnContinuationBoundaryEvent, dbToMakerAgentKind, dbToMakerEngineKind } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
@@ -1606,9 +1607,71 @@ export class Workspace {
     this.show({ attachments: attachments || [], draft: this.dirtyDraft ? this.state.draft : (draft || ''), pendingLabel: pending?.text || pending?.attachments?.[0]?.name || '', delivery: pending ? feedbackText('send_checking') : '' });
     return cached;
   }
+  async directMessages(id) {
+    const meta = this.state.messages.find(item => item.id === id)?.direct;
+    if (!meta || !this.state.linked || (this.companion && this.companion.id !== meta.viewerBotId)) throw feedbackError('room_unavailable');
+    const version=this.version;
+    const result = await this.invoke('maker:bot-direct-message-thread:get',[meta.threadId,meta.viewerBotId],version);
+    this.guard(version);
+    const thread = result?.ok && result.thread;
+    if (!thread || thread.id !== meta.threadId || !Array.isArray(thread.messages) ||
+      !((thread.botAId === meta.viewerBotId && thread.botBId === meta.peerBotId) ||
+        (thread.botBId === meta.viewerBotId && thread.botAId === meta.peerBotId))) throw feedbackError('room_unavailable');
+    return thread.messages.filter(message => message?.id && typeof message.content === 'string' &&
+      ((message.senderBotId===thread.botAId && message.recipientBotId===thread.botBId) ||
+       (message.senderBotId===thread.botBId && message.recipientBotId===thread.botAId)))
+      .map(message=>({id:message.id,title:message.senderBotName || message.senderBotId,detail:message.content,
+        stamp:message.createdAt ? new Date(message.createdAt).toLocaleString(this.locale) : ''}));
+  }
+  async topicRows(readTitles=true) {
+    const buddy=this.companion, version=this.version;
+    if (!buddy || this.state.device !== buddy.host || !this.state.linked) throw feedbackError('room_unavailable');
+    const profile=await this.invoke('local-db:bots:get',[buddy.id],version);
+    this.guard(version);
+    const root=buddy.topicRoot || this.state.task;
+    if (!profile?.dmThreadsSupported || profile.canonicalSessionId !== root || !Array.isArray(profile.sessions)) return [];
+    const topics=profile.sessions.filter(row => row.role==='thread' && row.status==='active' && row.id && row.threadRoot?.rootSessionId===root);
+    if (!readTitles) return topics;
+    const rows=[];
+    for (let i=0; i<topics.length; i+=20) {
+      const group=topics.slice(i,i+20);
+      const sessions=await this.invoke('local-db:sessions:get-many',[group.map(row=>row.id)],version);
+      this.guard(version);
+      if(!Array.isArray(sessions)) throw feedbackError('room_unavailable');
+      for (const row of group) {
+        const task=sessions.find(item=>item.id===row.id);
+        if(task?.source==='bot' && task.status==='active' && !task.hiddenAt) {
+          rows.push({id:row.id,title:task.title || row.lastMessagePreview || row.id,detail:row.lastMessagePreview || ''});
+        }
+      }
+    }
+    return rows;
+  }
+  async topicAction(id,title) {
+    const version=this.version, buddy=this.companion, root=buddy?.topicRoot || this.state.task;
+    if (!buddy || !(await this.topicRows(false)).some(r=>r.id===id)) throw feedbackError('room_unavailable');
+    const task=await this.invoke('local-db:sessions:get',[id],version);
+    this.guard(version);
+    if (task?.id!==id || task.source!=='bot' || task.status!=='active' || task.hiddenAt) throw feedbackError('room_unavailable');
+    if (title!==undefined) {
+      const name=normalizeBotGroupTopicTitle(title);
+      if (!name || name!==title.trim()) throw feedbackError('action_unavailable');
+      const result=await this.invoke('local-db:sessions:patch-meta',[id,{title:name}],version);
+      this.guard(version);
+      if (result?.id!==id || result.title!==name) throw feedbackError('action_unavailable');
+      return;
+    }
+    await this.flushDraft();
+    this.guard(version);
+    await this.enterTask(id,{...buddy,topicRoot:root,title:task.title || buddy.title});
+  }
   async validateCompanion(version) {
     const buddy = this.companion;
     if (!buddy) return;
+    if (buddy.topicRoot) {
+      if (!(await this.topicRows(false)).some(row => row.id === this.state.task)) throw Object.assign(feedbackError('room_unavailable'),{code:'COMPANION_CHANGED'});
+      return;
+    }
     const id = await resolveCompanion((ch, args) => this.invoke(ch, args, version), buddy.id, this.locale);
     if (this.state.device !== buddy.host || id !== this.state.task) throw Object.assign(new Error('伙伴会话已变更，请从首页重新打开'), { code: 'COMPANION_CHANGED' });
   }

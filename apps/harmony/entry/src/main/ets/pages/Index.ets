@@ -23,6 +23,7 @@ import { HomeConnectionNotice } from './HomeConnectionNotice';
 import { HomeRemoteGuide } from './HomeRemoteGuide';
 import { homeConnectionNotice, HomeNoticeView } from '../services/homeConnection';
 import { HomeNetwork } from '../services/homeNetwork';
+import { CompanionHistory } from './CompanionHistory';
 import { managementText } from '../services/homeManagement';
 import { HomeDrawerFrame } from './HomeDrawerFrame';
 import { DrawerInsets, homeDrawerInsets } from './homeDrawerInsets';
@@ -108,6 +109,7 @@ struct Index {
   @State @Watch('scheduleRoutes') creating: boolean = false;
   @State taskSearchOpen: boolean = false;
   @State taskQuery: string = '';
+  @State private directMessageId:string='';
   @State searchHit: string = '';
   @State private questionHit: string = '';
   @State private revealQuestion: number = 0;
@@ -1348,6 +1350,12 @@ struct Index {
                 }
               }
               Column() {
+                if (item.direct && !this.sharingRows) {
+                  DirectoryRow({ title: managementText(this.interfaceLocale,item.direct.direction==='sent'?'companionLog.sentTo':'companionLog.receivedFrom',
+                    { name: item.direct.peerBotName || item.direct.peerBotId }), subtitle:item.direct.preview,
+                    available:this.view.linked, targetId:'direct-'+item.id,
+                    open:()=>{this.directMessageId=item.id;this.panel='companion-log';} })
+                } else {
                 HistoryMessage({ item: item, cards:this.workspace.answerCards(), linked: this.view.linked,
                   questionWritable: this.view.linked && !this.view.taskCompanion && !this.sharingRows,
                   followUp: (drafts: FollowUpAnswer[]) => this.submitFollowUp(item, drafts),
@@ -1362,6 +1370,7 @@ struct Index {
               sizes: this.attachmentSizes,
               loadImage: (file: MediaInfo, visible: () => boolean, refresh: boolean) => this.workspace.thumbnail(file, visible, refresh),
               preview: (file: MediaInfo, thumbnail: string) => this.openMessagePreview(item, file, thumbnail) })
+                }
               }.layoutWeight(1)
             }.id('task-body-' + item.id).padding({ left: (item.depth || 0) * (item.workStep ? 12 : 10) }).borderWidth({ left: item.workStep ? 2 : item.depth ? 1 : 0 }).borderColor($r('app.color.line')).width('100%').alignItems(VerticalAlign.Top).backgroundColor($r('app.color.canvas'))
             if (item.actions && !this.sharingRows) {
@@ -2215,6 +2224,8 @@ struct Index {
       case 'companion-profile': return $r('app.string.companion_profile_title');
       case 'companion-import': return $r('app.string.companion_import_title');
       case 'voice-call-settings': return $r('app.string.voice_call_settings_title');
+      case 'companion-log': return managementText(this.interfaceLocale,'companionLog.direct');
+      case 'companion-topics': return $r('app.string.group_topics');
       case 'buddy-call': return this.view.taskCompanion?.title || $r('app.string.buddy_call_start');
       case 'x-rate': return $r('app.string.session_rate');
       case 'x-goal': return $r('app.string.session_goal');
@@ -2418,6 +2429,8 @@ struct Index {
   taskMenu() {
     Row() {
       if(this.view.taskCompanion && this.view.linked) {
+        IconAction({icon:$r('sys.symbol.message_on_message'),label:$r('app.string.group_topics'),controlId:'buddy-topics',
+          onTap:()=>{this.panel='companion-topics';}})
         IconAction({icon:$r('sys.symbol.phone'),label:$r('app.string.buddy_call_start'),controlId:'buddy-call',
           onTap:()=>{this.panel='buddy-call';this.run(()=>this.workspace.beginCompanionCall());}})
         IconAction({icon:$r('sys.symbol.person'),label:$r('app.string.companion_profile_title'),controlId:'buddy-profile',
@@ -2589,6 +2602,8 @@ struct Index {
       this.optionLink('filters')
       OptionRow({ label: $r('app.string.companions'), value: '', action: () => { this.panel = 'companion-display'; }, control: 'display-companions' })
       OptionRow({ label: $r('app.string.refresh'), value: '', action: () => { this.panel = ''; this.run(() => this.workspace.reconnect()); }, control: 'refresh-home' })
+    } else if (this.panel === 'companion-log' || this.panel === 'companion-topics') {
+      CompanionHistory({ workspace:this.workspace,locale:this.interfaceLocale, message:this.panel==='companion-log'?this.directMessageId:'' })
     } else if (this.panel === 'buddy-call' && this.view.taskCompanion) {
       VoiceCallTranscriptSheet({
         workspace: this.workspace,
@@ -3984,7 +3999,7 @@ struct Index {
           if (this.initializing) this.loginWidth = Math.min(440, Number(area.width));
         })
     }.bindSheet(this.isSheet(), this.sheetContent(), {
-      height: (this.panel === 'model' && (this.modelSearchFocused || !!this.modelQuery.trim())) || ['browse','x-tags','x-collab','x-queue','x-info','x-tree','companion-profile','companion-import','voice-call-settings','buddy-call'].includes(this.panel) ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,
+      height: (this.panel === 'model' && (this.modelSearchFocused || !!this.modelQuery.trim())) || ['browse','x-tags','x-collab','x-queue','x-info','x-tree','companion-profile','companion-import','voice-call-settings','buddy-call','companion-topics','companion-log'].includes(this.panel) ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,
       backgroundColor: $r('app.color.panel'), onWillDismiss: (event: DismissSheetAction) => {
         this.closePanel();
         if (!this.isSheet()) event.dismiss();

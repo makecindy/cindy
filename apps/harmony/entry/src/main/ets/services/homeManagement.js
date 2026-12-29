@@ -5,7 +5,7 @@ import { directoryUrl, request, patchSelfName } from './platform';
 import {
   isSharedTaskPeer,
   normalizeScheduleList,
-  normalizeScheduleRuns,
+  normalizeScheduleRuns, summarizeRun,
   remoteRunInterruptionKey,
   resolveRemoteText,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
@@ -520,14 +520,30 @@ class ManagementView {
       throw feedbackError('schedule_uncertain');
     }
   }
+  async updateRuns(scheduleId, runId) {
+    if (this.kind !== 'schedules' || this.runSchedule !== scheduleId || !this.rows.has(scheduleId)) fail();
+    if (runId !== undefined) {
+      const run = this.historyRows?.get(runId);
+      if (!run || !summarizeRun(run).canDelete) fail();
+      await this.peer('maker:schedule:delete-run',[runId]);
+      this.historyRows.delete(runId);
+    } else {
+      await this.peer('maker:schedule:mark-schedule-runs-read',[scheduleId]);
+    }
+    return this.scheduleAction('history',scheduleId);
+  }
   async scheduleAction(action, id) {
     if (!this.rows.has(id) || !['history', 'pause', 'resume', 'run', 'delete'].includes(action)) fail();
-    if (action === 'history')
-      return normalizeScheduleRuns(await this.peer('maker:schedule:list-runs', [id, 50])).map((r) => {
+    if (action === 'history') {
+      const runs = normalizeScheduleRuns(await this.peer('maker:schedule:list-runs', [id, 50]))
+        .filter(r => r.id && (!r.scheduleId || r.scheduleId === id));
+      this.runSchedule = id;
+      this.historyRows = new Map(runs.map(r => [r.id,r]));
+      return runs.map((r) => {
         const startedAt = formatRunTime(r.firedAt ?? r.startedAt ?? r.createdAt, this.app.locale);
         const finishedAt = formatRunTime(r.finishedAt ?? r.completedAt, this.app.locale);
         return {
-          ...row(r.id, r.status, startedAt),
+          ...row(r.id, r.status, startedAt, summarizeRun(r).canDelete ? ['delete'] : []),
           run: {
             id: String(r.id || ''),
             status: String(r.status || ''),
@@ -539,6 +555,7 @@ class ManagementView {
           },
         };
       });
+    }
     await this.peer('maker:schedule:' + (action === 'run' ? 'run-now' : action), [id]);
     return [];
   }

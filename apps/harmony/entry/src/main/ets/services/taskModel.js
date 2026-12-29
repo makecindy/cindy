@@ -1,6 +1,7 @@
 import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName, isHookSchedulerOrigin, redactSensitiveText,
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent } from './protocol.generated';
+import { readBotDirectMessageMeta } from './protocol.generated';
 import { toolLabels } from './taskWork';
 import { feedbackText } from './interfaceFeedback';
 import { editSource } from './messageEdit';
@@ -212,6 +213,12 @@ export function taskPage(rows, task, viewer = {}) {
       const title = feedbackText(outcome === 'failed' ? 'resume_failed' : outcome === 'succeeded' ? 'resume_succeeded' : 'resume_neutral');
       page.push({ id: row.id, clientId: row.clientId || '', role: 'auto-resume', title,
         boundary: isTurnBoundary(row), realUser: false, createdAt: messageTimestamp(row.createdAt) });
+      continue;
+    }
+    const direct = row.role === 'assistant' && readBotDirectMessageMeta(row.agentMeta?.botDirectMessage);
+    if (direct) {
+      page.push({id:row.id,clientId:row.clientId || '',role:'assistant',title:direct.preview || direct.peerBotName || direct.peerBotId,
+        createdAt:messageTimestamp(row.createdAt),direct});
       continue;
     }
     const call = row.role === 'assistant' && readVoiceCallRecord(row.agentMeta?.voiceCall);

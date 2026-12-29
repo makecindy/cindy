@@ -8473,7 +8473,50 @@ test('management view supports peer update, machine status, session import and s
   assert.equal(runs[1].run.finishedAt, '');
   assert.equal(runs[1].run.summary, '');
   assert.equal(runs[1].run.error, 'Timed out');
+  await assert.rejects(schView.updateRuns('sch-2','run-1'));
+  await assert.rejects(schView.updateRuns('sch-1','unknown'));
+  await schView.updateRuns('sch-1');
+  await schView.updateRuns('sch-1','run-2');
+  assert.deepEqual(peerCalls.filter(([,channel])=>['maker:schedule:delete-run','maker:schedule:mark-schedule-runs-read','maker:schedule:delete'].includes(channel)),[
+    ['mac-4','maker:schedule:mark-schedule-runs-read',['sch-1']],
+    ['mac-4','maker:schedule:delete-run',['run-2']],
+  ]);
   schView.close();
+});
+
+test('direct records bind both bots to the source card and rename only active topics of the current companion', async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,taskPage}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#direct-history');
+  const app=new Workspace(()=>{}), calls=[];
+  const direct={v:1,threadId:'thread',viewerBotId:'author',peerBotId:'reader',peerBotName:'Reader',direction:'sent',sequence:1,preview:'Hello'};
+  const messages=taskPage([{id:'message',role:'assistant',sessionId:'root',agentMeta:{botDirectMessage:direct},content:'Hello'}],'root');
+  assert.equal(messages[0].direct.threadId,'thread');
+  app.session={id:'owner'};
+  app.companion={host:'desk',id:'author',key:'author'};
+  app.show({account:'owner',device:'desk',task:'root',taskCompanion:app.companion,linked:true,messages});
+  let peer='reader';
+  app.invoke=async(channel,args)=>{
+    calls.push([channel,args]);
+    if(channel==='maker:bot-direct-message-thread:get')return {ok:true,thread:{id:'thread',botAId:'author',botBId:peer,
+      messages:[{id:'m',senderBotId:'author',recipientBotId:'reader',content:'Hello'}]}};
+    if(channel==='local-db:bots:get')return {dmThreadsSupported:true,canonicalSessionId:'root',sessions:[
+      {id:'topic',role:'thread',status:'active',threadRoot:{rootSessionId:'root'},title:'My topic'},
+      {id:'closed',role:'thread',status:'archived',threadRoot:{rootSessionId:'root'}}]};
+    if(channel==='local-db:sessions:get-many')return [{id:'topic',source:'bot',status:'active',title:'Current name'}];
+    if(channel==='local-db:sessions:get')return {id:'topic',source:'bot',status:'active'};
+    if(channel==='local-db:sessions:patch-meta')return {id:'topic',title:args[1].title};
+    assert.fail(channel);
+  };
+  assert.equal((await app.directMessages('message'))[0].detail,'Hello');
+  assert.deepEqual(calls[0][1],['thread','author']);
+  peer='different';
+  await assert.rejects(app.directMessages('message'));
+  await assert.rejects(app.directMessages('missing'));
+  assert.deepEqual((await app.topicRows()).map(row=>[row.id,row.title]),[['topic','Current name']]);
+  await assert.rejects(app.topicAction('closed','new'));
+  await assert.rejects(app.topicAction('topic',' '));
+  await app.topicAction('topic','New title');
+  assert.deepEqual(calls.at(-1),['local-db:sessions:patch-meta',['topic',{title:'New title'}]]);
 });
 
 test('group profile management updates topic, description, assistant, avatar and revokes invites', async t => {
