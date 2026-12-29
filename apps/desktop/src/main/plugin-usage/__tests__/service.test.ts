@@ -332,7 +332,7 @@ it('counts only observed tool terminals in their original time bucket and keeps 
   service.accept(handle, 'execution', 'private-operation', 'private-session', now - 1, 'execution');
   service.accept(handle, 'lost', 'private-operation', 'private-session', now - 1, 'tool', undefined, 'user', true);
   await service.summary(handle.subjectId);
-  await vi.advanceTimersByTimeAsync(630_001);
+  await vi.advanceTimersByTimeAsync(635_000);
   const project = () => reporting.send.mock.calls.flatMap(([, rows]) => rows as PluginUsageBucketV2[])
     .map(({ eventId: _, ...row }) => row);
   const expectedStart = new Date(now - 600_000).toISOString();
@@ -344,7 +344,7 @@ it('counts only observed tool terminals in their original time bucket and keeps 
     { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 1 },
   ]);
   service.settle(handle, 'lost', 'failed');
-  await vi.advanceTimersByTimeAsync(630_001);
+  await vi.advanceTimersByTimeAsync(635_000);
   expect(project()).toEqual(uploaded);
 });
 

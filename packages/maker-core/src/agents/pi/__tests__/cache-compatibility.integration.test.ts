@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { PiAgent, piExtraDirsPrompt } from '../index.js';
-import type { AgentDeps, AgentSessionHandle } from '../../base-agent.js';
+import { MODEL_REQUEST_CONTROL, type AgentDeps, type AgentSessionHandle } from '../../base-agent.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 const binary = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../../apps/pi-bin', process.platform + '-' + process.arch, process.platform === 'win32' ? 'pi.exe' : 'pi');
@@ -103,7 +103,16 @@ describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTT
       ] });
       expect(await finish()).toMatchObject({ type: 'done', data: { status: 'completed' } });
       const recent = mode === 'no-history' ? '' : mode === 'still-large' ? '界'.repeat(136000) : 'B'.repeat(81000);
-      await handle.send({ type: 'user', content: 'List machines exactly once' + recent });
+      await handle.send(
+        { type: 'user', content: 'List machines exactly once' + recent },
+        {
+          [MODEL_REQUEST_CONTROL]: async ({ phase, request }) => phase === 'payload'
+            && Array.isArray(request?.input)
+            && request.input.some(row => (row as { type?: unknown } | null)?.type === 'function_call_output')
+            ? { request: { ...request, instructions: String(request.instructions ?? '') + ' ' } }
+            : {},
+        },
+      );
       const terminal = await finish();
       expect(toolCalls).toBe(1);
       expect(received[1].match(/input_image/g)).toHaveLength(2);

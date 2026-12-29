@@ -1911,6 +1911,36 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it.each([
+    { reason: 'timeout', dismissed: undefined },
+    { reason: 'User denied', dismissed: undefined },
+    { reason: 'wechat_user_denied', dismissed: true },
+  ])('denies the plan and keeps only user-written feedback as intent ($reason)', async ({ reason, dismissed }) => {
+    const reviewAutoPermissionAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const { handle, queryOptions } = await startPlanSession(true, { reviewAutoPermissionAction }, 'auto');
+    let reviewed = false;
+    handle.setInteractionResolver(async (req): Promise<InteractionDecision> => {
+      if (req.kind !== 'plan_review') return { kind: 'permission', behavior: 'allow' };
+      if (reviewed) return { kind: 'plan_review', behavior: 'allow' };
+      reviewed = true;
+      return { kind: 'plan_review', behavior: 'deny', reason, dismissed };
+    });
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+    await handle.send({ type: 'user', content: 'Refactor the parser' });
+    await expect(canUseTool('ExitPlanMode', { plan: 'draft' }, { toolUseID: 'denied' }))
+      .resolves.toMatchObject({ behavior: 'deny', message: reason });
+    await canUseTool('ExitPlanMode', { plan: 'final' }, { toolUseID: 'approved' });
+    await canUseTool('Bash', { command: 'npx tsc --noEmit' }, { toolUseID: 'check' });
+    expect(reviewAutoPermissionAction).toHaveBeenCalledWith(expect.objectContaining({
+      userIntent: {
+        earlierUserMessages: dismissed ? ['Refactor the parser'] : ['Refactor the parser', reason],
+        currentUserMessage: 'Approved plan:\nfinal',
+      },
+    }));
+    await handle.close();
+  });
+
   it('merges user plan edits and feedback into capability routing', async () => {
     const capabilityRouting = {
       overrides: [
