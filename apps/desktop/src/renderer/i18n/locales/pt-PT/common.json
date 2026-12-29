@@ -10965,7 +10965,7 @@
       "uninstall": "Desinstalar",
       "uninstallConfirm": {
         "title": "Desinstalar «{{name}}»?",
-        "description": "O painel e as capacidades serão removidos. A posição no esquema é mantida e restaurada se o instalar novamente.",
+        "description": "O painel e as capacidades serão removidos, e as definições, informações de início de sessão e ficheiros guardados deste plugin serão eliminados permanentemente. Esta ação não pode ser anulada. A biblioteca e a posição no esquema são mantidas; se o instalar novamente, terá de o configurar e iniciar sessão novamente.",
         "cancel": "Cancelar"
       },
       "setupGate": {

@@ -10858,7 +10858,7 @@
       "uninstall": "Deinstallieren",
       "uninstallConfirm": {
         "title": "„{{name}}“ deinstallieren?",
-        "description": "Das Panel und die Funktionen werden entfernt. Die Position im Layout bleibt gespeichert und wird bei einer erneuten Installation wiederhergestellt.",
+        "description": "Das Panel und die Funktionen werden entfernt, und die Einstellungen, Anmeldedaten und gespeicherten Dateien dieses Plugins werden dauerhaft gelöscht. Dies kann nicht rückgängig gemacht werden. Die Bibliothek und die Position im Layout bleiben erhalten; nach einer erneuten Installation sind Einrichtung und Anmeldung erneut erforderlich.",
         "cancel": "Abbrechen"
       },
       "setupGate": {

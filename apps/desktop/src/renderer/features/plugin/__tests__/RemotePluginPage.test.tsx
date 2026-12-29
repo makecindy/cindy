@@ -1017,6 +1017,15 @@ describe('selected plugin host', () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));
     fireEvent.click(screen.getByText('Uninstall'));
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'settings.ghosts.remote.uninstallOn',
+        description: 'settings.ghosts.uninstallConfirm.description',
+        confirmText: 'settings.ghosts.remote.uninstall',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
     await waitFor(() =>
       expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(true),
     );

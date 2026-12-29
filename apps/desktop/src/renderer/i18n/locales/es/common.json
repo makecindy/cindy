@@ -10965,7 +10965,7 @@
       "uninstall": "Desinstalar",
       "uninstallConfirm": {
         "title": "¿Desinstalar “{{name}}”?",
-        "description": "Se eliminarán su panel y sus capacidades. Su lugar en el diseño se conservará y se restaurará si lo vuelves a instalar.",
+        "description": "Se eliminarán su panel y sus capacidades, y se borrarán de forma permanente la configuración, la información de inicio de sesión y los archivos guardados de este complemento. Esta acción no se puede deshacer. Se conservarán su biblioteca y su lugar en el diseño; si vuelves a instalarlo, tendrás que configurarlo e iniciar sesión de nuevo.",
         "cancel": "Cancelar"
       },
       "setupGate": {
