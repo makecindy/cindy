@@ -36,6 +36,7 @@ import {
   areAttachedFileSnapshotsEqual,
   captureDraftDiscardToken,
   getDraft,
+  holdDraftInlineImages,
   isDraftDiscardTokenCurrent,
   saveDraft,
   subscribeDraftContent,
@@ -566,6 +567,7 @@ export function BotGroupComposer({
     setText('');
     mention.reset();
     const owner = getDataOwnerGeneration();
+    const releaseInlineImages = holdDraftInlineImages(draftKey);
     const fail = (errorKey: string) => {
       onSendSettled?.(attempt.clientId, { ok: false });
       const restoredQuote = attempt.quote ?? null;
@@ -637,6 +639,7 @@ export function BotGroupComposer({
             : 'bots.groupChat.server.requestFailed',
       );
     } finally {
+      releaseInlineImages();
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { sending: false });
       sendingRef.current = false;
       setSending(false);
