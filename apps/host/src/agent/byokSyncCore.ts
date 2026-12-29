@@ -48,6 +48,7 @@ export interface HostByokCoordinatorOptions {
   profileHoldReason?: () => ProfileHold | null;
   profileHoldGeneration?: () => number;
   onStatusChange?: (status: ByokStatus) => void;
+  onReadyCredentialsChanged?: () => void;
   now?: () => number;
 }
 
@@ -91,6 +92,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
         if (closed) return;
         projection.setOwner(userId, realm, orgId, generation);
       },
+      hasReadyCredentials: () => false,
       getStatus() {
         return projection.getStatus();
       },
@@ -160,6 +162,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
       if (closed) return;
       options.onStatusChange?.(nextStatus);
     },
+    onReadyCredentialsChanged: () => { if (!closed) options.onReadyCredentialsChanged?.(); },
     captureOperationFence: captureFence,
     fetch: executor.fetch,
     replace: (owner, connections, directory = connections.map((entry) => entry.provider), live, authoritative, paused) => {
@@ -192,6 +195,7 @@ export function createHostByokCoordinator(options: HostByokCoordinatorOptions) {
           : null;
       syncEngine.setOwner(owner);
     },
+    hasReadyCredentials: () => !closed && syncEngine.hasReadyCredentials(),
     async getStatus(): Promise<ByokStatus> {
       return syncEngine.getStatus();
     },

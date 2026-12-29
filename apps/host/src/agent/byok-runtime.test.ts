@@ -519,14 +519,14 @@ test('admin model revocation, unavailable managed provider, and org departure fa
   assert.equal(f.providerConfig.readKey('byok-acme', 'codex'), FAKE_KEY_A);
 
   const gateway = readByokInferenceBase('byok-acme')!;
-  const platform = requestDeltas.selectGateway(gateway, 'fake-platform-key');
-  const original = requestDeltas.selectGateway(gateway, FAKE_KEY_A);
+  const platform = requestDeltas.retainGateway(gateway, 'fake-platform-key');
+  const original = requestDeltas.retainGateway(gateway, FAKE_KEY_A, 'byok-acme');
   t.after(() => requestDeltas.clear());
   stage = 'revoked-codex-model';
   assert.equal(await f.runtime.sync(), true);
   assert.equal(requestDeltas.isCurrentGateway(original), false);
   assert.equal(requestDeltas.isCurrentGateway(platform), true);
-  const afterRevision = requestDeltas.selectGateway(gateway, FAKE_KEY_A);
+  const afterRevision = requestDeltas.retainGateway(gateway, FAKE_KEY_A, 'byok-acme');
   assert.equal(readByokCredential('byok-acme', 'codex'), null);
   assert.equal(f.providerConfig.readKey('byok-acme', 'codex'), null, 'revoked enterprise agent must never fall back to local custom key');
   const viewsAfterRevoke = await f.providerConfig.publicViews(false);

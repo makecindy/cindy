@@ -126,3 +126,43 @@ export function createRequestDeltaStatus(options: { maxTimerMs?: number } = {}) 
     reset,
   };
 }
+
+interface CredentialScope {
+  key: string;
+  baseUrl: string;
+  platformEndpoint?: string;
+}
+
+export function bindRequestDeltaCredentialScope(
+  status: ReturnType<typeof createRequestDeltaStatus>,
+  currentScope: () => CredentialScope | undefined,
+  request: (baseUrl: string, signal: AbortSignal) => Promise<unknown>,
+) {
+  let previous: CredentialScope | undefined;
+  function reset(): void {
+    previous = undefined;
+    status.reset();
+  }
+  return {
+    reset,
+    refresh(): void {
+      const scope = currentScope();
+      if (!scope) {
+        reset();
+        return;
+      }
+      const lastEndpoint = previous?.key === scope.key ? previous.platformEndpoint : undefined;
+      if (lastEndpoint && scope.platformEndpoint && lastEndpoint !== scope.platformEndpoint) status.reset();
+      previous = { ...scope, platformEndpoint: scope.platformEndpoint ?? lastEndpoint };
+      status.setScope({
+        key: scope.key,
+        isCurrent: () => {
+          const current = currentScope();
+          return current?.key === scope.key &&
+            (!current.platformEndpoint || !previous?.platformEndpoint || current.platformEndpoint === previous.platformEndpoint);
+        },
+        request: signal => request(scope.baseUrl, signal),
+      });
+    },
+  };
+}

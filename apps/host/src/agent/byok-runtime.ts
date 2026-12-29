@@ -52,6 +52,7 @@ export interface HostByokRuntimeOptions {
   assertWritable?: () => void;
   beforeDispatch?: () => (() => void) | undefined;
   onStatusChange?: (status: ByokStatus) => void;
+  onReadyCredentialsChanged?: () => void;
   onCatalogChanged?: () => void;
   onPricingChanged?: () => void;
   onCodexRoutesChanged?: () => void;
@@ -354,6 +355,10 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
     profileHoldReason: options.profileHoldReason,
     profileHoldGeneration: options.profileHoldGeneration,
     onStatusChange: options.onStatusChange,
+    onReadyCredentialsChanged: () => {
+      try { options.onReadyCredentialsChanged?.(); }
+      catch { log.warn('enterprise credential readiness notification failed'); }
+    },
     now,
     executor: isExclusive
       ? {
@@ -450,6 +455,7 @@ export function createHostByokRuntime(options: HostByokRuntimeOptions) {
   return {
     get identity() { return isExclusive ? ownerIdentity : coordinator.identity; },
     get profileMode() { return options.profileMode; },
+    hasReadyCredentials: () => isExclusive && !closed && !isCacheExpired() && coordinator.hasReadyCredentials(),
     setOwner(userId: string | null, realm: string | null, orgId: string | null, generation: number): boolean {
       if (closed) return false;
       const cacheScope = userId && realm && orgId ? JSON.stringify([userId, realm, orgId]) : null;

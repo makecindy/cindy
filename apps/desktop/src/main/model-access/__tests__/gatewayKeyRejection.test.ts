@@ -429,8 +429,8 @@ describe('withCindyGatewayKeyRejectionReport', () => {
 
 describe('replaced gateway key history', () => {
   it('keeps a BYOK delta gateway active when the platform key is replaced', () => {
-    const platform = requestDeltas.selectGateway(endpoint, 'fake-platform-key');
-    const enterprise = requestDeltas.selectGateway(endpoint, 'fake-enterprise-key');
+    const platform = requestDeltas.retainGateway(endpoint, 'fake-platform-key');
+    const enterprise = requestDeltas.retainGateway(endpoint, 'fake-enterprise-key', 'byok-fixture');
     noteCindyGatewayKeyReplaced('fake-platform-key', 'replacement-fake-platform-key');
     expect(requestDeltas.isCurrentGateway(platform)).toBe(false);
     expect(requestDeltas.isCurrentGateway(enterprise)).toBe(true);

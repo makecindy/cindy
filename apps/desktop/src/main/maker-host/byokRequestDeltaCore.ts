@@ -30,6 +30,6 @@ export function resolveByokRequestDelta(
   if (!managed) return null;
   const endpoint = matchManagedByokDeltaEndpoint(ctx.upstreamBase, ctx.headers, managed);
   return endpoint
-    ? { ...managed, endpoint, identity: JSON.stringify([...identity, providerId, getProviderRouteCredentialRevision(providerId)]) }
+    ? { ...managed, providerId, endpoint, identity: JSON.stringify([...identity, providerId, getProviderRouteCredentialRevision(providerId)]) }
     : null;
 }

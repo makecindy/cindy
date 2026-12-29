@@ -4,6 +4,9 @@ const h = vi.hoisted(() => {
   type Pending = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
   const state = {
     auth: { isAuthenticated: true, user: { id: 'user-a' } } as { mode?: string; isAuthenticated: boolean; user: { id: string } | null },
+    platformDisabled: false,
+    byokReady: false,
+    byokReadyChanged: undefined as undefined | (() => void),
     authListeners: [] as Array<(auth: { isAuthenticated: boolean; user: { id: string } | null }) => void>,
     onStatusChange: null as null | ((status: { state: string; source?: string }) => void),
     policy: [] as Array<Pending & { signal?: AbortSignal }>,
@@ -59,7 +62,12 @@ vi.mock('../../plugin-market/service.js', () => ({
 }));
 vi.mock('../byokIpc.js', () => ({ registerByokIpc: () => {} }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: () => {} }));
-vi.mock('../byokRuntime.js', () => ({ createByokRuntime: () => ({ setOwner: () => {}, sync: async () => {}, getStatus: () => ({}) }) }));
+vi.mock('../byokRuntime.js', () => ({
+  createByokRuntime: (...args: Parameters<typeof import('../byokRuntime.js').createByokRuntime>) => {
+    h.state.byokReadyChanged = args[6];
+    return { setOwner: () => {}, sync: async () => {}, getStatus: () => ({}), hasReadyCredentials: () => h.state.byokReady };
+  },
+}));
 vi.mock('../byokCache.js', () => ({ createByokCache: () => ({}) }));
 vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () => ({ getServerEndpoint: () => 'http://gateway.example.test' }) }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
@@ -68,7 +76,7 @@ vi.mock('../../cindy-brain/ghostSetupChangeBus.js', () => ({ getGhostSetupChange
 vi.mock('../mediaModels.js', () => ({ listExecutableMediaModels: h.listExecutableMediaModelsSpy, resetExecutableMediaModelCache: () => {} }));
 vi.mock('../quotaCredentialState.js', () => ({ cloudQuotaOwnerKey: () => 'owner', noteQuotaCredentialStatus: () => {}, setQuotaCredentialStatusReader: () => {} }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
-  migrateLegacyNamespacedModelDisableOverrides: () => {}, onProviderDisableChange: () => () => {}, readModelDisableOverrides: () => ({}),
+  migrateLegacyNamespacedModelDisableOverrides: () => {}, onProviderDisableChange: () => () => {}, readModelDisableOverrides: () => ({ disabledProviders: { xd: h.state.platformDisabled } }),
 }));
 
 import { initModelAccess, resetModelAccessForTest } from '../index.js';
@@ -269,6 +277,38 @@ it('keeps the Desktop delta gate off with cached credentials until authenticated
     for (const listener of h.state.authListeners) listener(h.state.auth);
     expect(desktopRequestDeltaStatus.isEnabled()).toBe(false);
   } finally {
+    resetModelAccessForTest();
+  }
+});
+
+it('looks up delta rollout from BYOK readiness alone when the Desktop platform provider is disabled', async () => {
+  h.state.auth = { mode: 'cloud', isAuthenticated: true, user: { id: 'rollout-user' } };
+  h.state.authListeners = [];
+  h.state.platformDisabled = true;
+  initModelAccess();
+  try {
+    h.state.onStatusChange!({ state: 'disabled', source: 'server' });
+    h.state.byokReadyChanged?.();
+    await Promise.resolve();
+    expect(h.state.policy).toHaveLength(0);
+
+    h.state.byokReady = true;
+    h.state.byokReadyChanged?.();
+    h.state.byokReadyChanged?.();
+    await Promise.resolve();
+    expect(h.state.policy).toHaveLength(1);
+    expect(desktopRequestDeltaStatus.isEnabled()).toBe(false);
+    h.state.policy.shift()!.resolve({ enabled: true });
+    await Promise.resolve();
+    expect(desktopRequestDeltaStatus.isEnabled()).toBe(true);
+
+    h.state.byokReady = false;
+    h.state.byokReadyChanged?.();
+    expect(desktopRequestDeltaStatus.isEnabled()).toBe(false);
+  } finally {
+    h.state.platformDisabled = false;
+    h.state.byokReady = false;
+    h.state.byokReadyChanged = undefined;
     resetModelAccessForTest();
   }
 });

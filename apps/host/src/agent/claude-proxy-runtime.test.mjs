@@ -143,7 +143,7 @@ test('the Host loopback proxy listens on 127.0.0.1 and admits only the credentia
 
 test('real Claude and Pi host routes negotiate delta only for authenticated managed sessions', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
-  const env = await fixture(t, 'claude-pi-delta-host');
+  const env = await fixture(t, 'claude-pi-delta-host', true);
   const runtime = await env.start();
   const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
   const claude = { 'x-api-key': GATEWAY_KEY, authorization: `Bearer ${GATEWAY_KEY}`, 'x-claude-code-session-id': 'sdk-delta' };
@@ -223,29 +223,31 @@ for (const change of ['key', 'account', 'Pi re-registration']) {
   });
 }
 
-test('hosted BYOK and platform conversations retain independent deltas on the same gateway', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('platform and two hosted BYOK providers keep independent deltas while sharing a gateway and key', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const env = await fixture(t, 'hosted-byok-request-delta', true);
-  const id = 'byok-fixture';
-  const model = 'fixture-enterprise/chat';
+  const first = 'byok-first';
+  const second = 'byok-second';
+  const model = id => 'fixture-enterprise/' + id;
   const key = 'fake-enterprise-key';
   const { gatewayEndpoint } = env;
   const runtime = await env.start();
   const agentModels = { 'claude-code': { wireProtocol: 'anthropic-messages' }, pi: { wireProtocol: 'openai-completions' } };
-  setManagedProviders([buildByokProvider({
+  const managed = id => id === first || id === second;
+  setManagedProviders([first, second].map(id => buildByokProvider({
     provider: { id, name: id, connectionRevision: 1, models: [
-      { id: model, mode: 'chat', agents: ['claude-code', 'pi'], currency: 'USD', perAgent: agentModels },
+      { id: model(id), mode: 'chat', agents: ['claude-code', 'pi'], currency: 'USD', perAgent: agentModels },
     ] },
     credential: { providerId: id, status: 'ready', apiKey: key, endpoint: gatewayEndpoint, connectionRevision: 1 },
-  })]);
-  setByokCredentialReader(provider => provider === id ? key : null);
-  setByokEndpointReader(provider => provider === id ? gatewayEndpoint + '/v1' : null);
-  setByokManagedProviderReader(provider => provider === id);
-  setCustomProviderKeyReader(provider => provider === id ? key : null);
-  setSessionProvider('enterprise-claude', id);
+  })));
+  setByokCredentialReader(provider => managed(provider) ? key : null);
+  setByokEndpointReader(provider => managed(provider) ? gatewayEndpoint + '/v1' : null);
+  setByokManagedProviderReader(managed);
+  setCustomProviderKeyReader(provider => managed(provider) ? key : null);
+  setSessionProvider('enterprise-claude', first);
   env.tasks.set('enterprise-sdk', 'enterprise-claude');
   env.tasks.set('platform-sdk', 'platform-claude');
-  t.after(runtime.registerPiProxySession('enterprise-pi', 'pi-fixture-token', () => id));
+  t.after(runtime.registerPiProxySession('enterprise-pi', 'pi-fixture-token', () => second));
   t.after(() => {
     setByokManagedProviderReader(() => false);
     setByokCredentialReader(() => null);
@@ -259,10 +261,10 @@ test('hosted BYOK and platform conversations retain independent deltas on the sa
   const headers = { 'x-api-key': runtime.gatewayInboundSecret() };
   const send = async (lane, marker) => {
     const messages = [{ role: 'user', content: corpus + '/' + marker }];
-    const input = { model: lane === 'platform' ? 'claude-sonnet-4-5' : model, max_tokens: 8, messages };
+    const input = { model: lane === 'platform' ? 'claude-sonnet-4-5' : model(lane === 'pi' ? second : first), max_tokens: 8, messages };
     const response = lane === 'pi'
       ? await post(runtime, { ...headers, 'x-cindy-pi-session-id': 'enterprise-pi', 'x-cindy-pi-session-token': 'pi-fixture-token',
-        'x-cindy-pi-provider-id': id }, input, '/v1/chat/completions')
+        'x-cindy-pi-provider-id': second }, input, '/v1/chat/completions')
       : await post(runtime, { ...headers, 'x-claude-code-session-id': lane === 'platform' ? 'platform-sdk' : 'enterprise-sdk' }, input, '/v1/messages?beta=true');
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('x-delta-version'), null);
@@ -292,7 +294,7 @@ test('hosted BYOK and platform conversations retain independent deltas on the sa
 
 test('closing one host proxy preserves another proxy’s managed delta session', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
-  const env = await fixture(t, 'delta-dispose-isolation');
+  const env = await fixture(t, 'delta-dispose-isolation', true);
   const other = await env.start();
   const active = await env.start();
   const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
@@ -308,6 +310,7 @@ test('closing one host proxy preserves another proxy’s managed delta session',
   assert.equal(resumed.status, 200);
   await resumed.text();
   assert.equal(env.requests.at(-1).headers['x-delta-session'], session);
+  assert.ok(env.requests.at(-1).headers['x-delta-base']);
 });
 
 test('Pi host rebuild starts with a full body while a surviving host still sends a delta', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -348,7 +351,7 @@ test('the last managed host close drops the process-wide delta cache', { timeout
   assert.equal(response.status, 200);
   await response.text();
   assert.equal(env.requests.at(-1).headers['x-delta-accept'], '1');
-  const gateway = requestDeltas.selectGateway(env.gatewayEndpoint, GATEWAY_KEY);
+  const gateway = requestDeltas.retainGateway(env.gatewayEndpoint, GATEWAY_KEY);
   await runtime.close();
   assert.equal(requestDeltas.isCurrentGateway(gateway), false);
 });

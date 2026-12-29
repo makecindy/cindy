@@ -1759,6 +1759,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     assertWritable: assertHostIpcWritable,
     beforeDispatch: () => modelOperation.current(),
+    onReadyCredentialsChanged: () => modelAccess?.refreshRequestDeltaScope(),
     onCatalogChanged: () => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
       agentGraph?.refreshModels();
@@ -1774,7 +1775,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   refreshByokOwner();
   const providerSecrets = providerConfig.builtinStore;
   const modelKeyWriter = providerConfig.builtinApiKeyWriter(ownerId);
-  let modelAccessApiBaseUrl: string | undefined;
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
     cloudAuthenticated: !localOwner,
     readKey: () => providerSecrets.get('xd'),
@@ -1786,14 +1786,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     request: (route, method, signal) => {
       const baseUrl = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
-      modelAccessApiBaseUrl = baseUrl;
       if (!baseUrl) throw new Error('Model access endpoint is unavailable');
       const beforeDispatch = modelOperation.current();
       return serverApi(route, { baseUrl, method, signal, redactErrorDetails: true, beforeDispatch,
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
     },
     requestDelta: {
-      baseUrl: () => modelAccessApiBaseUrl,
+      baseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+      hasReadyByokCredentials: () => byokProjection?.hasReadyCredentials() ?? false,
       query: (baseUrl, signal) => serverApi(REQUEST_DELTA_PATH, requestDeltaApiOptions(baseUrl, signal)),
     },
     publish: status => {

@@ -133,6 +133,7 @@ interface DeltaBase {
 interface DeltaGateway {
   readonly key: string;
   cooldownUntil: number;
+  requests: number;
 }
 
 interface DeltaScope {
@@ -179,21 +180,27 @@ export class RequestDeltaStore {
     this.scheduleExpiry();
   }
 
-  private gatewayKey(gateway: string, credential: string): string {
-    return createHash('sha256').update(JSON.stringify([gateway.replace(/\/+$/, '').replace(/\/v1$/, ''), credential])).digest('hex');
+  private gatewayKey(gateway: string, credential: string, providerId?: string): string {
+    return createHash('sha256').update(JSON.stringify([
+      gateway.replace(/\/+$/, '').replace(/\/v1$/, ''), credential, providerId ?? null,
+    ])).digest('hex');
   }
 
-  selectGateway(gateway: string, credential: string): DeltaGateway {
-    const key = this.gatewayKey(gateway, credential);
-    const current = this.gateways.get(key);
-    if (current) return current;
-    const selected = { key, cooldownUntil: 0 };
+  retainGateway(gateway: string, credential: string, providerId?: string): DeltaGateway {
+    const key = this.gatewayKey(gateway, credential, providerId);
+    const selected = this.gateways.get(key) ?? { key, cooldownUntil: 0, requests: 0 };
     this.gateways.set(key, selected);
+    selected.requests++;
     return selected;
   }
 
-  clearGateway(gateway: string, credential: string): void {
-    const key = this.gatewayKey(gateway, credential);
+  releaseGateway(gateway: DeltaGateway): void {
+    gateway.requests--;
+    if (this.isCurrentGateway(gateway)) this.scheduleExpiry();
+  }
+
+  clearGateway(gateway: string, credential: string, providerId?: string): void {
+    const key = this.gatewayKey(gateway, credential, providerId);
     if (!this.gateways.delete(key)) return;
     for (const [scope, state] of this.scopes) {
       if (state.gateway.key === key) this.remove(scope);
@@ -202,8 +209,6 @@ export class RequestDeltaStore {
   }
 
   async prepare(input: {
-    gateway: string;
-    credential: string;
     identity: string;
     upstream: string;
     path: string;
@@ -211,7 +216,7 @@ export class RequestDeltaStore {
     model: string;
     body: Buffer;
     forceFull?: boolean;
-  }, gateway = this.selectGateway(input.gateway, input.credential)): Promise<DeltaDispatch | undefined> {
+  }, gateway: DeltaGateway): Promise<DeltaDispatch | undefined> {
     if (!this.isCurrentGateway(gateway)) return;
     const now = this.now();
     if (now < gateway.cooldownUntil) return;
@@ -322,7 +327,10 @@ export class RequestDeltaStore {
     const state = this.current(dispatch);
     if (!state) return;
     const { baseSequence, confirmed, sequence } = dispatch;
-    if (state.base && (state.base.sequence === baseSequence || (confirmed && state.base.sequence === sequence))) this.dropBase(state);
+    if (state.base && (state.base.sequence === baseSequence || (confirmed && state.base.sequence === sequence))) {
+      this.dropBase(state);
+      this.scheduleExpiry();
+    }
   }
 
   cooldown(dispatch: DeltaDispatch): void {
@@ -369,12 +377,26 @@ export class RequestDeltaStore {
   private scheduleExpiry(): void {
     clearTimeout(this.expiryTimer);
     this.expiryTimer = undefined;
-    if (this.scopes.size === 0) return;
-    const expiresAt = Math.min(...Array.from(this.scopes.values(), scope => scope.expiresAt));
+    const now = this.now();
+    const cached = new Set<DeltaGateway>();
+    for (const scope of this.scopes.values()) {
+      if (scope.base) cached.add(scope.gateway);
+    }
+    let expiresAt = Infinity;
+    for (const [key, gateway] of this.gateways) {
+      if (gateway.requests || cached.has(gateway)) continue;
+      if (gateway.cooldownUntil <= now) this.gateways.delete(key);
+      else expiresAt = Math.min(expiresAt, gateway.cooldownUntil);
+    }
+    for (const [key, scope] of this.scopes) {
+      if (this.isCurrentGateway(scope.gateway)) expiresAt = Math.min(expiresAt, scope.expiresAt);
+      else this.remove(key);
+    }
+    if (!Number.isFinite(expiresAt)) return;
     this.expiryTimer = setTimeout(() => {
       this.evictExpired(this.now());
       this.scheduleExpiry();
-    }, Math.max(1, expiresAt - this.now()));
+    }, Math.max(1, expiresAt - now));
     this.expiryTimer.unref();
   }
 }
@@ -382,6 +404,7 @@ export class RequestDeltaStore {
 export const requestDeltas = new RequestDeltaStore();
 export const clearManagedRequestDeltas = (): void => requestDeltas.clear();
 
-export const clearManagedRequestDeltaGateway = (gateway: string, credential: string): void => requestDeltas.clearGateway(gateway, credential);
+export const clearManagedRequestDeltaGateway = (gateway: string, credential: string, providerId?: string): void =>
+  requestDeltas.clearGateway(gateway, credential, providerId);
 
 export const discardManagedRequestDeltaBases = (): void => requestDeltas.discardBases();

@@ -90,7 +90,7 @@ export function invalidateByokRequestDeltaGateways(
 ): void {
   for (const id of changedProviders) {
     const credential = previous.get(id)?.credential;
-    if (credential) clearManagedRequestDeltaGateway(credential.endpoint, credential.apiKey);
+    if (credential) clearManagedRequestDeltaGateway(credential.endpoint, credential.apiKey, id);
   }
 }
 

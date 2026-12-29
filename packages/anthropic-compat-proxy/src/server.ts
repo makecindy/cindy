@@ -919,7 +919,7 @@ interface DeltaForward {
   route: RoutingDecision | null;
   retried: boolean;
   fence?: {
-    gateway: ReturnType<typeof requestDeltas.selectGateway>;
+    gateway: ReturnType<typeof requestDeltas.retainGateway>;
     validate: (ctx: Parameters<NonNullable<ProxyOptions['resolveDeltaContext']>>[0]) => boolean;
   };
 }
@@ -979,7 +979,7 @@ async function sendForward(
   deltaRetryMode?: 'refresh' | 'cooldown',
 ): Promise<void> {
   const { clientRes, logger, reqId, forwardLifecycle } = client;
-  if (!body) return;
+  if (!body || clientRes.destroyed || clientRes.writableEnded) return;
   const notifyForwardLifecycle = (notify: () => void): void => {
     try {
       notify();
@@ -1072,7 +1072,8 @@ async function sendForward(
       const model = (requestMeta ??= readRequestMeta()).model;
       if (model) {
         if (!deltaForward.fence) {
-          const gateway = requestDeltas.selectGateway(managed.gateway, managed.credential);
+          const gateway = requestDeltas.retainGateway(managed.gateway, managed.credential, managed.providerId);
+          clientRes.once('close', () => requestDeltas.releaseGateway(gateway));
           deltaForward.fence = {
             gateway,
             validate: ctx => {
@@ -1080,12 +1081,13 @@ async function sendForward(
               return requestDeltas.isCurrentGateway(gateway) && !!current &&
                 current.gateway === managed.gateway && current.credential === managed.credential &&
                 current.endpoint === managed.endpoint && current.identity === managed.identity &&
+                current.providerId === managed.providerId &&
                 managedDeltaRoute(ctx.upstreamBase, managed.endpoint, ctx.headers, managed.credential);
             },
           };
         }
         delta = await requestDeltas.prepare({
-          ...managed, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
+          identity: managed.identity, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
           forceFull: deltaForward.retried,
         }, deltaForward.fence.gateway);
         try {

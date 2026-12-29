@@ -642,6 +642,72 @@ describe('managed delta HTTP forwarding', () => {
     }
   });
 
+  it.each(['revision', 'revocation'].flatMap(change => ['comparison', 'miss recovery'].map(phase => [change, phase] as const)))(
+    'keeps a sibling with the same key active during %s and %s', async (change, phase) => {
+      const enterprise = 'fixture-shared-organization-key';
+      const primary = 'byok-first';
+      const sibling = 'byok-second';
+      let revision = 1;
+      let revoked = false;
+      let endpoint: string;
+      const updateFirst = () => {
+        clearManagedRequestDeltaGateway(endpoint, enterprise, primary);
+        if (change === 'revision') revision++;
+        else revoked = true;
+      };
+      const { post, calls, executed } = await setup([{}, {}, {}, ...(phase === 'miss recovery' ? [
+        { rejectDelta: 'miss', beforeReply: updateFirst },
+      ] : [])], base => {
+        endpoint = base;
+        return { resolveDeltaContext: ({ request }) => {
+          const providerId = request.headers['x-fixture-provider'];
+          if (providerId === primary && revoked) return null;
+          const credential = providerId ? enterprise : 'fixture-key';
+          return { gateway: base, endpoint: base, credential, providerId,
+            identity: providerId === primary ? 'primary-' + revision : providerId ?? 'platform' };
+        } };
+      });
+      const turn = (marker: string, providerId?: string) => post(body(marker), providerId
+        ? { authorization: `Bearer ${enterprise}`, 'x-fixture-provider': providerId } : {});
+      await Promise.all([turn('platform seed'), turn('first seed', primary), turn('second seed', sibling)]
+        .map(async pending => { const res = await pending; expect(res.status).toBe(200); await res.text(); }));
+
+      const prepare = requestDeltas.prepare.bind(requestDeltas);
+      const delay = vi.spyOn(requestDeltas, 'prepare').mockImplementation(async (...args) => {
+        const result = await prepare(...args);
+        if (phase === 'comparison' && args[0].identity === sibling) {
+          expect(result?.sentDelta).toBe(true);
+          updateFirst();
+        }
+        return result;
+      });
+      try {
+        const response = await turn('sibling continuation', sibling);
+        expect(response.status).toBe(200);
+        await response.text();
+      } finally {
+        delay.mockRestore();
+      }
+      const continuation = calls.slice(3);
+      expect(continuation.map(call => Boolean(call.headers['x-delta-base']))).toEqual(
+        phase === 'comparison' ? [true] : [true, false]);
+      expect(executed.filter(value => value === body('sibling continuation'))).toHaveLength(1);
+      await (await turn('platform continuation')).text();
+      expect(calls.at(-1)?.headers['x-delta-base']).toBeDefined();
+
+      if (revoked) {
+        await (await turn('first revoked', primary)).text();
+        expect(deltaHeaders(calls.at(-1)!.headers)).toEqual([]);
+        revoked = false;
+      }
+      await (await turn('first after change', primary)).text();
+      expect(calls.at(-1)?.headers['x-delta-accept']).toBe('1');
+      expect(calls.at(-1)?.headers['x-delta-base']).toBeUndefined();
+      expect((await turn('sibling again', sibling)).status).toBe(200);
+      expect(calls.at(-1)?.headers['x-delta-base']).toBeDefined();
+    },
+  );
+
   it('preserves model and credential boundaries when history is trimmed', async () => {
     const { post, calls, rotate } = await setup();
     await post(body('old-history' + fixture));

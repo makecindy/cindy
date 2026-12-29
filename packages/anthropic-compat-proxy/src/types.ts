@@ -148,6 +148,7 @@ export interface OutboundDeltaContext {
 }
 
 export interface ManagedDeltaContext {
+  readonly providerId?: string;
   readonly gateway: string;
   readonly endpoint: string;
   readonly credential: string;

@@ -6,7 +6,7 @@ import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-
 import { createGatewayKeyRejectionReporter, keyFingerprint } from '../../../desktop/src/main/model-access/gatewayKeyRejectionCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
-import { createRequestDeltaStatus } from '../../../desktop/src/main/model-access/requestDeltaStatusCore.js';
+import { bindRequestDeltaCredentialScope, createRequestDeltaStatus } from '../../../desktop/src/main/model-access/requestDeltaStatusCore.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import type { ModelAccessStatus } from '../../../desktop/src/shared/modelAccess.js';
 import { heldCredentialMessage } from './held-credentials.js';
@@ -20,6 +20,7 @@ export function createHostModelAccess(options: {
   request(path: string, method: 'GET' | 'POST', signal?: AbortSignal): Promise<CredentialsPayload>;
   requestDelta?: {
     baseUrl(): string | undefined;
+    hasReadyByokCredentials?(): boolean;
     query(baseUrl: string, signal: AbortSignal): Promise<unknown>;
   };
   publish(status: ModelAccessStatus): void;
@@ -37,25 +38,31 @@ export function createHostModelAccess(options: {
   const check = () => { if (!current()) throw new Error('MODEL_ACCESS_OWNER_CHANGED'); };
   const enabled = () => cloudAuthenticated && current() && !isProviderDisabled(readModelDisableOverrides(), 'xd');
   const deltaStatus = createRequestDeltaStatus({ maxTimerMs: 30_000 });
-  const stopDeltaSession = options.requestDelta ? onAppSessionInvalidated(deltaStatus.reset) : undefined;
+  let requestDeltaPlatformReady = false;
+  const requestDelta = options.requestDelta;
+  const deltaCredentials = requestDelta && bindRequestDeltaCredentialScope(
+    deltaStatus,
+    () => {
+      if (!cloudAuthenticated || !current()) return;
+      const platformEndpoint = requestDeltaPlatformReady && enabled()
+        ? metadata.getServerEndpoint() ?? undefined : undefined;
+      if (!platformEndpoint && !requestDelta.hasReadyByokCredentials?.()) return;
+      const baseUrl = requestDelta.baseUrl();
+      return baseUrl ? { key: JSON.stringify([owner, baseUrl]), baseUrl, platformEndpoint } : undefined;
+    },
+    (baseUrl, signal) => requestDelta.query(baseUrl, signal),
+  );
+  const resetDeltaCredentials = () => { requestDeltaPlatformReady = false; deltaCredentials?.reset(); };
+  const stopDeltaSession = requestDelta ? onAppSessionInvalidated(resetDeltaCredentials) : undefined;
   const held = () => options.isProfileHeld();
 
   function noteRequestDeltaCredentials(status: ModelAccessStatus): void {
-    const port = options.requestDelta;
-    if (!port) return;
     if (status.source !== 'server' || status.state === 'disabled' || status.state === 'unsupported' || status.state === 'idle') {
-      deltaStatus.reset();
-      return;
+      requestDeltaPlatformReady = false;
+    } else if (status.state === 'ok') {
+      requestDeltaPlatformReady = true;
     }
-    if (status.state !== 'ok' || !enabled()) return;
-    const endpoint = metadata.getServerEndpoint();
-    const baseUrl = port.baseUrl();
-    if (!endpoint || !baseUrl) return;
-    deltaStatus.setScope({
-      key: JSON.stringify([baseUrl, endpoint]),
-      isCurrent: () => enabled() && metadata.getServerEndpoint() === endpoint && port.baseUrl() === baseUrl,
-      request: signal => port.query(baseUrl, signal),
-    });
+    deltaCredentials?.refresh();
   }
   let pendingSync: 'silent' | 'normal' | null = null;
   const heldRefusal = () => holdError(heldCredentialMessage('the Cindy AI Key is not synchronized'));
@@ -151,6 +158,7 @@ export function createHostModelAccess(options: {
       return status;
     },
     resumeAfterProfileHold: resume,
+    refreshRequestDeltaScope: () => deltaCredentials?.refresh(),
     async start() {
       check();
       if (!cloudAuthenticated) {
@@ -158,12 +166,13 @@ export function createHostModelAccess(options: {
         return sync.getStatus();
       }
       sync.handleAuthChange({ isAuthenticated: true, userId: options.ownerId, realm: options.region });
+      deltaCredentials?.refresh();
       const status = await sync.sync(); check(); return status;
     },
     close() {
       closed = true;
       stopDeltaSession?.();
-      deltaStatus.reset();
+      resetDeltaCredentials();
       sync.handleAuthChange({ isAuthenticated: false, userId: null, realm: null });
       replaced.clear();
     },

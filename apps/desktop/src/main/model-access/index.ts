@@ -83,7 +83,7 @@ import {
 } from './mediaModels.js';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { desktopRequestDeltaStatus } from './requestDeltaStatus.desktop.js';
-import { REQUEST_DELTA_PATH, requestDeltaApiOptions } from './requestDeltaStatusCore.js';
+import { bindRequestDeltaCredentialScope, REQUEST_DELTA_PATH, requestDeltaApiOptions } from './requestDeltaStatusCore.js';
 import { noteModelAccessSyncState } from './readiness.js';
 export { isModelAccessReady, isModelAccessTransientlyUnavailable } from './readiness.js';
 
@@ -91,35 +91,43 @@ const log = createLogger('modelAccess');
 
 const CREDENTIALS_PATH = '/api/model-access/credentials';
 
+let requestDeltaPlatformReady = false;
+
 function currentRequestDeltaScope() {
   try {
     const { mode, isAuthenticated, user } = authManager.getAuthState();
     if (mode !== 'cloud' || !isAuthenticated || !user?.id || isAppSessionBoundaryPending()
-      || authManager.isPassiveSharedUserDataInstance() || isProviderDisabled(readModelDisableOverrides(), 'xd')) return;
-    const endpoint = getModelAccessCredentialsStore().getServerEndpoint();
-    if (!endpoint) return;
+      || authManager.isPassiveSharedUserDataInstance()) return;
+    const platformEndpoint = requestDeltaPlatformReady && !isProviderDisabled(readModelDisableOverrides(), 'xd')
+      ? getModelAccessCredentialsStore().getServerEndpoint() ?? undefined : undefined;
+    if (!platformEndpoint && !byokRuntime?.hasReadyCredentials()) return;
     const baseUrl = getClientEndpoint('modelAccessApiBaseUrl');
     if (!baseUrl) return;
-    const key = JSON.stringify([getActiveAppSession().generation, user.id, user.orgId, authManager.getActiveAuthRealm(), baseUrl, endpoint]);
-    return { baseUrl, key };
+    const key = JSON.stringify([getActiveAppSession().generation, user.id, user.orgId, authManager.getActiveAuthRealm(), baseUrl]);
+    return { baseUrl, key, platformEndpoint };
   } catch {
     return;
   }
 }
 
+const requestDeltaCredentials = bindRequestDeltaCredentialScope(
+  desktopRequestDeltaStatus,
+  currentRequestDeltaScope,
+  (baseUrl, signal) => serverApiFetch<unknown>(REQUEST_DELTA_PATH, requestDeltaApiOptions(baseUrl, signal)),
+);
+
+function resetRequestDeltaCredentials(): void {
+  requestDeltaPlatformReady = false;
+  requestDeltaCredentials.reset();
+}
+
 function noteRequestDeltaCredentials(status: ModelAccessStatus): void {
   if (status.source !== 'server' || status.state === 'disabled' || status.state === 'unsupported' || status.state === 'idle') {
-    desktopRequestDeltaStatus.reset();
-    return;
+    requestDeltaPlatformReady = false;
+  } else if (status.state === 'ok') {
+    requestDeltaPlatformReady = true;
   }
-  if (status.state !== 'ok') return;
-  const scope = currentRequestDeltaScope();
-  if (!scope) return;
-  desktopRequestDeltaStatus.setScope({
-    key: scope.key,
-    isCurrent: () => currentRequestDeltaScope()?.key === scope.key,
-    request: signal => serverApiFetch<unknown>(REQUEST_DELTA_PATH, requestDeltaApiOptions(scope.baseUrl, signal)),
-  });
+  requestDeltaCredentials.refresh();
 }
 
 function notifyXdProviderKeyChanged(): void {
@@ -581,12 +589,15 @@ export function initModelAccess(): void {
   const sync = getSync();
   stopRequestDeltaListeners?.();
   const stopDeltaResume = onPowerMonitorEvent('resume', desktopRequestDeltaStatus.refreshIfDue);
-  const stopDeltaSession = onAppSessionInvalidated(desktopRequestDeltaStatus.reset);
+  const stopDeltaSession = onAppSessionInvalidated(resetRequestDeltaCredentials);
   stopRequestDeltaListeners = () => { stopDeltaResume(); stopDeltaSession(); };
   unsubscribeProviderDisable?.();
   unsubscribeProviderDisable = onProviderDisableChange((providerId) => {
     if (providerId !== 'xd') return;
-    if (isProviderDisabled(readModelDisableOverrides(), 'xd')) desktopRequestDeltaStatus.reset();
+    if (isProviderDisabled(readModelDisableOverrides(), 'xd')) {
+      requestDeltaPlatformReady = false;
+      requestDeltaCredentials.refresh();
+    }
     sync.handleProviderAccessChange();
   });
   setQuotaCredentialStatusReader(() => {
@@ -638,6 +649,7 @@ export function initModelAccess(): void {
         republishGhostRoster({ projectionOnly: true });
       }
     },
+    requestDeltaCredentials.refresh,
   );
   byokRuntime = byok;
   onXdCindyAutoModelsChanged = () => { void byok.sync(); };
@@ -655,7 +667,7 @@ export function initModelAccess(): void {
       )
     ) {
       authGeneration++;
-      desktopRequestDeltaStatus.reset();
+      resetRequestDeltaCredentials();
       accountTier = null;
       applyGatewayModels([], { suppressEmbeddingFallback: true });
       desktopAnthropicImageCodec.clear();
@@ -738,7 +750,7 @@ export function cloudModelAccessControl(): NonNullable<typeof cloudControl> | nu
 export function resetModelAccessForTest(): void {
   stopRequestDeltaListeners?.();
   stopRequestDeltaListeners = undefined;
-  desktopRequestDeltaStatus.reset();
+  resetRequestDeltaCredentials();
   unsubscribeProviderDisable?.();
   unsubscribeProviderDisable = null;
   byokRuntime = null;

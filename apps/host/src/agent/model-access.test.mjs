@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostModelAccess } from './model-access.ts';
+import { setProviderDisabled } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
 import { effectiveXdGatewayBaseUrl } from '../../../desktop/src/main/model-access/effectiveEndpoint.ts';
 
 function fixture(request, requestDelta) {
@@ -133,4 +134,44 @@ test('managed request delta status follows admitted credentials without delaying
     await Promise.resolve();
     assert.equal(f.service.gateway.requestDeltaEnabled, false);
   } finally { f?.close(); }
+});
+
+test('live BYOK credentials alone trigger one rollout lookup while Cindy AI is disabled', async () => {
+  let ready = false;
+  const lookups = [];
+  const f = fixture(async () => { throw new Error('disabled credential endpoint called'); }, {
+    baseUrl: () => 'https://access.invalid',
+    hasReadyByokCredentials: () => ready,
+    query: (baseUrl, signal) => new Promise(resolve => { lookups.push({ baseUrl, signal, resolve }); }),
+  });
+  try {
+    setProviderDisabled('xd', true);
+    await f.service.start();
+    await Promise.resolve();
+    assert.equal(f.requests, 0);
+    assert.equal(lookups.length, 0);
+    assert.equal(f.service.gateway.requestDeltaEnabled, false);
+
+    ready = true;
+    f.service.refreshRequestDeltaScope();
+    f.service.refreshRequestDeltaScope();
+    await Promise.resolve();
+    assert.deepEqual(lookups.map(({ baseUrl }) => baseUrl), ['https://access.invalid']);
+    assert.equal(f.service.gateway.requestDeltaEnabled, false);
+    lookups[0].resolve({ enabled: true });
+    await Promise.resolve();
+    assert.equal(f.service.gateway.requestDeltaEnabled, true);
+
+    ready = false;
+    f.service.refreshRequestDeltaScope();
+    assert.equal(f.service.gateway.requestDeltaEnabled, false);
+    ready = true;
+    f.service.refreshRequestDeltaScope();
+    await Promise.resolve();
+    assert.equal(lookups.length, 2);
+    lookups[1].resolve({ enabled: false });
+    await Promise.resolve();
+    assert.equal(f.service.gateway.requestDeltaEnabled, false);
+    assert.equal(f.requests, 0);
+  } finally { f.close(); }
 });
