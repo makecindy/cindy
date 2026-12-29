@@ -35,7 +35,8 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {} }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///fixtures/',
@@ -61,6 +62,7 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
 import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
@@ -130,6 +132,35 @@ beforeEach(async () => {
     throw new Error('Unexpected request');
   });
 });
+it.each(['roster', 'group'])('loads the %s when iOS confirms foreground after a background launch', async entry => {
+  h.appState = 'background';
+  showChat = entry === 'group';
+  const close = vi.fn();
+  const opened = vi.fn();
+  vi.stubGlobal('WebSocket', class { constructor() { opened(); } close = close; });
+  try {
+    await render();
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    });
+    expect(h.appState).toBe('background');
+    if (showChat) {
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
+    } else {
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+      expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.startsWith('/v1/conversations?'))).toHaveLength(1);
+    }
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
+    h.appState = 'active';
+    resetAppForegroundStateForTests();
+  }
+});
+
 it('keeps an unchanged direct group timeline stable across refresh and thread hydration', async () => {
   showChat = true; await render();
   const first = chat.state;

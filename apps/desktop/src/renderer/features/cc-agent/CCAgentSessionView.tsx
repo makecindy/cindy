@@ -6564,11 +6564,12 @@ function CCAgentSessionContent({
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let deferredUiAssignment: DeferredUiAssignment | undefined;
-      setRemoteHandoffPreparing(sessionId, true);
       const deviceId = getStickySessionDeviceId(sessionId);
       const goalSubscription = deviceId
         ? createRemoteSessionSubscription(deviceId, sessionId)
         : null;
+      setRemoteHandoffPreparing(sessionId, true);
+      const releaseGoalHandoff = worktreeCreationStore.holdFirstInputHandoff(sessionId);
       try {
         if (goalSubscription) {
           await goalSubscription.subscribe({ reuse: true });
@@ -6633,6 +6634,7 @@ function CCAgentSessionContent({
         }
       } finally {
         setRemoteHandoffPreparing(sessionId, false);
+        releaseGoalHandoff();
         goalSubscription?.release();
       }
     })();
@@ -7895,7 +7897,14 @@ function CCAgentSessionContent({
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
-              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+              <WorktreeCheckoutNotice
+                sessionId={sessionId}
+                style={{ width: inputWidth }}
+                canRequestCheckout={readOnlySnapshot && !pluginEngineTask &&
+                  (session?.agentKind === 'codex' || session?.agentKind === 'cc') &&
+                  !composerBlocked && !takeoverMask && !activeQueueComposerEdit && !cindyMakeInputLocked &&
+                  !shareSelectionActive && !isAgentBusy}
+              />
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (

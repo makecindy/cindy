@@ -2609,7 +2609,7 @@ function LocalPluginCatalogSource({
           revision: catalogDataRevision,
           installedItems: marketSnapshot?.items,
           installedGhosts: ghosts,
-          scope: catalogTab === 'installed' && !query.trim() ? 'official' : effectiveOriginFilter,
+          scope: catalogTab === 'installed' && !query.trim() ? 'all' : effectiveOriginFilter,
           onScope: setOriginFilter,
           showOrganization: showEnterprise,
           visible: active && (!!query.trim() || catalogTab === 'market'),
@@ -2638,7 +2638,7 @@ function LocalPluginCatalogSource({
                 <Button className="mt-5" variant="cta" size="lg"
                   onClick={() => {
                     setQuery('');
-                    setOriginFilter('official');
+                    setOriginFilter('all');
                     setCatalogTab('market');
                   }}>
                   {t('settings.ghosts.page.browseMarket')}
