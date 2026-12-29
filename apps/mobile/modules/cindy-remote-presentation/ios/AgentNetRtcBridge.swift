@@ -458,8 +458,8 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
     let isRelay = localType == "relay" || remoteType == "relay"
     let pairType = Self.formatPairType(localType, remoteType)
     withPeer(connection) { session in
-      session.selectedPairGeneration += 1
-      session.reportRoute((session.relayOnly || isRelay) ? "turn" : "direct", pairType: pairType, pairGeneration: session.selectedPairGeneration)
+      let pairGeneration = session.selectedPairGeneration + 1
+      session.reportRoute((session.relayOnly || isRelay) ? "turn" : "direct", pairType: pairType, pairGeneration: pairGeneration)
     }
   }
 

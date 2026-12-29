@@ -641,8 +641,22 @@ impl Connection {
         accepted
     }
 
-    fn reset_stall_clock_when_work_starts(&mut self, now_us: u64) {
+    fn capped_packet_size(&self) -> usize {
+        (self.max_segment + self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN).min(self.send_packet_size)
+    }
+
+    fn has_capped_in_flight(&self) -> bool {
         if self.in_flight == 0 {
+            return false;
+        }
+        if self.capped_packet_size() == self.send_packet_size {
+            return true;
+        }
+        self.segments.iter().any(|segment| segment.in_flight && segment.data.len() <= self.max_segment)
+    }
+
+    fn reset_stall_clock_when_work_starts(&mut self, now_us: u64) {
+        if !self.has_capped_in_flight() {
             self.progress_at = now_us;
         }
     }
@@ -672,7 +686,7 @@ impl Connection {
         for state in self.send_streams.values() {
             queued[state.priority.value() as usize] += state.pending.len() + state.unacked;
         }
-        let transport_waiting = self.in_flight > 0 || self.next_stream().is_some();
+        let transport_waiting = self.has_capped_in_flight() || self.next_stream().is_some();
         let stalled_us = if transport_waiting { now_us.saturating_sub(self.progress_at) } else { 0 };
         SendProgress { queued, stalled_us }
     }
@@ -1737,7 +1751,7 @@ impl Connection {
         if size > room {
             return None;
         }
-        if count == 0 && (!self.bytes_waiting() || (fin && self.in_flight == 0)) {
+        if count == 0 && (!self.bytes_waiting() || (fin && !self.has_capped_in_flight())) {
             self.reset_stall_clock_when_work_starts(now_us);
         }
         let mut data = self.take_buffer();
@@ -2105,8 +2119,7 @@ impl Connection {
             self.congestion.stop_pacing_catch_up();
         }
         let max_segment = self.max_segment;
-        let capped_packet_size =
-            (max_segment + self.overhead + wire::PACKET_HEADER_LEN + wire::PARITY_HEADER_LEN).min(self.send_packet_size);
+        let capped_packet_size = self.capped_packet_size();
         let oversized_duplicate = capped_packet_size < self.send_packet_size
             && self.next_duplicate().is_some_and(|sn| self.segment_mut(sn).is_some_and(|segment| segment.data.len() > max_segment));
         let oversized_retransmit = !oversized_duplicate
@@ -2535,5 +2548,31 @@ mod tests {
         assert!(matches!(wire::parse_frame(&out[..size], &mut pos), Some(Frame::Parity { .. })));
         assert_eq!(pos, size, "the oversized retransmission must remain queued for its own packet");
         assert_eq!(sender.next_retransmit(), Some((false, 0)));
+    }
+
+    #[test]
+    fn oversized_legacy_in_flight_does_not_stall_deferred_mtu_shrink() {
+        let mut sender = Connection::new(Config::default(), 0);
+        let legacy_stream = sender.open_stream(Priority::Normal).expect("legacy stream");
+        let legacy_payload_len = sender.max_segment - STREAM_HEADER_LEN;
+        assert_eq!(sender.send_stream(0, legacy_stream, &vec![7; legacy_payload_len]), legacy_payload_len);
+        let mut out = vec![0; sender.config.max_packet_size];
+        let legacy_size = sender.poll_transmit(0, &mut out).expect("pre-cap packet");
+        assert!(legacy_size > 1100);
+        assert!(sender.next_stream().is_none());
+        assert!(!sender.try_set_send_packet_size(1100));
+
+        assert_eq!(sender.in_flight, 1);
+        assert_eq!(sender.send_progress(3_000_000).stalled_us, 0);
+        let retransmit_size = sender.poll_transmit(3_000_000, &mut out).expect("oversized retransmit");
+        assert!(retransmit_size > 1100);
+        assert_eq!(sender.send_progress(3_000_000).stalled_us, 0);
+
+        let fresh_stream = sender.open_stream(Priority::Normal).expect("fresh stream");
+        assert_eq!(sender.send_stream(3_000_000, fresh_stream, b"fresh"), 5);
+        assert_eq!(sender.send_progress(3_000_000).stalled_us, 0);
+        let fresh_size = sender.poll_transmit(3_000_000, &mut out).expect("capped packet");
+        assert!(fresh_size <= 1100);
+        assert_eq!(sender.send_progress(6_000_000).stalled_us, 3_000_000);
     }
 }
