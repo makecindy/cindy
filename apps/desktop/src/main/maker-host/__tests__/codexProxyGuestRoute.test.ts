@@ -818,7 +818,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       'x-codex-parent-thread-id': 'collab-live-root',
     };
     await expectUpgradeStatus(wsUrl(endpoint), headers, 426);
-    const send = async (expected: string) => {
+    const send = async (expected: string, injected = true) => {
       const response = await fetch(`${endpoint}/v1/responses`, {
         method: 'POST',
         headers: { ...headers, 'content-type': 'application/json' },
@@ -826,7 +826,14 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       });
       expect(response.status).toBe(200);
       await response.text();
-      expect(upstream.httpReceived.at(-1)).toMatchObject({ input: [{ output: expected }] });
+      expect(upstream.httpReceived.at(-1)).toMatchObject({
+        input: injected
+          ? [
+            { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'prompt' }] },
+            { type: 'function_call_output', call_id: 'call_1', output: expected },
+          ]
+          : [{ type: 'function_call_output', call_id: 'call_1', output: expected }],
+      });
     };
     await send('original-payload');
     expect(screen).not.toHaveBeenCalled();
@@ -840,7 +847,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     probe.mockRejectedValueOnce(new Error('tool probe failed'));
     await send('original-payload');
     probe.mockResolvedValue(true);
-    await send('folded-pointer');
+    await send('folded-pointer', false);
     current = false;
     await send('original-payload');
     expect(upstream.httpReceived).toHaveLength(6);
