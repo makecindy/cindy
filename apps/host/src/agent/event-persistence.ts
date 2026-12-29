@@ -134,6 +134,7 @@ export function createHostEventPersistence(deps: {
         undefined,
         undefined,
         unlessRewound,
+        originalRow?.role ?? finalSnapshot?.role,
       );
       const settleOriginal = async (original: typeof messages.$inferSelect) => {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(original.content)) {

@@ -1,5 +1,5 @@
 import { canSendDelta, deltaRejection, hasDuplicateDeltaCredentials, isDeltaHeader, managedDeltaRoute, requestDeltas, type DeltaDispatch } from './delta-request.js';
-import { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount } from '@cindy/model-compat';
+import { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount, type ResponseStreamDiagnostics } from '@cindy/model-compat';
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk, type RecoverableBodyDiagnostics } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, readRequestSizeControlDiagnostics, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type RequestSizeControlDiagnostics, type WireFormat } from './request-size-control.js';
@@ -1183,6 +1183,7 @@ async function sendForward(
   let failActiveResponse: ((err: unknown) => void) | null = null;
   let completeAfterTerminalSseEvent: (() => boolean) | null = null;
   const pendingResponseTransforms = new Set<Transform>();
+  let responseStreamDiagnostics: (() => Record<string, unknown>) | null = null;
 
   const finishClientAfterUpstreamFailure = (
     err: Error,
@@ -1237,6 +1238,7 @@ async function sendForward(
       lastChunkBytes,
       lastChunkAt,
       elapsedMs: Date.now() - upstreamStartedAt,
+      ...(responseStreamDiagnostics?.() ?? {}),
     });
     upstreamReq.destroy(new Error('client aborted before response completed'));
   });
@@ -1866,6 +1868,10 @@ async function sendForward(
       if (responseBodyTransform) {
         delete respHeaders['content-length'];
         responseBodyTransform.on('error', (err) => failStreamingResponse('error', err));
+        const diagnosticsSource = responseBodyTransform as Partial<ResponseStreamDiagnostics>;
+        if (typeof diagnosticsSource.responseStreamDiagnostics === 'function') {
+          responseStreamDiagnostics = () => diagnosticsSource.responseStreamDiagnostics?.() ?? {};
+        }
       }
       streamGateCommitted = true;
       clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
@@ -3868,7 +3874,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       requestCtx,
       opts.resolveDeltaContext && !hasDuplicateCredentials ? {
         resolve: opts.resolveDeltaContext,
-        isEnabled: () => !opts.isRequestDeltaEnabled || opts.isRequestDeltaEnabled() === true,
+        isEnabled: () => opts.isRequestDeltaEnabled?.() === true,
         route: decision,
         retried: false,
       } : undefined,

@@ -1,10 +1,12 @@
 import { discardManagedRequestDeltaBases } from '@cindy/anthropic-compat-proxy';
 import type { ApiFetchOptions } from '../serverApiClient.js';
 
+const REQUEST_TIMEOUT_MS = 10_000;
+
 export const REQUEST_DELTA_PATH = '/api/model-access/request-delta';
 export function requestDeltaApiOptions(baseUrl: string, signal: AbortSignal): ApiFetchOptions {
   return {
-    baseUrl, signal, timeoutMs: 10_000, cache: 'no-store', redirect: 'error',
+    baseUrl, signal, timeoutMs: REQUEST_TIMEOUT_MS, cache: 'no-store', redirect: 'error',
     skipAutoRefresh: true, skipSessionInvalidation: true, redactErrorDetails: true,
     honorRetryAfterOnServerError: true, expectedErrors: [{ status: 403 }, { status: 404 }],
   };
@@ -67,6 +69,7 @@ export function createRequestDeltaStatus(options: { maxTimerMs?: number } = {}) 
   }
 
   async function refresh(active: Scope, control: AbortController): Promise<void> {
+    const startedAt = Date.now();
     let result: unknown;
     let failure: { statusCode?: number; retryAt?: number } | undefined;
     try {
@@ -78,13 +81,14 @@ export function createRequestDeltaStatus(options: { maxTimerMs?: number } = {}) 
     flight = undefined;
     const enabled = typeof result === 'object' && result !== null && 'enabled' in result ? result.enabled : undefined;
     const status = failure?.statusCode;
-    const transient = failure && (!status || status === 429 || status >= 500);
-    if (enabled === true) {
-      expiresAt = Date.now() + EXPIRES_MS;
+    const now = Date.now();
+    const lateEnable = enabled === true && now - startedAt >= REQUEST_TIMEOUT_MS;
+    const transient = lateEnable || (failure && (!status || status === 429 || status >= 500));
+    if (enabled === true && !lateEnable) {
+      expiresAt = now + EXPIRES_MS;
     } else if (enabled === false || status === 403 || status === 404) {
       disable();
     }
-    const now = Date.now();
     const retryAt = typeof failure?.retryAt === 'number' && Number.isFinite(failure.retryAt) ? failure.retryAt : 0;
     if (transient && retries < RETRIES_MS.length) {
       nextAt = Math.max(now + jitter(RETRIES_MS[retries++]!), retryAt);

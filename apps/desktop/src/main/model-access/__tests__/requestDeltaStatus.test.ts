@@ -138,6 +138,53 @@ describe('managed request delta status', () => {
     expect(discardManagedRequestDeltaBases).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { sleepMs: 7 * HOUR, enabledOnWake: false },
+    { sleepMs: HOUR, enabledOnWake: true },
+  ])('does not extend the original lease when an old positive response arrives after sleep ($sleepMs ms)', async ({ sleepMs, enabledOnWake }) => {
+    const client = createRequestDeltaStatus();
+    clients.push(client);
+    let resolveOld!: (value: { enabled: boolean }) => void;
+    const old = new Promise<{ enabled: boolean }>(resolve => { resolveOld = resolve; });
+    const request = vi.fn<() => Promise<{ enabled: boolean }>>()
+      .mockResolvedValueOnce({ enabled: true })
+      .mockReturnValueOnce(old)
+      .mockResolvedValueOnce({ enabled: true });
+    client.setScope({ key: 'member', isCurrent: () => true, request });
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(Date.now() + sleepMs);
+    client.refreshIfDue();
+    expect(client.isEnabled()).toBe(enabledOnWake);
+    resolveOld({ enabled: true });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(client.isEnabled()).toBe(enabledOnWake);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(client.isEnabled()).toBe(true);
+  });
+
+  it.each([200, 403, 404])('honors a late negative status (%s) immediately', async status => {
+    const client = createRequestDeltaStatus();
+    clients.push(client);
+    let finishOld!: () => void;
+    const old = new Promise<{ enabled: boolean }>((resolve, reject) => {
+      finishOld = () => status === 200 ? resolve({ enabled: false }) : reject({ statusCode: status });
+    });
+    const request = vi.fn<() => Promise<{ enabled: boolean }>>()
+      .mockResolvedValueOnce({ enabled: true })
+      .mockReturnValueOnce(old);
+    client.setScope({ key: 'member', isCurrent: () => true, request });
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    vi.setSystemTime(Date.now() + HOUR);
+    expect(client.isEnabled()).toBe(true);
+    finishOld();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.isEnabled()).toBe(false);
+  });
+
   it('discards a slow response after a scope switch and cancels the old query', async () => {
     const client = createRequestDeltaStatus();
     clients.push(client);

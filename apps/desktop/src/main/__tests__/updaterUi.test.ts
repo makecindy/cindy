@@ -113,6 +113,23 @@ describe('updater failure retry UI', () => {
       expect(classical.elements.get('btn-retry')!.textContent).toBe(retry);
     }
   });
+  it('says in every language that it is waiting for background work while the Host is asked to stop', async () => {
+    const shown = new Set<string>();
+    const languages = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id'];
+    for (const language of languages) {
+      const ui = createUi(language);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const idle = ui.elements.get('message')!.textContent;
+      ui.status({ phase: 'waiting', message: 'stopHost' });
+      const text = ui.elements.get('message')!.textContent!;
+      expect(text).not.toBe(idle);
+      expect(text).not.toBe('stopHost');
+      shown.add(text);
+      expect(ui.elements.get('progress-track')!.hidden).toBe(false);
+      expect(ui.elements.get('btn-quit')!.hidden).toBe(true);
+    }
+    expect(shown.size).toBe(languages.length);
+  });
   it('provides retry copy for all supported languages with English fallback', () => {
     const context = vm.createContext({});
     vm.runInContext(
@@ -136,6 +153,7 @@ describe('updater failure retry UI', () => {
     ]) {
       const copy = context.retryCopy(locale);
       expect(copy.retry).toBe(label);
+      expect(Object.keys(copy).sort()).toEqual(Object.keys(context.retryCopy('en')).sort());
       expect(Object.values(copy).every((text) => typeof text === 'string' && text.length > 0)).toBe(
         true,
       );
@@ -240,6 +258,21 @@ describe('updater failure retry UI', () => {
     await pending;
     expect(ui.elements.get('error-text')!.textContent).toBe(message);
     expect(ui.elements.get('btn-retry')!.hidden).toBe(false);
+  });
+
+  it.each([
+    ['zh-CN', 'host_not_stopped', true, '后台操作没有结束'],
+    ['zh-CN', 'host_restart_required', false, '请重启电脑'],
+    ['en-US', 'host_not_stopped', true, 'background work that has not finished'],
+    ['en-US', 'host_restart_required', false, 'Restart your computer'],
+  ])('explains in %s what to do after %s', async (language, error, canRetry, advice) => {
+    const ui = createUi(language);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    ui.status({ phase: 'failed', can_retry: canRetry, error });
+    expect(ui.elements.get('error-text')!.textContent).toContain(advice);
+    expect(ui.elements.get('error-details')!.hidden).toBe(true);
+    expect(ui.elements.get('btn-retry')!.hidden).toBe(!canRetry);
+    expect(ui.elements.get('btn-quit')!.hidden).toBe(false);
   });
 
   it('does not restore retry when the latest status no longer permits it', async () => {

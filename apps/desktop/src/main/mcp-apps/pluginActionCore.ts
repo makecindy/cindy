@@ -143,6 +143,7 @@ export function createPluginActions<Owner extends object>(ports: PluginActionPor
         } else if (action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
         signal.throwIfAborted();
         const result = await ports.call(caller, sessionId, { id: action.id, config: entry.config,
+          usageSource: position === 'composer.completion' ? 'automatic' : 'user',
           title: declaration.title, assertCurrent, ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}),
           ...(attachmentBytes ? { attachmentBytes } : {}) }, declaration.tool, args, signal);
         return attachments ? await attachments(action.instanceId, result, { assertCurrent, signal }) : result;

@@ -13,6 +13,7 @@ import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../dev
 import { compactIconDataUrlForRemote, compactIconDataUrlForRemoteList } from './ghostIconCompaction.js';
 import { mobilePluginConfiguration } from './mobilePluginConfiguration.js';
 import { mobilePluginUsage } from './mobilePluginUsage.js';
+import { remoteAccountReconnect, type ReconnectSuggestionLookup } from './remoteAccountReconnect.js';
 
 interface PluginResourceProjection {
   list(): InstalledGhost[] | Promise<InstalledGhost[]>;
@@ -23,6 +24,7 @@ interface PluginResourceProjection {
   setupAssessment?(id: string): GhostSetupAssessment;
   configuration?(id: string, assessment?: GhostSetupAssessment): PluginConfigurationSummary;
   runtimeState?(id: string): string;
+  reconnectSuggestion?: ReconnectSuggestionLookup;
   translate(key: string, locale: ReturnType<typeof resolvePreferredSystemLocale>): string;
   pages: boolean;
   showLocation: boolean;
@@ -249,6 +251,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
                 assessment,
                 deps.runtimeState?.(installedGhostStoragePart(ghost)),
                 configuration,
+                remoteAccountReconnect(ghost, deps.reconnectSuggestion),
               ),
             },
           },

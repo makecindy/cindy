@@ -1,5 +1,6 @@
 import { ipcMain, type BrowserWindow } from 'electron';
 import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
+import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
@@ -202,6 +203,7 @@ function parseOpenRequest(raw: unknown): SidebarTabWindowOpenRequest {
 export function registerSidebarTabWindowIpc(opts: {
   controller: SidebarTabWindowsController;
   getMainWindow: () => BrowserWindow | null;
+  isGroupSidebar?: (sender: Electron.WebContents) => boolean;
 }): void {
   const { controller, getMainWindow } = opts;
 
@@ -336,15 +338,18 @@ export function registerSidebarTabWindowIpc(opts: {
     const entry = controller.getState()[tabId];
     const sessionPrefix = 'bot-group:';
     const groupId = entry?.sessionId?.startsWith(sessionPrefix) ? entry.sessionId.slice(sessionPrefix.length) : '';
-    if (!slot || !controller.slotOwnsTab(slot, tabId) || !groupId ||
-        (entry.topicKey !== `group-thread-list:${groupId}` && !entry.topicKey?.startsWith(`group-thread:${groupId}:`))) {
+    const target = requireObject(rawTarget, 'target');
+    const ownsTopic = slot && controller.slotOwnsTab(slot, tabId) && groupId &&
+      (entry.topicKey === `group-thread-list:${groupId}` || entry.topicKey?.startsWith(`group-thread:${groupId}:`));
+    if (!ownsTopic && !(target.type === 'plugin' && opts.isGroupSidebar?.(event.sender))) {
       throwIpcError('PERMISSION_DENIED', 'sender does not own this group topic tab');
     }
-    const target = requireObject(rawTarget, 'target');
     const main = getMainWindow();
     let sent: boolean;
     if (target.type === 'message') {
       sent = sendWindowDeepLink(main, { type: 'chat-message', groupId, messageId: requireId(target.messageId, 'messageId') });
+    } else if (target.type === 'plugin' && isValidPluginResourceId(target.pluginId)) {
+      sent = sendWindowDeepLink(main, { type: 'plugin', pluginId: target.pluginId });
     } else if (target.type === 'session') {
       const deviceId = optionalNullableString(target.deviceId, 'deviceId');
       const messageClientId = optionalNullableString(target.messageClientId, 'messageClientId');

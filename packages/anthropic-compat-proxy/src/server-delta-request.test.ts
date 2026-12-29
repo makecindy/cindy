@@ -150,6 +150,7 @@ async function setup(plan: Result[] = [], options: (upstream: string) => Partial
     upstream,
     transformRequest: [],
     resolveWebSocketUpstream: () => upstream,
+    isRequestDeltaEnabled: () => true,
     resolveDeltaContext: () => identity ? { endpoint: upstream, gateway: upstream, identity, credential: gatewayCredential } : null,
     ...options(upstream),
   });
@@ -173,6 +174,15 @@ function deltaHeaders(headers: IncomingHttpHeaders | Headers): string[] {
 }
 
 describe('managed delta HTTP forwarding', () => {
+  it('sends full requests without protocol headers if the rollout callback is absent', async () => {
+    const { post, calls } = await setup([], () => ({ isRequestDeltaEnabled: undefined }));
+    for (const marker of ['initial', 'followup']) await (await post(body(marker))).text();
+    expect(calls).toHaveLength(2);
+    expect(calls.map(call => deltaHeaders(call.headers))).toEqual([[], []]);
+    expect(calls.map(call => call.wire.toString())).toEqual([body('initial'), body('followup')]);
+  });
+
+
   it.each(['applied', 'miss'] as const)('keeps business dispatch correct when rolling off an in-flight %s', async result => {
     let enabled = false;
     const disable = () => { enabled = false; discardManagedRequestDeltaBases(); };
@@ -245,6 +255,7 @@ describe('managed delta HTTP forwarding', () => {
       let gateway: string | undefined;
       const { post, calls } = await setup([], upstream => ({
         routingTransform: () => ({ dispatchGenerationValid: () => allowed }),
+        isRequestDeltaEnabled: () => true,
         resolveDeltaContext: () => ({ gateway: gateway ?? upstream, endpoint: upstream, credential, identity }),
       }));
       await post(body('seed'));
@@ -527,6 +538,7 @@ describe('managed delta HTTP forwarding', () => {
           if (change === 'Pi registration') registration = 'replacement';
         },
       }], upstream => ({
+        isRequestDeltaEnabled: () => true,
         resolveDeltaContext: () => ({ gateway: gateway ?? upstream, endpoint: gateway ?? upstream, credential: key, identity: registration }),
         oversizedRequestRecovery: () => async () => recovered(),
         requestSizeRetry: async () => recovered(),
