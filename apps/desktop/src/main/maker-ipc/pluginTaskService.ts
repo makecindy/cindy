@@ -1068,6 +1068,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (previous)
           return { run: publicRun(JSON.parse(previous.payload) as StoredPluginTaskRun), dispatch: false as const };
         const assertPlanCurrent = capturePlanGuard(view.taskId);
+        if (!imAdmission && view.planModeEnabled) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
         if (!imAdmission && !isTaskPermissionAllowed(pluginId, view)) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy', pluginTaskPermissionCeilingDetails(view.permissionMode));
         if (view.status !== 'active')
           return fail('TASK_BUSY', 'Archived tasks cannot accept input');
@@ -1344,6 +1345,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
               : await ownTask(row.pluginId, taskId);
             assertPlanCurrent();
             if (view.status !== 'active') return fail('TASK_BUSY', 'Archived tasks cannot accept input');
+            if (view.planModeEnabled) return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy');
             if (!run.imAdmission && !isTaskPermissionAllowed(row.pluginId, view))
               return fail('PERMISSION_DENIED', 'Task permission exceeds plugin dispatch policy',
                 pluginTaskPermissionCeilingDetails(view.permissionMode));

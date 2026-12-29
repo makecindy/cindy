@@ -2478,6 +2478,29 @@ describe('current plugin dispatch authority', () => {
     await expect(f.service.get('p',run.taskId)).resolves.toMatchObject({planModeEnabled:true});
     await expect(f.service.cancel('p',run.runId)).resolves.toMatchObject({status:'cancelled'});
   });
+  it('reports a stored Plan Mode send denial without permission ceiling details', async () => {
+    const f = fixture(), task = await f.create();
+    Object.assign(f.tasks.get(task.taskId)!, { permissionMode: 'ask', planModeEnabled: true });
+    f.deps.readLiveSession = () => undefined;
+    const error = await f.service.send('p', {
+      taskId: task.taskId, expectedRevision: task.revision, requestKey: 'stored-plan', text: 'input',
+    }).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect((error as { reason?: unknown }).reason).toBeUndefined();
+    expect((error as { requiredPermissionMode?: unknown }).requiredPermissionMode).toBeUndefined();
+    expect(f.deps.dispatch).not.toHaveBeenCalled();
+  });
+  it('reports a queued Plan Mode denial without permission ceiling details', async () => {
+    const f = fixture(), run = await f.send();
+    Object.assign(f.tasks.get(run.taskId)!, { permissionMode: 'ask', planModeEnabled: true });
+    const calls = vi.mocked(f.deps.dispatch).mock.calls.length;
+    const error = await f.service.accept(run.taskId, { clientId: run.inputMessageId }, f.execution)
+      .catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect((error as { reason?: unknown }).reason).toBeUndefined();
+    expect((error as { requiredPermissionMode?: unknown }).requiredPermissionMode).toBeUndefined();
+    expect(vi.mocked(f.deps.dispatch).mock.calls.length).toBe(calls);
+  });
   it.each(['plan', 'ask', 'acceptEdits', 'auto', 'bypassPermissions'])('allows only authority within %s configuration', configured => {
     const modes = ['plan', 'ask', 'acceptEdits', 'auto', 'bypassPermissions'];
     for (const mode of [...modes, 'unknown', undefined]) {
