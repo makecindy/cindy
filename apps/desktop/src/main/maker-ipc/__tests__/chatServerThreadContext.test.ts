@@ -446,6 +446,38 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(next.persistedContent).toContain('新增背景');
   });
 
+  it.each([false, true])('keeps each incremental message once across overlapping history pages (Thread=%s)', async inThread => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const location = inThread ? { threadRootId: post('话题原帖').id } : {};
+    trigger(post('@Nova 第一问', { mentions: [bots[0].id], ...location }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle('nova', '第一答复');
+
+    const oldest = post('最早的新增消息', location);
+    const middle = Array.from({ length: 105 }, (_, i) => post(`补读消息 ${i}`, location));
+    const edited = post('已编辑', location);
+    const removed = post('已撤回', location);
+    const staleCopies = [edited, removed].map(m => ({ ...m, content: [{ type: 'text', text: '过时的正文' }] }));
+    Object.assign(removed, { deleted: true, content: [] });
+    const latest = Array.from({ length: 102 }, (_, i) => post(`近期消息 ${i}`, location));
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      const result = handle(route, method, body, actor);
+      if (route.includes('/messages?') && Array.isArray(result.body) && result.body.some(m => m === oldest)) {
+        return { body: [...result.body, oldest, ...staleCopies, latest[latest.length - 1]] };
+      }
+      return result;
+    });
+    trigger(post('@Nova 继续', { mentions: [bots[0].id], ...location }));
+    await vi.advanceTimersByTimeAsync(2000);
+    const next = inputs('nova')[1];
+    const data = payload(next.message);
+    const history = inThread ? data.thread.replies : data.messages;
+    expect(history.map((m: { id: string }) => m.id)).toEqual([oldest, ...middle, edited, removed, ...latest].map(m => m.id));
+    expect(next.message).toContain('已编辑');
+    expect(next.message).not.toContain('过时的正文');
+    expect(next.message).not.toContain('第一问');
+  });
+
   it.each([false, true])('explains additions from older pages and restores lost/failed context (Thread=%s)', async inThread => {
     let key = 'native-context';
     deps.readLaneContext = () => key ? { key, contextTokens: 1000 } : null;

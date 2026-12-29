@@ -4695,6 +4695,17 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   assert.equal(activeMap.get('task-idle')?.activityPhase, 'idle');
   assert.equal(activeMap.get('task-idle')?.activityAttention, false);
 
+  hub.publish({ sessionId: 'task-closed-unread', event: { type: 'status', data: { isRunning: true } } });
+  hub.publish({ sessionId: 'task-closed-unread', event: { type: 'done', data: {} } });
+  const activeWithClosed = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  assert.equal(activeWithClosed.ok, true, JSON.stringify(activeWithClosed));
+  assert.equal(activeWithClosed.result.sessions.find(s => s.sessionId === 'task-closed-unread')?.activityPhase, 'completed');
+  assert.equal(activeWithClosed.result.sessions.find(s => s.sessionId === 'task-closed-unread')?.activityAttention, true);
+  const legacyWithClosed = await c2.invoke('host', { channel: 'maker:list-active', args: [] });
+  assert.equal(legacyWithClosed.ok, true, JSON.stringify(legacyWithClosed));
+  assert.equal(legacyWithClosed.result.some(s => s.sessionId === 'task-closed-unread'), false);
+  await c1.invoke('host', { channel: 'notification:clear-session-attention', args: ['task-closed-unread', 'explicit'] });
+
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.phase === 'completed' && item.attention));
   const cleared = await c1.invoke('host', { channel: 'notification:clear-session-attention', args: ['task-1', 'explicit'] });
   assert.equal(cleared.ok, true, JSON.stringify(cleared));

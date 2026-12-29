@@ -29,6 +29,42 @@ function makeList(count: number, prefix = '- '): string {
 }
 
 describe('markdownGuard', () => {
+  it('counts mixed Markdown line endings like the renderer without changing normal lists', () => {
+    const content = '- a\r- b\r\n- c\n- d';
+    const { container } = render(<MarkdownRenderer workingDir="" content={content} />);
+    expect(Array.from(container.querySelectorAll('li'), (li) => li.textContent)).toEqual(['a', 'b', 'c', 'd']);
+    expect(shouldDegradeMarkdownToPlainText(content, 4)).toBe(false);
+    expect(shouldDegradeMarkdownToPlainText(content, 3)).toBe(true);
+  });
+
+  it('recognizes fences and deep quotes after standalone carriage returns', () => {
+    const quote = '>'.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH + 1) + ' deep';
+    expect(shouldDegradeMarkdownToPlainText(`intro\r${quote}\r\nend\n`)).toBe(true);
+    const fenced = `intro\r~~~\r\n- a\n- b\n${quote}\r~~~`;
+    expect(shouldDegradeMarkdownToPlainText(fenced, 1)).toBe(false);
+    expect(shouldDegradeMarkdownToPlainText(`${fenced}\r${quote}`)).toBe(true);
+  });
+
+  it('renders each line break once within chunks and at chunk and anchor boundaries', () => {
+    expect(splitPlainTextChunks('a\rb\r\nc\rd\ne\r\nf', 3, 5)).toEqual([
+      { startLine: 1, text: 'a\nb\nc' },
+      { startLine: 4, text: 'd' },
+      { startLine: 5, text: 'e\nf' },
+    ]);
+  });
+
+  it('guards a mixed list before parsing and anchors the requested row within its chunk', () => {
+    const content = '- first\r- second\r\n' + makeList(LIST_ITEM_DEGRADE_THRESHOLD - 1);
+    expect(shouldDegradeMarkdownToPlainText(content)).toBe(true);
+    const { container } = render(
+      <MarkdownRenderer workingDir="" content={content} emitSourceLines sourceLineAnchor={200} />,
+    );
+    expect(container.querySelector('li')).toBeNull();
+    expect(container.querySelector('[data-source-line="1"]')?.textContent).toMatch(/^- first\n- second\n/);
+    expect(container.querySelector('[data-source-line="200"]')?.textContent).toBe('- item 198');
+    expect(container.querySelector('[data-source-line="201"]')?.textContent).toMatch(/^- item 199\n/);
+  });
+
   it('triggers plain-text degradation only when list items outside code fences exceed the threshold', () => {
     expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD))).toBe(false);
     expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1))).toBe(true);
