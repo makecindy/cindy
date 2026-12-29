@@ -2104,7 +2104,7 @@ export class Workspace {
     }
     if (!current()) return;
     if (!legacyPicker && !Array.isArray(directory?.providers)) throw new Error('模型目录暂不可用，请重试');
-    for (const field of ['model', 'provider', 'effort', 'fastMode', 'permission', 'agentDeviceId', 'modelGroupId', 'modelGroupName']) delete draft[field];
+    for (const field of ['model', 'provider', 'effort', 'fastMode', 'permission', 'permissionPicked', 'agentDeviceId', 'modelGroupId', 'modelGroupName']) delete draft[field];
     this.preferenceList = null;
     this.pickerSnapshot = undefined;
     this.pickerContext = undefined;
@@ -2918,6 +2918,7 @@ export class Workspace {
         }
       } else {
         this.newDraft.permission = value;
+        this.newDraft.permissionPicked = true;
         this.show({ permission: value });
       }
       return;
@@ -3090,7 +3091,8 @@ export class Workspace {
     if (this.newDraft?.fastMode !== undefined) options.fastMode = this.newDraft.fastMode;
     if (this.newDraft?.permission) Object.assign(options, { permission: this.newDraft.permission, agent: options.agent || this.state.agent });
     if (!intent) {
-      intent = { id: util.generateRandomUUID(true), title, project, firstText, engine, attachments, options, draftOnly };
+      intent = { id: util.generateRandomUUID(true), title, project, firstText, engine, attachments, options, draftOnly,
+        permissionPicked: this.newDraft?.permissionPicked === true };
       await this.cache.write(key, intent);
     }
     const sameInput = !!intent.draftOnly === draftOnly && (intent.firstText || '') === firstText && (intent.project || '') === project && (intent.title || '') === title && (intent.engine || '') === engine &&
@@ -3199,7 +3201,7 @@ export class Workspace {
     this.show({ tasks });
     await this.cache.write(this.key('tasks-v2'), this.cacheableTasks(this.state.device, tasks));
     this.guard(version);
-    if (intent.options?.permission) {
+    if (intent.permissionPicked && intent.options?.permission) {
       await this.settings.rememberPermission(intent.options.permission).catch(() => {});
       this.guard(version);
     }

@@ -4993,6 +4993,59 @@ test('same-owner drafts import clean changes, reject stale pushes and keep local
   assert.equal(store.get(JSON.stringify(['account','desk','task','draft'])),'keep local');
 });
 
+test('only an explicit choice on the new task updates the last selected permission after creation', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#permission-origin');
+  const app = new Workspace(() => {});
+  const saved = new Map(), created = [];
+  app.cache = {
+    read: async key => saved.get(JSON.stringify(key)),
+    write: async (key, value) => saved.set(JSON.stringify(key), structuredClone(value)),
+  };
+  app.session = { id: 'owner' };
+  app.ready = true;
+  app.show({ device: 'desk', linked: true });
+  app.readProviderCatalog = async () => ({ providers: [] });
+  app.openTask = async id => app.show({ task: id });
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-new-maker-defaults') return { selectedAgentKind: 'codex', permissionMode: 'ask', model: 'sample' };
+    if (channel === 'maker:list-available-agents') return ['codex'];
+    if (channel === 'maker:get-capabilities') return { permissionModes: [{ id: 'auto' }, { id: 'ask' }] };
+    if (channel === 'local-db:sessions:get-many') return [];
+    if (channel === 'maker:create-session') {
+      created.push(args[0].permissionMode);
+      return { sessionId: args[0].id };
+    }
+    assert.fail(channel);
+  };
+  const start = async () => {
+    app.show({ task: '' });
+    app.beginNew();
+    await app.configureNew();
+  };
+  await app.settings.rememberPermission('acceptEdits');
+  await app.settings.setDefaultPermission('bypassPermissions');
+  await start();
+  await app.create('', '', '', '', true);
+  await app.settings.setDefaultPermission('');
+  await start();
+  assert.equal(app.state.permission, 'acceptEdits');
+  await app.preferences('permission');
+  await app.applyPreference('permission', 'auto');
+  await app.create('', '', '', '', true);
+  await start();
+  assert.equal(app.state.permission, 'auto');
+  await app.preferences('permission');
+  await app.applyPreference('permission', 'ask');
+  await app.settings.setDefaultPermission('bypassPermissions');
+  await app.configureNew();
+  await app.create('', '', '', '', true);
+  await app.settings.setDefaultPermission('');
+  assert.equal(await app.settings.startingPermission('ask'), 'auto');
+  assert.deepEqual(created, ['bypassPermissions', 'auto', 'bypassPermissions']);
+});
+
 test('new task permission is explicit, follows last selection per account and fails closed on unreadable state',async t=>{
   globalThis.harmonyPorts={}; t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#permissionDefault');
