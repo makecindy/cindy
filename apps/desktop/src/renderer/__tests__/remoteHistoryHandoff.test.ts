@@ -128,6 +128,36 @@ function fixture() {
 }
 
 describe('desktop remote history uses the shared live-to-history handoff', () => {
+  it('keeps an automatic compaction divider ahead of later folded work without moving a newer divider', async () => {
+    const { view, setSource } = fixture();
+    const divider = (id: string, createdAt: string): HistoryChatMessage => ({
+      ...row(id), createdAt, content: '', isLocalSystemCard: true,
+      systemCardType: 'compact', systemCardData: { trigger: 'auto', preTokens: 1000, postTokens: 200 },
+    });
+    const older = divider('old-compact', '2026-09-08T00:00:02Z');
+    const newer = divider('new-compact', '2026-09-08T00:00:06Z');
+    const question = row('user');
+    const work: HistoryChatMessage = {
+      ...row('read'), role: 'tool_use', toolName: 'Read', toolUseId: 'read', toolInput: {},
+      createdAt: '2026-09-08T00:00:03Z',
+    };
+    const answer = { ...row('answer'), turnCompleted: true, createdAt: '2026-09-08T00:00:04Z' };
+    const project = (historyLiveMessages: HistoryChatMessage[]) => buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages,
+      isSessionStreaming: false, generatedFilesItemCache: new Map(),
+      buildRaw: () => { throw new Error('Expected a ready history view'); },
+    }).items.map(item => item.type === 'message' ? item.message.clientId : item.type);
+    try {
+      await view.refresh();
+      expect(project([older])).toEqual(['user', 'old-compact']);
+      setSource([question, work, answer]);
+      await view.refresh();
+      expect(project([older, newer])).toEqual(['user', 'old-compact', 'work_group', 'answer', 'new-compact']);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('shows a remote tool before the next history read, then hands it off without replaying it', async () => {
     const { view } = fixture();
     await view.refresh();
