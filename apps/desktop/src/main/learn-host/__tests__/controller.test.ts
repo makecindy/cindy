@@ -1,4 +1,9 @@
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import { computeTwoDirDiff } from '../../skillhub/snapshot';
+import { computeExcludedOldSideRemovals, isLearnDirectory } from '../diff';
+import { createLearnStaging } from '../stagingCore';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { LearnRunPublic } from '../../../shared/learnTypes';
@@ -1315,6 +1320,140 @@ describe('LearnController 状态机', () => {
     expect(h.session.sent).toHaveLength(0);
     expect(h.store.get(runId)!.status).toBe('cancelled');
     expect(h.cleanupCalls).toContain(runId);
+  });
+
+  it.each(['link', 'late-link', 'file', 'readdir', 'readFile'])('blocks incomplete target reviews: %s', async scenario => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'learn-target-'));
+    const name = 'my-skill';
+    const shared = path.join(root, '.agents', 'skills', name);
+    const side = path.join(root, '.claude', 'skills', name);
+    const proposal = path.join(root, 'run', name);
+    const external = path.join(root, 'external');
+    const stage = createLearnStaging({
+      root: () => root, dirForRun: id => path.join(root, id), log: { warn: vi.fn(), info: vi.fn() },
+      mutations: fs, maskPath: p => p,
+    });
+    try {
+      await fs.mkdir(proposal, { recursive: true });
+      await fs.writeFile(path.join(proposal, 'SKILL.md'), SKILL_MD);
+      await fs.mkdir(path.dirname(shared), { recursive: true });
+      await fs.mkdir(external);
+      await fs.writeFile(path.join(external, 'SKILL.md'), 'original');
+      const h = makeHarness({
+        resolveInstalledSkillDir: () => shared, resolveInstalledSkillDirs: () => [shared, side],
+        computeTargetFingerprint: stage.computeTargetDirFingerprint, staging: { dirForRun: stage.stagingDirForRun },
+        dirExists: isLearnDirectory, computeExcludedOldSideRemovals,
+        computeDiff: async (old, next, options) => {
+          if (old !== side) return computeTwoDirDiff(old, next, options);
+          const failure = Object.assign(new Error('read failed'), { code: 'EIO' });
+          const spy = scenario === 'readdir' ? vi.spyOn(fs, 'readdir').mockRejectedValueOnce(failure)
+            : vi.spyOn(fs, 'readFile').mockRejectedValueOnce(failure);
+          try {
+            return await computeTwoDirDiff(old, next, options);
+          } finally { spy.mockRestore(); }
+        },
+      });
+      h.setScan(goodScan());
+      await h.store.put({ runId: 'run', skillName: name, sourceKind: 'freetext', input: 'x', usedSessionEvidence: true,
+        status: 'awaiting-review', createdAt: 1, updatedAt: 1, proposalFingerprint: computeProposalFingerprint(goodScan().candidates[0].files) });
+      if (scenario === 'readdir' || scenario === 'readFile') {
+        await fs.mkdir(shared);
+        await fs.mkdir(side, { recursive: true });
+        await fs.writeFile(path.join(side, 'unique.txt'), 'only copy');
+        await expect(h.controller.getProposalDiff('run')).rejects.toMatchObject({ code: 'EIO' });
+        expect(await fs.readFile(path.join(side, 'unique.txt'), 'utf8')).toBe('only copy');
+      } else {
+        if (scenario === 'late-link') expect((await h.controller.getProposalDiff('run')).targetExists).toBe(false);
+        if (scenario === 'file') await fs.writeFile(shared, 'original');
+        else await fs.symlink(external, shared, 'junction');
+        if (scenario === 'late-link') {
+          await expect(h.controller.apply('run')).rejects.toThrow(/shared skill/);
+          expect(h.applyCalls).toHaveLength(0);
+          expect((await fs.lstat(shared)).isSymbolicLink()).toBe(true);
+          return;
+        }
+        await expect(h.controller.getProposalDiff('run')).rejects.toThrow(/shared skill/);
+      }
+      expect(h.store.get('run')?.reviewedProposalFingerprint).toBeUndefined();
+      await expect(h.controller.apply('run')).rejects.toThrow();
+      expect(h.applyCalls).toHaveLength(0);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['independent', 'projection', 'legacy', 'unreadable', 'replacement'])('reviews every real copy: %s', async scenario => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'learn-copies-'));
+    const name = 'my-skill';
+    const dirs = ['.agents', '.claude', '.codex'].map(side => path.join(root, side, 'skills', name));
+    const [shared, claude, codex] = dirs;
+    const stage = createLearnStaging({
+      root: () => root, dirForRun: id => path.join(root, id), log: { warn: vi.fn(), info: vi.fn() },
+      mutations: fs, maskPath: p => p,
+    });
+    const seed = async (dir: string, text: string) => {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'SKILL.md'), text);
+    };
+    try {
+      await seed(path.join(root, 'run', name), SKILL_MD);
+      if (scenario === 'legacy') {
+        await fs.mkdir(path.dirname(shared), { recursive: true });
+        await fs.symlink(claude, shared, 'junction');
+      } else await seed(shared, SKILL_MD);
+      await seed(codex, 'codex version');
+      await fs.writeFile(path.join(codex, 'codex-only'), 'old');
+      await fs.writeFile(path.join(codex, '.env'), 'private');
+      if (scenario === 'projection' || scenario === 'replacement') {
+        await fs.mkdir(path.dirname(claude), { recursive: true });
+        await fs.symlink(shared, claude, 'junction');
+        await seed(path.join(root, 'external'), 'outside');
+        await fs.symlink(path.join(root, 'external'), path.join(codex, 'link'), 'junction');
+      } else {
+        await seed(claude, 'claude version');
+        await fs.writeFile(path.join(claude, 'claude-only'), 'old');
+      }
+      const h = makeHarness({
+        resolveInstalledSkillDir: () => shared, resolveInstalledSkillDirs: () => dirs, computeDiff: computeTwoDirDiff, computeExcludedOldSideRemovals,
+        computeTargetFingerprint: stage.computeTargetDirFingerprint, staging: { dirForRun: stage.stagingDirForRun },
+        dirExists: isLearnDirectory,
+      });
+      h.setScan(goodScan());
+      await h.store.put({ runId: 'run', skillName: name, sourceKind: 'freetext', input: 'x', usedSessionEvidence: true,
+        status: 'awaiting-review', createdAt: 1, updatedAt: 1, proposalFingerprint: computeProposalFingerprint(goodScan().candidates[0].files) });
+      if (scenario === 'unreadable') {
+        const stat = fs.lstat;
+        const denied = vi.spyOn(fs, 'lstat').mockImplementation((file, options) => {
+          if (file === path.join(claude, 'SKILL.md')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+          return stat(file, options);
+        });
+        try {
+          await expect(h.controller.getProposalDiff('run')).rejects.toMatchObject({ code: 'EACCES' });
+          expect(h.store.get('run')?.reviewedProposalFingerprint).toBeUndefined();
+        } finally { denied.mockRestore(); }
+        return;
+      }
+      const { changes } = await h.controller.getProposalDiff('run');
+      if (scenario === 'replacement') {
+        await fs.unlink(claude);
+        await seed(claude, 'late copy');
+        await expect(h.controller.apply('run')).rejects.toThrow(/target skill changed/);
+        expect(h.applyCalls).toHaveLength(0);
+        expect(await fs.readFile(path.join(claude, 'SKILL.md'), 'utf8')).toBe('late copy');
+        return;
+      }
+      const paths = changes.map(c => c.path);
+      expect(changes.find(c => c.path === '.codex/skills/my-skill/SKILL.md')?.oldContent).toBe('codex version');
+      expect(changes.find(c => c.path === '.codex/skills/my-skill/.env')).toMatchObject({ kind: 'removed', oldContent: '' });
+      expect(paths).toContain('.codex/skills/my-skill/codex-only');
+      if (scenario === 'independent' || scenario === 'legacy') {
+        expect(changes.find(c => c.path === '.claude/skills/my-skill/SKILL.md')?.oldContent).toBe('claude version');
+        expect(paths).toContain('.claude/skills/my-skill/claude-only');
+        expect(paths).toHaveLength(5);
+      } else {
+        expect(paths).toContain('.codex/skills/my-skill/link');
+        expect(paths).toHaveLength(4);
+        expect(JSON.stringify(changes)).not.toContain('outside');
+      }
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
   });
 
   it('组合目标指纹覆盖全部候选目录:第二候选审查后被改,apply 拒;重看后可应用', async () => {

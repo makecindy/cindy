@@ -262,21 +262,11 @@ export function createLearnStaging(deps: LearnStagingDeps) {
   async function computeTargetDirFingerprint(dir: string): Promise<string> {
     const entries: string[] = [];
     async function walk(cur: string): Promise<void> {
-      let dirents: fs.Dirent[];
-      try {
-        dirents = await fs.promises.readdir(cur, { withFileTypes: true });
-      } catch {
-        return;
-      }
+      const dirents = await fs.promises.readdir(cur, { withFileTypes: true });
       for (const e of dirents) {
         const full = path.join(cur, e.name);
         const rel = path.relative(dir, full).split(path.sep).join('/');
-        let st: fs.Stats;
-        try {
-          st = await fs.promises.lstat(full);
-        } catch {
-          continue;
-        }
+        const st = await fs.promises.lstat(full);
         const type = st.isDirectory() ? 'd' : st.isSymbolicLink() ? 'l' : st.isFile() ? 'f' : 'o';
         entries.push(`${rel}\0${type}\0${st.size}\0${Math.floor(st.mtimeMs)}`);
         if (st.isDirectory()) await walk(full);

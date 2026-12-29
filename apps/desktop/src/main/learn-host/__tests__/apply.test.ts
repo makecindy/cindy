@@ -140,6 +140,47 @@ describe('applyProposal', () => {
     );
   });
 
+  it('keeps a shared link created during installation and restores the side copy', async () => {
+    const skillName = 'late-link';
+    const proposalDir = await makeProposal(skillName);
+    const claude = path.join(HOME, '.claude', 'skills', skillName);
+    const shared = path.join(SKILLS_DIR, skillName);
+    await fs.promises.mkdir(claude, { recursive: true });
+    await fs.promises.writeFile(path.join(claude, 'old'), 'original');
+    const external = path.join(HOME, 'external');
+    await fs.promises.mkdir(external, { recursive: true });
+    await expect(applyProposal({ proposalDir, skillName, provenance }, {
+      recheckTarget: () => fs.promises.symlink(external, shared, 'junction'),
+    })).rejects.toThrow(/shared skill/);
+    expect(await fs.promises.realpath(shared)).toBe(await fs.promises.realpath(external));
+    expect(await fs.promises.readFile(path.join(claude, 'old'), 'utf8')).toBe('original');
+  });
+
+  it.each(['unreadable', 'backup'])('preserves the first real copy on second directory failure: %s', async scenario => {
+    const skillName = 'two-copies';
+    const proposalDir = await makeProposal(skillName);
+    const dirs = ['.claude', '.codex'].map(side => path.join(HOME, side, 'skills', skillName));
+    for (const dir of dirs) {
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(path.join(dir, 'SKILL.md'), dir);
+    }
+    const stat = fs.promises.lstat;
+    const denied = vi.spyOn(fs.promises, 'lstat').mockImplementation((file, opts) => {
+      if (scenario === 'unreadable' && file === dirs[1]) return Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      return stat(file, opts);
+    });
+    const mkdir = fs.promises.mkdir;
+    const failure = vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (dir, options) => {
+      if (scenario === 'backup' && path.basename(String(dir)) === 'backups' && !fs.existsSync(dirs[0])) throw new Error('backup failed');
+      return mkdir(dir, options);
+    });
+    try {
+      await expect(applyProposal({ proposalDir, skillName, provenance })).rejects.toThrow(scenario === 'backup' ? 'backup failed' : 'denied');
+      for (const dir of dirs) expect(await fs.promises.readFile(path.join(dir, 'SKILL.md'), 'utf8')).toBe(dir);
+      expect(registryService.addInstall).not.toHaveBeenCalled();
+    } finally { failure.mockRestore(); denied.mockRestore(); }
+  });
+
   it('Claude 侧真实目录替换失败时中止 apply 并恢复旧目录', async () => {
     const { ensureSymlinkToShared } = await import('../../skillhub/installService');
     vi.mocked(ensureSymlinkToShared).mockRejectedValueOnce(new Error('link failed'));

@@ -130,6 +130,7 @@ export interface LearnControllerDeps {
     oldDir: string | null,
     newDir: string,
     opts?: {
+      strictRead?: boolean;
       skipOld?: (rel: string, size: number | null) => boolean;
       skipNew?: (rel: string, size: number | null) => boolean;
     },
@@ -138,7 +139,7 @@ export interface LearnControllerDeps {
   computeTargetFingerprint(targetDir: string): Promise<string>;
   resolveInstalledSkillDir(name: string): string;
   resolveInstalledSkillDirs?(name: string): string[];
-  dirExists(dir: string): Promise<boolean>;
+  dirExists(dir: string, shared?: boolean): Promise<boolean>;
   readFileText(filePath: string): Promise<string | null>;
   persistUserMessage(sessionId: string, content: string, check?: () => void): Promise<void>;
   backfillSessionMeta(sessionId: string): Promise<void>;
@@ -222,13 +223,17 @@ export class LearnController {
     return [...new Set(dirs.filter(Boolean))];
   }
 
-  private async computeCombinedTargetFingerprint(name: string): Promise<string | null> {
+  private async inspectTargets(name: string) {
+    const dirs: string[] = [];
     const parts: string[] = [];
+    const shared = this.deps.resolveInstalledSkillDir(name);
     for (const dir of this.resolveInstalledSkillDirs(name)) {
-      if (!(await this.deps.dirExists(dir))) continue;
+      if (!(await this.deps.dirExists(dir, dir === shared))) continue;
+      dirs.push(dir);
       parts.push(`${dir}:${await this.deps.computeTargetFingerprint(dir)}`);
     }
-    return parts.length > 0 ? parts.join('|') : null;
+    const fingerprint = parts.length > 1 ? `multi:${parts.join('|')}` : parts[0] ?? null;
+    return { dirs, fingerprint };
   }
 
   private async findInstalledSkillDir(name: string): Promise<string | null> {
@@ -868,13 +873,32 @@ export class LearnController {
     }
     const legacy = /^[0-9a-f]{64}$/.test(run.proposalFingerprint ?? '');
     const upgraded = legacy ? await this.verifyLegacyReview(run, proposalDir) : undefined;
-    const installedDir = await this.findInstalledSkillDir(run.skillName);
-    const targetExists = installedDir != null;
-    const targetFingerprint = await this.computeCombinedTargetFingerprint(run.skillName);
+    const { dirs, fingerprint: targetFingerprint } = await this.inspectTargets(run.skillName);
+    const installedDir = dirs[0];
+    const targetExists = dirs.length > 0;
+    const changes: FileChange[] = [];
+    for (const dir of targetExists ? dirs : [null]) {
+      const prefix = dir && dirs.length > 1 ? dir.split(path.sep).slice(-3).join('/') + '/' : '';
+      for (const change of await this.diffForTarget(dir, proposalDir)) {
+        changes.push({ ...change, path: prefix + change.path });
+      }
+    }
+    if (upgraded && upgraded !== await this.verifyLegacyReview(run, proposalDir)) {
+      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    }
+    await this.updateSilent(run, {
+      ...(upgraded ? { proposalFingerprint: upgraded } : {}),
+      reviewedProposalFingerprint: upgraded ?? run.proposalFingerprint,
+      reviewTargetFingerprint: targetFingerprint,
+    }, assertAuthorized);
+    return { targetExists, ...(installedDir ? { targetPath: installedDir } : {}), changes };
+  }
+
+  private async diffForTarget(installedDir: string | null, proposalDir: string): Promise<FileChange[]> {
     const skipNew = (rel: string, size: number | null): boolean =>
       isExcludedProposalPath(rel) || (size !== null && size > MAX_PROPOSAL_TOTAL_BYTES);
     const skipOld = (rel: string): boolean => isExcludedProposalPath(rel);
-    const changes = (await this.deps.computeDiff(installedDir, proposalDir, { skipOld, skipNew })).flatMap(
+    const changes = (await this.deps.computeDiff(installedDir, proposalDir, { skipOld, skipNew, strictRead: true })).flatMap(
       (c): FileChange[] => {
         if (!isExcludedProposalPath(c.path)) return [c];
         if (c.kind === 'removed') return [c];
@@ -891,15 +915,7 @@ export class LearnController {
       }
       changes.sort((a, b) => a.path.localeCompare(b.path));
     }
-    if (upgraded && upgraded !== await this.verifyLegacyReview(run, proposalDir)) {
-      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
-    }
-    await this.updateSilent(run, {
-      ...(upgraded ? { proposalFingerprint: upgraded } : {}),
-      reviewedProposalFingerprint: upgraded ?? run.proposalFingerprint,
-      reviewTargetFingerprint: targetFingerprint,
-    }, assertAuthorized);
-    return { targetExists, ...(installedDir ? { targetPath: installedDir } : {}), changes };
+    return changes;
   }
 
   private async verifyLegacyReview(run: LearnRunPublic, directory: string): Promise<string> {
@@ -997,7 +1013,7 @@ export class LearnController {
       const reviewedTarget = run.reviewTargetFingerprint;
       const recheckTarget = async () => {
         if (reviewedTarget === undefined) return;
-        const currentTargetFingerprint = await this.computeCombinedTargetFingerprint(verdict.skillName);
+        const { fingerprint: currentTargetFingerprint } = await this.inspectTargets(verdict.skillName);
         if (currentTargetFingerprint !== reviewedTarget) {
           throw new LearnError('LEARN_INVALID_STATE', 'target skill changed after the last review — reopen the proposal to review the latest diff');
         }

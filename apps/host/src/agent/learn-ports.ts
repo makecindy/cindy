@@ -8,7 +8,7 @@ import type { LearnControllerDeps } from '../../../desktop/src/main/learn-host/c
 import {
   CONVERSATION_MESSAGE_LIMIT, formatConversationBlock, isBareLearnInvocationText,
 } from '../../../desktop/src/main/learn-host/evidence.pure.js';
-import { computeExcludedOldSideRemovals } from '../../../desktop/src/main/learn-host/diff.js';
+import { computeExcludedOldSideRemovals, isLearnDirectory } from '../../../desktop/src/main/learn-host/diff.js';
 import { collectLearnProfile } from '../../../desktop/src/main/learn-host/profile.js';
 import { redactSensitive } from '../../../desktop/src/main/learn-host/redaction.js';
 import { formatSkillsIndexBlock, listInstalledSkills } from '../../../desktop/src/main/learn-host/skillsIndex.js';
@@ -114,9 +114,7 @@ export function createLearnPorts(
     async dirExists(dir) {
       scope.assertRead();
       if (dir.startsWith(staging.stagingRoot() + path.sep)) scope.verifyStagingPath(dir);
-      const stat = await fs.promises.lstat(dir).catch(() => undefined);
-      return stat?.isDirectory() === true || (stat?.isSymbolicLink() === true
-        && dir === skillDirectories(path.basename(dir))[0]);
+      return isLearnDirectory(dir);
     },
     async readFileText(file) {
       scope.assertRead();

@@ -75,6 +75,24 @@ describe('LearnStatusCard proposal review', () => {
     );
   }
 
+  it('counts and expands each skill copy independently', async () => {
+    const changes = ['.claude', '.codex'].flatMap(side => ['SKILL.md', 'old'].map(file => ({
+      path: `${side}/skills/demo/${file}`, kind: file === 'old' ? 'removed' : 'modified',
+      oldContent: side, newContent: file === 'old' ? '' : 'new', isBinary: false, oldSize: 7, newSize: 3,
+    })));
+    api.getProposalDiff.mockResolvedValue({ targetExists: true, changes });
+    renderReview();
+    fireEvent.click(screen.getByText('learn.card.review'));
+    const summary = await screen.findByText('skillhub.diffPanel.filesCount:4', { exact: false });
+    expect(summary.textContent).toContain('+2 -4');
+    const button = (index: number) => screen.getByText(changes[index].path).closest('button')!;
+    expect(button(0).getAttribute('aria-expanded')).toBe('true');
+    expect(button(2).getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(button(0));
+    expect(button(0).getAttribute('aria-expanded')).toBe('false');
+    expect(button(2).getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('opens outside the scrolling messages and closes through each existing affordance', async () => {
     api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
     renderReview();

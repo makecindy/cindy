@@ -166,7 +166,7 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
                 <FileChangeGroup
                   key={c.path}
                   change={c}
-                  defaultExpanded={c.path === 'SKILL.md' || state.changes.length <= 3}
+                  defaultExpanded={c.path === 'SKILL.md' || c.path.endsWith('/SKILL.md') || state.changes.length <= 3}
                 />
               ))}
             </ul>

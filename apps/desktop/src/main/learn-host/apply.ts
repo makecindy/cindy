@@ -14,6 +14,7 @@ import { registryService } from '../skillhub/registry';
 import { computeFolderHash } from '../skillhub/folderHash';
 import { ensureSymlinkToShared } from '../skillhub/installService';
 import { prepareSharedGlobalSkillLinks, shouldProjectToClaudeSkills } from '../maker-host/shared-global-skills.js';
+import { inspectSharedSkill, isLearnDirectory, learnEntry } from './diff';
 import { stripUnreviewedEntries } from './staging';
 import type { LearnProvenance } from '../../shared/learnTypes';
 
@@ -27,15 +28,6 @@ function globalSkillsDir(): string {
 
 function learnBackupsRoot(): string {
   return ownerScopedUserDataPath('learn', 'backups');
-}
-
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fs.promises.lstat(p);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function moveDir(
@@ -79,7 +71,7 @@ export interface ApplyProposalResult {
   replacedBackupPath?: string;
 }
 
-export async function applyProposal(params: ApplyProposalParams): Promise<ApplyProposalResult> {
+export async function applyProposal(params: ApplyProposalParams, context?: { recheckTarget(): Promise<void> }): Promise<ApplyProposalResult> {
   const { proposalDir, skillName, provenance } = params;
   const finalDir = path.join(globalSkillsDir(), skillName);
   const claudeLink = path.join(os.homedir(), '.claude', 'skills', skillName);
@@ -123,8 +115,11 @@ export async function applyProposal(params: ApplyProposalParams): Promise<ApplyP
     }
   };
 
-  const claudeSt = await fs.promises.lstat(claudeLink).catch(() => null);
-  if (claudeSt && !claudeSt.isSymbolicLink() && claudeSt.isDirectory()) {
+  const hasClaude = await isLearnDirectory(claudeLink);
+  const hasCodex = await isLearnDirectory(codexLink);
+  const shared = await inspectSharedSkill(finalDir);
+  await context?.recheckTarget();
+  if (hasClaude) {
     claudeRealDirBackup = path.join(learnBackupsRoot(), `${skillName}-claude-${Date.now()}`);
     await fs.promises.mkdir(learnBackupsRoot(), { recursive: true });
     try {
@@ -136,11 +131,10 @@ export async function applyProposal(params: ApplyProposalParams): Promise<ApplyP
     log.info(`moved real claude-side skill dir to backup: ${maskPath(claudeRealDirBackup)}`);
   }
 
-  const codexSt = await fs.promises.lstat(codexLink).catch(() => null);
-  if (codexSt && !codexSt.isSymbolicLink() && codexSt.isDirectory()) {
+  if (hasCodex) {
     codexRealDirBackup = path.join(learnBackupsRoot(), `${skillName}-codex-${Date.now()}`);
-    await fs.promises.mkdir(learnBackupsRoot(), { recursive: true });
     try {
+      await fs.promises.mkdir(learnBackupsRoot(), { recursive: true });
       await moveDir(codexLink, codexRealDirBackup);
     } catch (err) {
       codexRealDirBackup = null;
@@ -151,7 +145,11 @@ export async function applyProposal(params: ApplyProposalParams): Promise<ApplyP
   }
 
   try {
-    if (await pathExists(finalDir)) {
+    const current = await learnEntry(finalDir);
+    if (current?.ino !== shared?.ino || current?.dev !== shared?.dev || current?.birthtimeMs !== shared?.birthtimeMs) {
+      throw new Error('shared skill changed during installation');
+    }
+    if (shared) {
       replaceDir = path.join(path.dirname(finalDir), `.xdt-replacing-learn-${skillName}-${rand()}`);
       await fs.promises.rename(finalDir, replaceDir);
     }

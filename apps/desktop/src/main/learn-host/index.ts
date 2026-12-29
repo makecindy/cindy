@@ -32,7 +32,7 @@ import { backfillSessionMeta } from '../scheduler-host/runners/_shared';
 import { computeTwoDirDiff } from '../skillhub/snapshot';
 import type { LearnEventPayload } from '../../shared/learnTypes';
 import { LearnController, type LearnSessionLike } from './controller';
-import { computeExcludedOldSideRemovals } from './diff';
+import { computeExcludedOldSideRemovals, isLearnDirectory } from './diff';
 import { LearnRunStore } from './runStore';
 import { applyProposal, resolveInstalledSkillDir } from './apply';
 import { buildMemoryScopeKey } from '@cindy/maker-core';
@@ -234,13 +234,7 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
       path.join(os.homedir(), '.claude', 'skills', name),
       path.join(os.homedir(), '.codex', 'skills', name),
     ],
-    dirExists: async (dir) => {
-      try {
-        return (await fs.promises.stat(dir)).isDirectory();
-      } catch {
-        return false;
-      }
-    },
+    dirExists: isLearnDirectory,
     readFileText: async (filePath) => {
       try {
         return await fs.promises.readFile(filePath, 'utf8');

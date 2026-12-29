@@ -166,6 +166,7 @@ interface FileEntry {
 async function listFiles(
   rootDir: string,
   skip?: (rel: string, size: number | null) => boolean,
+  strictRead = false,
 ): Promise<Map<string, FileEntry>> {
   const map = new Map<string, FileEntry>();
 
@@ -173,7 +174,8 @@ async function listFiles(
     let entries: fs.Dirent[];
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (strictRead) throw error;
       return;
     }
     for (const e of entries) {
@@ -198,11 +200,12 @@ async function listFiles(
   return map;
 }
 
-async function readText(filePath: string): Promise<string> {
+async function readText(filePath: string, strictRead = false): Promise<string> {
   try {
     const buf = await fs.promises.readFile(filePath);
     return buf.toString('utf8');
-  } catch {
+  } catch (error) {
+    if (strictRead) throw error;
     return '';
   }
 }
@@ -216,13 +219,14 @@ export async function computeTwoDirDiff(
   oldDir: string | null,
   newDir: string,
   opts?: {
+    strictRead?: boolean;
     skipOld?: (rel: string, size: number | null) => boolean;
     skipNew?: (rel: string, size: number | null) => boolean;
   },
 ): Promise<FileChange[]> {
   const [oldMap, newMap] = await Promise.all([
-    oldDir ? listFiles(oldDir, opts?.skipOld) : Promise.resolve(new Map<string, FileEntry>()),
-    listFiles(newDir, opts?.skipNew),
+    oldDir ? listFiles(oldDir, opts?.skipOld, opts?.strictRead) : Promise.resolve(new Map<string, FileEntry>()),
+    listFiles(newDir, opts?.skipNew, opts?.strictRead),
   ]);
 
   const changes: FileChange[] = [];
@@ -256,8 +260,8 @@ export async function computeTwoDirDiff(
     };
 
     if (!isBinary) {
-      if (oldEntry) change.oldContent = await readText(oldPath);
-      if (newEntry) change.newContent = await readText(newPath);
+      if (oldEntry) change.oldContent = await readText(oldPath, opts?.strictRead);
+      if (newEntry) change.newContent = await readText(newPath, opts?.strictRead);
     }
 
     changes.push(change);
