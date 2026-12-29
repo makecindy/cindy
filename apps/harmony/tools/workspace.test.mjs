@@ -6715,7 +6715,6 @@ test('admit an invited guest, read and send on its scoped link, then clear acces
   } finally {
     guest.history = originalHistory;
   }
-  // The shared host limits responses to 30 entries. The link is on page five.
   const extra = Array.from({ length: 99 }, (_, i) => ({
     id:'extra-'+i, sessionId:entry.sessionId, role:'assistant', content:'Extra '+i,
     createdAt:new Date(200000-i).toISOString()
