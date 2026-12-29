@@ -1443,22 +1443,23 @@ var cindyMail = (function () {
         typeof edit.fields.bodyHtml === 'string' &&
         Array.isArray(record.pendingAttachments)
       ) {
-        const stripped = record.pendingAttachments.map(attachment => {
-          if (!attachment || typeof attachment !== 'object' || attachment.inlineInserted !== true ||
-              typeof attachment.contentId !== 'string') return attachment;
-          const escapedCid = attachment.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          if (new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(edit.fields.bodyHtml)) return attachment;
-          const { inlineInserted, ...rest } = attachment;
-          return rest;
-        });
-        if (stripped.some((attachment, index) => attachment !== record.pendingAttachments[index])) {
-          record.pendingAttachments = stripped;
-          await mailRecords(records => {
-            const current = records[key];
-            if (!current || current.callId !== record.callId) return;
+        const bodyHtml = edit.fields.bodyHtml;
+        const recordCallId = record.callId;
+        await mailRecords(records => {
+          const current = records[key];
+          if (!current || current.callId !== recordCallId || !Array.isArray(current.pendingAttachments)) return;
+          const stripped = current.pendingAttachments.map(attachment => {
+            if (!attachment || typeof attachment !== 'object' || attachment.inlineInserted !== true ||
+                typeof attachment.contentId !== 'string') return attachment;
+            const escapedCid = attachment.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            if (new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(bodyHtml)) return attachment;
+            const { inlineInserted, ...rest } = attachment;
+            return rest;
+          });
+          if (stripped.some((attachment, index) => attachment !== current.pendingAttachments[index])) {
             current.pendingAttachments = stripped;
-          }, key);
-        }
+          }
+        }, key);
       }
       if (
         match[1] === "change" &&
@@ -1692,7 +1693,13 @@ var cindyMail = (function () {
               if (!current || current.callId !== record.callId || current.state !== 'draft') { handoff = 'unavailable'; return; }
               const pending = Array.isArray(current.pendingAttachments) ? current.pendingAttachments : [];
               if (!pending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment))) {
-                const pendingAttachment = message.mailAttachment.contentId
+                const contentId = message.mailAttachment.contentId;
+                let inlineInserted = false;
+                if (typeof contentId === 'string' && contentId && typeof edit.fields.bodyHtml === 'string') {
+                  const escapedCid = contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                  inlineInserted = new RegExp('<img\\b[^>]*\\bsrc="cid:' + escapedCid + '"').test(edit.fields.bodyHtml);
+                }
+                const pendingAttachment = inlineInserted
                   ? { ...message.mailAttachment, inlineInserted: true }
                   : message.mailAttachment;
                 current.pendingAttachments = [...pending, pendingAttachment];
