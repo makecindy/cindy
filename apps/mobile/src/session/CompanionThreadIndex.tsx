@@ -14,6 +14,7 @@ import { unreadCountLabel } from './teammateUnread';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { companionThreadRoute } from './companionThreadRoute';
 import { remoteSessionStore } from './remoteSessionStore';
+import { TopicRenameMenu } from './TopicRenameMenu';
 import type { RemoteSession } from './types';
 
 export interface ProfileSession {
@@ -45,41 +46,45 @@ export function companionTopicUnreadCount(sessions: readonly ProfileSession[]): 
   return sessions.reduce((total, row) => isTopic(row) ? total + topicUnread(row) : total, 0);
 }
 
-function TopicRow({ deviceId, thread, onSelect }: {
-  deviceId: string; thread: ProfileSession; onSelect(task: RemoteSession): void;
+function TopicRow({ deviceId, thread, online, onSelect }: {
+  deviceId: string; thread: ProfileSession; online: boolean; onSelect(task: RemoteSession): void;
 }) {
   const { t, i18n } = useTranslation();
   const styles = useReadingThemedStyles(makeStyles);
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
   const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
-  const title = session?.title || t('groupChat.thread.title');
   const rawPreview = typeof thread.lastMessagePreview === 'string' ? thread.lastMessagePreview : '';
   const preview = useMemo(() => parseMobileMarkdownInlines(rawPreview)
     .map(inline => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim(), [rawPreview]);
-  const select = () => { if (available) onSelect(session); };
-  if (hasTopicState(thread)) {
-    const unread = topicUnread(thread);
-    const messageAt = topicMessageAt(thread);
-    return <Pressable accessibilityRole="button" disabled={!available} style={styles.row} onPress={select} testID={`companion.topic.${thread.id}`}
-      accessibilityLabel={[title, unread > 0 ? t('devices.detail.badge.unread', { count: unread }) : '', preview,
-        messageAt === undefined ? '' : new Date(messageAt).toLocaleString(i18n.language)].filter(Boolean).join(', ')}>
-      <View style={styles.titleRow}>
-        <Text numberOfLines={1} style={[styles.title, styles.titleFill, unread > 0 && styles.titleUnread]}>{title}</Text>
-        {unread > 0 ? <View style={styles.unread} testID="companion.topicUnread">
-          <View style={styles.unreadDot} />
-          <Text style={styles.unreadCount}>{unreadCountLabel(unread)}</Text>
-        </View> : null}
-        {messageAt === undefined ? null : <CompanionTime iso={new Date(messageAt).toISOString()} />}
-      </View>
-      {preview ? <Text numberOfLines={1} style={styles.preview}>{preview}</Text> : null}
-    </Pressable>;
-  }
-  return <Pressable accessibilityRole="button" disabled={!available} style={styles.row} testID={`companion.topic.${thread.id}`}
-    onPress={select}>
-    <Text numberOfLines={2} style={styles.title}>{title}</Text>
-    {session?.updatedAt && <Text style={styles.meta}>{new Date(session.updatedAt).toLocaleDateString()}</Text>}
-  </Pressable>;
+  return <TopicRenameMenu deviceId={deviceId} session={session} writable={online && available} testID={`companion.topic.menu.${thread.id}`}>
+    {({ title: topicTitle, onLongPress }) => {
+      const title = topicTitle || t('groupChat.thread.title');
+      const select = () => { if (available) onSelect({ ...session, title: topicTitle ?? session.title }); };
+      if (hasTopicState(thread)) {
+        const unread = topicUnread(thread);
+        const messageAt = topicMessageAt(thread);
+        return <Pressable accessibilityRole="button" disabled={!available} style={styles.row} onPress={select} onLongPress={onLongPress} testID={`companion.topic.${thread.id}`}
+          accessibilityLabel={[title, unread > 0 ? t('devices.detail.badge.unread', { count: unread }) : '', preview,
+            messageAt === undefined ? '' : new Date(messageAt).toLocaleString(i18n.language)].filter(Boolean).join(', ')}>
+          <View style={styles.titleRow}>
+            <Text numberOfLines={1} style={[styles.title, styles.titleFill, unread > 0 && styles.titleUnread]}>{title}</Text>
+            {unread > 0 ? <View style={styles.unread} testID="companion.topicUnread">
+              <View style={styles.unreadDot} />
+              <Text style={styles.unreadCount}>{unreadCountLabel(unread)}</Text>
+            </View> : null}
+            {messageAt === undefined ? null : <CompanionTime iso={new Date(messageAt).toISOString()} />}
+          </View>
+          {preview ? <Text numberOfLines={1} style={styles.preview}>{preview}</Text> : null}
+        </Pressable>;
+      }
+      return <Pressable accessibilityRole="button" disabled={!available} style={styles.row} testID={`companion.topic.${thread.id}`}
+        onPress={select} onLongPress={onLongPress}>
+        <Text numberOfLines={2} style={styles.title}>{title}</Text>
+        {session?.updatedAt && <Text style={styles.meta}>{new Date(session.updatedAt).toLocaleDateString()}</Text>}
+      </Pressable>;
+    }}
+  </TopicRenameMenu>;
 }
 
 export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, online, visible, onClose, onCoverChange }: {
@@ -91,7 +96,7 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
   const router = useRouter();
   const focused = useIsFocused();
   const rows = useMemo(() => visible ? companionTopics(sessions) : [], [visible, sessions]);
-  const selection = useRef<{ task: RemoteSession; thread: ProfileSession; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
+  const selection = useRef<{ thread: ProfileSession; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
   useLayoutEffect(() => () => { selection.current = null; }, [deviceId, botId, focused, online]);
   const leaving = useRef(false);
   useEffect(() => () => onCoverChange?.(false), [onCoverChange]);
@@ -112,12 +117,12 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
       if (!selected || !focused || !online || !isMobileAuthOwnerCurrent(selected.owner)
         || !selected.thread.threadRoot) { onCoverChange?.(false); return; }
       leaving.current = true;
-      remoteSessionStore.upsertDeviceSession(deviceId, deviceName, selected.task);
-      router.push(companionThreadRoute(deviceId, deviceName, botId, selected.task.id,
+      router.push(companionThreadRoute(deviceId, deviceName, botId, selected.thread.id,
         selected.thread.threadRoot.rootSessionId, selected.thread.threadRoot.rootClientId));
     }}>
-    {visible && rows.map(thread => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} onSelect={task => {
-      selection.current = { task, thread, owner: getMobileAuthOwner() };
+    {visible && rows.map(thread => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} online={online} onSelect={task => {
+      selection.current = { thread, owner: getMobileAuthOwner() };
+      if (focused && online) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, task);
       onClose();
     }} />)}
     {visible && rows.length === 0 && <View style={styles.row}><Text style={styles.meta}>
