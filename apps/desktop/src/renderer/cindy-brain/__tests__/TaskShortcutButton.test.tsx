@@ -9,7 +9,9 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { __resetGhostCardActionsForTest } from '../ghostCardActions';
 import { __resetGhostCardStoreForTest } from '../ghostCardStore';
-import { RemoteTaskShortcutButton } from '../RemoteTaskShortcutButton';
+import { TaskShortcutButton } from '../TaskShortcutButton';
+import { __resetInstalledGhostsStoreForTest } from '../useInstalledGhosts';
+import { useLocalTaskShortcuts } from '../useLocalTaskShortcuts';
 import { __resetRemoteTaskShortcutsForTest, useRemoteTaskShortcuts } from '../useRemoteTaskShortcuts';
 
 const mocks = vi.hoisted(() => ({
@@ -30,7 +32,7 @@ vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: React.PropsWithC
 
 function Header({ device = 'mac', task = 'game' }: { device?: string | null; task?: string | null }) {
   const shortcuts = useRemoteTaskShortcuts(device, task);
-  return shortcuts ? <RemoteTaskShortcutButton shortcuts={shortcuts} /> : null;
+  return shortcuts ? <TaskShortcutButton shortcuts={shortcuts} /> : null;
 }
 
 const card = (id = 'one', title = 'Orbit', extra = {}) => ({
@@ -427,5 +429,133 @@ describe('remote task shortcuts', () => {
       input: { pageId: 'page', revision: 'revision-two' },
       resourceRef: expect.objectContaining({ id: '["game","two"]' }),
     }));
+  });
+});
+
+function LocalHeader({ task = 'game' }: { task?: string | null }) {
+  const shortcuts = useLocalTaskShortcuts(task);
+  return shortcuts ? <TaskShortcutButton shortcuts={shortcuts} /> : null;
+}
+
+const previewHtml = (title = 'Orbit') =>
+  `<div>Local preview<button data-ghost-action="play" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="${title}" ` +
+  'aria-label="Play" data-ghost-pending-label="Opening">Play</button><button data-ghost-action="stop">Stop</button></div>';
+const stoppedHtml = '<div>Local preview stopped</div>';
+const localCard = (callId = 'one', html = previewHtml(), ghostId = 'studio') => ({ callId, ghostId, html, height: 100, v: 2 });
+const plugin = (id = 'studio', extra = {}) => ({
+  manifest: { id, name: id, card: {} }, enabled: true, approval: { state: 'approved' }, dir: '/' + id, ...extra,
+});
+
+function stubLocal(cards: Record<string, ReturnType<typeof localCard>[]> = { game: [localCard()] }, installed: unknown[] = [plugin()]) {
+  let update: (push: unknown) => void = () => {};
+  let pending: (push: unknown) => void = () => {};
+  let changed: (push: unknown) => void = () => {};
+  const listCardsBySession = vi.fn(async (id: string) => ({ cards: cards[id] ?? [] }));
+  const dispatchCardAction = vi.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>().mockResolvedValue({ ok: true });
+  const getCardPendingSnapshot = vi.fn<() => Promise<Record<string, unknown>>>().mockResolvedValue({});
+  const invoke = vi.fn();
+  vi.stubGlobal('electronAPI', {
+    deviceLink: { invoke },
+    ghosts: {
+      listSync: () => ({ ghosts: installed }),
+      onChanged(fn: typeof changed) { changed = fn; return () => {}; },
+      onCardUpdated(fn: typeof update) { update = fn; return () => {}; },
+      onCardPending(fn: typeof pending) { pending = fn; return () => {}; },
+      listCardsBySession, dispatchCardAction, getCardPendingSnapshot,
+    },
+    onWindowHiddenChange: () => () => {},
+  });
+  return {
+    listCardsBySession, dispatchCardAction, getCardPendingSnapshot, invoke,
+    update: (callId: string, html: string, sessionId = 'game', ghostId = 'studio') =>
+      act(() => update({ callId, sessionId, ghostId, toolUseId: null, html, animatedHtml: null, height: 100 })),
+    pending: (callId: string, view: unknown) => act(() => pending({ callId, pending: view })),
+    plugins: (next: unknown[]) => act(() => changed({ ghosts: next })),
+  };
+}
+
+describe('local task shortcuts', () => {
+  beforeEach(() => {
+    __resetInstalledGhostsStoreForTest();
+    __resetGhostCardStoreForTest();
+    setDataOwnerGeneration('account', 1);
+  });
+  afterEach(() => {
+    cleanup();
+    __resetGhostCardActionsForTest();
+    __resetGhostCardStoreForTest();
+    __resetInstalledGhostsStoreForTest();
+    setDataOwnerGeneration(null);
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('opens the game through its own card on this computer without using a device link', async () => {
+    const host = stubLocal();
+    render(<LocalHeader />);
+    const button = await screen.findByRole('button', { name: 'Play · Orbit' });
+    expect(button.querySelector('svg[class*="gamepad"]')).not.toBeNull();
+    expect(host.dispatchCardAction).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    expect(host.dispatchCardAction.mock.calls).toEqual([['one', 'play']]);
+    expect(host.invoke).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+  });
+
+  it('follows previews starting, stopping and moving between tasks', async () => {
+    const host = stubLocal({ game: [], another: [localCard('saved', previewHtml('Rally'))] });
+    const view = render(<LocalHeader />);
+    await act(async () => {});
+    host.update('elsewhere', previewHtml(), 'another');
+    expect(screen.queryByRole('button')).toBeNull();
+    host.update('one', previewHtml());
+    expect(screen.getByRole('button', { name: 'Play · Orbit' })).toBeTruthy();
+    host.update('two', previewHtml('Rally'));
+    expect(screen.getByRole('button', { name: 'settings.ghosts.detail.moreActions' })).toBeTruthy();
+    host.update('one', stoppedHtml);
+    expect(screen.getByRole('button', { name: 'Play · Rally' })).toBeTruthy();
+    host.update('two', stoppedHtml);
+    expect(screen.queryByRole('button')).toBeNull();
+    view.rerender(<LocalHeader task="another" />);
+    expect(await screen.findByRole('button', { name: 'settings.ghosts.detail.moreActions' })).toBeTruthy();
+    view.rerender(<LocalHeader task={null} />);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('offers only cards from plugins that are on, approved and still allowed to show cards', async () => {
+    const host = stubLocal(undefined, [plugin('studio', { enabled: false })]);
+    render(<LocalHeader />);
+    await act(async () => {});
+    expect(screen.queryByRole('button')).toBeNull();
+    host.plugins([plugin()]);
+    expect(screen.getByRole('button', { name: 'Play · Orbit' })).toBeTruthy();
+    for (const blocked of [
+      plugin('studio', { approval: { state: 'pending' } }), plugin('studio', { manifest: { id: 'studio', name: 'studio' } }), plugin('other'),
+    ]) {
+      host.plugins([blocked]);
+      expect(screen.queryByRole('button')).toBeNull();
+    }
+  });
+
+  it('waits while the card is already opening and reports only a click that was not delivered', async () => {
+    const host = stubLocal();
+    render(<LocalHeader />);
+    const opening = { clickId: 'click', actionId: 'play', label: 'Opening', phase: 'pending', startedAt: Date.now() };
+    await screen.findByRole('button', { name: 'Play · Orbit' });
+    host.pending('one', opening);
+    expect(screen.getByRole<HTMLButtonElement>('button').disabled).toBe(true);
+    host.pending('one', null);
+    expect(screen.getByRole<HTMLButtonElement>('button').disabled).toBe(false);
+
+    host.dispatchCardAction.mockResolvedValue({ ok: false });
+    host.getCardPendingSnapshot.mockResolvedValueOnce({ one: opening });
+    await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    expect(mocks.error).not.toHaveBeenCalled();
+    host.pending('one', null);
+    await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    expect(mocks.error).toHaveBeenCalledWith('chat.ghostCall.actionNotSent');
   });
 });

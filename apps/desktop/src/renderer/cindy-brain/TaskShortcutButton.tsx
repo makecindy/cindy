@@ -6,8 +6,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { dispatchRemoteTaskShortcut } from './ghostCardActions';
-import type { RemoteTaskShortcut, useRemoteTaskShortcuts } from './useRemoteTaskShortcuts';
+import { isGhostCardPendingLocking } from '@cindy/maker-shared/ghost-card-action';
+import { dispatchGhostCardAction, dispatchRemoteTaskShortcut } from './ghostCardActions';
+import { getGhostCardPending, subscribeGhostCards } from './ghostCardStore';
+import type { LocalTaskShortcut, RemoteTaskShortcut, TaskShortcuts } from './taskShortcuts';
 
 const icons = { gamepad: Gamepad2, globe: Globe, panel: PanelsTopLeft };
 
@@ -23,22 +25,35 @@ const setSending = (key: string, value: boolean) => {
   listeners.forEach(listener => listener());
 };
 
-export function RemoteTaskShortcutButton({ shortcuts, className }: {
-  shortcuts: NonNullable<ReturnType<typeof useRemoteTaskShortcuts>>;
+const sendShortcut = (item: LocalTaskShortcut | RemoteTaskShortcut, isCurrent: () => boolean): Promise<{ ok: boolean; pending?: true }> =>
+  item.deviceId === null
+    ? dispatchGhostCardAction(item.callId, item.actionId, { recoverPending: true })
+    : dispatchRemoteTaskShortcut(item, isCurrent);
+
+const isOpeningHere = (item: LocalTaskShortcut | RemoteTaskShortcut) => {
+  if (item.deviceId !== null) return false;
+  const pending = getGhostCardPending(item.callId);
+  return !!pending?.label && isGhostCardPendingLocking(pending);
+};
+
+export function TaskShortcutButton({ shortcuts, className }: {
+  shortcuts: TaskShortcuts;
   className?: string;
 }) {
   const { t } = useTranslation();
   const { items, isCurrent, refresh } = shortcuts;
   const key = JSON.stringify([items[0].deviceId, items[0].sessionId]);
-  const busy = useSyncExternalStore(subscribe, () => sendingTasks.has(key));
-  const open = async (item: RemoteTaskShortcut) => {
+  const sending = useSyncExternalStore(subscribe, () => sendingTasks.has(key));
+  const opening = useSyncExternalStore(subscribeGhostCards, () => items.some(isOpeningHere));
+  const busy = sending || opening;
+  const open = async (item: LocalTaskShortcut | RemoteTaskShortcut) => {
     if (sendingTasks.has(key) || !isCurrent()) return;
     setSending(key, true);
     try {
-      const result = await dispatchRemoteTaskShortcut(item, isCurrent);
-      if (!result.ok && isCurrent()) {
+      const result = await sendShortcut(item, isCurrent);
+      if (!result.ok && !result.pending && isCurrent()) {
         toast.error(t('chat.ghostCall.actionNotSent'));
-        refresh();
+        refresh?.();
       }
     } finally {
       setSending(key, false);
