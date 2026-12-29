@@ -3043,6 +3043,101 @@ function resolveActiveTurnPlanMode(
   return undefined;
 }
 
+type SteerPlanModeIntent = {
+  requestedPlanMode: boolean | undefined;
+  fromQueue: boolean;
+  sawSteeringMarker: boolean;
+  steerSettled: boolean;
+  fellBackToTurn: boolean;
+};
+
+const steerPlanModeIntentsBySession = new Map<string, Map<string, SteerPlanModeIntent>>();
+
+function recordSteerPlanModeIntent(
+  sessionId: string,
+  clientId: string,
+  requestedPlanMode: boolean | undefined,
+  fromQueue: boolean,
+): SteerPlanModeIntent {
+  let intents = steerPlanModeIntentsBySession.get(sessionId);
+  if (!intents) {
+    intents = new Map();
+    steerPlanModeIntentsBySession.set(sessionId, intents);
+  }
+  if (!intents.has(clientId) && intents.size >= LOCAL_SENT_IDS_CAP) {
+    const oldest = intents.keys().next().value;
+    if (oldest !== undefined) intents.delete(oldest);
+  }
+  const intent: SteerPlanModeIntent = {
+    requestedPlanMode,
+    fromQueue,
+    sawSteeringMarker: false,
+    steerSettled: false,
+    fellBackToTurn: false,
+  };
+  intents.set(clientId, intent);
+  return intent;
+}
+
+function getSteerPlanModeIntent(
+  sessionId: string,
+  clientId: string,
+): SteerPlanModeIntent | undefined {
+  return steerPlanModeIntentsBySession.get(sessionId)?.get(clientId);
+}
+
+function clearSteerPlanModeIntent(sessionId: string, clientId: string): void {
+  const intents = steerPlanModeIntentsBySession.get(sessionId);
+  if (!intents) return;
+  intents.delete(clientId);
+  if (intents.size === 0) steerPlanModeIntentsBySession.delete(sessionId);
+}
+
+function reconcileSteerFallbackPlanModesFromProjection(
+  projection: AgentInputProjection,
+  projectedQueue: readonly QueuedMessage[],
+  projectedIds: ReadonlySet<string>,
+): Map<string, boolean | undefined> | null {
+  const intents = steerPlanModeIntentsBySession.get(projection.sessionId);
+  if (!intents || intents.size === 0) return null;
+  const steeringIds = new Set(projection.steeringQueueClientIds);
+  const dispatchClientId = projection.queueSnapshot?.dispatchClientId ?? null;
+  const activeRecoveryItem =
+    projection.recovery?.kind === 'active-turn' ? projection.recovery.item : undefined;
+  let fallbackModes: Map<string, boolean | undefined> | null = null;
+  for (const [clientId, intent] of intents) {
+    const inSteering = steeringIds.has(clientId);
+    if (inSteering) intent.sawSteeringMarker = true;
+    const inPendingQueueWithoutSteer = projectedIds.has(clientId) && !inSteering;
+    const dispatchedAsOwnTurn = dispatchClientId === clientId;
+    const activeTurnRecoveryMatches = activeRecoveryItem?.clientId === clientId;
+    const fellBackNow =
+      dispatchedAsOwnTurn ||
+      activeTurnRecoveryMatches ||
+      (inPendingQueueWithoutSteer &&
+        (!intent.fromQueue || intent.sawSteeringMarker || intent.steerSettled));
+    if (!fellBackNow) continue;
+    intent.fellBackToTurn = true;
+    const queuedItem = inPendingQueueWithoutSteer
+      ? projectedQueue.find((item) => item.clientId === clientId)
+      : undefined;
+    const fallbackPlanMode =
+      typeof queuedItem?.createOpts?.planMode === 'boolean'
+        ? queuedItem.createOpts.planMode
+        : activeTurnRecoveryMatches && typeof activeRecoveryItem?.createOpts?.planMode === 'boolean'
+          ? activeRecoveryItem.createOpts.planMode
+          : intent.requestedPlanMode;
+    if (typeof fallbackPlanMode === 'boolean') {
+      rememberSentMessagePlanMode(projection.sessionId, clientId, fallbackPlanMode);
+    } else {
+      sentMessagePlanModeBySession.get(projection.sessionId)?.delete(clientId);
+    }
+    fallbackModes ??= new Map();
+    fallbackModes.set(clientId, fallbackPlanMode);
+  }
+  return fallbackModes;
+}
+
 function syncSteeredMessagePlanMode(
   sessionId: string,
   clientId: string,
@@ -3746,6 +3841,7 @@ function _purgeSession(
   _locallyEngagedSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
   sentMessagePlanModeBySession.delete(sessionId);
+  steerPlanModeIntentsBySession.delete(sessionId);
   pendingLocalRetryIntents.delete(sessionId);
   _stopTransitions.delete(sessionId);
   markStatusSnapshotDirty();
@@ -5565,6 +5661,11 @@ function applyInputProjection(
       projection.recovery.item.createOpts.planMode,
     );
   }
+  const fallbackSteerModes = reconcileSteerFallbackPlanModesFromProjection(
+    projection,
+    projectedQueue,
+    projectedIds,
+  );
   if (optimisticRecords) {
     for (const record of optimisticRecords.values()) {
       const wasQueued = record.currentlyQueued;
@@ -5748,7 +5849,21 @@ function applyInputProjection(
       : hasPendingCard
         ? messagesBeforeAutoResume.filter((m) => m.clientId !== AUTO_RESUME_PENDING_CLIENT_ID)
         : messagesBeforeAutoResume;
-    const messages = collapseConsecutiveAutoResumeRows(withPendingCard);
+    const collapsedMessages = collapseConsecutiveAutoResumeRows(withPendingCard);
+    const messages = fallbackSteerModes
+      ? collapsedMessages.map((message) => {
+          if (!fallbackSteerModes.has(message.clientId)) return message;
+          const fallbackPlanMode = fallbackSteerModes.get(message.clientId);
+          if (typeof fallbackPlanMode === 'boolean') {
+            if (message.retryPlanMode === fallbackPlanMode) return message;
+            return { ...message, retryPlanMode: fallbackPlanMode };
+          }
+          if (!('retryPlanMode' in message)) return message;
+          const next = { ...message };
+          delete next.retryPlanMode;
+          return next;
+        })
+      : collapsedMessages;
     const projectionErrorReason =
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
         ? projection.errorReason
@@ -13021,6 +13136,8 @@ async function dispatchRemoteOptimisticSend(
       });
       if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
       if (!accepted) throw new Error('Remote steer was not accepted');
+      const steerIntent = getSteerPlanModeIntent(sessionId, record.queued.clientId);
+      if (steerIntent) steerIntent.steerSettled = true;
       markRemoteOptimisticSendAccepted(sessionId, record.queued.clientId);
       void requestInputProjection(sessionId);
       return { kind: 'accepted' };
@@ -17398,6 +17515,12 @@ async function steerMessageCore(
   opts?.onInputCreated?.(queued.clientId);
   markLocalSentUserMessage(sessionId, queued.clientId);
   const owningTurnPlanMode = resolveActiveTurnPlanMode(sessionId, queued.clientId);
+  const steerIntent = recordSteerPlanModeIntent(
+    sessionId,
+    queued.clientId,
+    typeof queued.createOpts.planMode === 'boolean' ? queued.createOpts.planMode : undefined,
+    false,
+  );
   const deviceLinkRemote = remoteScopeAtStart !== null;
   const remoteDeviceId = remoteScopeAtStart?.deviceId;
   const remoteRecord = remoteScopeAtStart
@@ -17443,6 +17566,7 @@ async function steerMessageCore(
     syncSteeredMessagePlanMode(sessionId, queued.clientId, owningTurnPlanMode);
   }
   const rollbackOptimisticSteer = () => {
+    clearSteerPlanModeIntent(sessionId, queued.clientId);
     if (!deviceLinkRemote) return;
     clearRemoteOptimisticSend(sessionId, queued.clientId);
     setState(sessionId, (s) => ({
@@ -17489,7 +17613,10 @@ async function steerMessageCore(
     steerApi.input.steer(sessionId, queued, { touchUserSend: true }))
     .then(async (ok) => {
       if (ok) {
-        syncSteeredMessagePlanMode(sessionId, queued.clientId, owningTurnPlanMode);
+        steerIntent.steerSettled = true;
+        if (!steerIntent.fellBackToTurn) {
+          syncSteeredMessagePlanMode(sessionId, queued.clientId, owningTurnPlanMode);
+        }
         _disposedLiveErrorIntents.delete(sessionId);
         commitAutoTitle();
         requestInputProjection(sessionId);
@@ -17501,10 +17628,13 @@ async function steerMessageCore(
         const latest = await operation.api.input.getProjection(sessionId);
         const latestHasQueuedItem = latest.pendingQueue.some((q) => q.clientId === queued.clientId);
         if (!applyInputProjectionOperationResponse(sessionId, operation, latest)) {
+          clearSteerPlanModeIntent(sessionId, queued.clientId);
           rollbackOptimisticSteer();
           return false;
         }
         if (latestHasQueuedItem) {
+          steerIntent.steerSettled = true;
+          steerIntent.fellBackToTurn = true;
           if (typeof queued.createOpts.planMode === 'boolean') {
             rememberSentMessagePlanMode(sessionId, queued.clientId, queued.createOpts.planMode);
           }
@@ -17516,10 +17646,12 @@ async function steerMessageCore(
       } catch (err) {
         log.warn('steer materialization check failed:', err);
       }
+      clearSteerPlanModeIntent(sessionId, queued.clientId);
       rollbackOptimisticSteer();
       return false;
     })
     .catch((err) => {
+      clearSteerPlanModeIntent(sessionId, queued.clientId);
       const imageUnsupported = isModelImageInputUnsupportedError(err);
       if (imageUnsupported) {
         unmarkLocalSentUserMessage(sessionId, queued.clientId);
@@ -17639,6 +17771,12 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     () => Promise.resolve(false),
     () => {
       const owningTurnPlanMode = resolveActiveTurnPlanMode(sessionId, clientId);
+      const steerIntent = recordSteerPlanModeIntent(
+        sessionId,
+        clientId,
+        typeof queued.createOpts.planMode === 'boolean' ? queued.createOpts.planMode : undefined,
+        true,
+      );
       markLocalSentUserMessage(sessionId, clientId);
       return withSteerImageNames(sessionId, queued.chatMessage, () =>
         steerApi.input.steer(sessionId, queued, {
@@ -17647,14 +17785,19 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
         }))
         .then((ok) => {
           if (ok) {
-            syncSteeredMessagePlanMode(sessionId, clientId, owningTurnPlanMode);
+            steerIntent.steerSettled = true;
+            if (!steerIntent.fellBackToTurn) {
+              syncSteeredMessagePlanMode(sessionId, clientId, owningTurnPlanMode);
+            }
           } else {
+            clearSteerPlanModeIntent(sessionId, clientId);
             unmarkLocalSentUserMessage(sessionId, clientId);
           }
           requestInputProjection(sessionId);
           return ok;
         })
         .catch((err) => {
+          clearSteerPlanModeIntent(sessionId, clientId);
           unmarkLocalSentUserMessage(sessionId, clientId);
           if (isModelImageInputUnsupportedError(err)) {
             toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
