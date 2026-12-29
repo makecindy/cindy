@@ -1377,10 +1377,11 @@ export function failBotGroupPendingSubmission(
     && restore?.replyTo
     && readFieldMutationEpoch(replyQuoteMutationEpochs, cKey) !== restore.replyTo.expectedEpoch,
   );
+  const localAttachmentsBlocked = Boolean(restore?.composer) && hasComposerLocalAttachments(cKey);
   const rollbackBlocked = composerEpochBlocked
     || replyQuoteEpochBlocked
     || Boolean(restore?.preserveInRecovered)
-    || hasComposerLocalAttachments(cKey);
+    || localAttachmentsBlocked;
   let restoredAny = false;
   if (!rollbackBlocked) {
     if (restore?.composer) {

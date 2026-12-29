@@ -110,6 +110,7 @@ import {
   flushBotGroupDraftWrites,
   isBotGroupDraftHydrated,
   readBotGroupDraft,
+  readBotGroupDraftSync,
   resetBotGroupDraftStoreForTest,
   saveBotGroupComposerDraft,
 } from '@/session/botGroupDraftStore';
@@ -12801,5 +12802,112 @@ describe('group composer draft persistence', () => {
       await Promise.resolve();
     });
     expect(h.row.value).toBe('队列中的失败提交 A');
+  });
+
+  it('does not duplicate a mounted text-plus-attachment send into recoveredSubmissions after a failed attempt and successful retry', async () => {
+    const hosted = group({
+      id: 'g-mounted-attach-retry',
+      serverBacked: true,
+      supportsAttachments: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-mounted-attach-retry', topicId: '' };
+    let sendCall = 0;
+    h.chat.act = vi.fn(() => {
+      sendCall += 1;
+      if (sendCall === 1) return Promise.reject(new Error('temporary network error'));
+      return Promise.resolve({ effects: [] });
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-mounted-attach-retry');
+    const photo = {
+      id: 'att-mounted-retry',
+      name: 'retry.jpg',
+      path: 'cindy-peer-attach://att-mounted-retry',
+      ext: '.jpg',
+      size: 10,
+      category: 'image' as const,
+      mimeType: 'image/jpeg',
+      url: 'cindy-peer-attach://att-mounted-retry',
+    };
+    await act(async () => {
+      h.local.setPending([]);
+      h.local.options.onUploaded(
+        photo,
+        { kind: 'image', uri: 'file:///tmp/retry.jpg', name: photo.name, size: 10 },
+        'l-mounted-retry',
+      );
+    });
+    await act(async () => {
+      h.row.onChangeText('图文一起发送');
+    });
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.row.value).toBe('图文一起发送');
+
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).toHaveBeenCalledTimes(2);
+    const firstClientId = (h.chat.act.mock.calls[0]?.[1] as { clientId?: string } | undefined)?.clientId;
+    const secondClientId = (h.chat.act.mock.calls[1]?.[1] as { clientId?: string } | undefined)?.clientId;
+    expect(firstClientId).toBeTruthy();
+    expect(secondClientId).toBe(firstClientId);
+    expect(h.row.value).toBe('');
+    expect(readBotGroupDraftSync(scope)).toBeUndefined();
+  });
+
+  it('accepts a promoted failed submission when only the also-send-to-main checkbox was toggled in an empty thread composer', async () => {
+    h.chat.server = true;
+    const threadRootId = '11111111-1111-4111-8111-111111111111';
+    const hosted = group({
+      id: 'g-also-send-recovery',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message(threadRootId, 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '主消息' })],
+    });
+    let rejectSendA!: (error: Error) => void;
+    h.chat.act = vi.fn(() => new Promise<never>((_, reject) => { rejectSendA = reject; }));
+
+    await render(hosted, 'ready', threadRootId, '', 'g-also-send-recovery');
+    await act(async () => {
+      h.row.onChangeText('话题待恢复消息 A');
+    });
+    await click('botGroup.composer.send');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await remount();
+    await render(hosted, 'ready', threadRootId, '', 'g-also-send-recovery');
+    await act(async () => h.row.onFocus());
+    await click('botGroup.thread.alsoSend');
+    expect(h.row.value).toBe('');
+
+    await act(async () => {
+      rejectSendA(new Error('network timeout'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.row.value).toBe('话题待恢复消息 A');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    await render(hosted, 'ready', threadRootId, '', 'g-also-send-recovery');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('话题待恢复消息 A');
   });
 });

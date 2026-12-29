@@ -505,7 +505,6 @@ export function BotGroupComposer({
         || titleRef.current.length > 0
         || selectionQuotesRef.current.length > 0
         || Boolean(pluginRef.current)
-        || alsoSendToMainRef.current
         || (Boolean(replyQuoteRef.current) && replyQuoteRef.current?.messageId !== restored.replyTo?.messageId)
       ) {
         return;
