@@ -1861,6 +1861,123 @@ describe('AcpSession turns', () => {
     }
   });
 
+  it('downgrades external GIF file blocks on send and steer without changing other file links', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: {} },
+          _meta: { steering: { supported: true } },
+        }),
+        '_session/steering': () => ({ outcome: 'injected' }),
+      },
+    });
+    const cwd = resolve('project');
+    const localGif = join(cwd, 'local.gif');
+    const { session, events } = await open(agent, { cwd });
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'Check this animation' },
+          { type: 'file', path: resolve('media', 'blobs', 'clip.gif'), mimeType: 'image/gif' },
+          { type: 'file', path: localGif, mimeType: 'image/gif' },
+          { type: 'file', path: NOTES },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await session.steer({
+        type: 'user',
+        content: [{ type: 'file', path: 'C:\\Temp\\extra.GIF' }],
+      });
+      const steering = agent.sent.find(message => message.method === '_session/steering')!;
+      expect(asRecord(steering.params).prompt).toEqual([
+        { type: 'text', text: expect.stringContaining('extra.GIF') },
+      ]);
+      const prompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(prompt).toEqual([
+        { type: 'text', text: 'Check this animation' },
+        { type: 'text', text: expect.stringContaining('does not declare image input support') },
+        { type: 'resource_link', uri: pathToFileURL(localGif).href, name: 'local.gif', mimeType: 'image/gif' },
+        { type: 'resource_link', uri: pathToFileURL(NOTES).href, name: 'notes.md' },
+      ]);
+      expect(prompt[1]!.text).toContain('clip.gif');
+      expect(prompt[1]!.text).not.toContain('blobs');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps links to image files in negotiated reference directories only while still authorized', async () => {
+    const ref = resolve('ref');
+    const libraryRoot = resolve('library');
+    const agent = createFakeAgent({
+      agentCapabilities: { promptCapabilities: {}, sessionCapabilities: { additionalDirectories: {}, resume: {} } },
+    });
+    const { session, events } = await open(agent, { cwd: resolve('project'), extraDirs: [ref, libraryRoot], libraryRoot });
+    const files = [
+      { type: 'file' as const, path: join(ref, 'logo.svg'), mimeType: 'text/plain' },
+      { type: 'file' as const, path: join(ref, 'clip.gif'), mimeType: 'image/gif' },
+    ];
+    try {
+      expect(agent.sent.find(m => m.method === 'session/new')?.params).toMatchObject({ additionalDirectories: [ref] });
+      await session.send({ type: 'user', content: [
+        ...files,
+        { type: 'file', path: join(libraryRoot, 'library.gif') },
+        { type: 'file', path: resolve('ref-other', 'other.svg') },
+      ] });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(agent.prompts[0]!.params.prompt).toEqual(expect.arrayContaining([
+        { type: 'resource_link', uri: pathToFileURL(files[0]!.path).href, name: 'logo.svg', mimeType: 'text/plain' },
+        { type: 'resource_link', uri: pathToFileURL(files[1]!.path).href, name: 'clip.gif', mimeType: 'image/gif' },
+        { type: 'text', text: expect.stringContaining('library.gif') },
+        { type: 'text', text: expect.stringContaining('other.svg') },
+      ]));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+      const next = resolve('next');
+      await session.setExtraDirs([next]);
+      await session.send({ type: 'user', content: [...files, { type: 'file', path: join(next, 'pending.gif') }] });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      expect(agent.prompts[1]!.params.prompt).not.toContainEqual(expect.objectContaining({ type: 'resource_link' }));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('recognizes external image files beyond the inline formats by extension or MIME type', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: false } } });
+    const { session } = await open(agent, { cwd: 'D:\\project' });
+    const names = ['photo.bmp', 'photo.HEIC', 'photo.heif', 'photo.avif', 'photo.svg', 'photo.tif',
+      'photo.tiff', 'photo.ico', 'photo.tga', 'photo.apng', 'photo.jfif', 'photo.jxl'];
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'Compare these files' },
+          ...names.map(name => ({
+            type: 'file' as const, path: `D:\\pictures\\${name}`,
+            mimeType: name.endsWith('.svg') ? 'text/plain' : 'application/octet-stream',
+          })),
+          { type: 'file', path: 'D:\\pictures\\upload.bin', mimeType: 'IMAGE/JXL' },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const prompt = agent.prompts[0]!.params.prompt;
+      expect(prompt).toEqual([
+        { type: 'text', text: 'Compare these files' },
+        ...[...names, 'upload.bin'].map(name => ({ type: 'text', text: expect.stringContaining(name) })),
+      ]);
+      expect(JSON.stringify(prompt)).not.toContain('pictures');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
   it('keeps inline base64 images when promptCapabilities.image is true and falls back to text for unsupported out-of-workspace image formats', async () => {
     const workspaceDir = resolve('workspace-vision');
     const blobPath = resolve('cindy-media-blobs', 'vision.png');
@@ -1989,6 +2106,87 @@ describe('AcpSession turns', () => {
     }
   });
 
+  it.each([0, 1024])('does not recreate eight completed step calls after %i additional settlements and a new prompt', async (settlements) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    const steps = Array.from({ length: 8 }, (_, index) => `steps-${index}`);
+    const stepEvents = () => ({
+      calls: events.filter((event) => event.type === 'tool_use')
+        .map((event) => (event.data as { toolUseId: string }).toolUseId)
+        .filter((id) => steps.includes(id)),
+      results: events.filter((event) => event.type === 'tool_result')
+        .flatMap((event) => (event.data as { toolUseIds: string[] }).toolUseIds)
+        .filter((id) => steps.includes(id)),
+    });
+    const doneCount = () => events.filter((event) => event.type === 'done').length;
+    try {
+      await session.send({ type: 'user', content: 'Update the checklist' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      for (const toolCallId of steps) {
+        agent.update({ sessionUpdate: 'tool_call', toolCallId, name: 'update_steps', title: 'Run update_steps',
+          rawInput: { steps: [{ title: 'Check progress' }] }, status: 'in_progress' });
+        agent.update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
+      }
+      for (let index = 0; index < settlements; index += 1) {
+        agent.update({ sessionUpdate: 'tool_call', toolCallId: `read-${index}`, title: 'Read', status: 'completed' });
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(doneCount()).toBe(1));
+      expect(stepEvents()).toEqual({ calls: steps, results: steps });
+
+      await session.send({ type: 'user', content: 'Run build and lint in the background' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'build', title: 'Build', kind: 'execute', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'lint', title: 'Lint', kind: 'execute', status: 'in_progress' });
+      for (const toolCallId of steps) {
+        agent.update({ sessionUpdate: 'tool_call_update', toolCallId, title: 'Run update_steps',
+          rawInput: { steps: [{ title: 'Check progress' }] }, status: 'in_progress' });
+      }
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(doneCount()).toBe(2));
+      expect(stepEvents()).toEqual({ calls: steps, results: steps });
+
+      for (const toolCallId of ['build', 'lint']) {
+        agent.update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+          type: 'tool_result', turnScope: 'background', data: expect.objectContaining({ toolUseIds: [toolCallId] }),
+        })));
+      }
+      expect(events.filter((event) => event.type === 'tool_use').slice(-2).map((event) => event.data))
+        .toEqual([expect.objectContaining({ toolUseId: 'build' }), expect.objectContaining({ toolUseId: 'lint' })]);
+      expect(stepEvents()).toEqual({ calls: steps, results: steps });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('reports only unsettled background work from the merged ACP tool updates', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    const status = () => events.filter((event) => event.type === 'status' && event.turnScope === 'background')
+      .map((event) => event.data);
+    try {
+      await session.send({ type: 'user', content: 'Start the preview and build' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'preview', title: 'Preview', status: 'in_progress' });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'preview', rawInput: { command: 'npm run dev' } });
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'build', kind: 'execute', status: 'in_progress' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+      await vi.waitFor(() => expect(status()).toEqual([
+        { status: 'Waiting for background tool: execute', isRunning: false },
+      ]));
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'build', title: 'Build' });
+      await vi.waitFor(() => expect(status().at(-1)).toEqual({ status: 'Waiting for background tool: Build', isRunning: false }));
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'build', status: 'failed' });
+      await vi.waitFor(() => expect(status().at(-1)).toEqual({ status: 'Done', isRunning: false }));
+      expect(session.isTurnRunning()).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('keeps a call the agent is still running open past its answer and settles it with the later result', async () => {
     let now = 1_000;
     const agent = createFakeAgent();
@@ -1998,7 +2196,10 @@ describe('AcpSession turns', () => {
     agent.update({ sessionUpdate: 'tool_call', toolCallId: 'commit', title: 'git commit', status: 'in_progress' });
     agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Committing, then pushing.' } });
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await vi.waitFor(() => expect(events.slice(-2)).toMatchObject([
+      { type: 'done' },
+      { type: 'status', turnScope: 'background', data: { status: 'Waiting for background tool: git commit' } },
+    ]));
     expect(events.some((event) => event.type === 'tool_result')).toBe(false);
     expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
@@ -2009,9 +2210,11 @@ describe('AcpSession turns', () => {
       status: 'completed',
       content: [{ type: 'content', content: { type: 'text', text: '[fix 79a580a] fix' } }],
     });
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('tool_result'));
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+      type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false },
+    }));
     expect(events.filter((event) => event.type === 'tool_use')).toHaveLength(1);
-    expect(events.slice(-2).map((event) => [event.type, event.turnScope, (event.data as AcpRecord).summary]))
+    expect(events.slice(-3, -1).map((event) => [event.type, event.turnScope, (event.data as AcpRecord).summary]))
       .toEqual([['tool_result_full', 'background', undefined], ['tool_result', 'background', 'done']]);
     expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
@@ -2044,13 +2247,17 @@ describe('AcpSession turns', () => {
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     agent.update({ sessionUpdate: 'tool_call', toolCallId: 'build', title: 'Build', status: 'in_progress' });
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await vi.waitFor(() => expect(events.slice(-2)).toMatchObject([
+      { type: 'done' },
+      { type: 'status', turnScope: 'background', data: { status: 'Waiting for background tool: Build' } },
+    ]));
     for (let i = 0; i < 3; i += 1) {
       await vi.advanceTimersByTimeAsync(40_000);
       agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'build', status: 'in_progress' });
     }
     await vi.advanceTimersByTimeAsync(40_000);
     expect(events.some((event) => event.type === 'tool_result')).toBe(false);
+    expect(events.filter((event) => event.type === 'status' && event.turnScope === 'background')).toHaveLength(1);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
   });
 
@@ -2062,13 +2269,20 @@ describe('AcpSession turns', () => {
     await vi.waitFor(() => expect(quiet.prompts).toHaveLength(1));
     quiet.update({ sessionUpdate: 'tool_call', toolCallId: 'wait', title: 'Run schedule', status: 'in_progress' });
     quiet.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
-    await vi.waitFor(() => expect(capped.events.at(-1)?.type).toBe('done'));
+    const pending = [
+      { type: 'done' },
+      { type: 'status', turnScope: 'background', data: { status: 'Waiting for background tool: Run schedule' } },
+    ];
+    await vi.waitFor(() => expect(capped.events.slice(-2)).toMatchObject(pending));
     await capped.session.abort();
     expect(quiet.methods()).toContain('session/cancel');
     await vi.advanceTimersByTimeAsync(59_000);
-    expect(capped.events.at(-1)?.type).toBe('done');
+    expect(capped.events.slice(-2)).toMatchObject(pending);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(capped.events.at(-1)).toMatchObject({ type: 'tool_result', turnScope: 'background', data: { summary: 'done' } });
+    expect(capped.events.slice(-2)).toMatchObject([
+      { type: 'tool_result', turnScope: 'background', data: { summary: 'done' } },
+      { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false } },
+    ]);
 
     const exiting = createFakeAgent();
     const live = await open(exiting);
@@ -2076,12 +2290,16 @@ describe('AcpSession turns', () => {
     await vi.waitFor(() => expect(exiting.prompts).toHaveLength(1));
     exiting.update({ sessionUpdate: 'tool_call', toolCallId: 'deploy', title: 'Deploy', status: 'in_progress' });
     exiting.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
-    await vi.waitFor(() => expect(live.events.at(-1)?.type).toBe('done'));
+    await vi.waitFor(() => expect(live.events.slice(-2)).toMatchObject([
+      { type: 'done' },
+      { type: 'status', turnScope: 'background', data: { status: 'Waiting for background tool: Deploy' } },
+    ]));
     exiting.exit();
     await live.ended;
-    expect(live.events.slice(-2)).toMatchObject([
+    expect(live.events.slice(-3)).toMatchObject([
       { type: 'tool_result_full', turnScope: 'background', data: { isError: true } },
       { type: 'tool_result', turnScope: 'background', data: { summary: 'failed' } },
+      { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false } },
     ]);
   });
 });
@@ -2194,7 +2412,10 @@ describe('AcpSession same-turn steering', () => {
     expect(agent.methods()).toContain('_session/steering');
 
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await vi.waitFor(() => expect(events.slice(-2)).toMatchObject([
+      { type: 'done' },
+      { type: 'status', turnScope: 'background', data: { status: 'Waiting for background tool: Deploy' } },
+    ]));
     expect(agent.prompts).toHaveLength(1);
   });
 
@@ -11360,7 +11581,11 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
         await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
         agent.update({ sessionUpdate: 'tool_call', toolCallId: 'server', title: 'Preview', status: 'in_progress' });
         agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
-        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+        const backgroundWaitSequence = [
+          { type: 'done' },
+          { type: 'status', turnScope: 'background', data: { status: 'Waiting for background tool: Preview' } },
+        ];
+        await vi.waitFor(() => expect(events.slice(-2)).toMatchObject(backgroundWaitSequence));
 
         await session.send({ type: 'user', content: 'Check the changes' });
         await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
@@ -11376,10 +11601,13 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
         }
         await vi.waitFor(() => expect(status()).toMatchObject({ status: 'running' }));
         agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
-        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+        await vi.waitFor(() => expect(events.slice(-2)).toMatchObject(backgroundWaitSequence));
         expect(session.hasActiveBackgroundWork()).toBe(true);
         agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'server', status: 'completed' });
-        await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'tool_result', turnScope: 'background' }));
+        await vi.waitFor(() => expect(events.slice(-2)).toMatchObject([
+          { type: 'tool_result', turnScope: 'background' },
+          { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false } },
+        ]));
       } finally {
         await session.close();
         vi.useRealTimers();

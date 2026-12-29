@@ -227,6 +227,108 @@ async function connect(): Promise<void> {
   await handler({ token: '999:secret-token-abcdefghijk', ownerUserId: OWNER_ID });
 }
 
+describe('Telegram media acknowledgement', () => {
+  function media(id: number, forwarded = false): TgUpdate {
+    const update = privateMessage('', 111, id);
+    const message = update.message!;
+    delete message.text;
+    message.photo = [{ file_id: 'f' + id, file_unique_id: 'u' + id, width: 10, height: 10 }];
+    if (forwarded) {
+      message.forward_origin = {
+        type: 'channel', date: nowSec(), chat: { id: -100888, type: 'channel', title: 'Daily' }, message_id: id,
+      };
+    } else message.media_group_id = 'series';
+    return update;
+  }
+
+  function server(client: FakeApi, pending: TgUpdate[], botId = BOT.id) {
+    const offsets: number[] = [];
+    const call = client.call.bind(client);
+    client.call = (async (method, params = {}, signal) => {
+      if (method === 'getMe') return { ...BOT, id: botId };
+      if (method !== 'getUpdates') return call(method, params, signal);
+      const offset = Number(params.offset);
+      offsets.push(offset);
+      while (pending.length && pending[0]!.update_id < offset) pending.shift();
+      if (pending.length && offsets.length <= 40) return pending.slice(0, 100);
+      return call(method, params, signal);
+    }) as typeof client.call;
+    return offsets;
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['online', 'restart', 'forward'])('retains media until flush and acknowledges it once: %s', async kind => {
+    const pending = [media(51, kind === 'forward')];
+    const offsets = server(api, pending);
+    const events: IMMessageEvent[] = [];
+    im.onMessage(e => events.push(e));
+    await connect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(pending).toHaveLength(1);
+    expect(offsets.length).toBeLessThanOrEqual(5);
+    pending.push(media(52, kind === 'forward'));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(pending).toHaveLength(2);
+    expect(events).toHaveLength(0);
+    if (kind !== 'online') {
+      await im.dispose();
+      api = createFakeApi();
+      server(api, pending);
+      im = new TelegramIM(ctx.host, { apiFactory: () => api });
+      im.onMessage(e => events.push(e));
+      await im.init();
+    }
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.attachments.length + events[0]!.unsupported.length).toBe(2);
+    expect(pending).toHaveLength(0);
+    expect(ctx.secrets.get('telegram-updates-offset')).toBe('999:53');
+    await im.dispose();
+    api = createFakeApi();
+    const resumed = server(api, pending);
+    im = new TelegramIM(ctx.host, { apiFactory: () => api });
+    await im.init();
+    expect(resumed[0]).toBe(53);
+  });
+
+  it('dispatches another chat while an album is pending and isolates the next bot', async () => {
+    const pending = [media(61)];
+    server(api, pending);
+    stubImageStore(ctx.host);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const call = api.call.bind(api);
+    const downloading = vi.fn();
+    api.call = (async (method, params, signal) => {
+      if (method === 'getFile') {
+        downloading();
+        await gate;
+      }
+      return call(method, params, signal);
+    }) as typeof api.call;
+    const events: IMMessageEvent[] = [];
+    im.onMessage(e => events.push(e));
+    await connect();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(downloading).toHaveBeenCalledOnce();
+    pending.push(groupMessage({ text: 'other', fromId: 111, mentionBot: true, messageId: 62 }));
+    await vi.advanceTimersByTimeAsync(350);
+    expect(events.map(e => e.text)).toEqual(['other']);
+    expect(pending).toHaveLength(2);
+    api = createFakeApi();
+    const offsets = server(api, [privateMessage('new', 111, 3)], 888);
+    await im.setConfig({ token: '888:another-token-abcdefghijk', ownerUserId: OWNER_ID });
+    release();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(offsets[0]).toBe(0);
+    expect(ctx.secrets.get('telegram-updates-offset')).toBe('888:4');
+    expect(events.map(e => e.text)).toEqual(['other', 'new']);
+    expect(pending).toHaveLength(2);
+  });
+});
+
 describe('TelegramIM', () => {
   it('rejects a bot with an existing webhook instead of polling forever', async () => {
     api = createFakeApi({ webhookUrl: 'https://example.invalid/telegram-hook' });

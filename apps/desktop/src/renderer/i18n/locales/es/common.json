@@ -4567,8 +4567,8 @@
         },
         "marker": {
           "from": "Conversación original de {{source}} · {{date}}",
-          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos se escriben en ella.",
-          "unavailable": "Conectado a la conversación original, pero {{source}} no proporcionó el historial, así que los mensajes anteriores no se ven aquí. Los mensajes nuevos se escriben en ella."
+          "shown": "Todo lo anterior procede de la conversación original. Los mensajes nuevos solo se guardan allí mientras la tarea siga vinculada a esa conversación.",
+          "unavailable": "Al abrir la conversación original, {{source}} no proporcionó el historial. Los mensajes nuevos solo se guardan allí mientras la tarea siga vinculada a esa conversación."
         }
       }
     },
@@ -21868,6 +21868,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Contexto reorganizado, continuando",
+        "labelNewSession": "Contexto reorganizado. La conversación continúa en una nueva sesión del motor",
         "labelTimeout": "El último turno no respondió; contexto reorganizado para continuar",
         "labelStrip": "Imágenes anteriores reorganizadas",
         "toggleHint": "Ver contexto de transferencia",
@@ -23085,6 +23086,7 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
+        "groupChat": "Tareas de chats grupales",
         "im": "Tareas de IM",
         "emptyProjects": "Proyectos vacíos"
       },

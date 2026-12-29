@@ -6,6 +6,7 @@ import { isValidJsonString, safeStringify, serializeMessageContent, serializePer
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { cancelPendingAsyncAskUserByRequestId } from './staleAsyncAskUserReconcile.js';
 import { trackShownCardWrite } from '../git-context/shownCards.js';
 
 export async function writeWindowMessageAgentMeta(
@@ -66,6 +67,15 @@ export async function writeMessageContentRow(
   unlessRewound?: boolean,
   role?: string,
 ): Promise<typeof messages.$inferSelect | undefined> {
+  if (client.captureWorkerRestart && autoReviewAnswer && content && typeof content === 'object') {
+    const question = content as Record<string, unknown>;
+    if (question.delivery === 'async' && question.status === 'cancelled' && typeof question.requestId === 'string') {
+      const [row] = await cancelPendingAsyncAskUserByRequestId(client, sessionId, question.requestId, autoReviewAnswer.acceptedAt, {
+        clientId, withdrawalReason: typeof question.withdrawalReason === 'string' ? question.withdrawalReason : undefined,
+      });
+      return row;
+    }
+  }
   const roleHint =
     role ??
     (remoteReadCursor !== undefined

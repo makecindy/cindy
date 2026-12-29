@@ -4505,8 +4505,8 @@
         },
         "marker": {
           "from": "Percakapan asli di {{source}} · {{date}}",
-          "shown": "Semua di atas berasal dari percakapan asli. Pesan baru ditulis kembali ke sana.",
-          "unavailable": "Terhubung ke percakapan asli, tetapi {{source}} tidak menyediakan riwayatnya, jadi pesan sebelumnya tidak terlihat di sini. Pesan baru ditulis kembali ke sana."
+          "shown": "Semua di atas berasal dari percakapan asli. Pesan baru hanya disimpan di sana selama tugas ini masih tertaut ke percakapan tersebut.",
+          "unavailable": "Saat percakapan asli dibuka, {{source}} tidak menyediakan riwayatnya. Pesan baru hanya disimpan di sana selama tugas ini masih tertaut ke percakapan tersebut."
         }
       }
     },
@@ -21602,6 +21602,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Konteks ditata ulang, lalu dilanjutkan",
+        "labelNewSession": "Konteks ditata ulang, percakapan dilanjutkan di sesi mesin baru",
         "labelTimeout": "Giliran sebelumnya tidak merespons; konteks ditata ulang untuk melanjutkan",
         "labelStrip": "Gambar riwayat ditata ulang",
         "toggleHint": "Lihat konteks serah terima",
@@ -22766,6 +22767,7 @@
         "automations": "Tugas otomasi",
         "taskCreated": "Tugas dari tugas lain",
         "teammates": "Tugas rekan",
+        "groupChat": "Tugas dari obrolan grup",
         "im": "Tugas IM",
         "emptyProjects": "Proyek kosong"
       },
