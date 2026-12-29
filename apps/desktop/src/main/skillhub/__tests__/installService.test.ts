@@ -2749,20 +2749,121 @@ describe('skillhub/installService', () => {
     );
   });
 
-  it('repairs a corrupt auto-sync preferences file when listing ignored skills', async () => {
-    const prefPath = path.join(TEST_ROOT, 'userData', 'skillhub', 'auto-sync-preferences.json');
-    fs.mkdirSync(path.dirname(prefPath), { recursive: true });
-    fs.writeFileSync(prefPath, '{broken', 'utf-8');
-
-    const { listIgnoredAutoSyncSkills } = await import('../autoSyncPreferences');
-
-    await expect(listIgnoredAutoSyncSkills('user-1')).resolves.toEqual(new Set());
-    expect(JSON.parse(fs.readFileSync(prefPath, 'utf-8'))).toEqual({
+  function seedAutoSyncPreferences() {
+    const file = path.join(TEST_ROOT, 'userData', 'skillhub', 'auto-sync-preferences.json');
+    const data = {
       schemaVersion: 1,
-      ignoredSkills: [],
-      autoSyncCandidates: [],
-      pendingOfflineUninstalls: [],
+      ignoredSkills: [
+        { name: 'keep-a', userId: 'user-1', ignoredAt: 1 },
+        { name: 'keep-b', userId: 'user-2', ignoredAt: 2 },
+      ],
+      autoSyncCandidates: [
+        { name: 'candidate-a', userId: 'user-1', updatedAt: 1 },
+        { name: 'candidate-b', userId: 'user-2', updatedAt: 2 },
+      ],
+      pendingOfflineUninstalls: ['offline-auto'],
+    };
+    const original = JSON.stringify(data, null, 2);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, original);
+    return { file, data, original };
+  }
+
+  it.each(['EACCES', 'EBUSY', 'EIO', 'EMFILE'])('preserves auto-sync preferences on %s', async code => {
+    const { file, original } = seedAutoSyncPreferences();
+    const prefs = await import('../autoSyncPreferences');
+    const error = Object.assign(new Error(code), { code });
+    const readFile = fs.promises.readFile.bind(fs.promises);
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementation(((target, options) =>
+      String(target) === file ? Promise.reject(error) : readFile(target, options)
+    ) as typeof fs.promises.readFile);
+    const write = vi.spyOn(fs.promises, 'writeFile');
+    const rename = vi.spyOn(fs.promises, 'rename');
+    const writeSync = vi.spyOn(fs, 'writeFileSync');
+    try {
+      for (const action of [
+        () => prefs.listIgnoredAutoSyncSkills('user-1', false),
+        () => prefs.listIgnoredAutoSyncSkills('user-1', true),
+        () => prefs.ignoreAutoSyncSkill('s', 'user-1'),
+        () => prefs.ignoreAutoSyncSkill('s', undefined),
+        () => prefs.clearIgnoredAutoSyncSkill('offline-auto', 'user-1'),
+        () => prefs.recordAutoSyncCandidateSkills('user-1', ['c']),
+      ]) await expect.soft(action()).rejects.toBe(error);
+      expect(write).not.toHaveBeenCalled();
+      expect(rename).not.toHaveBeenCalled();
+      expect(writeSync).not.toHaveBeenCalled();
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+      rename.mockRestore();
+      writeSync.mockRestore();
+    }
+    expect(await prefs.listIgnoredAutoSyncSkills('user-1')).toEqual(new Set(['keep-a', 'offline-auto']));
+    expect(await prefs.listIgnoredAutoSyncSkills('user-2')).toEqual(new Set(['keep-b', 'offline-auto']));
+    expect(await prefs.isKnownAutoSyncCandidateSkill('candidate-a', 'user-1')).toBe(true);
+    expect(await prefs.isKnownAutoSyncCandidateSkill('candidate-b', 'user-2')).toBe(true);
+  });
+
+  it('continues queued changes after a preferences read fails', async () => {
+    const { file, data } = seedAutoSyncPreferences();
+    const prefs = await import('../autoSyncPreferences');
+    const error = Object.assign(new Error('busy'), { code: 'EBUSY' });
+    const readFile = fs.promises.readFile.bind(fs.promises);
+    let failed = false;
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementation(((target, options) => {
+      if (String(target) === file && !failed) {
+        failed = true;
+        return Promise.reject(error);
+      }
+      return readFile(target, options);
+    }) as typeof fs.promises.readFile);
+    try {
+      const results = await Promise.allSettled([
+        prefs.ignoreAutoSyncSkill('s1', 'user-1'),
+        prefs.ignoreAutoSyncSkill('s2', 'user-1'),
+        prefs.recordAutoSyncCandidateSkills('user-2', ['c2']),
+      ]);
+      expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled', 'fulfilled']);
+      expect(results[0]).toEqual({ status: 'rejected', reason: error });
+    } finally {
+      read.mockRestore();
+    }
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(saved).toMatchObject({
+      ignoredSkills: [...data.ignoredSkills, { name: 's2', userId: 'user-1' }],
+      autoSyncCandidates: [...data.autoSyncCandidates, { name: 'c2', userId: 'user-2' }],
+      pendingOfflineUninstalls: ['offline-auto'],
     });
+  });
+
+  it('leaves corrupt preferences untouched when listing ignored skills', async () => {
+    const { file } = seedAutoSyncPreferences();
+    fs.writeFileSync(file, '{broken', 'utf8');
+    const prefs = await import('../autoSyncPreferences');
+    await expect(prefs.listIgnoredAutoSyncSkills('user-1')).resolves.toEqual(new Set());
+    expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+    await prefs.ignoreAutoSyncSkill('s1', 'user-1');
+    expect(await prefs.listIgnoredAutoSyncSkills('user-1')).toEqual(new Set(['s1']));
+  });
+
+  it('honors a stale mutation guard for corrupt preferences', async () => {
+    const { file } = seedAutoSyncPreferences();
+    fs.writeFileSync(file, '{broken', 'utf8');
+    const prefs = await import('../autoSyncPreferences');
+    await expect(prefs.ignoreAutoSyncSkill('s', 'user-1', () => false)).rejects.toThrow('Skill mutation context changed');
+    await expect(prefs.clearIgnoredAutoSyncSkill('s', 'user-1', () => false)).rejects.toThrow('Skill mutation context changed');
+    expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
+  });
+
+  it('creates a missing preferences file only when writing', async () => {
+    const { file } = seedAutoSyncPreferences();
+    fs.unlinkSync(file);
+    const prefs = await import('../autoSyncPreferences');
+    expect(await prefs.listIgnoredAutoSyncSkills('user-1')).toEqual(new Set());
+    expect(fs.existsSync(file)).toBe(false);
+    await prefs.ignoreAutoSyncSkill('s', 'user-1');
+    expect(await prefs.listIgnoredAutoSyncSkills('user-1')).toEqual(new Set(['s']));
   });
 
   it('merges auto-sync candidates by default when replace is omitted', async () => {

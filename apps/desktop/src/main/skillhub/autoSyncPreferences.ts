@@ -101,11 +101,11 @@ function parseStore(value: unknown): PreferenceStore {
   };
 }
 
-async function readStoreResult(options: { resetOnError?: boolean } = {}): Promise<ReadStoreResult> {
+async function readStoreResult(options: { resetInvalidJson?: boolean } = {}): Promise<ReadStoreResult> {
   const filePath = preferencesPath();
+  let raw: string;
   try {
-    const raw = await fs.promises.readFile(filePath, 'utf-8');
-    return { store: parseStore(JSON.parse(raw) as unknown), resetFromError: false };
+    raw = await fs.promises.readFile(filePath, 'utf-8');
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
@@ -114,14 +114,19 @@ async function readStoreResult(options: { resetOnError?: boolean } = {}): Promis
     log.warn('read auto-sync preferences failed', {
       error: err instanceof Error ? err.message : String(err),
     });
-    if (options.resetOnError) {
+    throw err;
+  }
+  try {
+    return { store: parseStore(JSON.parse(raw) as unknown), resetFromError: false };
+  } catch (err) {
+    if (err instanceof SyntaxError && options.resetInvalidJson) {
       return { store: emptyStore(), resetFromError: true };
     }
     throw err;
   }
 }
 
-async function readStore(options: { resetOnError?: boolean } = {}): Promise<PreferenceStore> {
+async function readStore(options: { resetInvalidJson?: boolean } = {}): Promise<PreferenceStore> {
   return (await readStoreResult(options)).store;
 }
 
@@ -154,11 +159,8 @@ function enqueueMutation(task: () => Promise<void>): Promise<void> {
   return next;
 }
 
-export async function listIgnoredAutoSyncSkills(userId?: string, readOnly = false): Promise<Set<string>> {
-  const { store, resetFromError } = await readStoreResult({ resetOnError: true });
-  if (resetFromError && !readOnly) {
-    await writeStore(store);
-  }
+export async function listIgnoredAutoSyncSkills(userId?: string, _readOnly = false): Promise<Set<string>> {
+  const { store } = await readStoreResult({ resetInvalidJson: true });
   return new Set([...store.pendingOfflineUninstalls, ...store.ignoredSkills
     .filter((skill) => skill.userId === userId)
     .map((skill) => skill.name)]);
@@ -168,7 +170,8 @@ export async function ignoreAutoSyncSkill(name: string, userId?: string, check?:
   const normalized = normalizeSkillName(name);
   if (!normalized) return;
   await enqueueMutation(async () => {
-    const { store } = await readStoreResult({ resetOnError: true });
+    if (check && !check()) throw new Error('Skill mutation context changed');
+    const { store } = await readStoreResult({ resetInvalidJson: true });
     if (!userId) {
       await writeStore({ ...store, pendingOfflineUninstalls: [...new Set([...store.pendingOfflineUninstalls, normalized])] }, check);
       return;
@@ -184,7 +187,8 @@ export async function clearIgnoredAutoSyncSkill(name: string, userId?: string, c
   const normalized = normalizeSkillName(name);
   if (!normalized) return;
   await enqueueMutation(async () => {
-    const { store, resetFromError } = await readStoreResult({ resetOnError: !check });
+    if (check && !check()) throw new Error('Skill mutation context changed');
+    const { store, resetFromError } = await readStoreResult({ resetInvalidJson: !check });
     const next = store.ignoredSkills.filter((skill) => !(skill.name === normalized && skill.userId === userId));
     const pending = store.pendingOfflineUninstalls.filter((name) => name !== normalized);
     if (!resetFromError && next.length === store.ignoredSkills.length && pending.length === store.pendingOfflineUninstalls.length) return;
@@ -200,7 +204,7 @@ export async function recordAutoSyncCandidateSkills(
   if (!userId) return;
   const normalizedNames = Array.from(new Set(names.map(normalizeSkillName).filter(Boolean)));
   await enqueueMutation(async () => {
-    const { store } = await readStoreResult({ resetOnError: true });
+    const { store } = await readStoreResult({ resetInvalidJson: true });
     const updatedAt = Math.floor(Date.now() / 1000);
     const normalizedNameSet = new Set(normalizedNames);
     const replace = options.replace === true;
