@@ -237,11 +237,11 @@ export function persistStatus(s: FilterStatus): void {
   }
 }
 
-export function persistProjects(p: FilterProjects, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
-  if (!writeSidebarOwnerStorage(sidebarModeKey(PROJECTS_KEY, mode), ownerId, JSON.stringify(p))) {
-    log.warn('[useSidebarFilter] failed to persist projects');
-  }
+export function persistProjects(p: FilterProjects, ownerId: string | null, mode: TaskListMode = 'tasks'): boolean {
+  const saved = writeSidebarOwnerStorage(sidebarModeKey(PROJECTS_KEY, mode), ownerId, JSON.stringify(p));
+  if (!saved) log.warn('[useSidebarFilter] failed to persist projects');
   notifySidebarFilterChange();
+  return saved;
 }
 
 export function nextProjectsAfterToggle(

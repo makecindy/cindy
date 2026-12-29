@@ -233,39 +233,47 @@ function useProjectSelection(mode: TaskListMode, owner: DataOwnerPushStamp, scop
   const [projects, setProjects] = useState(() => loadProjects(ownerId, mode));
   const key = ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, mode), ownerId) : null;
   const intentKey = sidebarModeKey(PROJECTS_KEY + '.intent', mode);
-  const revision = useCallback((current: FilterProjects) => {
+  const storageGeneration = useRef(0);
+  const unsaved = useRef<{ owner: DataOwnerPushStamp; current: FilterProjects; version: number; record: string | null } | null>(null);
+  const readSelection = useCallback(() => {
     const record = readSidebarOwnerStorage(intentKey, ownerId);
-    if (!record) return 0;
-    const version = Number.parseInt(record, 10);
-    if (!Number.isSafeInteger(version)) return 0;
-    return record === version + ':' + JSON.stringify(current) ? version : version + 1;
-  }, [intentKey, ownerId]);
+    const pending = unsaved.current;
+    if (pending?.owner === owner && (record === null || record === pending.record)) return pending;
+    if (pending) storageGeneration.current++;
+    unsaved.current = null;
+    const current = loadProjects(ownerId, mode);
+    const version = Number.parseInt(record ?? '', 10);
+    if (!Number.isSafeInteger(version)) return { current, version: 0 };
+    return { current, version: record === version + ':' + JSON.stringify(current) ? version : version + 1 };
+  }, [intentKey, mode, owner, ownerId]);
 
   useStorageReload(key, () => {
-    const next = loadProjects(ownerId, mode);
+    const { current: next } = readSelection();
     if (next === projects || (next !== 'all' && projects !== 'all' && sameStringArray(next, projects))) return;
     setProjects(next);
   });
 
   const update = useCallback((
     change: (prev: FilterProjects) => FilterProjects,
-    intent: 'manual' | 'automatic' | number = 'automatic',
+    intent: 'manual' | 'automatic' | { version: number; generation: number } = 'automatic',
   ) => {
     let entered = false;
     const apply = () => {
       entered = true;
       if (!isDataOwnerPushStampCurrent(owner)) return;
-      const current = loadProjects(ownerId, mode);
-      const version = revision(current);
-      if (typeof intent === 'number' && intent !== version) return;
+      const { current, version } = readSelection();
+      if (typeof intent === 'object' && (intent.version !== version || intent.generation !== storageGeneration.current)) return;
       const next = change(current);
       if (next !== current || intent === 'manual') {
         const nextVersion = intent === 'manual' ? version + 1 : version;
         const record = nextVersion + ':' + JSON.stringify(next);
-        if (!writeSidebarOwnerStorage(intentKey, ownerId, record)) {
-          log.warn('projectFilter', 'writeIntent', 'STORAGE_UNAVAILABLE');
-        }
-        if (next !== current) persistProjects(next, ownerId, mode);
+        const intentSaved = writeSidebarOwnerStorage(intentKey, ownerId, record);
+        if (!intentSaved) log.warn('projectFilter', 'writeIntent', 'STORAGE_UNAVAILABLE');
+        const saved = (next === current && !unsaved.current) || persistProjects(next, ownerId, mode);
+        unsaved.current = saved && intentSaved ? null : {
+          owner, current: next, version: nextVersion,
+          record: intentSaved ? record : readSidebarOwnerStorage(intentKey, ownerId),
+        };
       }
       setProjects(prev => prev === next || (prev !== 'all' && next !== 'all' && sameStringArray(prev, next)) ? prev : next);
     };
@@ -278,13 +286,13 @@ function useProjectSelection(mode: TaskListMode, owner: DataOwnerPushStamp, scop
       log.warn('projectFilter', 'lock', 'LOCK_UNAVAILABLE');
       apply();
     });
-  }, [intentKey, key, mode, owner, ownerId, revision]);
+  }, [intentKey, key, mode, owner, ownerId, readSelection]);
 
   const select = (change: (prev: FilterProjects) => FilterProjects) => { void update(change, 'manual'); };
   const capture = (projectKey: string) => {
-    const current = loadProjects(ownerId, mode);
+    const { current, version } = readSelection();
+    const captured = { version, generation: storageGeneration.current };
     if (current === 'all' || !projectFilterIncludes(new Set(current), projectKey, scope)) return;
-    const captured = revision(current);
     return () => update(prev => includeProjectInFilter(prev === 'all' ? [] : prev, projectKey, scope), captured);
   };
   return { projects, update, select, capture };

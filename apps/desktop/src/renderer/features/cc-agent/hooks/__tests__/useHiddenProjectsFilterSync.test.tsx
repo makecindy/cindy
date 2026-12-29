@@ -78,6 +78,56 @@ beforeEach(() => {
 });
 
 describe('hidden-project filter synchronization', () => {
+  it('resumes remote selection after Web storage becomes available', async () => {
+    const settings = window.electronAPI.sidebarSettings;
+    const claim = settings.claimLegacyRendererOwner;
+    Object.assign(settings, { claimLegacyRendererOwner: () => ({ claimed: false }) });
+    const view = renderHook(() => useSyncedSidebarFilter());
+    act(() => view.result.current.toggleProject(PROJECT_A));
+    expect(view.result.current.projects).toEqual([PROJECT_A]);
+    const undo = view.result.current.captureProjectFilter(PROJECT_A);
+    act(() => hiddenProjectsListeners[0]?.([PROJECT_A], OWNER_STAMP));
+    act(() => hiddenProjectsListeners[0]?.([], OWNER_STAMP));
+    Object.assign(settings, { claimLegacyRendererOwner: claim });
+    await act(async () => { await Promise.resolve(); });
+    const other = renderHook(() => useSyncedSidebarFilter());
+    act(() => other.result.current.toggleProject(PROJECT_B));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: OWNER_PROJECTS_KEY })); });
+    expect(view.result.current.projects).toEqual([PROJECT_B]);
+    await act(async () => { await undo?.(); });
+    expect(view.result.current.projects).toEqual([PROJECT_B]);
+  });
+
+  it.each(['tasks', 'inbox'] as const)('keeps %s selection and undo in memory when Web denies storage', async (mode) => {
+    Object.assign(window.electronAPI.sidebarSettings, { claimLegacyRendererOwner: () => ({ claimed: false }) });
+    const list = renderHook(useTaskListMode);
+    act(() => list.result.current.setMode(mode));
+    const view = renderHook(() => useSyncedSidebarFilter());
+    act(() => {
+      view.result.current.toggleProject(PROJECT_A);
+      view.result.current.toggleProject(PROJECT_B);
+    });
+    expect(view.result.current.projects).toEqual([PROJECT_A, PROJECT_B]);
+    act(() => view.result.current.toggleProject(PROJECT_B));
+    expect(view.result.current.projects).toEqual([PROJECT_A]);
+    const hide = () => {
+      const undo = view.result.current.captureProjectFilter(PROJECT_A);
+      act(() => hiddenProjectsListeners[0]?.([PROJECT_A], OWNER_STAMP));
+      expect(view.result.current.projects).toBe('all');
+      act(() => hiddenProjectsListeners[0]?.([], OWNER_STAMP));
+      return undo;
+    };
+    const restore = hide();
+    await act(async () => { await restore?.(); });
+    expect(view.result.current.projects).toEqual([PROJECT_A]);
+    const stale = hide();
+    act(() => view.result.current.setProjectsAll());
+    await act(async () => { await stale?.(); });
+    expect(view.result.current.projects).toBe('all');
+    expect(localStorage.getItem(sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, mode), 'owner-a'))).toBeNull();
+    act(() => list.result.current.setMode('tasks'));
+  });
+
   it('drops only the removed local workspace on first render, reopen and device fallback', () => {
     Object.assign(window.electronAPI, { platform: 'win32' });
     const path = 'C:\\Work\\Game';
