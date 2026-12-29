@@ -24,6 +24,10 @@ import { relayConnId, relayErrorInfoFrom, relayKeyFor, relaySessionIdFor, reshar
 import { startHostedAfterFastPolicy } from '../host/hostedStartOptions';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
+import type { Delegation } from '@cindy/agent-net-protocol';
+import {
+  agentNetPoolGuest, beginPoolTurn, capturePoolExecution, configureAgentNetPoolGuests, poolModelAllowed, setAgentNetPoolGuests,
+} from '../../device-link/agentNetPoolGuest';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
 import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalculation';
 import {
@@ -57,6 +61,8 @@ interface Started {
 
 function fakeAgentHost(name: string, started: Started[], options: {
   trust: (controller: string) => 'guest' | 'owner';
+  captureGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['captureGuestExecution'];
+  capturePoolGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['capturePoolGuestExecution'];
   settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
   guestRelayCapable?: boolean;
   purge?: (hostSessionIds: readonly string[], nativeIds: readonly string[]) => Promise<void>;
@@ -152,6 +158,8 @@ function fakeAgentHost(name: string, started: Started[], options: {
     isControllerAuthorized: () => true,
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     controllerTrust: options.trust,
+    captureGuestExecution: options.captureGuestExecution,
+    capturePoolGuestExecution: options.capturePoolGuestExecution,
     providerAccess: {
       resolve: options.resolveProvider ?? (async (_kind, _model, providerId) => providerId ?? 'shared-provider'),
       isAllowed: () => true,
@@ -356,7 +364,7 @@ function runId(): string {
   return `11111111-${runSeq.toString(16).padStart(4, '0')}-4111-8111-${String(runSeq).padStart(12, '0')}`;
 }
 
-async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
+async function openAsGuest(env: Pick<ReturnType<typeof setup>, 'owner'>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
   const poller = new RemoteAgentPoller(async (args) => {
     const request = jsonRoundTrip(args[0]) as { op: string };
     return jsonRoundTrip(await env.owner.handle(guest, request, request.op === 'open' ? startupSignal : undefined));
@@ -1519,6 +1527,53 @@ describe('provider group relay for shared users', () => {
     } finally {
       await host.abortAll();
       host.dispose();
+    }
+  });
+
+  it('opens and sends as a scoped pool guest, bills the source member and refuses a revoked approval', async () => {
+    const resourceId = 'pool-00000000-0000-4000-8000-000000000000';
+    const controller = providerShareGuestPeer(resourceId, 'C', 'C1');
+    const upstream = providerShareGuestPeer('share-b', 'A', 'A1');
+    const record = vi.fn();
+    const decision = { id: 'approval', decidedAt: 1, key: 'consent', shareId: 'share-b', memberId: 'A', deviceId: 'A1', state: 'approved' };
+    const scope = { memberId: 'C', memberVersion: 2, guestSubject: 'c-subject' };
+    configureAgentNetPoolGuests({
+      owner: () => 'B', host: () => 'B1', network: () => 'network-b', approvals: () => [decision],
+      source: peer => peer === upstream ? { shareId: 'share-b', memberId: 'A', providerId: 'served-by-b' } : null,
+      proof: () => ({ kind: 'provider-share', resourceId, guestDeviceId: 'C1', networkId: 'network-b',
+        hostDeviceId: 'B1', scope, expiresAt: Date.now() + 60_000 } as Delegation),
+      revoke: () => {},
+    });
+    setAgentNetPoolGuests('share-b', [{ ...scope, resourceId, sourceMemberId: 'A', sourceDeviceId: 'A1',
+      generation: 'approval-1', key: decision.key, limit: 1, models: ['claude-opus'] }]);
+    const started: Started[] = [];
+    const owner = fakeAgentHost('pool-source', started, {
+      trust: () => 'guest',
+      capturePoolGuestExecution: peer => capturePoolExecution(peer, record),
+      resolveProvider: async (_, model, _id, peer) => poolModelAllowed(peer, model) ? agentNetPoolGuest(peer)?.access.providerId ?? null : null,
+      directGuestExecution: {
+        ownerScope: () => 'B', allocate: async () => null, status: () => {}, release: async () => {},
+        switch: async () => ({}), usage: () => {}, delegate: async () => false, forget: () => false,
+        sessionAllowed: peer => !!agentNetPoolGuest(peer), sessionDelegated: peer => !!agentNetPoolGuest(peer),
+        beginDelegatedTurn: async (peer, _session, _execution, complete) => beginPoolTurn(peer, complete),
+      },
+    });
+    try {
+      const { client } = await openAsGuest({ owner }, controller, openPayload('isolated'));
+      await client.call('send', [{ content: 'a scoped message', attachments: [] }, {}]);
+      expect(started[0].input.hostSessionId).toBe(hostSessionIdFor(controller, 'isolated'));
+      expect(started[0].input.hostSessionId).not.toBe(hostSessionIdFor(upstream, 'isolated'));
+      expect(started[0].sends).toHaveLength(1);
+      started[0].emit({ type: 'done', source: 'claude-code', data: {} } as AgentEvent);
+      await waitFor(() => record.mock.calls.length > 0);
+      expect(record).toHaveBeenCalledWith('share-b', 'A', expect.objectContaining({ providerId: 'served-by-b' }));
+      decision.state = 'rejected';
+      await expect(client.call('send', [{ content: 'blocked', attachments: [] }, {}])).rejects.toThrow();
+      expect(started[0].sends).toHaveLength(1);
+      await client.close('close', 'navigation');
+    } finally {
+      await owner.dispose();
+      configureAgentNetPoolGuests(null);
     }
   });
 
