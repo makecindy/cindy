@@ -20,6 +20,21 @@ export default {
     assert.equal(await page.getByTestId('provider-usage-computer').count(), 0);
     assert.equal(await page.getByTestId('provider-usage-model').count(), 0);
     const summary = await page.getByTestId('provider-usage-summary').textContent();
+    const search = page.getByRole('searchbox', { name: await ui.t('providerGroup.usage.search.party') });
+    await search.fill('alex');
+    assert.equal(await page.getByTestId('provider-usage-row').count(), 1);
+    assert.equal(await page.getByTestId('provider-usage-summary').textContent(), summary);
+    await ui.capture('member-search');
+    const more = await ui.t('providerShare.manage.members.moreAria', { name: 'Alex' });
+    await page.getByTestId('provider-usage-row').getByRole('button', { name: more }).click();
+    await page.getByRole('menuitem', { name: await ui.t('providerShare.manage.memberNote.add') }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await search.inputValue(), 'alex');
+    await search.fill('unmatched');
+    await page.getByRole('tabpanel').getByText(await ui.t('providerGroup.usage.search.empty')).waitFor();
+    await ui.capture('empty-search');
+    await search.press('Escape');
+    assert.equal(await page.getByTestId('provider-usage-row').count(), 2);
     if (ui.case === 'no-group') {
       assert.equal(await tabs.getByRole('tab').count(), 2);
       assert.equal(await page.getByRole('combobox', { name: await ui.t('providerGroup.usage.filter.computerAria') }).count(), 0);

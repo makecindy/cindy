@@ -1082,6 +1082,12 @@
           "parties": "使用方"
         }
       },
+      "search": {
+        "party": "搜索成员",
+        "computer": "搜索电脑",
+        "model": "搜索模型",
+        "empty": "没有匹配的结果"
+      },
       "stack": {
         "aria": "柱子按什么分色",
         "party": "按人",

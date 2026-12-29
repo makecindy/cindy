@@ -1087,6 +1087,12 @@
           "parties": "Personen"
         }
       },
+      "search": {
+        "party": "Personen suchen",
+        "computer": "Computer suchen",
+        "model": "Modelle suchen",
+        "empty": "Keine Treffer"
+      },
       "stack": {
         "aria": "Balken einfärben nach",
         "party": "Person",

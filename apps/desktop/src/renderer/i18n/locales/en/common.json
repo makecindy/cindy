@@ -1087,6 +1087,12 @@
           "parties": "People"
         }
       },
+      "search": {
+        "party": "Search people",
+        "computer": "Search computers",
+        "model": "Search models",
+        "empty": "No matches"
+      },
       "stack": {
         "aria": "Color the bars by",
         "party": "Person",

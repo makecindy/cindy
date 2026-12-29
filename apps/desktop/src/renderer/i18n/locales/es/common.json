@@ -1097,6 +1097,12 @@
           "parties": "Personas"
         }
       },
+      "search": {
+        "party": "Buscar personas",
+        "computer": "Buscar computadoras",
+        "model": "Buscar modelos",
+        "empty": "Sin resultados"
+      },
       "stack": {
         "aria": "Colorea las barras por",
         "party": "Persona",

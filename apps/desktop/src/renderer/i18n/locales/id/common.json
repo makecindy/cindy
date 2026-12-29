@@ -1087,6 +1087,12 @@
           "parties": "Pengguna"
         }
       },
+      "search": {
+        "party": "Cari orang",
+        "computer": "Cari komputer",
+        "model": "Cari model",
+        "empty": "Tidak ada hasil"
+      },
       "stack": {
         "aria": "Warnai batang berdasarkan",
         "party": "Orang",
