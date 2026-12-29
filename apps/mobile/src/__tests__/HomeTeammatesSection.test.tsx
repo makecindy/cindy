@@ -29,9 +29,14 @@ vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   Alert: { alert: (...args: unknown[]) => h.alert(...args) },
-  View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID,
-    'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,
-  }, children),
+  View: ({ children, testID, style }: any) => {
+    const flat = Object.assign({}, ...[style].flat(Infinity));
+    return el('div', {
+      'data-testid': testID,
+      'data-fill': flat.backgroundColor,
+      'data-border': flat.borderColor,
+    }, children);
+  },
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   Pressable: ({ children, testID, disabled, onPress, onLongPress, accessibilityLabel, style }: any) => {
     if (testID?.startsWith('home.teammatesStrip.bot.')) h.stripRenders.push(testID);
@@ -304,7 +309,8 @@ it('exposes one create action on the header and keeps it out of section options'
   expect(byId('home.teammatesOptions.createBot.host')).toBeNull();
 });
 
-it('omits gray dots on collapsed group avatars, aggregates ordinary unread in the header pill, and shows only blue dots for @me', async () => {
+it('shows minimal-ink numeric badges on collapsed group avatars with 99+ cap, muted dots, and header aggregate in header-only mode', async () => {
+  h.mode = 'light';
   h.collapsed = true; h.showAvatars = true;
   const group: any = { ...item, key: 'host:group', notificationMode: 'all', chatUnread: { count: 3, mentioned: false, threadCount: 1, threadMentioned: false },
     item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team' } } };
@@ -316,35 +322,47 @@ it('omits gray dots on collapsed group avatars, aggregates ordinary unread in th
   const onChangeViewMode = vi.fn();
   await render(0, { onChangeViewMode });
   const cell = () => byId('home.teammatesStrip.group.host.group');
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
-  expect(byId('home.teammatesStrip.group.host.group-mentions')?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
-  expect(byId('home.teammatesStrip.group.host.group-none')?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  const ordinaryBadge = cell()?.querySelector('[data-testid="teammate.unreadCount"]');
+  expect(ordinaryBadge?.textContent).toBe('1');
+  expect(ordinaryBadge?.getAttribute('data-fill')).toBe(palettes.light.botAvatarUnreadPillBg);
+  expect(ordinaryBadge?.getAttribute('data-border')).toBe(palettes.light.surface);
+  expect(byId('home.teammatesStrip.group.host.group-mentions')?.querySelector('[data-testid="teammate.status.mutedUnread"]')).toBeNull();
+  expect(byId('home.teammatesStrip.group.host.group-none')?.querySelector('[data-testid="teammate.unreadCount"]')).toBeNull();
+  expect(byId('home.teammatesStrip.group.host.group-none')?.querySelector('[data-testid="teammate.status.mutedUnread"]')).toBeNull();
   expect(byId('home.teammatesAttention')).toBeNull();
-  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('1');
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
 
   h.unread = true;
   await render(0, { onChangeViewMode });
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
-  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('3');
+  expect(cell()?.querySelector('[data-testid="teammate.unreadCount"]')?.textContent).toBe('3');
+  const mutedDot = byId('home.teammatesStrip.group.host.group-mentions')?.querySelector('[data-testid="teammate.status.mutedUnread"]');
+  expect(mutedDot).not.toBeNull();
+  expect(mutedDot?.getAttribute('data-fill')).toBe(palettes.light.botAvatarUnreadPillBg);
+  expect(mutedDot?.getAttribute('data-border')).toBe(palettes.light.surface);
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
+
+  group.chatUnread = { count: 120, mentioned: false, threadCount: 0, threadMentioned: false };
+  await render(0, { onChangeViewMode });
+  expect(cell()?.querySelector('[data-testid="teammate.unreadCount"]')?.textContent).toBe('99+');
 
   group.chatUnread = { count: 0, mentioned: false, threadCount: 0, threadMentioned: false };
   await render(0, { onChangeViewMode });
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  expect(cell()?.querySelector('[data-testid="teammate.unreadCount"]')).toBeNull();
   expect(byId('home.teammatesHeaderUnread')).toBeNull();
 
   group.chatUnread = { count: 2, mentioned: true, threadCount: 0, threadMentioned: false };
   await render(0, { onChangeViewMode });
-  const blueDot = cell()?.querySelector('[data-testid="teammate.status.unread"]');
-  expect(blueDot).not.toBeNull();
-  expect(blueDot?.firstElementChild?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
+  const mentionBadge = cell()?.querySelector('[data-testid="teammate.unreadCount.mentioned"]');
+  expect(mentionBadge?.textContent).toBe('2');
+  expect(mentionBadge?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
   expect(byId('home.teammatesHeaderUnread')).toBeNull();
   expect(byId('home.teammatesAttention')?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
 
   group.chatUnread = { count: 2, mentioned: false, threadCount: 0, threadMentioned: false };
-  await render(0, { viewMode: 'icons', onChangeViewMode });
+  h.showAvatars = false;
+  await render(0, { viewMode: 'list', onChangeViewMode });
   expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('2');
   await act(async () => byId('home.teammatesHeaderUnread')!.click());
-  expect(onChangeViewMode).toHaveBeenCalledWith('list');
   expect(h.setTeammatesCollapsed).toHaveBeenCalledWith(false);
 });
 
@@ -696,7 +714,9 @@ it.each(['light', 'dark'] as const)('keeps group activity and task waits quiet w
   await renderGroup({ awaitingCount: 1 });
   const cell = byId('home.teammatesStrip.group.host.group');
   expect(cell?.querySelector('[data-testid="teammate.status.awaiting"]')).toBeNull();
-  expect(cell?.querySelector('[data-testid="teammate.status.unread"]')?.firstElementChild?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
+  const mentionBadge = cell?.querySelector('[data-testid="teammate.unreadCount.mentioned"]');
+  expect(mentionBadge?.textContent).toBe('1');
+  expect(mentionBadge?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
 });
 
 it('shows neutral unread count pill instead of gray dot on show-all row when extra groups have ordinary unread', async () => {
@@ -1129,9 +1149,9 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
     ));
     expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('data-fill')).toBe(expectedActive);
     const groupCell = () => byId('home.teammatesStrip.group.host.group')!;
-    const groupDot = () => groupCell().querySelector('[data-testid="teammate.status.unread"]')!;
+    const groupBadge = () => groupCell().querySelector('[data-testid="teammate.unreadCount.mentioned"]')!;
     expect(groupCell().getAttribute('data-fill')).toBe(expectedInactive);
-    expect(groupDot().getAttribute('data-fill')).toBe(palettes[mode].surface);
+    expect(groupBadge().getAttribute('data-border')).toBe(palettes[mode].surface);
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
@@ -1148,8 +1168,8 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
     expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('data-fill')).toBe(expectedInactive);
     expect(groupCell().getAttribute('data-fill')).toBe(expectedActive);
     expect(groupCell().getAttribute('aria-label')).toContain('groupChat.thread.mentioned');
-    expect(groupDot().getAttribute('data-fill')).toBe(expectedActive);
-    expect(groupDot().firstElementChild?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
+    expect(groupBadge().getAttribute('data-border')).toBe(expectedActive);
+    expect(groupBadge().getAttribute('data-fill')).toBe(palettes[mode].botUnread);
   }
 });
 
