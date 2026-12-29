@@ -13,6 +13,7 @@ export async function httpDouble(t: TestContext) {
   const hits: Hit[] = [];
   const uploads: Buffer[] = [];
   const replies = new Map<string, unknown>();
+  const statuses = new Map<string, number>();
   const hooks = new Map<string, () => void>();
   let origin = '';
   let user = 'member-1';
@@ -50,7 +51,8 @@ export async function httpDouble(t: TestContext) {
       const body = Buffer.concat(chunks);
       if (replies.has(key)) {
         const reply = replies.get(key);
-        return void Promise.resolve(typeof reply === 'function' ? reply(url) : reply).then(value => send(res, 200, value));
+        const status = statuses.get(key) ?? 200;
+        return void Promise.resolve(typeof reply === 'function' ? reply(url) : reply).then(value => send(res, status, value));
       }
       if (key === 'GET /.well-known/openid-configuration') return send(res, 200, { issuer: origin });
       if (key === 'GET /api/plugin-contributions/preflight') {
@@ -85,7 +87,7 @@ export async function httpDouble(t: TestContext) {
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   return {
-    hits, uploads, hooks, replies,
+    hits, uploads, hooks, replies, statuses,
     get origin() { return origin; },
     get statusCalls() { return statusCalls; },
     switchUser(id: string) { user = id; },

@@ -81,7 +81,7 @@ export function readPersistedGpuRenderingPolicy(
   if (!userDataDir) return null;
   const filePath = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
   try {
-    const raw = readAtomicFileSync(filePath, { repair: repairBackup });
+    const raw = readAtomicFileSync(filePath, { repair: repairBackup, retryWindowsPermission: true });
     if (raw === null) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;
@@ -125,7 +125,7 @@ export function recordGpuCrashLoopFallback(options: {
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
   try {
     if (fs.existsSync(filePath)) {
-      atomicWriteFileSync(filePath, serialized, { durable: true });
+      atomicWriteFileSync(filePath, serialized, { durable: true, retryWindowsPermission: true });
       return true;
     }
     fs.mkdirSync(options.userDataDir, { recursive: true });
@@ -139,7 +139,7 @@ export function recordGpuCrashLoopFallback(options: {
       } catch {
       }
       if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
-        atomicWriteFileSync(filePath, serialized, { durable: true });
+        atomicWriteFileSync(filePath, serialized, { durable: true, retryWindowsPermission: true });
         return true;
       }
       throw error;
