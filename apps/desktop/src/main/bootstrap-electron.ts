@@ -374,7 +374,13 @@ import {
 } from './updateRelaunchSafety';
 import {
   cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
+  hasResidualManagedCliFiles,
+  installManagedCli,
+  isManagedCliDisabled,
+  isManagedCliEnvDisabled,
   prepare as binaryPrepare,
+  setManagedCliDisabled,
+  uninstallManagedCli,
 } from './agent-binaries';
 import { fetchManifest, getCachedManifest } from './manifestService.js';
 import { RendererBootGuard } from './renderer-boot-guard';
@@ -1122,6 +1128,8 @@ import {
   finalizeCodexAfterAuthModeChange,
   readCodexRuntimeRoute,
   broadcastClaudeAuthStateChanged,
+  broadcastCodexAuthStateChanged,
+  stopLocalManagedCliRuntime,
   refreshSelectableModelsAndBroadcast,
   broadcastXaiAuthStateChanged,
   refreshProviderAccessAfterAuthChange,
@@ -1436,10 +1444,11 @@ import {
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
-import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
+import { clearBinaryVersionCache, registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
+import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
 import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
 import {
   openInitialEngineRootDialog,
@@ -1447,7 +1456,11 @@ import {
   showInitialEngineChoiceWarning,
 } from './agent-binaries/initialEngineChoiceDialog.desktop.js';
 import { localEngine, localEngineErrorCode, windowsSource } from './agent-binaries/windows-local.js';
-import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
+import {
+  abortBinaryBackgroundUpdate,
+  startBinaryBackgroundUpdates,
+  stopBinaryBackgroundUpdates,
+} from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
@@ -1470,6 +1483,7 @@ import {
   openSessionInNewWindowIfDroppedOutside,
   registerSecondaryWindowIpc,
 } from './secondary-windows.js';
+import { isPrewarmedSecondaryWindow } from './secondaryWindowRegistry.js';
 import {
   beginSessionDragPreview,
   beginSidebarTabDragPreview,
@@ -7910,14 +7924,18 @@ const registerIpcHandlers = () => {
     if (!status.loggedIn) resetProviderModelAutoRefreshCooldowns('anthropic');
     syncAnthropicModelsWithClaudeLogin(status);
   }, { includeDisplayNameChanges: false });
-  if (!isNativeProviderAuthRevoked('anthropic')) void readClaudeCliLoginStatus();
+  if (!isNativeProviderAuthRevoked('anthropic') && !isManagedCliDisabled('claude-code')) {
+    void readClaudeCliLoginStatus();
+  }
   startLegacyClaudeConfigMigration();
   app.once('will-quit', () => {
     cancelClaudeCliLogin();
     void closeCliProxyBridge();
   });
   ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_STATUS, async () => {
-    if (isNativeProviderAuthBound('anthropic')) await readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
+    if (isNativeProviderAuthBound('anthropic') && !isManagedCliDisabled('claude-code')) {
+      await readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
+    }
     return { authorized: hasClaudeNativeLogin() };
   });
   const nativeOAuth = createNativeOAuthCommands({
@@ -9047,6 +9065,9 @@ const registerIpcHandlers = () => {
     if (process.platform === 'win32') {
       ipcMain.handle('engine-root:source', async (event, kind, action) => {
         assertTrustedAppRendererEvent(event);
+        if (action === 'choose' && isManagedCliKind(kind) && isManagedCliDisabled(kind)) {
+          throwIpcError('PRECONDITION_FAILED', 'managed cli is uninstalled');
+        }
         try {
           return await windowsSource(kind, action);
         } catch (error) {
@@ -9076,6 +9097,78 @@ const registerIpcHandlers = () => {
         }
       });
     }
+    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+      hasResidualFiles?: boolean;
+    }>>();
+    ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+        throwIpcError('INVALID_PARAMS', 'kind and action required');
+      }
+      if (action === 'get') {
+        const disabled = isManagedCliDisabled(kind);
+        return {
+          disabled,
+          lockedByEnv: isManagedCliEnvDisabled(kind),
+          hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
+        };
+      }
+      const existing = managedCliInFlight.get(kind);
+      if (existing) {
+        throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
+      }
+      const task = (async () => {
+        if (action === 'uninstall') {
+          setManagedCliDisabled(kind, true);
+          await abortBinaryBackgroundUpdate(kind);
+          await stopLocalManagedCliRuntime(kind);
+          clearBinaryVersionCache();
+          const result = await uninstallManagedCli(kind);
+          const cleanupIncomplete = result.failures.length > 0;
+          if (cleanupIncomplete) {
+            console.warn('Managed CLI uninstall incomplete', {
+              kind,
+              failedCount: result.failures.length,
+              reasons: result.failures.map(({ targetKind, stage, code }) => ({ targetKind, stage, code })),
+            });
+          }
+          await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
+          noteModelAccessAgentBinariesReady();
+          return {
+            disabled: true,
+            lockedByEnv: isManagedCliEnvDisabled(kind),
+            cleanupIncomplete,
+            hasResidualFiles: cleanupIncomplete || hasResidualManagedCliFiles(kind),
+          };
+        }
+        if (isManagedCliEnvDisabled(kind)) {
+          throwIpcError('PRECONDITION_FAILED', 'engine disabled by environment');
+        }
+        const prepared = await installManagedCli(kind, AbortSignal.timeout(180_000));
+        if (!prepared.ready) {
+          console.warn('Managed CLI install failed', { kind, error: prepared.error ?? 'unknown' });
+          throwIpcError('INTERNAL', 'managed cli install failed');
+        }
+        clearBinaryVersionCache();
+        await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
+        noteModelAccessAgentBinariesReady();
+        return {
+          disabled: false,
+          lockedByEnv: false,
+          cleanupIncomplete: false,
+          hasResidualFiles: false,
+        };
+      })().finally(() => {
+        if (managedCliInFlight.get(kind) === task) {
+          managedCliInFlight.delete(kind);
+        }
+      });
+      managedCliInFlight.set(kind, task);
+      return task;
+    });
   }
 
   const engineStartup = createDesktopEngineStartup({
@@ -9087,6 +9180,7 @@ const registerIpcHandlers = () => {
     hasCachedManifest: () => getCachedManifest() !== null,
     fetchManifest,
     prepare: binaryPrepare,
+    isEngineDisabled: isManagedCliDisabled,
     cleanupObsoleteVersions: cleanupObsoleteAgentBinaryVersions,
     isClaudeAuthRevoked: () => isNativeProviderAuthRevoked('anthropic'),
     refreshClaudeLoginStatus: readClaudeCliLoginStatus,
@@ -9116,7 +9210,9 @@ const registerIpcHandlers = () => {
   onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
   const initialEngineChoice = createInitialEngineChoiceRunner({
     isQuitting: () => isQuitting,
-    needsChoice: () => !hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice(),
+    needsChoice: () => !hostClientMode && app.isPackaged && !isCindyPersonalRuntime()
+      && !(isManagedCliDisabled('claude-code') && isManagedCliDisabled('codex'))
+      && needsInitialEngineChoice(),
     isWindows: process.platform === 'win32',
     userDataPath: () => app.getPath('userData'),
     translate: t,
@@ -12972,10 +13068,19 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('activate', () => {
+app.on('activate', (_event, hasVisibleWindows) => {
   if (!startupGate.canRunPrimaryLifecycle) return;
   if (isGlobalVoiceInputOverlayVisible()) return;
-  if (startupWindowCreationAllowed && !focusMainWindow()) {
+  if (!startupWindowCreationAllowed) return;
+  const hasVisibleBusinessWindow = BrowserWindow.getAllWindows().some(
+    (win) =>
+      isAppContentWindow(win) &&
+      !isPrewarmedSecondaryWindow(win) &&
+      win.isVisible() &&
+      !win.isMinimized(),
+  );
+  if (hasVisibleWindows !== false && hasVisibleBusinessWindow) return;
+  if (!focusMainWindow()) {
     createWindow();
   }
 });

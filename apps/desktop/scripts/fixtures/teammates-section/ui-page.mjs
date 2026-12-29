@@ -153,14 +153,14 @@ export default {
       },
     },
     'completed-group-unread': {
-      about: 'Group bot replies stay ordinary unread without turning green or blue; list shows neutral counts and icons aggregate into header badge without gray dots',
-      data: { profiles: [], remoteBots: [], route: '/bots', groups: ['伙伴回复未读', '普通未读'].map((name, index) => ({
+      about: 'Group bot replies stay ordinary unread; list shows neutral counts and icons show compact minimal-ink numeric badges including 99+',
+      data: { profiles: [], remoteBots: [], route: '/bots', groups: ['伙伴回复未读', '普通未读', '超多未读'].map((name, index) => ({
         id: `completed-${index}`, name, replyMode: 'all', speakingMode: 'auto',
         members: ['dash', 'lizi'].map(preset => ({ botId: preset, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active' })),
         organizerBotId: 'dash', projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null,
         teammateActivity: { phase: index === 0 ? 'completed' : 'idle' },
         lastMessage: { authorKind: index === 0 ? 'bot' : 'user', isSelf: false, authorName: index === 0 ? 'Dash' : 'Alex', preview: index === 0 ? '报告已整理好，等你查看' : '今天的讨论有新消息', createdAt: Date.now() - (index + 1) * 60000 },
-        serverUnread: { count: index === 0 ? 3 : 12, mentioned: false }, createdAt: 1, updatedAt: Date.now() - (index + 1) * 60000,
+        serverUnread: { count: [3, 12, 128][index], mentioned: false }, createdAt: 1, updatedAt: Date.now() - (index + 1) * 60000,
       })) },
     },
     'topic-reply-unread': {
@@ -862,11 +862,20 @@ export default {
       const plain = page.locator('[data-bot-group-id="completed-1"]');
       assert.equal(await plain.locator('[data-teammate-unread-count]').innerText(), '12');
       assert.equal(await plain.locator('[data-teammate-status]').count(), 0);
+      const capped = page.locator('[data-bot-group-id="completed-2"]');
+      assert.equal(await capped.locator('[data-teammate-unread-count]').innerText(), '99+');
       await ui.capture('expanded-completed-and-ordinary');
       await showIcons();
-      assert.equal(await page.getByRole('button', { name: /^伙伴回复未读 ·/ }).locator('[data-teammate-status]').count(), 0);
-      assert.equal(await page.getByRole('button', { name: /^普通未读 ·/ }).locator('[data-teammate-status]').count(), 0);
-      assert.equal(await page.locator('[data-teammate-header-unread]').innerText(), '15');
+      const firstAvatar = page.getByRole('button', { name: /^伙伴回复未读 ·/ });
+      const secondAvatar = page.getByRole('button', { name: /^普通未读 ·/ });
+      const thirdAvatar = page.getByRole('button', { name: /^超多未读 ·/ });
+      assert.equal((await firstAvatar.locator('[data-teammate-unread-count]').innerText()).trim(), '3');
+      assert.equal((await secondAvatar.locator('[data-teammate-unread-count]').innerText()).trim(), '12');
+      assert.equal((await thirdAvatar.locator('[data-teammate-unread-count]').innerText()).trim(), '99+');
+      const thirdBox = await thirdAvatar.boundingBox();
+      const thirdBadgeBox = await thirdAvatar.locator('[data-teammate-unread-count]').boundingBox();
+      assert.ok(thirdBox && thirdBadgeBox && thirdBadgeBox.x + thirdBadgeBox.width <= thirdBox.x + thirdBox.width + 1);
+      assert.equal(await page.locator('[data-teammate-header-unread]').count(), 0);
       await ui.capture('collapsed-completed-and-ordinary');
       return;
     }
@@ -898,13 +907,16 @@ export default {
       await ui.capture('expanded-message-kinds');
       await showIcons();
       const ordinary = page.getByRole('button', { name: /^普通群消息 ·/ });
-      assert.equal(await ordinary.locator('[data-teammate-status]').count(), 0);
+      assert.equal((await ordinary.locator('[data-teammate-unread-count]').innerText()).trim(), '12');
+      assert.equal(await ordinary.locator('[data-teammate-unread-count]').evaluate(node => getComputedStyle(node).backgroundColor), await ordinary.locator('[data-teammate-unread-count]').evaluate(resolveColor, 'var(--bot-avatar-unread-pill-bg)'));
       const mentionedIcon = page.getByRole('button', { name: /^有人提到我 ·/ });
-      assert.equal(await mentionedIcon.locator('[data-teammate-status] > span').evaluate(node => node.style.backgroundColor), 'var(--bot-unread-bg)');
+      assert.equal((await mentionedIcon.locator('[data-teammate-mention]').innerText()).trim(), '2');
+      assert.equal(await mentionedIcon.locator('[data-teammate-mention]').evaluate(node => getComputedStyle(node).backgroundColor), await mentionedIcon.locator('[data-teammate-mention]').evaluate(resolveColor, 'var(--bot-unread-bg)'));
       const awaitingIcon = page.getByRole('button', { name: /^群里等待确认 ·/ });
       assert.equal(await awaitingIcon.locator('[data-teammate-status="awaiting"]').count(), 0);
-      assert.equal(await awaitingIcon.locator('[data-teammate-status] > span').evaluate(node => node.style.backgroundColor), 'var(--bot-unread-bg)');
-      assert.equal(await page.locator('[data-teammate-header-unread]').innerText(), '12');
+      assert.equal((await awaitingIcon.locator('[data-teammate-mention]').innerText()).trim(), '2');
+      assert.equal(await awaitingIcon.locator('[data-teammate-mention]').evaluate(node => getComputedStyle(node).backgroundColor), await awaitingIcon.locator('[data-teammate-mention]').evaluate(resolveColor, 'var(--bot-unread-bg)'));
+      assert.equal(await page.locator('[data-teammate-header-unread]').count(), 0);
       assert.equal(await page.locator('[data-teammate-mention]:visible').count(), 3);
       await ui.capture('collapsed-message-kinds');
       return;
@@ -918,12 +930,12 @@ export default {
       assert.equal(await page.locator('[data-bot-group-id="mode-none"] [data-teammate-unread-count]').count(), 0);
       await ui.capture('expanded-group-notification-modes');
       await showIcons();
-      assert.equal(await page.locator('[data-teammate-header-unread]').innerText(), '8');
-      assert.equal(await page.locator('[data-teammate-status]:visible').count(), 1);
-      assert.equal(await page.locator('[data-teammate-mention]:visible').count(), 1);
-      assert.equal(await page.getByRole('button', { name: /^仅@我群被提及 ·/ }).locator('[data-teammate-status] > span').evaluate(node => node.style.backgroundColor), 'var(--bot-unread-bg)');
+      assert.equal(await page.locator('[data-teammate-header-unread]').count(), 0);
+      assert.equal((await page.locator('[data-bot-group-id="mode-all"] [data-teammate-unread-count]').innerText()).trim(), '8');
+      assert.equal((await page.locator('[data-bot-group-id="mode-mentions-hit"] [data-teammate-mention]').innerText()).trim(), '2');
+      assert.equal(await page.locator('[data-bot-group-id="mode-mentions-plain"] [data-teammate-muted-unread]').count(), 1);
+      assert.equal(await page.locator('[data-bot-group-id="mode-mentions-plain"] [data-teammate-unread-count]').count(), 0);
       assert.equal(await page.getByRole('button', { name: '静音公告群' }).locator('[data-teammate-status]').count(), 0);
-      assert.equal(await page.getByRole('button', { name: '仅@我群无提及' }).locator('[data-teammate-status]').count(), 0);
       await ui.capture('collapsed-group-notification-modes');
       return;
     }
@@ -1043,9 +1055,9 @@ export default {
       await badge.first().waitFor();
       assert.equal(await badge.count(), 2, 'only the groups that mention the user are marked');
       const box = await badge.first().boundingBox();
-      assert.ok(box && box.width === 14 && box.height === 14, 'mentions use the same compact status point');
-      const colors = await badge.evaluateAll(nodes => nodes.map(node => node.firstElementChild.style.backgroundColor));
-      assert.deepEqual(colors, ['var(--bot-unread-bg)', 'var(--bot-unread-bg)'], 'executing group keeps blue mention point');
+      assert.ok(box && box.height >= 10 && box.height <= 13, `mention badge height: ${box?.height}`);
+      const texts = await badge.evaluateAll(nodes => nodes.map(node => node.textContent?.trim()));
+      assert.deepEqual(texts, ['2', '2']);
       assert.equal(await page.locator('button:visible:has([data-teammate-mention]) [data-teammate-status]:visible').count(), 2, 'one indicator per marked avatar');
       await ui.capture('collapsed-mention');
       return;

@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/WechatBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuReplySettings.tsx"
@@ -81,6 +82,10 @@ verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 ## 飞书话题提示启动失败怎么办？
 
 在 Cindy 桌面端打开这个话题对应的任务，查看消息记录里的错误。如果任务已经打开，错误保存后就会显示在当前对话里。如果已有可公开的原因，例如订阅账号用量已达上限，话题提示和任务记录都会显示它。
+
+## 怎么关闭个人微信的长任务提醒？
+
+在个人微信设置中关闭「长任务处理中提醒」，就不会再收到「任务仍在处理中」这条定时消息。微信仍会显示「正在输入」，也会收到正常回复、提问、授权请求和任务完成或失败的通知。这个开关默认开启。
 
 ## 微信提示消息排队已过期怎么办？
 

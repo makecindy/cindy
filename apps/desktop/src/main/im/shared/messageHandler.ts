@@ -388,7 +388,7 @@ export function createMessageHandler(
       ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
       : isCommandAuthorized(event);
     if (adapter.prepareAgentTurnText) {
-      handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
+      if (!adapter.queuedEmoji) handedOverAck = event.messageId ? ackProcessingEarly(im, event.messageId) : null;
       try {
         if (!notificationSessionId && !event.delivery) {
           event.assertCurrent?.();
