@@ -37,6 +37,7 @@ vi.mock('../BotDmThreadViews', () => ({ BotDmThreadPanel: () => null }));
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { onRequestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { BotDmPinnedTopics } from '../BotDmPinnedTopics';
 import { BotDmThreadHost } from '../BotDmThreadHost';
 import { useBotDmThreads } from '../botDmThreadsContext';
@@ -228,7 +229,8 @@ describe('pinned topics beside the companion name', () => {
     const seen = (width: number) => { resize(width); return [pills().length, collapsedCount()]; };
     const widths = [200, 120, 102, 101, 72, 56];
     const narrowing = widths.map(seen);
-    expect(narrowing).toEqual([[1, null], [1, null], [1, null], [0, '+1'], [0, '+1'], [0, '+1']]);
+    expect(narrowing).toEqual([[1, null], [1, null], [1, null], [0, '1'], [0, '1'], [0, '1']]);
+    expect(screen.getByTestId('bot-pinned-topics-more').querySelector('svg')).not.toBeNull();
     expect([...widths].reverse().map(seen)).toEqual([...narrowing].reverse());
   });
 
@@ -244,7 +246,7 @@ describe('pinned topics beside the companion name', () => {
     resize(150);
     expect([pills(), collapsedCount()]).toEqual([['Third'], '+2']);
     resize(140);
-    expect([pills(), collapsedCount()]).toEqual([[], '+3']);
+    expect([pills(), collapsedCount()]).toEqual([[], '3']);
     resize(420);
     expect(pills()).toEqual(['Third', 'Second', 'First']);
   });
@@ -348,6 +350,22 @@ describe('opening a pinned topic while the topic list is shown', () => {
     await act(async () => opening.First.resolve('popped-out'));
     expect(sidebar.collapsed).toBe(true);
     expect(rows()).toEqual([]);
+  });
+
+  it('replaces the sidebar immediately when switching back to the topic list', async () => {
+    const { opening } = await pressPinned();
+    showSidebar();
+    await act(async () => opening.First.resolve('tab'));
+    const visibility = vi.fn();
+    const unsubscribe = onRequestRightSidebarVisibility(visibility);
+    try {
+      await openList();
+      expect(visibility).toHaveBeenCalledExactlyOnceWith('close', {
+        sessionId: 'chat', userInitiated: true, animate: false,
+      });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('keeps the list and says so when opening fails', async () => {

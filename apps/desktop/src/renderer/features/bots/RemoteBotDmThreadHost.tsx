@@ -129,7 +129,7 @@ export function RemoteBotDmThreadHost({
   const toggleIndex = useCallback(() => {
     supersedeDmThreadOpen();
     if (useNativeSidebar && rightSidebarHost && !rightSidebarHost.isCollapsed()) {
-      requestRightSidebarVisibility('close', { sessionId: rootSessionId, userInitiated: true });
+      requestRightSidebarVisibility('close', { sessionId: rootSessionId, userInitiated: true, animate: false });
     }
     setIndexOpen(previous => !previous);
   }, [rightSidebarHost, rootSessionId, setIndexOpen, useNativeSidebar]);

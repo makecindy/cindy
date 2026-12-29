@@ -191,16 +191,18 @@ export function BotDmPinnedTopics({ pinned, openRootClientId }: {
               ref={moreRef}
               type="button"
               data-testid="bot-pinned-topics-more"
+              data-active={collapsed.some((topic) => openRootClientId === topic.rootClientId) || undefined}
               aria-label={`${t('ccAgent.sidebar.pinned')} · ${collapsed.length}`}
               style={WINDOW_NO_DRAG_STYLE}
-              className={cn(MORE_CLASS, BUTTON_CLASS, 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] data-[state=open]:bg-[var(--surface-hover)]')}
+              className={cn(MORE_CLASS, BUTTON_CLASS, fitting === 0 && 'px-1', 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] data-[state=open]:bg-[var(--surface-hover)] data-[active=true]:bg-[var(--surface-elevated)] data-[active=true]:text-[var(--text-primary)]')}
             >
-              <span aria-hidden>+{collapsed.length}</span>
+              {fitting === 0 && <Pin size={12} aria-hidden fill="currentColor" className="shrink-0" />}
+              <span aria-hidden>{fitting > 0 && '+'}{collapsed.length}</span>
               {collapsed.some((topic) => topic.unread) && <UnreadDot />}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            align="end"
+            align={fitting === 0 ? 'start' : 'end'}
             className="max-h-80 max-w-72 overflow-y-auto"
             {...primaryButtonOnly}
             onCloseAutoFocus={(event) => { if (menuOpen) event.preventDefault(); }}

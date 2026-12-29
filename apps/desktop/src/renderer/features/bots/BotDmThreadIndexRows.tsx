@@ -68,14 +68,14 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, pins, pin
             aria-describedby={titleId}
             disabled={pinDisabled}
             onClick={(event) => {
-              toggled.current = event.currentTarget;
+              toggled.current = event.detail === 0 ? event.currentTarget : null;
               onTogglePin(topic.sessionId, !pinned);
             }}
             className={cn(
               'absolute bottom-1 right-[5px] flex size-6 items-center justify-center rounded-full transition-opacity duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] disabled:cursor-default disabled:text-[var(--text-disabled)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] motion-reduce:transition-none',
               pinned
                 ? 'text-[var(--text-tertiary)]'
-                : 'text-[var(--text-secondary)] opacity-0 group-focus-within/topic:opacity-100 group-hover/topic:opacity-100',
+                : 'text-[var(--text-secondary)] opacity-0 group-has-[:focus-visible]/topic:opacity-100 group-hover/topic:opacity-100',
             )}
           >
             <Pin size={13} aria-hidden fill={pinned ? 'currentColor' : 'none'} />
