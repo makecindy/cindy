@@ -10,6 +10,7 @@ import {
   sanitizeLogicalBrowserTab,
   type RsbBrowserLogicalTab,
 } from '../../../shared/rsbBrowserBridge.js';
+import { isSecretPage } from '../../input-handoff/secretTaint.js';
 import type { TabRegistry } from '../../rsb-browser-bridge/registry.js';
 import { dispatchTabOp } from '../../rsb-browser-bridge/renderer-bridge.js';
 import type { RendererBridgeOptions } from '../../rsb-browser-bridge/renderer-bridge.js';
@@ -153,6 +154,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   readonly kind = 'rsb-webview' as const;
   private readonly automation: RsbWebviewAutomation;
   private readonly artifacts?: RsbWebviewArtifacts;
+  private readonly temporaryTabs = new Map<string, { sessionId: string; wc: WebContents; keep(): void }>();
   private readonly dialogs: RsbWebviewDialogs;
   private readonly network: RsbWebviewNetwork;
   private readonly recipeSessions = new RecipeBrowserSessions();
@@ -178,7 +180,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   }
 
   private resolveSessionId(req: BackendRequest): string | null {
-    const fromReq = (req as { __mcpSessionId?: unknown }).__mcpSessionId;
+    const fromReq = req.__mcpSessionId;
     if (typeof fromReq === 'string' && fromReq !== '') return fromReq;
     return this.opts.getActiveSessionId();
   }
@@ -193,6 +195,9 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const operation = (async (): Promise<BackendResult> => {
       try {
+        const id = request.request?.targetId ?? request.targetId;
+        const owner = id && this.temporaryTabs.get(id);
+        if (owner && owner.sessionId !== request.__mcpSessionId) owner.keep();
         const result = await this.dispatch(request);
         this.assertActive();
         this.recordActivity(request, result.ok);
@@ -228,6 +233,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   async dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
+    for (const tab of this.temporaryTabs.values()) tab.keep();
     this.lifecycleAbort.abort();
     this.disposePromise = this.performDispose();
     return this.disposePromise;
@@ -660,10 +666,34 @@ export class RsbWebviewBackend implements BrowserBackend {
       return actionFailed(req.action, result.error);
     }
     if (result.tabId) this.trackBackground(this.observeOpenedTab(result.tabId));
+    const temporary = req.temporary && req.__mcpSessionId && result.tabId
+      ? this.trackTemporaryTab(sessionId, result.tabId) : false;
     return actionOk(req.action, {
+      ...(req.temporary ? { temporary } : {}),
       targetId: result.tabId,
       tabId: result.tabId,
     });
+  }
+
+  private trackTemporaryTab(sessionId: string, tabId: string): boolean {
+    const wc = this.opts.registry.getWebContentsByTabId(tabId);
+    if (this.disposing || !wc || wc.isFocused() || this.opts.registry.isPinned(tabId)) return false;
+    const onMouse = (_event: unknown, mouse: { type: string }) => {
+      if (mouse.type === 'mouseDown') keep();
+    };
+    const keep = () => {
+      this.temporaryTabs.delete(tabId);
+      wc.removeListener('destroyed', keep);
+      wc.removeListener('focus', keep);
+      wc.removeListener('before-input-event', keep);
+      wc.removeListener('before-mouse-event', onMouse);
+    };
+    this.temporaryTabs.set(tabId, { sessionId, wc, keep });
+    wc.once('destroyed', keep);
+    wc.once('focus', keep);
+    wc.once('before-input-event', keep);
+    wc.on('before-mouse-event', onMouse);
+    return true;
   }
 
   private async handleFocus(req: BackendRequest): Promise<BackendResult> {
@@ -673,6 +703,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const tabId = this.extractTargetId(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
+    this.temporaryTabs.get(tabId)?.keep();
     const result = await dispatchTabOp(
       { op: 'focus', sessionId, tabId },
       this.opts.bridge,
@@ -689,10 +720,23 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const tabId = this.extractTargetId(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
+    const owner = this.temporaryTabs.get(tabId);
+    owner?.keep();
+    if (req.temporary) {
+      const registry = this.opts.registry;
+      const wc = registry.getWebContentsByTabId(tabId);
+      if (!wc || !owner || req.targetId !== tabId || req.__mcpSessionId !== sessionId
+        || owner.sessionId !== sessionId || owner.wc !== wc
+        || !registry.listBySession(sessionId).some(record => record.tabId === tabId && record.webContentsId === wc.id)
+        || registry.isPinned(tabId) || wc.isFocused() || wc.isCurrentlyAudible() || isSecretPage(wc.getURL())) {
+        return actionOk(req.action, { tabId, retained: true });
+      }
+    }
     const result = await dispatchTabOp(
       { op: 'close', sessionId, tabId },
       this.opts.bridge,
       () => this.assertActive(),
+      ...(req.temporary ? [{ ensureHost: false }] : []),
     );
     if (!result.ok) return actionFailed(req.action, result.error);
     this.automation.forgetTab(tabId);
