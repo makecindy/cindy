@@ -314,7 +314,7 @@ export interface RemoteAgentHostDeps {
     list: HostedModelList<RemoteHostedUtilityModel>;
     supportsLocalModel(providerId: string, model: string): boolean;
     run(request: RemoteUtilityTextRequest, assertAllowed: () => void, signal: AbortSignal,
-      onUsage: (usage: RemoteDecisionUsage) => void): Promise<RemoteHostedOutcome<RemoteUtilityTextOutput>>;
+      onUsage: (usage: RemoteDecisionUsage) => void, ownComputer: boolean): Promise<RemoteHostedOutcome<RemoteUtilityTextOutput>>;
   };
   decisionMemberAllowed?(providerId: string, member: GroupRelayMember, reshareKey?: string): boolean;
   readLimits?(): RemoteAgentLimits;
@@ -5638,7 +5638,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         startHostedModelJob(controller, request, {
           jobs: utilityTextJobs,
           supportsLocal: () => utilityText.supportsLocalModel(request.providerId, request.model),
-          runLocal: (assertRoute, signal, onUsage) => utilityText.run(request, assertRoute, signal, onUsage),
+          runLocal: (assertRoute, signal, onUsage, ownComputer) => utilityText.run(request, assertRoute, signal, onUsage, ownComputer),
           supportsMember: caps => caps.utilityText === true,
           listMember: listRemoteHostedUtilityModels,
           pick: models => pickHostedUtilityModel(models, request),
