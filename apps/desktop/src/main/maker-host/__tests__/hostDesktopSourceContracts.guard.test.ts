@@ -242,7 +242,8 @@ describe('remote text production wiring', () => {
     const hosting = call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting(');
     expect(hosting).toMatch(/getOneShot:\(\)=>agentGraph\?\.autoReview\.oneShot[,}]/);
     expect(hosting).toContain('holdGeneration:inputQueue.profileHoldGeneration');
-    expect(hosting).toContain('assertWritable:()=>{maintenance.assertAccepting();assertHostIpcWritable();}');
+    expect(hosting).toContain('assertAccepting:()=>maintenance.assertAccepting()');
+    expect(hosting).toContain('assertWritable:assertHostIpcWritable');
   });
 });
 

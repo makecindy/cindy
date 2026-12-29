@@ -138,7 +138,7 @@ function hostPorts(getOneShot: () => { requestExplicitUtilityText: GenerateRemot
     readInheritedReserve: () => 25,
     readBoundSubscriptionBelowReserve: async () => undefined,
     readBoundPluginEngineBelowReserve: async () => undefined,
-    getMaker: () => null, getOneShot, textAdmission: { holdGeneration, assertWritable }, piAgentHome: () => 'unused',
+    getMaker: () => null, getOneShot, textAdmission: { holdGeneration, assertWritable, assertAccepting: () => {} }, piAgentHome: () => 'unused',
     isRemoteProviderInvocationAllowed: () => true, modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null }) }),
     readProviders: async () => [{
       id: start.providerId, name: 'Sample', source: 'builtin', agents: ['pi'], connected: true,
@@ -323,5 +323,36 @@ it('counts unfinished generation but not retained text during maintenance drain'
   expect(host.maintenanceActiveCount()).toBe(0);
   expect(await host.handle('a', read)).toEqual({ text: 'retained', done: true });
   await host.handle('a', release);
+  await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+});
+
+it('refuses a new dispatch when maintenance begins during preparation', async () => {
+  let draining = false;
+  const dispatch = vi.fn();
+  const host = setup(async (_, options) => {
+    draining = true;
+    if (!await options.beforeDispatch()) return { ok: false };
+    dispatch();
+    return { ok: true, text: 'unexpected' };
+  }, { textAdmission: {
+    holdGeneration: () => 0, assertWritable() {},
+    assertAccepting() { if (draining) throw new Error('maintenance'); },
+  } });
+  await host.handle('a', start);
+  await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it.each(['hold', 'write'] as const)('retains the %s guard on result delivery during maintenance', async stage => {
+  let draining = false;
+  const host = setup(async () => {
+    draining = true;
+    return { ok: true, text: 'private' };
+  }, { textAdmission: {
+    holdGeneration: () => draining && stage === 'hold' ? 2 : 1,
+    assertWritable() { if (draining && stage === 'write') throw new Error('read-only'); },
+    assertAccepting() { if (draining) throw new Error('maintenance'); },
+  } });
+  await host.handle('a', start);
   await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });

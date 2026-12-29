@@ -1,3 +1,4 @@
+import { isBestEffortTeardownInvoke } from '../invokePolicy.js';
 import { describe, expect, it } from 'vitest';
 import {
   bypassInvokeScheduling,
@@ -639,9 +640,12 @@ describe('single-turn remote text', () => {
       { op: 'decisions', action: 'release', requestId: runId }, { op: 'release', requestId: runId },
     ]) {
       expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [request] })).toBe(false);
+      expect(isBestEffortTeardownInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
     }
     expect(bypassInvokeScheduling({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, args: [release] })).toBe(false);
     expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [release] })).toBe(true);
+    expect(isBestEffortTeardownInvoke(PROVIDER_GROUP_REMOTE_CHANNEL, [release])).toBe(false);
+    expect(isBestEffortTeardownInvoke(REMOTE_AGENT_CHANNEL, [release])).toBe(true);
   });
 
   it('negotiates explicit support and keeps only generation fields', () => {

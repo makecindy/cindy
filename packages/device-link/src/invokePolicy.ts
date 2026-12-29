@@ -174,7 +174,13 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
   return (backgroundHint ?? isBackgroundInvoke(channel, args)) ? 'background' : 'foreground';
 }
 
+function isRemoteTextRelease(channel: string, request: unknown): boolean {
+  return channel === REMOTE_AGENT_CHANNEL && !!request && typeof request === 'object' && !Array.isArray(request)
+    && 'op' in request && request.op === 'text' && 'action' in request && request.action === 'release';
+}
+
 export function isBestEffortTeardownInvoke(channel: string, args?: readonly unknown[]): boolean {
+  if (isRemoteTextRelease(channel, args?.[0])) return true;
   if (isSshTunnelCloseInvoke(channel, args) || isWebTunnelTeardownInvoke(channel, args)) return true;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -189,10 +195,7 @@ export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
   if (isWebTunnelReadInvoke(payload.channel, payload.args) || isWebTunnelTeardownInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];
-  if (payload.channel === REMOTE_AGENT_CHANNEL && request && typeof request === 'object' && !Array.isArray(request)
-    && 'op' in request && request.op === 'text' && 'action' in request && request.action === 'release') {
-    return true;
-  }
+  if (isRemoteTextRelease(payload.channel, request)) return true;
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
     return true;

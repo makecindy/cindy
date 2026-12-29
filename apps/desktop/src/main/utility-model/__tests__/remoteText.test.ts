@@ -4,7 +4,15 @@ import { probeRemoteText, requestRemoteText } from '../remoteText';
 const { invoke, owner } = vi.hoisted(() => ({ invoke: vi.fn(), owner: vi.fn(() => 'a') }));
 const log = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => log }));
-vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: invoke }));
+const link = vi.hoisted(() => ({ epoch: 0, direct: vi.fn() }));
+vi.mock('../../device-link/index.js', () => ({
+  remoteBackgroundInvoke: invoke,
+  remoteInvoke: (...args: unknown[]) => { link.direct(...args); return invoke(...args); },
+  captureRemoteControlTargetAccess: () => {
+    const epoch = link.epoch;
+    return () => { if (epoch !== link.epoch) throw new Error('closed'); };
+  },
+}));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: owner, isAppSessionBoundaryPending: () => false }));
 
 const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
@@ -15,6 +23,7 @@ const requests = () => invoke.mock.calls.map(call => call[2][0]);
 afterEach(() => {
   vi.useRealTimers();
   invoke.mockReset();
+  link.direct.mockClear();
   log.warn.mockClear();
   log.info.mockClear();
   owner.mockReturnValue('a');
@@ -47,6 +56,12 @@ it('forwards only generation inputs and streams accumulated text before release'
   await expect(requestRemoteText('hello', input)).resolves.toBe('好呀');
   expect(onText.mock.calls).toEqual([['好'], ['好呀']]);
   const id = requests()[1].requestId;
+  expect(link.direct).toHaveBeenCalledOnce();
+  expect(link.direct.mock.calls[0][2][0].action).toBe('release');
+  const { preSend } = link.direct.mock.calls[0][3];
+  expect(preSend).not.toThrow();
+  link.epoch++;
+  expect(preSend).toThrow('closed');
   expect(requests()).toEqual([
     { op: 'caps' },
     { op: 'text', action: 'start', requestId: id, prompt: 'hello', providerId: 'local', model: 'sample', agentKind: 'pi', maxTokens: 256 },
@@ -112,4 +127,20 @@ it('keeps cancellation and its best-effort release quiet', async () => {
   await expect(requestRemoteText('hello', { ...options, signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' });
   expect(requests().at(-1)).toMatchObject({ action: 'release' });
   expect(log.warn).not.toHaveBeenCalled();
+});
+
+it('never reopens a link closed while reading remote text', async () => {
+  const openRemoteLink = vi.fn();
+  const abort = new AbortController();
+  invoke.mockResolvedValueOnce(ok({ ...caps, text: true }))
+    .mockResolvedValueOnce(ok({ accepted: true }))
+    .mockImplementationOnce(() => {
+      link.epoch++;
+      abort.abort();
+      return new Promise(() => {});
+    }).mockImplementationOnce(async () => { openRemoteLink(); return ok({ released: true }); });
+  await expect(requestRemoteText('hello', { ...options, signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(openRemoteLink).not.toHaveBeenCalled();
+  expect(link.direct).not.toHaveBeenCalled();
+  expect(requests()).toHaveLength(3);
 });

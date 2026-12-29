@@ -75,6 +75,7 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
     const { providerId, model, agentKind, prompt, systemPrompt, maxTokens, disableReasoning } = request;
     const allowed = (purpose?: 'text-result') => {
       try {
+        if (!purpose) admission?.assertAccepting();
         admission?.assertWritable();
         const permitted = admission?.holdGeneration() === generation && deps.isOwnerCurrent(owner) && trusted(controller)
           && deps.providerAccess?.isAllowed(providerId, controller, model, undefined, purpose) === true;

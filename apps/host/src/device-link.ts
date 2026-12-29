@@ -2998,8 +2998,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     dispatch.setRemoteAgentHandler({
       handle: async (controller, raw) => {
         assertCurrent();
-        const op = raw && typeof raw === 'object' ? (raw as { op?: unknown }).op : undefined;
-        if (op !== 'close' && op !== 'reply') deps.maintenance?.assertAccepting();
+        const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
+        const op = request?.op;
+        const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
+        if (op !== 'close' && op !== 'reply' && !textDelivery) deps.maintenance?.assertAccepting();
         if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
         return host.handle(controller, raw);
       },

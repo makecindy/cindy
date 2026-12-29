@@ -6902,7 +6902,8 @@ function startDeviceLink(): void {
     getOneShot: () => agentGraph?.autoReview.oneShot,
     textAdmission: {
       holdGeneration: inputQueue.profileHoldGeneration,
-      assertWritable: () => { maintenance.assertAccepting(); assertHostIpcWritable(); },
+      assertAccepting: () => maintenance.assertAccepting(),
+      assertWritable: assertHostIpcWritable,
     },
     getMaker: () => agentGraph?.maker ?? null,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,

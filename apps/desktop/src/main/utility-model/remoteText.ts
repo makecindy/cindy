@@ -5,7 +5,7 @@ import {
   REMOTE_TEXT_CHUNK_CHARS, REMOTE_TEXT_OUTPUT_CHARS, type RemoteAgentRequest,
 } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
-import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { captureRemoteControlTargetAccess, remoteBackgroundInvoke, remoteInvoke } from '../device-link/index.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 type Start = Extract<RemoteAgentRequest, { op: 'text'; action: 'start' }>;
@@ -47,13 +47,17 @@ function connection(device: string, options: Deadline, timeout: number) {
     if (!release) signal.throwIfAborted();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('REMOTE_TEXT_UNAVAILABLE');
   }
-  async function invoke(request: Extract<RemoteAgentRequest, { op: 'text' | 'caps' }>) {
+  async function invoke(request: Extract<RemoteAgentRequest, { op: 'text' | 'caps' }>, checkLink?: () => void) {
     const release = request.op === 'text' && request.action === 'release';
-    const preSend = () => check(release);
+    const preSend = () => {
+      check(release);
+      checkLink?.();
+    };
     preSend();
     const stage = request.op === 'text' ? request.action : undefined;
     try {
-      const reply = await remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request], {
+      const send = release ? remoteInvoke : remoteBackgroundInvoke;
+      const reply = await send(device, REMOTE_AGENT_CHANNEL, [request], {
         preSend, noResultCache: true,
       });
       if (!reply.ok) throw Object.assign(new Error('REMOTE_TEXT_UNAVAILABLE'), { code: reply.error.code });
@@ -103,14 +107,14 @@ export async function requestRemoteText(prompt: string, options: Options): Promi
   const start = parseRemoteAgentRequest({ ...options, prompt, op: 'text', action: 'start', requestId });
   if (start.op !== 'text') throw new Error('REMOTE_TEXT_INVALID');
   const peer = connection(options.agentDeviceId, options, 60_000);
-  let started = false;
+  let releaseAccess: (() => void) | undefined;
   try {
     return await peer.run(async () => {
       await peer.probe();
       peer.check();
       if (options.beforeDispatch && !await options.beforeDispatch()) throw new Error('REMOTE_TEXT_UNAVAILABLE');
       peer.check();
-      started = true;
+      releaseAccess = captureRemoteControlTargetAccess(options.agentDeviceId);
       const accepted = await peer.invoke(start);
       if (!accepted || typeof accepted !== 'object' || !('accepted' in accepted) || accepted.accepted !== true) {
         throw new Error('REMOTE_TEXT_INVALID');
@@ -133,6 +137,6 @@ export async function requestRemoteText(prompt: string, options: Options): Promi
       }
     });
   } finally {
-    if (started) void peer.invoke({ op: 'text', action: 'release', requestId }).catch(() => undefined);
+    if (releaseAccess) void peer.invoke({ op: 'text', action: 'release', requestId }, releaseAccess).catch(() => undefined);
   }
 }
