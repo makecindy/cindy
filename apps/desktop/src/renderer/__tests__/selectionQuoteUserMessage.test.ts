@@ -670,7 +670,11 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     },
   );
 
-  it.each(['copy', 'scroll'] as const)('reopens the menu when a new drag selects the same text after %s', async (dismissTrigger) => {
+  it.each([
+    ['copy', 'intermediate selection'],
+    ['scroll', 'reversed direction'],
+    ['copy', 'coalesced selection events'],
+  ] as const)('reopens the menu when a new drag selects the same text after %s with %s', async (dismissTrigger, gesture) => {
     const stream = await renderMessages(vi.fn(async () => true));
     const answer = screen.getByText(assistantText);
     const selection = selectText(answer);
@@ -685,13 +689,16 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(selection.toString()).toBe(assistantText);
 
     fireEvent.mouseDown(answer);
-    if (dismissTrigger === 'copy') {
+    if (gesture === 'intermediate selection') {
       selection.removeAllRanges();
       fireEvent(document, new Event('selectionchange'));
       setTextSelection(answer);
-    } else {
+    } else if (gesture === 'reversed direction') {
       vi.spyOn(selection, 'anchorOffset', 'get').mockReturnValue(assistantText.length);
       vi.spyOn(selection, 'focusOffset', 'get').mockReturnValue(0);
+    } else {
+      setTextSelection(answer);
+      fireEvent(document, new Event('selectionchange'));
     }
     fireEvent.mouseUp(answer);
     act(() => { vi.advanceTimersByTime(16); });

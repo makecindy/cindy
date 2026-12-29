@@ -230,6 +230,7 @@ export function readSelectionRangeText(range: Range): string {
 }
 
 interface SelectionRangeKey {
+  range: Range;
   anchorNode: Node;
   anchorOffset: number;
   focusNode: Node;
@@ -244,8 +245,9 @@ function dropEmptyTail(range: Range, container: HTMLElement): Range {
 }
 
 function readSelectionRangeKey(selection: Selection | null): SelectionRangeKey | null {
-  if (!selection?.anchorNode || !selection.focusNode || selection.isCollapsed) return null;
+  if (!selection?.anchorNode || !selection.focusNode || selection.isCollapsed || selection.rangeCount === 0) return null;
   return {
+    range: selection.getRangeAt(0),
     anchorNode: selection.anchorNode,
     anchorOffset: selection.anchorOffset,
     focusNode: selection.focusNode,
@@ -256,6 +258,7 @@ function readSelectionRangeKey(selection: Selection | null): SelectionRangeKey |
 function sameSelectionRangeKey(a: SelectionRangeKey | null, b: SelectionRangeKey | null): boolean {
   return Boolean(
     a && b &&
+    a.range === b.range &&
     a.anchorNode === b.anchorNode &&
     a.anchorOffset === b.anchorOffset &&
     a.focusNode === b.focusNode &&
