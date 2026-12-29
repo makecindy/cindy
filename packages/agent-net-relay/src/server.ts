@@ -14,7 +14,7 @@ import {
   guestRequestPath, delegationPrincipalMatches, delegationEndpointCertificate, isAgentNetStunHost, PROVIDER_SHARE_MEMBERSHIPS_FEATURE,
 } from '@cindy/agent-net-protocol';
 import { sha256, verifySignature, verifyCertificate, verifyDelegation, verifyJoinRequest, verifyRequestProof, verifyRequestDigestProof, verifyTenantJoinRequest } from './identity.js';
-import { Store, type DeviceRecord, type NetworkRecord, type RelayStore } from './store.js';
+import { Store, type DeviceRecord, type NetworkRecord, type RelayStore, type State } from './store.js';
 import { ClusterStore, RelayStateUnavailableError, type RelayStoreChange } from './clusterStore.js';
 import { CLUSTER_PATH, checkClusterOptions, clusterOwner, createClusterRouter, routingNetwork, type RelayClusterMember, type RelayClusterOptions } from './cluster.js';
 import type { SharingState } from '@cindy/device-link-sharing/repositories';
@@ -35,6 +35,14 @@ import { clientAddressOf, plainAddress, trustedProxies } from './clientAddress.j
 
 export const MAX_GRANTS_PER_NETWORK = 4096;
 export const MAX_ACTIVE_GRANTS_PER_HOST = 512;
+
+const STATE_WRITE_ERROR_CODES = new Set(['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'EIO', 'EMFILE', 'ENFILE', 'ENOENT',
+  'STATE_UNAVAILABLE', 'STATE_CONTENDED']);
+
+function stateWriteErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && STATE_WRITE_ERROR_CODES.has(code) ? code : 'unknown';
+}
 
 export class AgentNetError extends Error {
   constructor(readonly status: number, readonly code: string, message = code, readonly retryAfter?: number) { super(message); }
@@ -1393,14 +1401,59 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const at = now();
     for (const [nonce, until] of nonces) if (until <= at) nonces.delete(nonce);
     for (const [id, item] of rate) if (at - item.at >= RATE_WINDOW_MS) { windowClosed(item); rate.delete(id); }
+    const isActiveDevice = (principal: Principal): boolean => {
+      if (principal.delegation) return false;
+      const devices = store.peekNetwork(principal.networkId)?.devices;
+      return !!devices && own(devices, principal.deviceId)?.revokedAt === null;
+    };
+    const announcedNetworks = new Set<string>();
+    const disconnectedDevices: Array<{ networkId: string; deviceId: string }> = [];
     for (const [id, session] of sessions) {
-      if (!active(session.principal)) { sessions.delete(id); session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable'); }
-      else if (at - session.lastPong > 90_000) { sessions.delete(id); session.ws.close(1001, 'heartbeat timeout'); }
-      else if (!owns(session.principal.networkId)) { sessions.delete(id); session.ws.close(1012, 'network moved'); }
-      else session.ws.ping();
+      if (!active(session.principal)) {
+        sessions.delete(id);
+        if (owns(session.principal.networkId)) {
+          if (session.presenceReported || session.previouslyAnnouncedOnline || session.principal.delegation) {
+            announcedNetworks.add(session.principal.networkId);
+          }
+          if (isActiveDevice(session.principal)) {
+            disconnectedDevices.push({ networkId: session.principal.networkId, deviceId: session.principal.deviceId });
+          }
+        }
+        session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable');
+      } else if (at - session.lastPong > 90_000) {
+        sessions.delete(id);
+        if (owns(session.principal.networkId)) {
+          if (session.presenceReported || session.previouslyAnnouncedOnline) {
+            announcedNetworks.add(session.principal.networkId);
+          }
+          if (isActiveDevice(session.principal)) {
+            disconnectedDevices.push({ networkId: session.principal.networkId, deviceId: session.principal.deviceId });
+          }
+        }
+        session.ws.close(1001, 'heartbeat timeout');
+      } else if (!owns(session.principal.networkId)) {
+        sessions.delete(id);
+        session.ws.close(1012, 'network moved');
+      } else session.ws.ping();
     }
     const ownedIds = store instanceof ClusterStore ? store.networkIds().filter(owns) : undefined;
     const swept = ownedIds ? ownedIds.flatMap(id => store.network(id) ?? []) : store.networks();
+    for (const n of swept) {
+      if (owns(n.id) && Object.values(n.grants).some(grant => grant.revokedAt === null && grant.delegation.expiresAt <= at)) {
+        announcedNetworks.add(n.id);
+      }
+    }
+    for (const networkId of announcedNetworks) announce(networkId);
+    const applyLastSeen = (state: State, match: (networkId: string) => boolean = () => true) => {
+      for (const { networkId, deviceId } of disconnectedDevices) {
+        if (!match(networkId) || !owns(networkId) || sessions.has(key(networkId, deviceId))) continue;
+        const currentNetwork = own(state.networks, networkId);
+        const device = currentNetwork && own(currentNetwork.devices, deviceId);
+        if (device && device.revokedAt === null && (device.lastSeenAt === undefined || device.lastSeenAt < at)) {
+          device.lastSeenAt = at;
+        }
+      }
+    };
     const hasExpiredState = () => swept.some(n => hasExpiredEntries(n, at))
       || store.tenantInvites().some(invite => invite.expiresAt <= at)
       || store.tenantRequests().some(request => request.expiresAt <= at);
@@ -1410,26 +1463,44 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if (!current || current.expiresAt + retainExpiredMs > now()) return;
         await storage.remove(id);
         await store.transaction((state) => { if (state.networks[n.id]) delete state.networks[n.id].media[id]; });
-      }).catch(() => logger.error({}, 'agent-net media cleanup failed'));
+      }).catch((error: unknown) => logger.error({ stage: 'media', code: stateWriteErrorCode(error instanceof RelayMediaStorageUnavailableError ? error.reason : error) }, 'agent-net media cleanup failed'));
     }
     if (!sweeping) {
       sweeping = true;
+      let stage: 'expired' | 'last-seen' = 'expired';
       const cleanup = ownedIds
         ? (async () => {
-          for (const n of swept) if (hasExpiredEntries(n, at)) await store.transaction((state) => {
+          const expiredNetworks = new Set(swept.filter(n => hasExpiredEntries(n, at)).map(n => n.id));
+          for (const n of swept) if (expiredNetworks.has(n.id)) await store.transaction((state) => {
             const current = state.networks[n.id];
-            if (current) expiredEntries(current, at);
+            if (current) {
+              expiredEntries(current, at);
+              applyLastSeen(state, networkId => networkId === n.id);
+            }
           });
+          if (disconnectedDevices.some(item => !expiredNetworks.has(item.networkId))) {
+            stage = 'last-seen';
+            await store.transaction((state) => applyLastSeen(state, networkId => !expiredNetworks.has(networkId)));
+          }
         })()
         : (async () => {
-          if (!hasExpiredState()) return;
+          const expired = hasExpiredState();
+          if (!expired && disconnectedDevices.length === 0) return;
+          if (!expired) stage = 'last-seen';
           await store.transaction((state) => {
-            for (const n of Object.values(state.networks)) expiredEntries(n, at);
-            for (const [id, invite] of Object.entries(state.tenantInvites ?? {})) if (invite.expiresAt <= at) delete state.tenantInvites![id];
-            for (const [id, r] of Object.entries(state.tenantRequests ?? {})) if (r.expiresAt <= at) delete state.tenantRequests![id];
+            if (disconnectedDevices.length > 0) applyLastSeen(state);
+            if (expired) {
+              for (const n of Object.values(state.networks)) expiredEntries(n, at);
+              for (const [id, invite] of Object.entries(state.tenantInvites ?? {})) if (invite.expiresAt <= at) delete state.tenantInvites![id];
+              for (const [id, r] of Object.entries(state.tenantRequests ?? {})) if (r.expiresAt <= at) delete state.tenantRequests![id];
+            }
           });
         })();
-      void cleanup.catch(() => logger.error({}, 'agent-net state cleanup failed')).finally(() => { sweeping = false; });
+      void cleanup.catch((error: unknown) => logger.error({ stage, code: stateWriteErrorCode(error) }, 'agent-net state cleanup failed'))
+        .finally(() => { sweeping = false; });
+    } else if (disconnectedDevices.length > 0) {
+      void store.transaction((state) => applyLastSeen(state))
+        .catch((error: unknown) => logger.error({ stage: 'last-seen', code: stateWriteErrorCode(error) }, 'agent-net state cleanup failed'));
     }
   }, 30_000);
   unrefTimer(sweep);

@@ -1156,6 +1156,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           clientId: entry.input.clientId, text: entry.input.text, mentions: entry.input.mentions,
           attachments: [...entry.attachments], quote: entry.quote ?? null,
           createdAt: entry.createdAt, afterSequence: entry.after,
+          messageId: entry.status === 'sent' ? entry.messageId : undefined,
         }), outbox: entry, ...(blockedIds.has(entry.input.clientId) ? { outboxBlocked: true as const } : {}) };
       }
       const local = localAttachments.get(row.message.id);
@@ -2508,6 +2509,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 {syntheticModeBoundary ? <BotGroupChatModeDivider chatMode={messageEntryMode} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider ref={unreadDividerRef} /> : null}
                 <BotGroupTimelineItem
+                  pluginShares={!direct}
                   mentionReadGroupId={!mentionListOpen && !locatingPersonalMention && !editingMessageId && !new URLSearchParams(location.search).has(BOT_GROUP_SETTINGS_PARAM) && group.serverBacked && !direct && focused && !sharing && !waitingForServerRead
                     && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}

@@ -20,3 +20,10 @@ export function chatRemoteErrorGuidanceKey(
     code === 'AUTO_REVIEW_UNAVAILABLE' ? autoReviewUnavailableGuidanceCode(sessionSource) : code;
   return `chat.remoteError.${guidanceCode}`;
 }
+
+export function hasAutoReviewRecoveryActions(key: string | undefined): boolean {
+  return key === 'chat.remoteError.AUTO_REVIEW_NO_AVAILABLE_MODEL'
+    || key === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE'
+    || key === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE_WECHAT'
+    || key === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA';
+}

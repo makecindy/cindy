@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -42,7 +42,10 @@ const BUBBLE_MARGIN_BOTTOM = 6;
 const BUBBLE_OVERLAP = 24;
 const MINIMIZE_DISTANCE = 20;
 
-function resolveOverlayHint(state: MobileVoiceOverlayState): string {
+const VoiceLevelContext = createContext(0);
+type OverlaySurfaceProps = Omit<MobileVoiceOverlayState, 'level'>;
+
+function resolveOverlayHint(state: OverlaySurfaceProps): string {
   if (state.tapMode) return state.strings.tapToSend;
   if (state.zone === 'cancel') return state.strings.releaseToCancel;
   if (state.zone === 'edit') return state.strings.releaseToEdit;
@@ -56,20 +59,21 @@ export function MobileVoiceOverlayHost() {
     getMobileVoiceOverlaySnapshot,
   );
   if (!state) return null;
-  return <MobileVoiceOverlaySurface state={state} />;
+  const { level, ...surface } = state;
+  return (
+    <VoiceLevelContext.Provider value={level}>
+      <MobileVoiceOverlaySurface {...surface} />
+    </VoiceLevelContext.Provider>
+  );
 }
 
-function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }) {
+const MobileVoiceOverlaySurface = memo(function MobileVoiceOverlaySurface(state: OverlaySurfaceProps) {
   const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const reduceMotion = useReduceMotionEnabled();
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const fadeGradientId = `mobileVoiceOverlayFade-${useId().replace(/:/g, '')}`;
   const [panelHeight, setPanelHeight] = useState(PANEL_HEIGHT_ESTIMATE + insets.bottom);
-  const [waveSamples, setWaveSamples] = useState<number[]>(
-    () => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06),
-  );
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const cancelRef = useRef<ViewInstance | null>(null);
   const editRef = useRef<ViewInstance | null>(null);
@@ -95,15 +99,6 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
     const frame = requestAnimationFrame(measureZones);
     return () => cancelAnimationFrame(frame);
   }, [measureZones, state.sessionId, windowWidth]);
-
-  useEffect(() => {
-    setWaveSamples(Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06));
-  }, [state.sessionId]);
-
-  useEffect(() => {
-    if (reduceMotion) return;
-    setWaveSamples((previous) => [...previous.slice(1), Math.max(0.06, Math.min(1, state.level))]);
-  }, [reduceMotion, state.level]);
 
   useEffect(() => {
     const appSub = AppState.addEventListener('change', (nextState) => {
@@ -332,25 +327,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
               </Svg>
             </View>
             <View pointerEvents="none" style={styles.sendArcContent}>
-              <View style={styles.waveformRow}>
-                {waveSamples.map((sample, index) => {
-                  const value = reduceMotion ? state.level : sample;
-                  const ratio = 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1);
-                  return (
-                    <View
-                      key={index}
-                      style={[
-                        styles.waveformBar,
-                        {
-                          backgroundColor: state.zone === 'send' ? colors.textPrimary : colors.textTertiary,
-                          opacity: ratio,
-                          height: 4 + 24 * Math.max(0.06, Math.min(1, value)),
-                        },
-                      ]}
-                    />
-                  );
-                })}
-              </View>
+              <VoiceWaveform key={state.sessionId} color={state.zone === 'send' ? colors.textPrimary : colors.textTertiary} />
               {state.tapMode ? (
                 <View style={styles.tapSendLabelRow}>
                   <ArrowUp color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.bold} />
@@ -363,7 +340,43 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
       </View>
     </View>
   );
-}
+});
+
+const VoiceWaveform = memo(function VoiceWaveform({ color }: { color: string }) {
+  const level = useContext(VoiceLevelContext);
+  const reduceMotion = useReduceMotionEnabled();
+  const [samples, setSamples] = useState(() => Array.from({ length: WAVEFORM_BAR_COUNT }, () => 0.06));
+  useEffect(() => {
+    if (reduceMotion) return;
+    setSamples(previous => [...previous.slice(1), level]);
+  }, [reduceMotion, level]);
+  return <WaveformBars color={color} samples={samples} uniformLevel={reduceMotion ? level : undefined} />;
+});
+
+const WaveformBars = memo(function WaveformBars({ color, samples, uniformLevel }: {
+  color: string;
+  samples: number[];
+  uniformLevel: number | undefined;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.waveformRow}>
+      {samples.map((sample, index) => (
+        <View
+          key={index}
+          style={[
+            styles.waveformBar,
+            {
+              backgroundColor: color,
+              opacity: 0.35 + (0.65 * index) / (WAVEFORM_BAR_COUNT - 1),
+              height: 4 + 24 * Math.max(0.06, Math.min(1, uniformLevel ?? sample)),
+            },
+          ]}
+        />
+      ))}
+    </View>
+  );
+});
 
 function Backdrop({ collapsible, onPress, children }: {
   collapsible: boolean;

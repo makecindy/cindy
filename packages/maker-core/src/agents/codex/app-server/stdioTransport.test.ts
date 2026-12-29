@@ -772,4 +772,46 @@ describe('close() 强杀兜底 (#3699)', () => {
     await closing;
     expect(child.stdin.end).toHaveBeenCalledOnce();
   });
+
+  it('SIGKILL 确认超时后的延迟退出触发 onExitConfirmed，再次 close 立即完成且不重复发信号', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const dispose = vi.fn();
+    const transport = createStdioTransport({ binaryPath: '/codex', onProcessSpawned: () => dispose });
+    const activeHandler = vi.fn();
+    const unsubscribedHandler = vi.fn();
+    transport.onExitConfirmed?.(activeHandler);
+    const unsubscribe = transport.onExitConfirmed?.(unsubscribedHandler);
+    unsubscribe?.();
+
+    const closing = transport.close();
+    const failure = expect(closing).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+    await vi.advanceTimersByTimeAsync(3_000);
+    await failure;
+
+    expect(activeHandler).not.toHaveBeenCalled();
+    expect(unsubscribedHandler).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+
+    child.emit('exit', null, 'SIGKILL');
+    child.emit('exit', null, 'SIGKILL');
+
+    expect(activeHandler).toHaveBeenCalledOnce();
+    expect(unsubscribedHandler).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+
+    await expect(transport.close()).resolves.toBeUndefined();
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const lateSubscriber = vi.fn();
+    const cancelledLateSubscriber = vi.fn();
+    transport.onExitConfirmed?.(lateSubscriber);
+    const cancelLate = transport.onExitConfirmed?.(cancelledLateSubscriber);
+    cancelLate?.();
+    await Promise.resolve();
+    expect(lateSubscriber).toHaveBeenCalledOnce();
+    expect(cancelledLateSubscriber).not.toHaveBeenCalled();
+  });
 });

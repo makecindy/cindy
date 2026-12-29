@@ -146,7 +146,9 @@ import * as subscriptions from '../subscriptions';
 import { setBroadcastTapListener, tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
 import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
-import { MEMBER_LINK_NOT_OPEN_MESSAGE, recoverMemberInboundLink } from '../linkRecovery';
+import { COMPANION_LINK_NOT_OPEN_MESSAGE, MEMBER_LINK_NOT_OPEN_MESSAGE, recoverCompanionRead, recoverMemberInboundLink } from '../linkRecovery';
+import { companionHomes } from '../../companion-cloud/homes.js';
+import { createPluginCompanionRemote } from '../../maker-ipc/pluginCompanionRemoteCore.js';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { remoteDesktop } from '../../remote-desktop';
 
@@ -417,6 +419,136 @@ it.each(['revoked', 'disabled', 'device epoch', 'database', 'attached', 'replace
       setHostClientMode(false);
     }
   }, 10000,
+);
+
+it.each(['closed', 'replaced', 'revoked', 'disabled', 'owner switch', 'revocation version'] as const)(
+  'only requests a fresh companion handshake after the retained direct path is %s', async transition => {
+    vi.useRealTimers();
+    const db = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, 'companion-owner');
+    const relay = new DispatchTestRelay(true);
+    const options = { retainDirectPathsOnRelayLoss: true };
+    const host = makeDispatchTestClient(relay, 'host', options);
+    const controller = makeDispatchTestClient(relay, 'desktop', options);
+    const other = makeDispatchTestClient(relay, 'other', options);
+    const unwire = wireInboundDispatch(host);
+    const offStatus = host.onStatusChange(status => {
+      if (status !== 'online') deactivateAllControllers('relay-disconnected', 'same-account',
+        peer => host.hasOfflineDirectPath(peer));
+    });
+    const open = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+    const read = (from = controller) => from.invoke('host', {
+      channel: COMPANION_LIVE_CHANNEL, args: [{ version: COMPANION_LIVE_VERSION, kind: 'list' }],
+    });
+    const localView = vi.fn(async (guard: () => void) => {
+      guard();
+      return { companions: [{
+        id: 'bot', name: 'Bot', description: '', status: 'idle' as const,
+        home: { isSelf: true, online: true, deviceName: null }, interactions: [], lastReplyAt: null,
+        activity: { phase: 'idle', workingPhase: null, summary: null, startedAt: null, lastActivityAt: null },
+      }], sessions: {}, conversations: {} };
+    });
+    invokeRegistry.register(COMPANION_LIVE_CHANNEL, desktopCompanionReceiver(createCompanionLiveReadCore({
+      localView,
+      async localHistory() { throw new Error('Unexpected history'); },
+      async localReply() { throw new Error('Unexpected reply'); },
+      invalid() { throw new Error('Unexpected request'); },
+    }))!);
+    try {
+      host.start();
+      controller.start();
+      other.start();
+      await vi.waitFor(() => expect([host, controller, other].every(peer => peer.getStatus() === 'online')).toBe(true));
+      const reopen = vi.fn(() => controller.openLink('host', open));
+      await reopen();
+      const attach = () => {
+        const incoming = host.attachDirectPath('desktop', {
+          send: text => queueMicrotask(() => outgoing.receive(text)),
+          close: () => outgoing.closed(),
+        });
+        const outgoing = controller.attachDirectPath('host', {
+          send: text => queueMicrotask(() => incoming.receive(text)),
+          close: () => incoming.closed(),
+        });
+        return incoming;
+      };
+      const path = attach();
+      const token = host.getInboundSessionToken('desktop');
+      expect(typeof token).toBe('symbol');
+      relay.disconnect('host', 1012, 'service restart');
+      expect(host.hasOfflineDirectPath('desktop')).toBe(true);
+      relay.offline.delete('host');
+      host.connectNow('test relay restored', { overrideCongestionCooldown: true });
+      await vi.waitFor(() => expect(host.getStatus()).toBe('online'));
+      relay.publishPresence('host', 'desktop');
+      await vi.waitFor(() => expect(host.hasOfflineDirectPath('desktop')).toBe(false));
+      await expect(read()).resolves.toMatchObject({ ok: true });
+      expect(host.getInboundSessionToken('desktop')).toBe(token);
+      expect(reopen).toHaveBeenCalledOnce();
+      await other.openLink('host', open);
+      const otherToken = host.getInboundSessionToken('other');
+      const epoch = host.getConnectionEpoch();
+      if (transition === 'replaced') attach();
+      else path.closed();
+      expect(host.hasDetachedInboundSession('desktop', token!)).toBe(true);
+      expect(controller.isLinkReady('host')).toBe(true);
+      expect(controller.needsLinkRecovery('host')).toBe(false);
+      if (transition === 'revoked') deviceLinkSettings.value.revokedControllers = ['desktop'];
+      if (transition === 'disabled') deviceLinkSettings.value.remoteControlEnabled = false;
+      if (transition === 'owner switch') ownerScopeKey.value = 'cloud:other-owner:1';
+      if (transition === 'revocation version') {
+        deviceLinkSettings.value.remoteControlRevocationVersion += 1;
+        await expect(read()).rejects.toMatchObject({ code: 'NOT_CONNECTED', inFlight: true });
+        expect(localView).toHaveBeenCalledOnce();
+        return;
+      }
+      const stale = await read();
+      expect(localView).toHaveBeenCalledOnce();
+      if (transition !== 'closed' && transition !== 'replaced') {
+        expect(stale).toMatchObject({ ok: false, error: { code: transition === 'disabled' ? 'REMOTE_DISABLED' : 'ACCESS_REVOKED' } });
+        return;
+      }
+      expect(stale).toEqual({ ok: false, error: { code: 'LINK_NOT_OPEN', message: COMPANION_LINK_NOT_OPEN_MESSAGE } });
+      vi.spyOn(companionHomes, 'snapshot').mockReturnValue({
+        enabled: true, selfDeviceId: 'desktop', humanActorId: null, demotedBotIds: [],
+        actors: [{ id: 'actor', externalId: 'bot', name: 'Bot', avatar: null, homeDeviceId: 'host' }],
+      });
+      const companion = createPluginCompanionRemote({
+        readPosition: async () => null,
+        remote: {
+          devices: async () => [{ deviceId: 'host', name: 'Host', online: true, reachable: true }],
+          async invoke(deviceId, channel, args) {
+            const handshake = {};
+            let current = handshake;
+            const send = (preSend?: () => void) => controller.invoke(deviceId, { channel, args }, 2000, { preSend });
+            const result = await recoverCompanionRead(await send(), handshake, () => current, () => {}, async () => {
+              await reopen();
+              current = {};
+            }, send);
+            if (!result.ok) throw new Error(result.error.code);
+            return result.result;
+          },
+        },
+      });
+      const homes = await companion.homes(new Set(), () => {});
+      expect(await companion.companions(homes)).toMatchObject([{ id: 'bot', home: { online: true } }]);
+      expect(reopen).toHaveBeenCalledTimes(2);
+      expect(localView).toHaveBeenCalledTimes(2);
+      expect(host.getInboundSessionToken('desktop')).not.toBe(token);
+      expect(host.getInboundSessionToken('other')).toBe(otherToken);
+      expect(host.getConnectionEpoch()).toBe(epoch);
+      await expect(read(other)).resolves.toMatchObject({ ok: true });
+    } finally {
+      ownerScopeKey.value = undefined;
+      offStatus();
+      unwire();
+      controller.stop();
+      other.stop();
+      host.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(db);
+    }
+  },
 );
 
 it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocation version', 'owner switch'] as const)(
