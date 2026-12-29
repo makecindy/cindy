@@ -1188,7 +1188,7 @@ function emit(level: LogLevel, scope: string, args: unknown[]): void {
     msg = args.map((a) => String(a)).join(' ');
   }
 
-  if (level === 'warn' && !isAgentScope(scope)) {
+  if (level === 'warn' && !isAgentScope(scope) && mainSlot.dir) {
     const folded = foldRepeatedWarnLine(scope, msg);
     if (folded === null) return;
     msg = folded;

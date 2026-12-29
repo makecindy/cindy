@@ -58,6 +58,21 @@ it('被丢弃的写入不占当日预算,存储恢复后仍能继续写', async 
   }
 });
 
+it('初始化前发出的告警不占用初始化后的折叠窗口', async () => {
+  // reset-modules: initLogger 每进程只初始化一次,需从全新模块状态开始
+  vi.resetModules();
+  const { createLogger, initLogger, flushMainLogSync } = await import('../logger.js');
+  const dir = path.join(root, 'preinit');
+  const logger = createLogger('mcp-app-binding');
+  logger.warn('pre-init warning');
+  initLogger({ isDev: false, level: 'trace', logDir: dir });
+  logger.warn('pre-init warning');
+  flushMainLogSync();
+  const file = fs.readdirSync(dir).find((name) => name.startsWith('main-') && name.endsWith('.log'));
+  const text = file ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
+  expect(text).toContain('pre-init warning');
+});
+
 it('普通告警的折叠窗口用单调时钟,系统时钟回拨不会长期压制', async () => {
   // reset-modules: initLogger 每进程只初始化一次,上一个用例的日志槽位与 fs 桩不能带入
   vi.resetModules();
