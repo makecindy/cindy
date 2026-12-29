@@ -2811,4 +2811,51 @@ cat
     expect(await fs.readFile(realTarget, 'utf8')).toBe('old\n');
     expect(await fs.readFile(nestedDuplicate, 'utf8')).toBe('new\n');
   });
+
+  it('lists newly persisted Git subdirectory Codex records without reading detail files or parsing v3 diffs', async () => {
+    const repo = path.join(root, 'repo-subdir-cold-list');
+    const subdir = path.join(repo, 'packages', 'app');
+    const target = path.join(subdir, 'src', 'a.txt');
+    const git = (...args: string[]) => runGit(args, { cwd: repo });
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await git('init', '-q');
+    await fs.writeFile(target, 'one\n', 'utf8');
+    await git('add', '-A');
+    await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+
+    workdir = subdir;
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: subdir,
+    });
+    await fs.writeFile(target, 'ONE\n', 'utf8');
+    const { stdout: diff } = await git('diff');
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-cold-list', cwd: subdir, diff },
+    });
+    await finalizeTurnChangeSet('session-1', 'turn-cold-list', 'complete');
+
+    const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    const indexPath = path.join(sidecarDir, 'index.json');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    const parseDiffSpy = vi.spyOn(diffParser, 'parseGitDiffs');
+    try {
+      const summaries = await listTurnChangeSets('session-1');
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]).toMatchObject({
+        provider: 'codex',
+        isReversible: true,
+        files: [expect.objectContaining({ path: 'src/a.txt' })],
+      });
+      expect(readFileSpy.mock.calls.map(([file]) => file)).toEqual([indexPath]);
+      expect(parseDiffSpy).not.toHaveBeenCalled();
+    } finally {
+      readFileSpy.mockRestore();
+      parseDiffSpy.mockRestore();
+    }
+  });
 });

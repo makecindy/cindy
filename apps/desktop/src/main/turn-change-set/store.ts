@@ -86,6 +86,7 @@ interface TurnChangeIndexV3 {
   version: 3;
   entries: TurnChangeSetSummary[];
   detailBytes: Record<string, number>;
+  cwdPathBaseIds?: string[];
 }
 
 interface TurnChangeActionStateV1 {
@@ -512,8 +513,15 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
       if (stat?.isFile()) detailBytes[entry.id] = stat.size;
     }
 
+    const cwdPathBaseIds = new Set(
+      Array.isArray(parsed.cwdPathBaseIds)
+        ? parsed.cwdPathBaseIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    );
+
     entries = await Promise.all(entries.map(async (entry) => {
       const needsLegacySubdirCheck = entry.isReversible
+        && !cwdPathBaseIds.has(entry.id)
         && isLegacyCodexSubdirectoryRecord(entry.provider, entry.cwd);
       const needsCapabilityUpgrade = sourceVersion === 1
         || (sourceVersion < 3 && entry.state === 'partial')
@@ -524,6 +532,7 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
       if (isReversible === undefined) {
         const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
         const detail = rawDetail === null ? null : parsePersisted(rawDetail);
+        if (detail?.pathBase === 'cwd') cwdPathBaseIds.add(entry.id);
         isReversible = detail ? isReversiblePatch(detail) : false;
         if (rawDetail !== null) {
           legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
@@ -531,7 +540,15 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
       }
       return { ...entry, isReversible };
     }));
-    return { version: 3, entries, detailBytes };
+    const retainedCwdPathBaseIds = entries
+      .map((entry) => entry.id)
+      .filter((id) => cwdPathBaseIds.has(id));
+    return {
+      version: 3,
+      entries,
+      detailBytes,
+      ...(retainedCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: retainedCwdPathBaseIds } : {}),
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn('turn change-set index read failed', { sessionId, error });
@@ -753,9 +770,20 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
       const nextDetailBytes = Object.fromEntries(
         next.map((entry) => [entry.id, detailBytes[entry.id] ?? 0]),
       );
+      const cwdPathBaseSet = new Set(previous.cwdPathBaseIds ?? []);
+      if (value.pathBase === 'cwd') cwdPathBaseSet.add(value.id);
+      else cwdPathBaseSet.delete(value.id);
+      const nextCwdPathBaseIds = next
+        .map((entry) => entry.id)
+        .filter((id) => cwdPathBaseSet.has(id));
       records.publishText(
         path.relative(base, path.join(dir, INDEX_FILE)),
-        `${JSON.stringify({ version: 3, entries: next, detailBytes: nextDetailBytes } satisfies TurnChangeIndexV3)}\n`,
+        `${JSON.stringify({
+          version: 3,
+          entries: next,
+          detailBytes: nextDetailBytes,
+          ...(nextCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: nextCwdPathBaseIds } : {}),
+        } satisfies TurnChangeIndexV3)}\n`,
         () => {},
       );
       indexPublished = true;
