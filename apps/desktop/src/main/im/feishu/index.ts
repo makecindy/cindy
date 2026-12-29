@@ -3,15 +3,13 @@ import type { FeishuIM } from '@cindy/im';
 
 import { createImOrchestrator, type ImOrchestrator } from '../shared/orchestrator';
 import type { ImOrchestratorConfig } from '../shared/types';
-import { buildFeishuAdapterCore, type FeishuAdapterPorts } from './adapterCore';
+import { buildFeishuAdapterCore, type FeishuAdapterOptions, type FeishuAdapterPorts } from './adapterCore';
 
 export type FeishuOrchestratorConfig = ImOrchestratorConfig;
 
-export interface WireFeishuOrchestratorOptions {
+export interface WireFeishuOrchestratorOptions extends FeishuAdapterOptions {
   adapterPorts: FeishuAdapterPorts;
-  instanceKey?: string;
   inboundSource?: 'teammate';
-  companionBotId?: string | (() => string | null);
 }
 
 export function wireFeishuOrchestrator(
@@ -21,9 +19,7 @@ export function wireFeishuOrchestrator(
 ): ImOrchestrator {
   feishuIm.enableScheduledTopicUpgrade();
   const orchestrator = createImOrchestrator(
-    buildFeishuAdapterCore(feishuIm, config, options.adapterPorts, {
-      ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
-    }),
+    buildFeishuAdapterCore(feishuIm, config, options.adapterPorts, options),
     {
       ...(options.instanceKey ? { instanceKey: options.instanceKey } : {}),
       ...(options.inboundSource ? { inboundSource: options.inboundSource } : {}),

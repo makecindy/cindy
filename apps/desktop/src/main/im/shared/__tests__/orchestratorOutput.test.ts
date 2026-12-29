@@ -1,4 +1,7 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { readPersonalChannelChoice, writePersonalChannelChoice } from '../personalChannelStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@cindy/maker-core';
 import type { IdentityKey } from '@cindy/im';
@@ -111,10 +114,13 @@ beforeEach(() => {
 describe('background output route recovery', () => {
   it.each(['feishu', 'lark'] as const)('restores %s canonical direct replies by forwarded input and checks again before delivery', async im => {
     const owner = vi.fn(() => 'ou_owner');
-    const companion = vi.fn(() => 'buddy');
+    const personalChannelRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'reply-assignment-'));
+    const select = (companionBotId: string) => writePersonalChannelChoice('feishu', { companionBotId }, personalChannelRoot);
+    select('buddy');
+    const companion = vi.fn(() => readPersonalChannelChoice('feishu', personalChannelRoot).companionBotId);
     const status = vi.fn(() => ({ kind: 'connected', appId: 'cli_a' }));
     const adapter = buildFeishuAdapter({ startReplyFileRecovery: vi.fn(), getStatus: status, getBotAppId: () => 'cli_a', getService: () => im,
-      getOwnerOpenId: owner, cardBindingGeneration: () => 'binding-a' } as unknown as FeishuIM, {} as ImChannelAdapter['config'], { companionBotId: companion });
+      getOwnerOpenId: owner, cardBindingGeneration: () => 'binding-a' } as unknown as FeishuIM, {} as ImChannelAdapter['config'], { companionBotId: companion, personalChannelRoot });
     const output = createImOrchestrator(adapter, { instanceKey: 'feishu#direct' });
     const attach = vi.spyOn(output.turnRunner, 'attachSessionOutput');
     const request = { sessionId: session.id, clientId: 'om_original' };
@@ -168,8 +174,20 @@ describe('background output route recovery', () => {
       } finally {
         duplicate.unregister();
       }
+      select('other');
+      select('buddy');
+      await restore();
+      expect(attach).not.toHaveBeenCalled();
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([link]);
+      expect(await check()).toBe(false);
+      const fresh = adapter.captureOwnerReply!('cli_a', 'ou_owner');
+      expect(fresh.bindingTag).not.toBe(direct.bindingTag);
+      mocks.replyInput.mockResolvedValue({ im, feishuDirectReply: { ...direct, bindingTag: fresh.bindingTag } });
+      await restore();
+      expect(attach).toHaveBeenCalledTimes(1);
     } finally {
       output.unregister();
+      await fs.rm(personalChannelRoot, { recursive: true, force: true });
     }
   });
 

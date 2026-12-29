@@ -61,6 +61,7 @@ import { FEISHU_MERGE_FORWARD_PLACEHOLDER, QUOTE_AS_REQUEST_NOTE } from '@cindy/
 import { getResolvedMainLocale, setMainLocale } from '../../../i18n.desktop';
 import { buildFeishuAdapter, feishuToolsHint } from '../adapter';
 import { formatHistoryTime } from '../groupContext';
+import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../shared/personalChannelStore';
 import { writeImChatSettings } from '../../shared/chatSettingsStore';
 import { withImChatOverrides } from '../../shared/chatOverrides';
 import { setImProjectPorts } from '../../shared/imProjectPorts';
@@ -148,6 +149,40 @@ describe('feishu ImChannelAdapter characterization', () => {
   const adapter = buildFeishuAdapter(fakeIm, CONFIG);
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-feishu-adapter-test');
   scopeMocks.join = path.join;
+
+  it.each(['feishu', 'lark'] as const)('invalidates only personal %s replies after switching companions and back', async service => {
+    const previous = scopeMocks.root;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-assignment-'));
+    scopeMocks.root = root;
+    try {
+      const select = (companionBotId: string) => writePersonalChannelChoice('feishu', { companionBotId });
+      select('buddy');
+      const im = Object.assign({}, fakeIm, { getService: () => service, cardBindingGeneration: () => 'binding' });
+      const personal = buildFeishuAdapter(im, CONFIG, {
+        companionBotId: () => readPersonalChannelChoice('feishu').companionBotId,
+      });
+      const separate = buildFeishuAdapter(im, CONFIG, { instanceKey: 'feishu#separate', companionBotId: 'buddy' });
+      const capture = (tag?: string) => personal.captureOwnerReply!('cli_abc', 'ou_owner', tag);
+      const first = capture();
+      const independent = separate.captureOwnerReply!('cli_abc', 'ou_owner');
+      select('buddy');
+      expect(first()).toBe(true);
+      expect(capture(first.bindingTag)()).toBe(true);
+      select('other');
+      expect(first()).toBe(false);
+      select('buddy');
+      expect(first()).toBe(false);
+      expect(capture(first.bindingTag)()).toBe(false);
+      const fresh = capture();
+      expect(fresh.bindingTag).not.toBe(first.bindingTag);
+      expect(capture(fresh.bindingTag)()).toBe(true);
+      expect(independent()).toBe(true);
+      expect(separate.captureOwnerReply!('cli_abc', 'ou_owner', independent.bindingTag)()).toBe(true);
+    } finally {
+      scopeMocks.root = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('pins a verified owner before first card setup and rejects a later binding of the same owner', () => {
     let binding: string | null = null;

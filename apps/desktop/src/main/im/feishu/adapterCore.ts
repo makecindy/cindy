@@ -12,6 +12,7 @@ import { imChannelNoteDirectSourceFromEvent } from '../shared/channelNote';
 import { receivedHistoryScope } from '../shared/receivedImageHistory';
 import type { FeishuToolScope } from '../shared/channelToolScope';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
+import { personalFeishuCardGeneration } from '../shared/personalChannelStore';
 import { readImDefaults } from '../shared/runtimePorts';
 import { createLogger } from '../../logger';
 import {
@@ -95,6 +96,8 @@ function cachedChatNameForNote(feishuIm: FeishuIM, chatId: string): string | nul
 }
 
 export interface FeishuAdapterOptions {
+  instanceKey?: string;
+  personalChannelRoot?: string;
   companionBotId?: string | (() => string | null);
 }
 
@@ -105,6 +108,8 @@ export function buildFeishuAdapterCore(
   options: FeishuAdapterOptions = {},
 ): ImChannelAdapter {
   const { text: feishuText, ui, ensureWorkingDir } = ports;
+  const assignmentGeneration = () => (options.instanceKey ?? 'personal') === 'personal'
+    ? personalFeishuCardGeneration(options.personalChannelRoot) : undefined;
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
@@ -243,6 +248,7 @@ export function buildFeishuAdapterCore(
     resolveReplyInput: (sessionId, input) => resolveFeishuReplyInput(feishuIm, sessionId, input, typeof options.companionBotId === 'function' ? options.companionBotId() ?? undefined : options.companionBotId),
     captureOwnerReply(botContextId, userId, expectedBinding) {
       const companion = () => typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+      const assignment = assignmentGeneration();
       const initialCompanion = companion();
       const service = feishuIm.getService();
       const account = captureImAccountGeneration();
@@ -251,7 +257,8 @@ export function buildFeishuAdapterCore(
         return account !== null && captureImAccountGeneration() === account &&
           status.kind === 'connected' && !!botContextId && status.appId === botContextId &&
           feishuIm.getBotAppId() === botContextId && feishuIm.getService() === service &&
-          !!userId && feishuIm.getOwnerOpenId() === userId && companion() === initialCompanion;
+          !!userId && feishuIm.getOwnerOpenId() === userId && companion() === initialCompanion &&
+          assignmentGeneration() === assignment;
       };
       if (!current() || expectedBinding === null) return () => false;
       const binding = feishuIm.cardBindingGeneration(expectedBinding === undefined);
@@ -261,6 +268,7 @@ export function buildFeishuAdapterCore(
       }
       const bindingTag = createHash('sha256').update(JSON.stringify([
         'feishu-direct-reply', account, service, botContextId, initialCompanion, userId, binding,
+        ...(assignment === undefined ? [] : [assignment]),
       ])).digest('hex');
       if (expectedBinding !== undefined && bindingTag !== expectedBinding) return () => false;
       return Object.assign(() => current() && feishuIm.cardBindingGeneration() === binding, { bindingTag });

@@ -101,8 +101,8 @@ function readDocument(rootPath?: string): StoredDocument {
   }
 }
 
-export function personalFeishuCardGeneration(): number {
-  return readDocument().feishuCardGeneration ?? 0;
+export function personalFeishuCardGeneration(rootPath?: string): number {
+  return readDocument(rootPath).feishuCardGeneration ?? 0;
 }
 
 export function readPersonalChannelChoice(channel: PersonalChannel, rootPath?: string): PersonalChannelChoice {
