@@ -7687,8 +7687,17 @@ async function relocateGhostLibraryToLocked(
         log,
       },
       applyBinding: async (c) => {
+        const toRoot = path.join(c, id);
+        if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
+          await relocateOrAdoptLibraryMeta(
+            toRoot, id, id,
+            async () => { throw new Error('Unexpected migration metadata'); },
+            Date.now(), requireCurrentPluginInteraction,
+          );
+        }
         const set = await getGhostLibraryBindingStore().setBinding(id, c, undefined, {
           allowInsideManagedRoot: opts?.allowInsideManagedRoot,
+          libraryReady: true,
         });
         return set.ok ? { ok: true } : { ok: false, message: set.message };
       },

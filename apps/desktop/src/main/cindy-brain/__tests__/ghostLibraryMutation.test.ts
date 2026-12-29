@@ -7,21 +7,26 @@ import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixtur
 import { GhostManager } from '../GhostManager.js';
 import { GhostMutationCoordinator } from '../ghostMutationCoordinator.js';
 import { LibraryBindingStore, assertLibraryMetaOwner } from '../libraryBinding.js';
+import { relocateOrAdoptLibraryMeta } from '../libraryLegacyReattach.js';
 import { migrateGhostLibrary } from '../libraryMigrate.js';
+import { DEFAULT_LIBRARY_LIMITS, readLibraryOverviewCold } from '../libraryVault.js';
 import { requireCurrentPluginInteraction } from '../pluginInteractionCommandsCore.js';
 import { captureLibraryRelocationReceipt, finishLibraryRelocation } from '../pluginLibraryCommandsCore.js';
-import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost.js';
+import { ghostInstallApprovalToken, type GhostLibraryOverview, type InstalledGhost } from '../../../shared/ghost.js';
 import { deliveryNamespaceFields, installedGhostMutationTargetToken, resolvePluginLibraryStorageKey } from '../../../shared/pluginIdentity.js';
 
 const load = createGhostProductionCallbacks<{
-  relocateGhostLibraryTo: (id: string, candidate: string) => Promise<{ ok: boolean }>;
-  relocate: (event: { sender: { isDestroyed(): boolean } }, id: string, candidate: string) => Promise<{ ok: boolean }>;
+  relocateGhostLibraryTo: (id: string, candidate: string) => Promise<{ ok: boolean; message?: string }>;
+  relocate: (event: { sender: { isDestroyed(): boolean } }, id: string, candidate: string) => Promise<{ ok: boolean; message?: string }>;
+  overview: (event: unknown, id: string) => Promise<GhostLibraryOverview>;
   bind: (event: unknown, id: string, candidate: string) => Promise<{ ok: boolean }>;
   unbind: (event: unknown, id: string) => Promise<{ ok: boolean }>;
-  revert: (event: unknown, id: string) => Promise<{ ok: boolean }>;
+  revert: (event: unknown, id: string) => Promise<{ ok: boolean; message?: string }>;
 }>({ functions: ['beginGhostMutation', 'ghostInstallMutationTargetFor', 'ghostLibraryDeleteTargetFor',
-  'libraryStorageKeyFor', 'withGhostLibraryMutation', 'relocateGhostLibraryToLocked', 'relocateGhostLibraryTo'],
+  'libraryStorageKeyFor', 'withGhostLibraryMutation', 'relocateGhostLibraryToLocked', 'relocateGhostLibraryTo',
+  'getGhostLibraryOverview'],
   callbacks: { relocate: ['ipcMain.handle', 'ghosts:library-relocate'],
+    overview: ['ipcMain.handle', 'ghosts:library-overview'],
     bind: ['ipcMain.handle', 'ghosts:library-bind'], unbind: ['ipcMain.handle', 'ghosts:library-unbind'],
     revert: ['ipcMain.handle', 'ghosts:library-revert-default'] } });
 
@@ -67,7 +72,10 @@ function harness() {
     ghostMutationCoordinator: new GhostMutationCoordinator(),
     getGhostLibrarySlot: () => slot, assertTrustedAppRendererEvent: () => {}, isGhostInstanceId: () => true,
     getGhostLibraryBindingStore: () => binding, ownerScopedUserDataPath: userPath,
-    assertLibraryMetaOwner, migrateGhostLibrary, captureLibraryRelocationReceipt, finishLibraryRelocation,
+    assertLibraryMetaOwner, relocateOrAdoptLibraryMeta, migrateGhostLibrary, captureLibraryRelocationReceipt, finishLibraryRelocation,
+    DEFAULT_LIBRARY_LIMITS, readLibraryOverviewCold, librarySlotSingleton: null,
+    finishPendingLegacyLibraryReattach: () => undefined,
+    findLegacyLibraryUsage: async () => ({ legacyLibrary: null, legacyLibraryInUse: false }),
     app: { getPath: () => userPath('managed') },
     statfsFreeBytes: async () => 1e12, refreshMivoLibraryExtraDirGrant: refreshGrant,
     createBetterSqliteDatabase: (file: string) => ({ backup: async (to: string) => {
@@ -196,6 +204,65 @@ describe('Host Library mutation isolation', () => {
     expect(await fixture.binding.getBinding('helper')).toBeNull();
   });
 
+  it('writes ownership metadata before switching so overview is immediately ready and revert succeeds without reopening', async () => {
+    const fixture = harness();
+    fixture.resume.resolve();
+    await expect(fixture.relocate({ sender: fixture.sender }, 'helper', fixture.candidate)).resolves.toEqual({ ok: true });
+    const customRoot = path.join(fixture.candidate, 'helper');
+    await expect(fixture.overview(undefined, 'helper')).resolves.toMatchObject({
+      state: 'ready',
+      reason: null,
+      location: 'custom',
+      customCandidate: fixture.candidate,
+      orphaned: false,
+    });
+    await expect(assertLibraryMetaOwner(customRoot, 'helper')).resolves.toBeUndefined();
+    expect(await fixture.binding.getBinding('helper')).toMatchObject({ root: fixture.candidate, libraryReady: true });
+    await expect(fixture.revert(undefined, 'helper')).resolves.toEqual({ ok: true });
+    await expect(fixture.overview(undefined, 'helper')).resolves.toMatchObject({
+      state: 'ready',
+      reason: null,
+      location: 'default',
+      customCandidate: null,
+      orphaned: false,
+    });
+    const defaultRoot = fixture.userPath('libraries', 'helper');
+    await expect(assertLibraryMetaOwner(defaultRoot, 'helper')).resolves.toBeUndefined();
+    expect(fs.readFileSync(path.join(defaultRoot, 'data.sqlite'), 'utf8')).toBe('original data');
+  });
+
+  it('rejects relocating or reverting when library ownership metadata does not match', async () => {
+    const first = harness();
+    first.resume.resolve();
+    fs.writeFileSync(
+      first.userPath('libraries', 'helper', '.cindy-library', 'meta.json'),
+      JSON.stringify({ version: 1, ghostId: 'other-plugin', createdAt: 1 }),
+    );
+    await expect(first.relocate({ sender: first.sender }, 'helper', first.candidate)).resolves.toEqual({
+      ok: false,
+      message: 'Library 归属无法确认，请先恢复原位置',
+    });
+    expect(await first.binding.getBinding('helper')).toBeNull();
+    expect(fs.existsSync(path.join(first.candidate, 'helper'))).toBe(false);
+
+    const second = harness();
+    second.resume.resolve();
+    await expect(second.relocate({ sender: second.sender }, 'helper', second.candidate)).resolves.toEqual({ ok: true });
+    fs.writeFileSync(
+      path.join(second.candidate, 'helper', '.cindy-library', 'meta.json'),
+      JSON.stringify({ version: 1, ghostId: 'other-plugin', createdAt: 1 }),
+    );
+    await expect(second.overview(undefined, 'helper')).resolves.toMatchObject({
+      state: 'unavailable',
+      reason: 'corrupt',
+    });
+    await expect(second.revert(undefined, 'helper')).resolves.toEqual({
+      ok: false,
+      message: 'Library 归属无法确认，请先恢复原位置',
+    });
+    expect(await second.binding.getBinding('helper')).toMatchObject({ root: second.candidate });
+  });
+
   it('binds, unbinds and reverts through the shared lane without nesting it', async () => {
     const fixture = harness();
     await expect(fixture.bind(undefined, 'helper', fixture.candidate)).resolves.toMatchObject({ ok: true });
@@ -204,9 +271,6 @@ describe('Host Library mutation isolation', () => {
     expect(await fixture.binding.getBinding('helper')).toBeNull();
     fixture.resume.resolve();
     await expect(fixture.relocateGhostLibraryTo('helper', fixture.candidate)).resolves.toMatchObject({ ok: true });
-    const metadata = path.join(fixture.candidate, 'helper', '.cindy-library');
-    fs.mkdirSync(metadata, { recursive: true });
-    fs.writeFileSync(path.join(metadata, 'meta.json'), JSON.stringify({ version: 1, ghostId: 'helper', createdAt: 1 }));
     await expect(fixture.revert(undefined, 'helper')).resolves.toEqual({ ok: true });
     expect(await fixture.binding.getBinding('helper')).toBeNull();
     expect(fs.readFileSync(fixture.userPath('libraries', 'helper', 'data.sqlite'), 'utf8')).toBe('original data');
