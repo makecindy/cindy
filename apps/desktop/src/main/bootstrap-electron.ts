@@ -1013,7 +1013,8 @@ import {
 } from './remote-daemon-bridge/index.desktop.js';
 import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
-import { configureRemoteDecisionsAccess } from './cindy-evaluate/remoteDecisions.js';
+import { configureRemoteDecisionsAccess, type RemoteDecisionsAccess } from './cindy-evaluate/remoteDecisions.js';
+import { configureRemoteUtilityTextAccess } from './utility-model/remoteUtilityText.js';
 import { createProviderShareDesktopCutover } from './host-window-adapters/providerShareCutover.desktop.js';
 import { createProviderGroupDesktopCutover } from './provider-group/providerGroupCutover.desktop.js';
 import { listWorkerAgentLocations } from './maker-ipc/workerAgentLocations.js';
@@ -1489,6 +1490,7 @@ import {
   openSessionInNewWindowIfDroppedOutside,
   registerSecondaryWindowIpc,
 } from './secondary-windows.js';
+import { isPrewarmedSecondaryWindow } from './secondaryWindowRegistry.js';
 import {
   beginSessionDragPreview,
   beginSidebarTabDragPreview,
@@ -5183,9 +5185,18 @@ function getInitialApplicationLocale(): ApplicationMenuLocale {
 function dispatchApplicationMenuCommand(
   menuWindow: BrowserWindow,
   command: ApplicationMenuCommand,
+  options?: { preferFocusedSecondary?: boolean; focusedWindow?: Electron.BaseWindow },
 ): void {
-  const mainWindow = mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : menuWindow;
-  sendApplicationMenuCommand(mainWindow, command);
+  const candidate = options?.preferFocusedSecondary
+    ? ((options.focusedWindow ?? BrowserWindow.getFocusedWindow()) as BrowserWindow | null | undefined)
+    : null;
+  const target =
+    candidate && isSecondaryAppWindow(candidate)
+      ? candidate
+      : mainWindowRef && !mainWindowRef.isDestroyed()
+        ? mainWindowRef
+        : menuWindow;
+  sendApplicationMenuCommand(target, command);
 }
 
 function menuAcceleratorFor(id: AppShortcutId): string | undefined {
@@ -5279,7 +5290,11 @@ function installApplicationMenu(
     label: labels.toggleSidebar,
     accelerator: menuAcceleratorFor('toggle-sidebar'),
     registerAccelerator: false,
-    click: () => dispatchApplicationMenuCommand(mainWindow, 'toggle-sidebar'),
+    click: (_item, browserWindow) =>
+      dispatchApplicationMenuCommand(mainWindow, 'toggle-sidebar', {
+        preferFocusedSecondary: true,
+        focusedWindow: browserWindow,
+      }),
   };
   const registerMenuAccelerators = !isAppShortcutRecordingActive();
   const viewMenu: Electron.MenuItemConstructorOptions = app.isPackaged
@@ -5356,10 +5371,14 @@ function installApplicationMenu(
           label: labels.newMaker,
           accelerator: menuAcceleratorFor('new-maker'),
           registerAccelerator: registerMenuAccelerators,
-          click: (_item, _window, event) =>
+          click: (_item, browserWindow, event) =>
             dispatchApplicationMenuCommand(
               mainWindow,
               resolveNewMakerMenuCommand(event.triggeredByAccelerator),
+              {
+                preferFocusedSecondary: true,
+                focusedWindow: browserWindow,
+              },
             ),
         },
       ],
@@ -12640,7 +12659,7 @@ async function initializeReadyDesktop(): Promise<void> {
         return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
       },
     });
-    configureRemoteDecisionsAccess({
+    const remoteModelsAccess: RemoteDecisionsAccess = {
       listLocations: listWorkerAgentLocations,
       findReceivedShare,
       readDisableOverrides: readModelDisableOverrides,
@@ -12649,7 +12668,9 @@ async function initializeReadyDesktop(): Promise<void> {
         const owner = activeOwnerScopeKey();
         return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
       },
-    });
+    };
+    configureRemoteDecisionsAccess(remoteModelsAccess);
+    configureRemoteUtilityTextAccess(remoteModelsAccess);
   }
   onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
@@ -13098,10 +13119,19 @@ app.on('window-all-closed', () => {
   }
 });
 
-app.on('activate', () => {
+app.on('activate', (_event, hasVisibleWindows) => {
   if (!startupGate.canRunPrimaryLifecycle) return;
   if (isGlobalVoiceInputOverlayVisible()) return;
-  if (startupWindowCreationAllowed && !focusMainWindow()) {
+  if (!startupWindowCreationAllowed) return;
+  const hasVisibleBusinessWindow = BrowserWindow.getAllWindows().some(
+    (win) =>
+      isAppContentWindow(win) &&
+      !isPrewarmedSecondaryWindow(win) &&
+      win.isVisible() &&
+      !win.isMinimized(),
+  );
+  if (hasVisibleWindows !== false && hasVisibleBusinessWindow) return;
+  if (!focusMainWindow()) {
     createWindow();
   }
 });

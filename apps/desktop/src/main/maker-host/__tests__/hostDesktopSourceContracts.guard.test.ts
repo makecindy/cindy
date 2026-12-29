@@ -143,12 +143,13 @@ it('gates every legacy-only provider share registration on the one cutover flag 
     "if (process.platform === 'darwin' && !providerShare.legacyRetired) wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());",
     "if (!providerShare.legacyRetired) onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');",
   ]);
-  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess({', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
+  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess(', 'configureRemoteUtilityTextAccess(', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
     expect(entry.split(call).length - 1, call).toBe(1);
   }
   const block = between(entry, '  if (!providerShare.legacyRetired) {\n', '\n  }\n');
   expect(block).toContain('configureSharedImageAccess({');
-  expect(block).toContain('configureRemoteDecisionsAccess({');
+  expect(block).toContain('configureRemoteDecisionsAccess(');
+  expect(block).toContain('configureRemoteUtilityTextAccess(');
 });
 
 it('gates every legacy-only provider group registration on the one cutover flag and uses the cutover nowhere else', () => {

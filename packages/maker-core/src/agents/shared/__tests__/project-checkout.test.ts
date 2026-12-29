@@ -3,10 +3,10 @@ import type { AgentSessionHandle } from '../../base-agent.js';
 import type { AgentEvent } from '../../../types/events.js';
 import { withProjectCheckout } from '../project-checkout.js';
 
-function createFakeHandle(id: string, onSend?: () => void): AgentSessionHandle {
+function createFakeHandle(id: string, onSend?: () => void, agentKind: AgentSessionHandle['agentKind'] = 'codex'): AgentSessionHandle {
   return {
     id,
-    agentKind: 'codex',
+    agentKind,
     model: 'test',
     async send() {
       onSend?.();
@@ -70,6 +70,64 @@ describe('withProjectCheckout activation failure reporting', () => {
       await handle.send({ type: 'user', content: 'Retry read only' });
       expect(reopen).toHaveBeenCalledOnce();
       expect(resume).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+      await consume;
+    }
+  });
+
+  it.each(['codex', 'claude-code'] as const)('limits %s snapshot checkout guidance to user-requested external reads after project queries', async (agentKind) => {
+    const snapshot = {
+      commit: 'a'.repeat(40),
+      read: vi.fn(async () => ''),
+      activate: vi.fn(async () => {}),
+    };
+    const query = { requested: false, snapshot };
+    const initial = createFakeHandle('initial', undefined, agentKind);
+    const send = vi.spyOn(initial, 'send');
+    const handle = withProjectCheckout(initial, query, vi.fn(async () => createFakeHandle('resumed', undefined, agentKind)));
+    const events: AgentEvent[] = [];
+    const consume = (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+
+    try {
+      await handle.send({ type: 'user', content: 'Read the public repository.' });
+      const message = send.mock.calls[0]?.[0] as { content: string };
+      expect(message.content).toContain('try project queries first');
+      expect(message.content).toContain('For a user-requested external read, try project queries first. Only if they cannot perform that read,');
+      expect(message.content).toContain('purpose external_read');
+      expect(message.content).not.toContain('external read or tool call');
+      expect(message.content).toContain('commands and network access still follow the current permissions');
+    } finally {
+      await handle.close();
+      await consume;
+    }
+  });
+
+  it('does not ask Pi snapshot sessions to pass an unsupported external_read purpose', async () => {
+    const snapshot = {
+      commit: 'a'.repeat(40),
+      read: vi.fn(async () => ''),
+      activate: vi.fn(async () => {}),
+    };
+    const query = { requested: false, snapshot };
+    const initial = createFakeHandle('initial', undefined, 'pi');
+    const send = vi.spyOn(initial, 'send');
+    const handle = withProjectCheckout(initial, query, vi.fn(async () => createFakeHandle('resumed', undefined, 'pi')));
+    const events: AgentEvent[] = [];
+    const consume = (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+
+    try {
+      await handle.send({ type: 'user', content: 'Read the public repository.' });
+      const message = send.mock.calls[0]?.[0] as { content: string };
+      expect(message.content).toContain(
+        'For edits, builds, local tests or explicitly requested desktop actions the snapshot cannot perform, call cindy_request_worktree.',
+      );
+      expect(message.content).not.toContain('external_read');
+      expect(message.content).not.toContain('purpose external_read');
     } finally {
       await handle.close();
       await consume;

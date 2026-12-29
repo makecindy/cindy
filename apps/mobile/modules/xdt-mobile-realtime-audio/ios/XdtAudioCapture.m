@@ -120,6 +120,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   NSString *_activePlaybackItemId;
   double _activePlaybackStartMs;
   double _activePlaybackQueuedMs;
+  double _scheduledEndMs;
   double _lastLevelEmitMs;
 }
 
@@ -253,6 +254,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     _activePlaybackItemId = nil;
     _activePlaybackStartMs = 0;
     _activePlaybackQueuedMs = 0;
+    _scheduledEndMs = 0;
     _lastLevelEmitMs = 0;
     _playbackGeneration++;
 
@@ -327,6 +329,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
     }
     const double chunkMs = (double)outputFrames / _playbackRate * 1000.0;
     _activePlaybackQueuedMs += chunkMs;
+    _scheduledEndMs = fmax(_scheduledEndMs, [self playerClockMs]) + chunkMs;
     const double rms = sqrt(sumSq / (double)outputFrames);
     const double level = fmin(1.0, rms * 3.5);
     const double playedMs = [self currentPlayedMsLocked];
@@ -398,22 +401,26 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   return YES;
 }
 
-- (double)currentPlayedMsLocked {
-  if (!_player || !_activePlaybackItemId) return 0.0;
+- (double)playerClockMs {
   @try {
     AVAudioTime *nodeTime = _player.lastRenderTime;
-    if (nodeTime) {
-      AVAudioTime *playerTime = [_player playerTimeForNodeTime:nodeTime];
-      if (playerTime && playerTime.sampleRate > 0 && playerTime.sampleTime >= 0) {
-        double ms = ((double)playerTime.sampleTime / playerTime.sampleRate) * 1000.0;
-        return fmin(_activePlaybackQueuedMs, fmax(0.0, ms));
-      }
+    AVAudioTime *playerTime = nodeTime ? [_player playerTimeForNodeTime:nodeTime] : nil;
+    if (playerTime && playerTime.sampleRate > 0 && playerTime.sampleTime >= 0) {
+      return ((double)playerTime.sampleTime / playerTime.sampleRate) * 1000.0;
     }
   } @catch (NSException *exception) {
     (void)exception;
   }
-  double elapsed = (NSDate.date.timeIntervalSince1970 * 1000.0) - _activePlaybackStartMs;
-  return fmin(_activePlaybackQueuedMs, fmax(0.0, elapsed));
+  return -1.0;
+}
+
+- (double)currentPlayedMsLocked {
+  if (!_player || !_activePlaybackItemId) return 0.0;
+  const double clock = [self playerClockMs];
+  const double played = clock >= 0.0
+    ? _activePlaybackQueuedMs - fmax(0.0, _scheduledEndMs - clock)
+    : (NSDate.date.timeIntervalSince1970 * 1000.0) - _activePlaybackStartMs;
+  return fmin(_activePlaybackQueuedMs, fmax(0.0, played));
 }
 
 - (NSDictionary *)stopPlayback {
@@ -423,6 +430,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   _activePlaybackItemId = nil;
   _activePlaybackStartMs = 0;
   _activePlaybackQueuedMs = 0;
+  _scheduledEndMs = 0;
   if (_player) {
     @try {
       [_player stop];
@@ -529,6 +537,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
   _activePlaybackItemId = nil;
   _activePlaybackStartMs = 0;
   _activePlaybackQueuedMs = 0;
+  _scheduledEndMs = 0;
   _voiceProcessingActive = NO;
   @try {
     [_player stop];
