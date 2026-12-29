@@ -26379,7 +26379,7 @@
       "ccBinaryMissingTitle": "Claude Code 组件未备",
       "ccBinaryMissingDescription": "Claude Code 组件尚未安装，此功暂不可用。连网之后，往「规制 → 关于」安装之。",
       "codexBinaryMissingTitle": "Codex 组件未备",
-      "codexBinaryMissingDescription": "Codex 组件尚未备妥，此功暂不可用。请稍后再试，或往「模型供方」察 Codex 相通之状。",
+      "codexBinaryMissingDescription": "Codex 组件尚未安装，此功暂不可用。连网之后，往「规制 → 关于」安装之。",
       "piBinaryMissingTitle": "Pi 组件未备",
       "piBinaryMissingDescription": "Pi 组件尚未备妥，此功暂不可用。请稍后再试，或往「规制 → 关于」管理或复原 Pi。",
       "goToSettings": "往规制",

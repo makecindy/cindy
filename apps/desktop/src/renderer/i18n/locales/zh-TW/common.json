@@ -26379,7 +26379,7 @@
       "ccBinaryMissingTitle": "Claude Code 元件未就緒",
       "ccBinaryMissingDescription": "Claude Code 元件尚未安裝，暫時無法使用這個功能。連接網路後，前往「設定 → 關於」開始安裝。",
       "codexBinaryMissingTitle": "Codex 元件未就緒",
-      "codexBinaryMissingDescription": "Codex 元件尚未準備好，暫時無法使用這個功能。請稍後重試，或前往「模型供應商」檢查 Codex 連線狀態。",
+      "codexBinaryMissingDescription": "Codex 元件尚未安裝，暫時無法使用這個功能。連接網路後，前往「設定 → 關於」開始安裝。",
       "piBinaryMissingTitle": "Pi 元件未就緒",
       "piBinaryMissingDescription": "Pi 元件尚未準備好，暫時無法使用這個功能。請稍後重試，或前往「設定 → 關於」管理或恢復 Pi。",
       "goToSettings": "前往設定",

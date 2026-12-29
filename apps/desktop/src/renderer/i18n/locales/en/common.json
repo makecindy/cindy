@@ -26556,7 +26556,7 @@
       "ccBinaryMissingTitle": "Claude Code component not ready",
       "ccBinaryMissingDescription": "The Claude Code component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "codexBinaryMissingTitle": "Codex component not ready",
-      "codexBinaryMissingDescription": "The Codex component is not ready yet, so this feature cannot be used. Try again later or check the Codex connection in Settings → Providers.",
+      "codexBinaryMissingDescription": "The Codex component is not installed yet, so this feature cannot be used. Connect to the network, then open Settings → About to install it.",
       "piBinaryMissingTitle": "Pi component not ready",
       "piBinaryMissingDescription": "The Pi component is not ready yet, so this feature cannot be used. Try again later, or open Settings → About to manage or restore Pi.",
       "goToSettings": "Open Settings",
