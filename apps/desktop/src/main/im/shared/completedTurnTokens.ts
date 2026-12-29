@@ -13,7 +13,7 @@ function totalTokens(input: unknown, output: unknown, read: unknown, written: un
 export function completedImTurnTokens(event: AgentEvent): number | undefined {
   if (event.type !== 'done' || event.runtimeRecovery || event.hostProjection) return;
   const data = event.data as { type?: unknown; status?: unknown; cancelled?: unknown; is_error?: unknown;
-    raw?: { status?: unknown }; usage?: Record<string, unknown>; usageSegmentsComplete?: unknown;
+    raw?: { status?: unknown }; usage?: Record<string, unknown>; usageComplete?: unknown; usageSegmentsComplete?: unknown;
     usageSegments?: ReadonlyArray<{
       inputTokens: unknown; outputTokens: unknown; cacheReadTokens?: unknown; cacheCreateTokens?: unknown;
     }> } | null;
@@ -38,7 +38,7 @@ export function completedImTurnTokens(event: AgentEvent): number | undefined {
       data.raw?.status === 'completed' && data.cancelled !== true) {
     return totalTokens(usage.promptTokens, usage.completionTokens, usage.cachedTokens, usage.cacheCreationTokens) || undefined;
   }
-  if (data.status === 'completed' && (data.type === 'acp/prompt_end' ||
+  if (data.status === 'completed' && ((data.type === 'acp/prompt_end' && data.usageComplete === true) ||
       (event.source === 'pi' && data.type === 'pi/agent_settled' && usage.segmentsComplete !== false))) {
     return totalTokens(usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens) || undefined;
   }

@@ -1190,6 +1190,11 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     };
   }
 
+  const acpResult = {
+    type: 'acp/prompt_end', status: 'completed',
+    usage: { inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2 },
+  };
+
   it.each([
     ['Claude complete segments', 'claude-code', [
       [claudeResult(1, 'complete'), 101], [claudeResult(2, 'complete'), 101],
@@ -1209,9 +1214,11 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     ['Pi', 'pi', [[{ type: 'pi/agent_settled', status: 'completed', usage: {
       inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2,
     } }, 29]]],
-    ['ACP', undefined, [[{ type: 'acp/prompt_end', status: 'completed', usage: {
-      inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2,
-    } }, 29]]],
+    ['ACP', undefined, [
+      [{ ...acpResult, usageComplete: true }, 29],
+      [{ ...acpResult, usageComplete: false }, undefined],
+      [acpResult, undefined],
+    ]],
     ['cancelled', 'codex', [[{ type: 'codex/event/task_complete', raw: { status: 'interrupted' }, usage: {
       promptTokens: 16, completionTokens: 3, cachedTokens: 8, cacheCreationTokens: 2,
     } }, undefined]]],

@@ -1129,7 +1129,7 @@ describe('AcpSession turns', () => {
     agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn', usage: resumedUsage });
     await vi.waitFor(() => expect(events.filter(e => e.type === 'done')).toHaveLength(1));
     expect(events.at(-1)?.data).toMatchObject({
-      usage: expected, usageModel: 'quoted',
+      usage: expected, usageModel: 'quoted', usageComplete: resumedUsage !== undefined,
       ...(changedQuote ? { usageParts: [
         { usageModel: 'quoted', usagePrice: quote, usage: { inputTokens: 10 } },
         { usageModel: 'quoted', usagePrice: nextQuote, usage: { inputTokens: 50 } },
