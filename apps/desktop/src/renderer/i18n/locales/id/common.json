@@ -24962,6 +24962,7 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "permissionAutoPaused": "Tugas dijeda otomatis karena penggunaan alat{{tools}} tidak disetujui dalam {{runs}} eksekusi berturut-turut. Aktifkan “Peninjauan otomatis” (“Otomatis” untuk ACP) atau izinkan penggunaan alat, lalu lanjutkan jadwal.",
     "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
     "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
     "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
