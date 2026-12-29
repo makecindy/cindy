@@ -155,13 +155,16 @@ describe('validateFsRelPath(路径纪律)', () => {
 });
 
 describe('validateUserDirRelPath(用户目录路径规则)', () => {
-  it('允许中文、空格、括号、带音标字母与长段名，拒绝对路径、穿越、反斜杠、控制字符、隐藏段、保留名与尾点尾空格', () => {
+  it('允许中文、空格、括号、带音标字母与长段名，拒绝对路径、穿越、反斜杠、控制字符、隐藏段、冒号流、8.3短名、保留名与尾点尾空格', () => {
     expect(validateUserDirRelPath('reports/result.json')).toBeNull();
     expect(validateUserDirRelPath('季度报告.docx')).toBeNull();
     expect(validateUserDirRelPath('合同/2026 补充协议 (终版).md')).toBeNull();
     expect(validateUserDirRelPath('My File.pdf')).toBeNull();
     expect(validateUserDirRelPath('file(1).txt')).toBeNull();
     expect(validateUserDirRelPath('résumé.md')).toBeNull();
+    expect(validateUserDirRelPath('2025~2026年度报告.docx')).toBeNull();
+    expect(validateUserDirRelPath('1~3月账单.xlsx')).toBeNull();
+    expect(validateUserDirRelPath('季度报告：终版.docx')).toBeNull();
     expect(validateUserDirRelPath(`${'报告'.repeat(35)}.txt`)).toBeNull();
     expect(validateUserDirRelPath(Array.from({ length: 16 }, (_v, i) => `目录 ${i}`).join('/'))).toBeNull();
 
@@ -170,6 +173,10 @@ describe('validateUserDirRelPath(用户目录路径规则)', () => {
     expect(validateUserDirRelPath('/abs/path.txt')).not.toBeNull();
     expect(validateUserDirRelPath('C:/Windows/win.ini')).not.toBeNull();
     expect(validateUserDirRelPath('c:relative.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('report.txt:backup')).not.toBeNull();
+    expect(validateUserDirRelPath('report.txt::$DATA')).not.toBeNull();
+    expect(validateUserDirRelPath('合同/季度报告.docx:Zone.Identifier')).not.toBeNull();
+    expect(validateUserDirRelPath('dir:stream/file.txt')).not.toBeNull();
     expect(validateUserDirRelPath('../escape.txt')).not.toBeNull();
     expect(validateUserDirRelPath('a/../b.txt')).not.toBeNull();
     expect(validateUserDirRelPath('./a.txt')).not.toBeNull();
@@ -183,6 +190,13 @@ describe('validateUserDirRelPath(用户目录路径规则)', () => {
     expect(validateUserDirRelPath('a\u0085b.txt')).not.toBeNull();
     expect(validateUserDirRelPath('.git/hooks/pre-commit')).not.toBeNull();
     expect(validateUserDirRelPath('dir/.env')).not.toBeNull();
+    expect(validateUserDirRelPath('GIT~1/config')).not.toBeNull();
+    expect(validateUserDirRelPath('git~1/HEAD')).not.toBeNull();
+    expect(validateUserDirRelPath('ENV~1')).not.toBeNull();
+    expect(validateUserDirRelPath('dir/ENV~1.LOC')).not.toBeNull();
+    expect(validateUserDirRelPath('GI4F2A~1/config')).not.toBeNull();
+    expect(validateUserDirRelPath('~1')).not.toBeNull();
+    expect(validateUserDirRelPath('~1.txt')).not.toBeNull();
     expect(validateUserDirRelPath('NUL.txt')).not.toBeNull();
     expect(validateUserDirRelPath('logs/con')).not.toBeNull();
     expect(validateUserDirRelPath('report./a.txt')).not.toBeNull();
@@ -1599,6 +1613,22 @@ describe('GhostFsSlot', () => {
     expect(await call('write', { path: '末尾空格.txt ', content: 'no' })).toMatchObject({ ok: false });
     expect(await call('write', { path: '末尾点.txt.', content: 'no' })).toMatchObject({ ok: false });
     expect(await call('write', { path: '含控制符\n.txt', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('read', { path: 'GIT~1/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'ENV~1.LOC', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'report.txt:backup', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
+    expect(await call('write', { path: 'report.txt::$DATA', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
     expect(fs.existsSync(path.join(outside, '写入.txt'))).toBe(false);
     slot.disposeAll();
   });
@@ -1671,6 +1701,22 @@ describe('GhostFsSlot', () => {
     expect(await call('read', { path: '越界链接/机密.txt' })).toMatchObject({ ok: false });
     expect(await call('write', { path: '越界链接/写入.txt', content: 'no' })).toMatchObject({ ok: false });
     expect(await call('write', { path: '../逃逸.txt', content: 'no' })).toMatchObject({ ok: false });
+    expect(await call('read', { path: 'GIT~1/config' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'GIT~1/config', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('短文件名'),
+    });
+    expect(await call('write', { path: 'report.txt:backup', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
+    expect(await call('write', { path: 'report.txt::$DATA', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('冒号'),
+    });
     expect(fs.existsSync(path.join(outside, '写入.txt'))).toBe(false);
 
     expect(

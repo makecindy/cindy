@@ -194,6 +194,17 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+function isWindowsShortNameSegment(seg: string): boolean {
+  const dot = seg.indexOf('.');
+  if (dot === -1) {
+    return seg.length <= 8 && /~\d+$/.test(seg);
+  }
+  if (seg.indexOf('.', dot + 1) !== -1) return false;
+  const base = seg.slice(0, dot);
+  const ext = seg.slice(dot + 1);
+  return base.length <= 8 && ext.length >= 1 && ext.length <= 3 && /~\d+$/.test(base);
+}
+
 export function validateUserDirRelPath(p: unknown): string | null {
   if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "reports/result.json")';
   if (p.length > GHOST_FS_PATH_MAX_CHARS) return `path 超长(上限 ${GHOST_FS_PATH_MAX_CHARS} 字符)`;
@@ -208,8 +219,12 @@ export function validateUserDirRelPath(p: unknown): string | null {
     if (seg.length === 0) return 'path 不能包含空段或尾随斜杠';
     if (seg === '.' || seg === '..') return 'path 不允许包含 "." 或 ".."';
     if (seg.startsWith('.')) return 'path 不允许访问以 "." 开头的隐藏路径';
+    if (seg.includes(':')) return `path 段不允许包含冒号:${seg}`;
     if (WINDOWS_RESERVED_BASENAME_RE.test(seg)) {
       return `path 含 Windows 保留设备名段:${seg}`;
+    }
+    if (isWindowsShortNameSegment(seg)) {
+      return `path 含 Windows 8.3 短文件名段:${seg}`;
     }
     if (seg.endsWith('.') || seg.endsWith(' ')) {
       return `path 段不允许以点或空格结尾:${seg}`;
