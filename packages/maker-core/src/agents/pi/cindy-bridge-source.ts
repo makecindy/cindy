@@ -6086,6 +6086,7 @@ export default async function cindyBridge(piApi: any) {
     const usage = ctx?.getContextUsage?.();
     return Number.isSafeInteger(usage?.tokens) && usage.tokens > 0 ? usage.tokens : null;
   }
+  let fitRequestRowHashes: WeakMap<object, string> | null = null;
   function refreshFitRequestTrust(ctx: any, payload: any, rawPayload: any) {
     const tokens = fitUsageTokens(ctx);
     const pending = pendingFitRequestTrust;
@@ -6093,14 +6094,14 @@ export default async function cindyBridge(piApi: any) {
     const current = fitRowsOf(payload);
     const raw = fitRowsOf(rawPayload);
     if (!current || !raw || current.rows.length < pending.rowsLength || raw.rows.length < pending.rowsLength) return;
-    if (fitRequestFingerprint(current.rows.slice(0, pending.rowsLength)) !== pending.rowsFingerprint) return;
-    if (fitRequestFingerprint(raw.rows.slice(0, pending.rowsLength)) !== pending.rowsFingerprint) return;
+    if (fitRowsFingerprint(current.rows, 0, pending.rowsLength) !== pending.rowsFingerprint) return;
+    if (fitRowsFingerprint(raw.rows, 0, pending.rowsLength) !== pending.rowsFingerprint) return;
     const lastAssistant = fitLastAssistant(current.rows);
     if (lastAssistant < pending.rowsLength) return;
     const responseLength = lastAssistant + 1 - pending.rowsLength;
     if (raw.rows.length < pending.rowsLength + responseLength) return;
-    const responseFingerprint = fitRequestFingerprint(current.rows.slice(pending.rowsLength, lastAssistant + 1));
-    if (fitRequestFingerprint(raw.rows.slice(pending.rowsLength, pending.rowsLength + responseLength)) !== responseFingerprint) return;
+    const responseFingerprint = fitRowsFingerprint(current.rows, pending.rowsLength, lastAssistant + 1);
+    if (fitRowsFingerprint(raw.rows, pending.rowsLength, pending.rowsLength + responseLength) !== responseFingerprint) return;
     confirmedFitRequestTrust = {
       signature: pending.signature,
       rowsLength: pending.rowsLength,
@@ -6110,13 +6111,44 @@ export default async function cindyBridge(piApi: any) {
     };
   }
   function fitRequestFingerprint(value: any) {
-    const text = JSON.stringify(value) ?? 'undefined';
+    let images = 0;
+    const text = JSON.stringify(value, (key, item) => {
+      if (item?.type === 'image_url' || item?.type === 'input_image' || item?.type === 'image'
+          || item?.inlineData?.mimeType?.startsWith?.('image/')) {
+        images++;
+        return '[image]';
+      }
+      return item;
+    }) ?? 'undefined';
     let hash = 2166136261;
     for (let i = 0; i < text.length; i++) {
       hash ^= text.charCodeAt(i);
       hash = Math.imul(hash, 16777619);
     }
-    return text.length + ':' + (hash >>> 0);
+    return text.length + ':' + (hash >>> 0) + ':' + images;
+  }
+  function fitRowFingerprint(row: any) {
+    if (row && typeof row === 'object' && fitRequestRowHashes) {
+      const cached = fitRequestRowHashes.get(row);
+      if (cached !== undefined) return cached;
+      const value = fitRequestFingerprint(row);
+      fitRequestRowHashes.set(row, value);
+      return value;
+    }
+    return fitRequestFingerprint(row);
+  }
+  function fitRowsFingerprint(rows: any[], start: number, end: number) {
+    let hash = 2166136261;
+    let length = 0;
+    for (let i = start; i < end; i++) {
+      const text = fitRowFingerprint(rows[i]);
+      length += text.length;
+      for (let j = 0; j < text.length; j++) {
+        hash ^= text.charCodeAt(j);
+        hash = Math.imul(hash, 16777619);
+      }
+    }
+    return length + ':' + (hash >>> 0);
   }
   function fitRequestSignature(payload: any, model: any, config: any) {
     return fitRequestFingerprint([
@@ -6137,7 +6169,7 @@ export default async function cindyBridge(piApi: any) {
     pendingFitRequestTrust = {
       signature: fitRequestSignature(payload, model, layout.config),
       rowsLength: layout.rows.length,
-      rowsFingerprint: fitRequestFingerprint(layout.rows),
+      rowsFingerprint: fitRowsFingerprint(layout.rows, 0, layout.rows.length),
       usageBefore: fitUsageTokens(ctx),
     };
   }
@@ -6205,13 +6237,13 @@ export default async function cindyBridge(piApi: any) {
       && confirmedFitRequestTrust?.usageTokens === usageTokens
       && confirmedFitRequestTrust?.signature === fitRequestSignature(payload, model, config)
       && rows.length >= confirmedFitRequestTrust.rowsLength
-      && fitRequestFingerprint(rows.slice(0, confirmedFitRequestTrust.rowsLength)) === confirmedFitRequestTrust.rowsFingerprint
-      && fitRequestFingerprint(rows.slice(confirmedFitRequestTrust.rowsLength, lastAssistant + 1)) === confirmedFitRequestTrust.responseFingerprint
+      && fitRowsFingerprint(rows, 0, confirmedFitRequestTrust.rowsLength) === confirmedFitRequestTrust.rowsFingerprint
+      && fitRowsFingerprint(rows, confirmedFitRequestTrust.rowsLength, lastAssistant + 1) === confirmedFitRequestTrust.responseFingerprint
       ? usageTokens : null;
-    const measuredPrefixFingerprint = trustedTokens === null ? '' : fitRequestFingerprint(rows.slice(0, lastAssistant + 1));
+    const measuredPrefixFingerprint = trustedTokens === null ? '' : fitRowsFingerprint(rows, 0, lastAssistant + 1);
     function measureInput(messages: any[]) {
       if (trustedTokens === null) return measure(messages);
-      if (fitRequestFingerprint(messages.slice(0, lastAssistant + 1)) !== measuredPrefixFingerprint) return measure(messages);
+      if (fitRowsFingerprint(messages, 0, lastAssistant + 1) !== measuredPrefixFingerprint) return measure(messages);
       return trustedTokens + rowCost(messages.slice(lastAssistant + 1));
     }
     function withOutputLimit(request: any, remaining: number) {
@@ -6306,6 +6338,7 @@ export default async function cindyBridge(piApi: any) {
     next = boundedChatToolIds(next, model);
     next = lunaChatToolPayload(next, model);
     next = stripNulFromProviderPayload(next);
+    fitRequestRowHashes = new WeakMap();
     refreshFitRequestTrust(ctx, next, payload);
     const fitted = fitToolRequest(next, model, ctx);
     if (fitted === null) {
