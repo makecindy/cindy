@@ -550,7 +550,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               return stopped('exhausted');
             }
           } catch (error) {
-            if (isContextUsageUnknownError(error)) throw error;
+            if (currentForFallback.agentKind === 'pi' && isContextUsageUnknownError(error)) throw error;
             const errMessage = error instanceof Error ? error.message : String(error);
             const errCode = errorCodeOf(error, errMessage);
             if (offerIsCurrent() && !isWindowGateCode(errCode)) {
@@ -611,7 +611,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         try {
           result = await applyCandidate();
         } catch (error) {
-          if (isContextUsageUnknownError(error)) throw error;
+          if (currentForFallback.agentKind === 'pi' && isContextUsageUnknownError(error)) throw error;
           const errMessage = error instanceof Error ? error.message : String(error);
           const errCode = errorCodeOf(error, errMessage);
           if (isWindowGateCode(errCode)) {
