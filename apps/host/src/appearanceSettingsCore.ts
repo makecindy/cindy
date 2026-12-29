@@ -47,7 +47,9 @@ function readStrictAppearanceOverrides(file: string): Record<string, unknown> {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BigInt(APPEARANCE_MAX_BYTES)) {
     throwIpcError('INTERNAL', 'Unable to read appearance settings');
   }
-  const bytes = readBoundedFileNoFollowSync(file, APPEARANCE_MAX_BYTES);
+  let bytes: Buffer | null;
+  try { bytes = readBoundedFileNoFollowSync(file, APPEARANCE_MAX_BYTES); }
+  catch { throwIpcError('INTERNAL', 'Unable to read appearance settings'); }
   if (!bytes) throwIpcError('INTERNAL', 'Unable to read appearance settings');
   let parsed;
   try { parsed = JSON.parse(bytes.toString('utf8')); }
@@ -86,10 +88,10 @@ function update<T>(file: string, check: Check, save: Save, run: (publish: (value
 }
 
 export function applyAppearancePatch(
-  dataDir: string, file: string, raw: unknown, check: Check, read: (path: string) => { value: unknown }, save: Save,
+  dataDir: string, file: string, raw: unknown, check: Check, save: Save,
 ) {
   return update(file, check, save, publish => {
-    const existing = stripSyntheticAppearanceKeys(read(file).value);
+    const existing = readStrictAppearanceOverrides(file);
     const theme = getHostThemeAppearanceProjection(dataDir);
     const patch = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
     const { overrides } = mergeAppearanceOverrides(existing, patch, !!theme && Object.keys(theme).length > 0);

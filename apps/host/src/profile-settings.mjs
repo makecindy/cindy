@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -141,15 +142,20 @@ export function readProfileSettings(input) {
 }
 
 function writeJsonAtomic(file, value) {
-  const temporary = `${file}.host-${process.pid}.tmp`;
+  const temporary = `${file}.host-${process.pid}-${randomUUID()}.tmp`;
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(temporary, `${JSON.stringify(value)}\n`, { encoding: 'utf-8', mode: 0o600 });
-  fs.renameSync(temporary, file);
+  try {
+    fs.writeFileSync(temporary, `${JSON.stringify(value)}\n`, { encoding: 'utf-8', mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    throw error;
+  }
 }
 
 export async function writeAppearanceSettingsPatch(input, patch, assertWritable = () => {}) {
   const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
-  return applyAppearancePatch(input.dataDir, file, patch, assertWritable, readJsonFile, writeJsonAtomic);
+  return applyAppearancePatch(input.dataDir, file, patch, assertWritable, writeJsonAtomic);
 }
 
 export async function resetAppearanceSettingsFields(input, rawFields, assertWritable = () => {}) {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 
+import { setHostThemeAppearanceProjection } from '../../desktop/src/main/attachedAppearanceCore.ts';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { createOverrideSettingsFile } from '../../desktop/src/main/maker-host/override-settings-file.ts';
 import { DEFAULT_APPEARANCE_SETTINGS, normalizeAppearanceSettings } from '../../desktop/src/shared/appearanceSettings.ts';
@@ -63,10 +64,10 @@ test('a Desktop reset landing between the Host read and write is not undone', as
   t.after(() => desktop.worker.terminate());
   assert.equal(await desktop.message(), 'ready');
   const finished = desktop.message();
-  const realRead = fs.readFileSync;
+  const realOpen = fs.openSync;
   let armed = true;
-  t.mock.method(fs, 'readFileSync', function (target, ...rest) {
-    const result = realRead.call(fs, target, ...rest);
+  t.mock.method(fs, 'openSync', function (target, ...rest) {
+    const result = realOpen.call(fs, target, ...rest);
     if (armed && target === file) {
       armed = false;
       desktop.worker.postMessage('reset');
@@ -149,5 +150,148 @@ test('a held profile or a changed owner writes nothing, also when it arrives whi
     await host;
     assert.equal(fs.readFileSync(file, 'utf-8'), saved);
     assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ['appearance-settings.json']);
+  }
+});
+
+test('writeAppearanceSettingsPatch fails closed on transient EIO or corrupt JSON while genuine ENOENT creates the file', async (t) => {
+  const { input, file } = profile(t);
+  const created = await writeAppearanceSettingsPatch(input, { uiSize: 18, wallpaperId: 'cindy-whisper' });
+  assert.deepEqual([created.uiSize, created.wallpaperId], [18, 'cindy-whisper']);
+  const validBytes = fs.readFileSync(file, 'utf-8');
+
+  const realOpen = fs.openSync;
+  let injectedEio = false;
+  t.mock.method(fs, 'openSync', function (target, ...rest) {
+    if (!injectedEio && target === file) {
+      injectedEio = true;
+      throw Object.assign(new Error('transient read error'), { code: 'EIO' });
+    }
+    return realOpen.call(fs, target, ...rest);
+  });
+  await assert.rejects(
+    writeAppearanceSettingsPatch(input, { motion: 0 }),
+    /Unable to read appearance settings/,
+  );
+  assert.equal(injectedEio, true);
+  assert.equal(fs.readFileSync(file, 'utf-8'), validBytes);
+  t.mock.restoreAll();
+
+  const recovered = await writeAppearanceSettingsPatch(input, { motion: 0 });
+  assert.deepEqual([recovered.uiSize, recovered.wallpaperId, recovered.motion], [18, 'cindy-whisper', 0]);
+
+  const corruptBytes = '{"uiSize":18,';
+  fs.writeFileSync(file, corruptBytes);
+  await assert.rejects(
+    writeAppearanceSettingsPatch(input, { motion: 0 }),
+    /Unable to read appearance settings/,
+  );
+  assert.equal(fs.readFileSync(file, 'utf-8'), corruptBytes);
+});
+
+test('writeAppearanceSettingsPatch never deletes corrupt or EACCES appearance files on default reset while healthy reset removes empty overrides', async (t) => {
+  const { input, file } = profile(t);
+  const corruptBytes = '{corrupt-default-reset';
+  fs.writeFileSync(file, corruptBytes);
+  await assert.rejects(
+    writeAppearanceSettingsPatch(input, { ...DEFAULT_APPEARANCE_SETTINGS }),
+    /Unable to read appearance settings/,
+  );
+  assert.equal(fs.existsSync(file), true);
+  assert.equal(fs.readFileSync(file, 'utf-8'), corruptBytes);
+
+  const validBytes = JSON.stringify({ uiSize: 18 });
+  fs.writeFileSync(file, validBytes);
+  const realLstat = fs.lstatSync;
+  let injectedEacces = false;
+  t.mock.method(fs, 'lstatSync', function (target, ...rest) {
+    if (!injectedEacces && target === file) {
+      injectedEacces = true;
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return realLstat.call(fs, target, ...rest);
+  });
+  await assert.rejects(
+    writeAppearanceSettingsPatch(input, { ...DEFAULT_APPEARANCE_SETTINGS }),
+    /Unable to read appearance settings/,
+  );
+  assert.equal(injectedEacces, true);
+  assert.equal(fs.existsSync(file), true);
+  assert.equal(fs.readFileSync(file, 'utf-8'), validBytes);
+  t.mock.restoreAll();
+
+  await writeAppearanceSettingsPatch(input, { ...DEFAULT_APPEARANCE_SETTINGS });
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('writeAppearanceSettingsPatch fails closed on symlink and oversized files, preserves theme projection and partial patches, and uses unique temp names', async (t) => {
+  const { input, file } = profile(t);
+  const external = path.join(input.dataDir, 'external-target.json');
+  const externalBytes = JSON.stringify({ uiSize: 19 });
+  fs.writeFileSync(external, externalBytes);
+  let createdSymlink = false;
+  try {
+    fs.symlinkSync(external, file);
+    createdSymlink = true;
+  } catch (error) {
+    if (!(process.platform === 'win32' && error && typeof error === 'object' && 'code' in error && error.code === 'EPERM')) {
+      throw error;
+    }
+  }
+  if (createdSymlink) {
+    await assert.rejects(
+      writeAppearanceSettingsPatch(input, { motion: 0 }),
+      /Unable to read appearance settings/,
+    );
+    await assert.rejects(
+      writeAppearanceSettingsPatch(input, { ...DEFAULT_APPEARANCE_SETTINGS }),
+      /Unable to read appearance settings/,
+    );
+    assert.equal(fs.lstatSync(file).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(external, 'utf-8'), externalBytes);
+    fs.unlinkSync(file);
+  }
+
+  const oversizedBytes = JSON.stringify({ uiSize: 18, pad: 'x'.repeat(20 * 1024) });
+  fs.writeFileSync(file, oversizedBytes);
+  await assert.rejects(
+    writeAppearanceSettingsPatch(input, { motion: 0 }),
+    /Unable to read appearance settings/,
+  );
+  await assert.rejects(
+    writeAppearanceSettingsPatch(input, { ...DEFAULT_APPEARANCE_SETTINGS }),
+    /Unable to read appearance settings/,
+  );
+  assert.equal(fs.readFileSync(file, 'utf-8'), oversizedBytes);
+
+  fs.writeFileSync(file, '{corrupt-read-view');
+  const degraded = readProfileSettings(input);
+  assert.equal(degraded.sources.appearance.status, 'invalid');
+  assert.equal(degraded.appearance.uiSize, DEFAULT_APPEARANCE_SETTINGS.uiSize);
+  fs.rmSync(file, { force: true });
+
+  setHostThemeAppearanceProjection(input.dataDir, { uiSize: 19, wallpaperId: 'cindy-neon' });
+  t.after(() => setHostThemeAppearanceProjection(input.dataDir, undefined));
+
+  const tempNames = [];
+  const realWriteFile = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', function (target, ...rest) {
+    if (typeof target === 'string' && target.startsWith(`${file}.host-`) && target.endsWith('.tmp')) {
+      tempNames.push(path.basename(target));
+    }
+    return realWriteFile.call(fs, target, ...rest);
+  });
+
+  const first = await writeAppearanceSettingsPatch(input, { motion: 0 });
+  assert.deepEqual([first.uiSize, first.wallpaperId, first.motion], [19, 'cindy-neon', 0]);
+  const second = await writeAppearanceSettingsPatch(input, { codeSize: 16 });
+  assert.deepEqual([second.uiSize, second.wallpaperId, second.motion, second.codeSize], [19, 'cindy-neon', 0, 16]);
+  const third = await writeAppearanceSettingsPatch(input, { uiSize: DEFAULT_APPEARANCE_SETTINGS.uiSize });
+  assert.deepEqual([third.uiSize, third.wallpaperId, third.motion, third.codeSize], [DEFAULT_APPEARANCE_SETTINGS.uiSize, 'cindy-neon', 0, 16]);
+  t.mock.restoreAll();
+
+  assert.equal(tempNames.length, 3);
+  assert.equal(new Set(tempNames).size, 3);
+  for (const name of tempNames) {
+    assert.match(name, /^appearance-settings\.json\.host-\d+-[0-9a-f-]{36}\.tmp$/);
   }
 });
