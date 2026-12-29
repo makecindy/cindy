@@ -70,7 +70,7 @@ import {
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { listRecycleRecords, readRecycleRecord, writeRecycleRecord } from './recycleJournal';
-import { isPendingReservationRecycle } from './recycleRecordCore';
+import { hasRecordedRecovery, isPendingReservationRecycle } from './recycleRecordCore';
 import { hasLiveSessionReference, loadLiveSessionPathKeys, pathKey } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
@@ -520,10 +520,14 @@ interface WorktreeNameReadSources {
   recycleRecords: typeof listRecycleRecords;
 }
 
-async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources, missingSession?: string): Promise<string[]> {
+async function getTakenNames(
+  baseRepo: string,
+  sources?: WorktreeNameReadSources,
+  missing?: { sessionId: string; path: string; dataOwnerId: string | null },
+): Promise<string[]> {
   const taken = new Set<string>();
   for (const meta of sources?.entries ?? store.getAll()) {
-    if (missingSession && meta.sessionId === missingSession) continue;
+    if (missing && meta.sessionId === missing.sessionId && meta.path === missing.path) continue;
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
@@ -533,9 +537,11 @@ async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources
     for (const record of await (sources?.recycleRecords ?? listRecycleRecords)()) {
       if (record.phase === 'restored' || record.meta.ephemeral) continue;
       if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
-      if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
-        taken.add(record.meta.name);
-      }
+      const sameMissingWorktree = missing && record.meta.sessionId === missing.sessionId && record.meta.path === missing.path
+        && (!record.meta.ownerStamp || record.meta.ownerStamp.dataOwnerId === missing.dataOwnerId)
+        && (record.phase === 'pending' || record.phase === 'removing');
+      if ((record.phase === 'removed' || sameMissingWorktree) && !hasRecordedRecovery(record)) continue;
+      taken.add(record.meta.name);
     }
   } catch {
   }
@@ -1883,7 +1889,9 @@ async function createWorktreeInner(
     }
 
     const [taken, partialClone] = await Promise.all([
-      timed('collect taken names', () => getTakenNames(baseRepo, undefined, options?.recoverMissing ? req.sessionId : undefined)),
+      timed('collect taken names', () => getTakenNames(baseRepo, undefined, options?.recoverMissing && {
+        sessionId: req.sessionId, path: options.recoverMissing.path, dataOwnerId: owner.dataOwnerId,
+      })),
       options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
         ? hasPromisorRemote(baseRepo, signal)
         : false,

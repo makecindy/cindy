@@ -12,14 +12,16 @@ import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation, forgetReservationRef, releaseCheckout } from '../checkoutReservationCore';
 import { requestWorktreeRecycle } from '../managedRecycle';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
-import { prepareProjectCheckout } from '../projectCheckoutCore';
+import { checkoutRecoveredProject, prepareProjectCheckout } from '../projectCheckoutCore';
+import { recoveredProjectGeneration, reserveRecoveredProject } from '../recoveredProjectCore';
+import { getManagedWorktreeReadinessForSession } from '../restore';
 import { controlWorktreeRecycle, listWorktreeRecycleStatus } from '../recycleControlsCore';
 import { notifyWorktreeRecycleOpportunity } from '../recycleEvents';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord, type WorktreeRecycleRecord } from '../recycleJournal';
 import { WorktreeRecycleMaintenance } from '../recycleMaintenance';
 import { physicalWorktreeKey } from '../resourceLock';
 import { recycleWorktreeForRemovedSession } from '../sessionRemovalRecycle';
-import { createWorktree, removeWorktreeForSession } from '../WorktreeManager';
+import { createWorktree, removeWorktreeForSession, resolveAvailableWorktreeName } from '../WorktreeManager';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { del, getForRead } from '../worktreeStore';
 
@@ -105,6 +107,62 @@ async function startRecycle({ onDemand = true } = {}) {
   setCurrentDbClient(db, owner);
   return { id, repo, meta, head, row, recycle, completed, maintenance, wake, stop };
 }
+
+it.each(['pending', 'removing'] as const)('recovers a missing reservation despite its stale %s record', async phase => {
+  const { id, repo, meta, head, row, stop } = await startRecycle();
+  try {
+    const pending = await readRecycleRecord(meta.path);
+    if (!pending) throw new Error('Missing recycle request');
+    const record = { ...pending, phase };
+    await writeRecycleRecord(record);
+    await del(id, meta);
+    await releaseCheckout(meta, guard);
+    await forgetReservationRef(meta, guard);
+    row.status = 'active';
+
+    expect(await getManagedWorktreeReadinessForSession(id, meta.path)).toBe('gone');
+    expect(await resolveAvailableWorktreeName(repo, meta.name)).not.toBe(meta.name);
+    expect(await reserveRecoveredProject(id, meta.path, 'codex', async () => row, guard)).toBe(true);
+    const generation = recoveredProjectGeneration(id);
+    expect(generation).toBeTruthy();
+    expect(generation).not.toBe(meta.generation);
+    const opts = { workingDir: meta.path, agentKind: 'codex' } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    expect(opts.readOnlyTools).toBe(true);
+    expect(opts.imProjectQuery?.snapshot?.recoveredProject).toEqual({ root: repo, generation });
+    expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+    expect(await checkoutRecoveredProject(id, generation, async () => row, guard)).toEqual({ ok: true });
+    expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    expect(await readRecycleRecord(meta.path)).toEqual(record);
+  } finally {
+    stop();
+  }
+}, 30_000);
+
+it.each(['session', 'owner', 'path', 'snapshot', 'restoring'] as const)(
+  'keeps a missing reservation name protected for conflicting %s data', async conflict => {
+    const { id, repo, meta, head } = await createCheckout();
+    await del(id, meta);
+    await releaseCheckout(meta, guard);
+    await forgetReservationRef(meta, guard);
+    const recorded = { ...meta };
+    if (conflict === 'session') recorded.sessionId = randomUUID();
+    if (conflict === 'owner') recorded.ownerStamp = { dataOwnerId: 'another-owner' };
+    if (conflict === 'path') recorded.path = path.join(repo, '.xdt-worktrees', meta.name);
+    const record = await newRecycleRecord(recorded);
+    record.phase = conflict === 'restoring' ? 'restoring' : 'removing';
+    if (conflict === 'snapshot') {
+      const tree = git(repo, 'rev-parse', 'HEAD^{tree}');
+      record.snapshot = { head, tree, indexTree: tree, commit: head, ref: 'refs/heads/main', indexHash: tree, untracked: true };
+    }
+    await writeRecycleRecord(record);
+    const row = { status: 'active', workingDir: meta.path, worktreePath: meta.path };
+    expect(await reserveRecoveredProject(id, meta.path, 'codex', async () => row, guard)).toBe(false);
+    expect(getForRead(id)).toBeNull();
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readRecycleRecord(record.meta.path)).toEqual(record);
+  }, 30_000,
+);
 
 it('keeps a paused checkout visible and retryable across a temporary repository rename', async () => {
   const { id, repo, meta, row, recycle, completed, maintenance, wake, stop } = await startRecycle({ onDemand: false });
