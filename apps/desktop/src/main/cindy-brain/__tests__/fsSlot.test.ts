@@ -165,6 +165,8 @@ describe('validateUserDirRelPath(用户目录路径规则)', () => {
     expect(validateUserDirRelPath('2025~2026年度报告.docx')).toBeNull();
     expect(validateUserDirRelPath('1~3月账单.xlsx')).toBeNull();
     expect(validateUserDirRelPath('季度报告：终版.docx')).toBeNull();
+    expect(validateUserDirRelPath('con 1.txt')).toBeNull();
+    expect(validateUserDirRelPath('com10.txt')).toBeNull();
     expect(validateUserDirRelPath(`${'报告'.repeat(35)}.txt`)).toBeNull();
     expect(validateUserDirRelPath(Array.from({ length: 16 }, (_v, i) => `目录 ${i}`).join('/'))).toBeNull();
 
@@ -198,6 +200,17 @@ describe('validateUserDirRelPath(用户目录路径规则)', () => {
     expect(validateUserDirRelPath('~1')).not.toBeNull();
     expect(validateUserDirRelPath('~1.txt')).not.toBeNull();
     expect(validateUserDirRelPath('NUL.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('NUL .txt')).not.toBeNull();
+    expect(validateUserDirRelPath('nul   .tar.gz')).not.toBeNull();
+    expect(validateUserDirRelPath('COM¹.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('com².md')).not.toBeNull();
+    expect(validateUserDirRelPath('LPT³.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('COM¹ .txt')).not.toBeNull();
+    expect(validateUserDirRelPath('COM0.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('lpt0')).not.toBeNull();
+    expect(validateUserDirRelPath('CONIN$')).not.toBeNull();
+    expect(validateUserDirRelPath('CONOUT$.txt')).not.toBeNull();
+    expect(validateUserDirRelPath('conin$ .log')).not.toBeNull();
     expect(validateUserDirRelPath('logs/con')).not.toBeNull();
     expect(validateUserDirRelPath('report./a.txt')).not.toBeNull();
     expect(validateUserDirRelPath('a.txt.')).not.toBeNull();
@@ -1716,6 +1729,18 @@ describe('GhostFsSlot', () => {
     expect(await call('write', { path: 'report.txt::$DATA', content: 'no' })).toMatchObject({
       ok: false,
       message: expect.stringContaining('冒号'),
+    });
+    expect(await call('write', { path: 'NUL .txt', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('保留设备名'),
+    });
+    expect(await call('write', { path: 'COM¹.txt', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('保留设备名'),
+    });
+    expect(await call('write', { path: 'LPT³.txt', content: 'no' })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('保留设备名'),
     });
     expect(fs.existsSync(path.join(outside, '写入.txt'))).toBe(false);
 

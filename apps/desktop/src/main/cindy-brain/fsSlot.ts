@@ -194,6 +194,15 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+const USER_DIR_WINDOWS_RESERVED_DEVICE_RE =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/i;
+
+function isUserDirWindowsReservedSegment(seg: string): boolean {
+  const dot = seg.indexOf('.');
+  const base = (dot === -1 ? seg : seg.slice(0, dot)).replace(/[. ]+$/, '');
+  return USER_DIR_WINDOWS_RESERVED_DEVICE_RE.test(base);
+}
+
 function isWindowsShortNameSegment(seg: string): boolean {
   const dot = seg.indexOf('.');
   if (dot === -1) {
@@ -220,7 +229,7 @@ export function validateUserDirRelPath(p: unknown): string | null {
     if (seg === '.' || seg === '..') return 'path 不允许包含 "." 或 ".."';
     if (seg.startsWith('.')) return 'path 不允许访问以 "." 开头的隐藏路径';
     if (seg.includes(':')) return `path 段不允许包含冒号:${seg}`;
-    if (WINDOWS_RESERVED_BASENAME_RE.test(seg)) {
+    if (isUserDirWindowsReservedSegment(seg)) {
       return `path 含 Windows 保留设备名段:${seg}`;
     }
     if (isWindowsShortNameSegment(seg)) {
