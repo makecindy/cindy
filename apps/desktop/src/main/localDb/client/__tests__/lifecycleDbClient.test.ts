@@ -276,13 +276,284 @@ describe('lifecycle DbClient manager', () => {
     await start();
     worker.dispose.mockRejectedValueOnce(new Error('worker disconnected'));
     await expect(manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
-    expect(deps.log.warn).toHaveBeenCalledWith(expect.any(String), {
-      userId: 'owner-a', error: 'worker disconnected',
-    });
+    expect(deps.log.warn).toHaveBeenCalledWith(
+      '[DbClient] dispose during corruption recovery failed',
+      { userId: 'owner-a', error: 'Error (UNKNOWN)' },
+    );
     expect(deps.closeMainDb).toHaveBeenCalledExactlyOnceWith('owner-a');
     expect(deps.clearCurrentDbClient).toHaveBeenCalledExactlyOnceWith(worker);
     await expect(manager.ensure('owner-a', {})).resolves.toMatchObject({ mode: 'worker' });
     expect(deps.setCurrentDbClient).toHaveBeenLastCalledWith(replacement, 'owner-a');
+  });
+
+  it.each<readonly [string, () => unknown, string]>([
+    [
+      'outer message and path-valued code',
+      () =>
+        Object.assign(
+          new Error('failed closing /srv/fixture-private/temp.sqlite for owner-a'),
+          { code: '/srv/fixture-private/temp.sqlite' },
+        ),
+      'Error (UNKNOWN)',
+    ],
+    [
+      'windows backslash uppercase path and fake SQLITE prefix in code',
+      () =>
+        Object.assign(
+          new Error('C:\\USERS\\OWNER-A\\APPDATA\\LOCAL\\CINDY\\XDT-MAKER.DB'),
+          { code: 'SQLITE_C:\\Users\\owner-a\\xdt-maker.db', name: 'C:/Users/owner-a/xdt-maker.db' },
+        ),
+      'Error (UNKNOWN)',
+    ],
+    [
+      'long truncated outer text and nested cause with paths and inner EBUSY',
+      () => {
+        const inner = Object.assign(
+          new Error('C:\\Users\\owner-a\\cindy.db and /users/owner-a/cindy.db'),
+          { code: 'EBUSY' },
+        );
+        const middle = Object.assign(
+          new Error(`${'x'.repeat(1200)}/srv/fixture-private/temp.sqlite`),
+          { code: 'SQLITE_owner-a', cause: inner },
+        );
+        return new Error(`${'y'.repeat(1200)}C:\\Users\\OWNER-A\\cindy.db`, { cause: middle });
+      },
+      'Error (EBUSY)',
+    ],
+    [
+      'AggregateError members with paths and deduplicated whitelisted codes',
+      () =>
+        new AggregateError(
+          [
+            Object.assign(new Error('/Users/owner-a/cindy.db'), { code: 'EPIPE' }),
+            Object.assign(new Error('C:\\Users\\OWNER-A\\cindy.sqlite'), { code: 'SQLITE_BUSY' }),
+            Object.assign(new Error('/srv/fixture-private/temp.sqlite'), { code: 'EPIPE' }),
+          ],
+          'aggregate C:\\Users\\owner-a\\cindy.db',
+        ),
+      'AggregateError (EPIPE, SQLITE_BUSY)',
+    ],
+    [
+      'AggregateError capped at five unique whitelisted codes',
+      () =>
+        new AggregateError(
+          ['EBUSY', 'EPIPE', 'EIO', 'ENOENT', 'SQLITE_BUSY', 'SQLITE_LOCKED', 'EACCES'].map(
+            code => Object.assign(new Error('/srv/fixture-private/temp.sqlite'), { code }),
+          ),
+          'many codes',
+        ),
+      'AggregateError (EBUSY, EPIPE, EIO, ENOENT, SQLITE_BUSY)',
+    ],
+    [
+      'raw string path non-Error value',
+      () => '/srv/fixture-private/temp.sqlite',
+      'non-Error (UNKNOWN)',
+    ],
+    [
+      'plain object non-Error with whitelisted code and path message',
+      () => ({ code: 'EBUSY', message: 'C:\\Users\\owner-a\\cindy.db' }),
+      'non-Error (EBUSY)',
+    ],
+  ])(
+    'sanitizes recovery disposal error to fixed category and whitelisted codes for %s',
+    async (_label, makeError, expectedError) => {
+      const { worker, replacement, deps, manager, start } = createRecoveryFixture();
+      await start();
+      worker.dispose.mockRejectedValueOnce(makeError());
+      await expect(manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
+      const warnCalls = vi.mocked(deps.log.warn).mock.calls;
+      expect(warnCalls).toHaveLength(1);
+      expect(warnCalls[0]?.[0]).toBe('[DbClient] dispose during corruption recovery failed');
+      const meta = warnCalls[0]?.[1] as { userId: string; error: string };
+      expect(Object.keys(meta).sort()).toEqual(['error', 'userId']);
+      expect(meta.userId).toBe('owner-a');
+      expect(meta.error).toBe(expectedError);
+      expect(meta.error.toLowerCase()).not.toContain('owner-a');
+      expect(meta.error.toLowerCase()).not.toContain('.sqlite');
+      expect(meta.error.toLowerCase()).not.toContain('.db');
+      expect(meta.error).not.toMatch(/[\\/]/);
+      expect(deps.closeMainDb).toHaveBeenCalledExactlyOnceWith('owner-a');
+      expect(deps.clearCurrentDbClient).toHaveBeenCalledExactlyOnceWith(worker);
+      await expect(manager.ensure('owner-a', {})).resolves.toMatchObject({ mode: 'worker' });
+      expect(deps.setCurrentDbClient).toHaveBeenLastCalledWith(replacement, 'owner-a');
+    },
+  );
+
+  it('keeps reading readable causes and completes recovery when error getters, cycles, or logger throw', async () => {
+    const throwingOuter = new Error('/srv/fixture-private/temp.sqlite');
+    Object.defineProperty(throwingOuter, 'name', { get() { throw new Error('name boom'); } });
+    Object.defineProperty(throwingOuter, 'code', { get() { throw new Error('code boom'); } });
+    Object.defineProperty(throwingOuter, 'errno', { get() { throw new Error('errno boom'); } });
+    Object.defineProperty(throwingOuter, 'cause', {
+      value: Object.assign(new Error('inner /srv/fixture-private/temp.sqlite'), { code: 'EBUSY' }),
+    });
+
+    const fixtureA = createRecoveryFixture();
+    await fixtureA.start();
+    fixtureA.worker.dispose.mockRejectedValueOnce(throwingOuter);
+    await expect(fixtureA.manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
+    expect(fixtureA.deps.log.warn).toHaveBeenCalledWith(
+      '[DbClient] dispose during corruption recovery failed',
+      { userId: 'owner-a', error: 'Error (EBUSY)' },
+    );
+    expect(fixtureA.deps.closeMainDb).toHaveBeenCalledExactlyOnceWith('owner-a');
+    expect(fixtureA.deps.clearCurrentDbClient).toHaveBeenCalledExactlyOnceWith(fixtureA.worker);
+
+    const throwingAggErrors: unknown[] = [];
+    Object.defineProperty(throwingAggErrors, 0, {
+      enumerable: true,
+      get() { throw new Error('item boom'); },
+    });
+    throwingAggErrors[1] = Object.assign(new Error('member'), { code: 'SQLITE_BUSY' });
+    const throwingAgg = new AggregateError([], 'agg');
+    Object.defineProperty(throwingAgg, 'cause', { get() { throw new Error('cause boom'); } });
+    Object.defineProperty(throwingAgg, 'errors', { value: throwingAggErrors });
+
+    const fixtureB = createRecoveryFixture();
+    await fixtureB.start();
+    fixtureB.worker.dispose.mockRejectedValueOnce(throwingAgg);
+    await expect(fixtureB.manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
+    expect(fixtureB.deps.log.warn).toHaveBeenCalledWith(
+      '[DbClient] dispose during corruption recovery failed',
+      { userId: 'owner-a', error: 'AggregateError (SQLITE_BUSY)' },
+    );
+    expect(fixtureB.deps.closeMainDb).toHaveBeenCalledExactlyOnceWith('owner-a');
+
+    const cyclicA: Record<string, unknown> = { code: 'EPIPE' };
+    const cyclicB: Record<string, unknown> = { cause: cyclicA };
+    cyclicA.cause = cyclicB;
+    const fixtureC = createRecoveryFixture();
+    await fixtureC.start();
+    fixtureC.worker.dispose.mockRejectedValueOnce(cyclicA);
+    await expect(fixtureC.manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
+    expect(fixtureC.deps.log.warn).toHaveBeenCalledWith(
+      '[DbClient] dispose during corruption recovery failed',
+      { userId: 'owner-a', error: 'non-Error (EPIPE)' },
+    );
+
+    const fixtureD = createRecoveryFixture();
+    await fixtureD.start();
+    const hostileProxy = new Proxy(
+      {},
+      {
+        get() { throw new Error('proxy get boom'); },
+        getPrototypeOf() { throw new Error('proxy proto boom'); },
+      },
+    );
+    fixtureD.worker.dispose.mockRejectedValueOnce(hostileProxy);
+    await expect(fixtureD.manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
+    expect(fixtureD.deps.log.warn).toHaveBeenCalledWith(
+      '[DbClient] dispose during corruption recovery failed',
+      { userId: 'owner-a', error: 'Error (UNKNOWN)' },
+    );
+    expect(fixtureD.deps.closeMainDb).toHaveBeenCalledExactlyOnceWith('owner-a');
+
+    const fixtureE = createRecoveryFixture();
+    await fixtureE.start();
+    fixtureE.worker.dispose.mockRejectedValueOnce(new Error('worker disconnected'));
+    vi.mocked(fixtureE.deps.log.warn).mockImplementationOnce(() => {
+      throw new Error('logger failed');
+    });
+    await expect(fixtureE.manager.prepareForEnsure('owner-a', true)).resolves.toBeUndefined();
+    expect(fixtureE.deps.closeMainDb).toHaveBeenCalledExactlyOnceWith('owner-a');
+    expect(fixtureE.deps.clearCurrentDbClient).toHaveBeenCalledExactlyOnceWith(fixtureE.worker);
+    await expect(fixtureE.manager.ensure('owner-a', {})).resolves.toMatchObject({ mode: 'worker' });
+    expect(fixtureE.deps.setCurrentDbClient).toHaveBeenLastCalledWith(
+      fixtureE.replacement,
+      'owner-a',
+    );
+  });
+
+  it('still propagates native close failure and retains quarantine when recovery disposal logger throws', async () => {
+    const { worker, corruption, deps, manager, start } = createRecoveryFixture();
+    await start();
+    const closeError = new Error('native close failed');
+    worker.dispose.mockRejectedValueOnce(new Error('worker disconnected'));
+    vi.mocked(deps.log.warn).mockImplementationOnce(() => {
+      throw new Error('logger failed');
+    });
+    deps.closeMainDb.mockImplementation(() => { throw closeError; });
+    await expect(manager.prepareForEnsure('owner-a', true)).rejects.toBe(closeError);
+    expect(deps.clearCurrentDbClient).not.toHaveBeenCalled();
+    await expect(manager.ensure('owner-a', {})).rejects.toBe(corruption);
+  });
+
+  it('throttles repeated recovery disposal warnings per manager for 60s without skipping recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-29T00:00:00.000Z'));
+      const first = makeClient('corrupt-1');
+      const second = makeClient('corrupt-2');
+      const third = makeClient('corrupt-3');
+      const fourth = makeClient('healthy-4');
+      const corruption = Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
+      const deps = {
+        quarantineMainDb: vi.fn(),
+        closeMainDb: vi.fn(),
+        getCurrentDbPath: () => 'synthetic.db',
+        createWorkerClient: vi
+          .fn()
+          .mockResolvedValueOnce(first)
+          .mockResolvedValueOnce(second)
+          .mockResolvedValueOnce(third)
+          .mockResolvedValue(fourth),
+        createInprocClient: vi.fn(),
+        setCurrentDbClient: vi.fn(),
+        clearCurrentDbClient: vi.fn(),
+        log: makeLog(),
+      };
+      const manager = createLifecycleDbClientManager(deps);
+
+      await manager.ensure('owner-a', {});
+      Object.defineProperty(first, 'corruptionError', { value: corruption });
+      first.dispose.mockRejectedValueOnce(Object.assign(new Error('first'), { code: 'EBUSY' }));
+      await manager.prepareForEnsure('owner-a', true);
+      expect(deps.log.warn).toHaveBeenCalledTimes(1);
+      expect(deps.log.warn).toHaveBeenLastCalledWith(
+        '[DbClient] dispose during corruption recovery failed',
+        { userId: 'owner-a', error: 'Error (EBUSY)' },
+      );
+
+      await manager.ensure('owner-a', {});
+      Object.defineProperty(second, 'corruptionError', { value: corruption });
+      second.dispose.mockRejectedValueOnce(Object.assign(new Error('second'), { code: 'EPIPE' }));
+      vi.advanceTimersByTime(59_999);
+      await manager.prepareForEnsure('owner-a', true);
+      expect(deps.log.warn).toHaveBeenCalledTimes(1);
+      expect(deps.closeMainDb).toHaveBeenCalledTimes(2);
+      expect(deps.clearCurrentDbClient).toHaveBeenCalledTimes(2);
+
+      const otherFixture = createRecoveryFixture();
+      await otherFixture.start();
+      otherFixture.worker.dispose.mockRejectedValueOnce(
+        Object.assign(new Error('other'), { code: 'EIO' }),
+      );
+      await otherFixture.manager.prepareForEnsure('owner-a', true);
+      expect(otherFixture.deps.log.warn).toHaveBeenCalledTimes(1);
+      expect(otherFixture.deps.log.warn).toHaveBeenLastCalledWith(
+        '[DbClient] dispose during corruption recovery failed',
+        { userId: 'owner-a', error: 'Error (EIO)' },
+      );
+
+      await manager.ensure('owner-a', {});
+      Object.defineProperty(third, 'corruptionError', { value: corruption });
+      third.dispose.mockRejectedValueOnce(
+        Object.assign(new Error('third'), { code: 'SQLITE_BUSY' }),
+      );
+      vi.advanceTimersByTime(1);
+      await manager.prepareForEnsure('owner-a', true);
+      expect(deps.log.warn).toHaveBeenCalledTimes(2);
+      expect(deps.log.warn).toHaveBeenLastCalledWith(
+        '[DbClient] dispose during corruption recovery failed',
+        { userId: 'owner-a', error: 'Error (SQLITE_BUSY)' },
+      );
+      expect(deps.closeMainDb).toHaveBeenCalledTimes(3);
+      expect(deps.clearCurrentDbClient).toHaveBeenCalledTimes(3);
+      await expect(manager.ensure('owner-a', {})).resolves.toMatchObject({ mode: 'worker' });
+      expect(deps.setCurrentDbClient).toHaveBeenLastCalledWith(fourth, 'owner-a');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('propagates native close failure and retains quarantine after disposal fails', async () => {

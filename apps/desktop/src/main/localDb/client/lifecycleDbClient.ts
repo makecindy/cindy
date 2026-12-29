@@ -2,6 +2,182 @@ import type { CreateDbClientOptions, DbClient } from './DbClient.js';
 import { isSqliteCorruption } from './sqliteCorruption.js';
 import { waitForRetainedDbClient } from './pendingOperations.js';
 
+const RECOVERY_DISPOSE_LOG_THROTTLE_MS = 60_000;
+const MAX_ERROR_DEPTH = 8;
+const MAX_ERROR_NODES = 64;
+const MAX_AGGREGATE_ERRORS = 32;
+const MAX_ERROR_CODES = 5;
+const FALLBACK_SAFE_ERROR_SUMMARY = 'Error (UNKNOWN)';
+
+const ALLOWED_ERROR_NAMES: ReadonlySet<string> = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'URIError',
+  'EvalError',
+  'AggregateError',
+]);
+
+const ALLOWED_ERROR_CODES: ReadonlySet<string> = new Set([
+  'EPIPE',
+  'ERR_IPC_CHANNEL_CLOSED',
+  'ERR_WORKER_NOT_RUNNING',
+  'ERR_WORKER_OUT_OF_MEMORY',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ECANCELED',
+  'ENOENT',
+  'EACCES',
+  'EPERM',
+  'EBUSY',
+  'EIO',
+  'ENOMEM',
+  'EMFILE',
+  'ENFILE',
+  'ETIMEDOUT',
+  'EINVAL',
+  'ESRCH',
+  'EBADF',
+  'EAGAIN',
+  'EWOULDBLOCK',
+  'ESPIPE',
+  'ENOSPC',
+  'EROFS',
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_CORRUPT',
+  'SQLITE_IOERR',
+  'SQLITE_FULL',
+  'SQLITE_CANTOPEN',
+  'SQLITE_READONLY',
+  'SQLITE_NOMEM',
+  'SQLITE_MISUSE',
+  'SQLITE_ABORT',
+  'SQLITE_INTERRUPT',
+  'SQLITE_PROTOCOL',
+  'SQLITE_NOTADB',
+]);
+
+function readWhitelistedErrorCode(value: unknown): string | undefined {
+  return typeof value === 'string' && ALLOWED_ERROR_CODES.has(value) ? value : undefined;
+}
+
+function readSafeErrorCategory(error: unknown): string {
+  try {
+    if (error instanceof AggregateError) return 'AggregateError';
+    if (!(error instanceof Error)) return 'non-Error';
+    try {
+      const name = error.name;
+      if (typeof name === 'string' && ALLOWED_ERROR_NAMES.has(name)) {
+        return name;
+      }
+    } catch {
+    }
+    return 'Error';
+  } catch {
+    return 'Error';
+  }
+}
+
+function readSafeErrorCodes(error: unknown): string {
+  const codes: string[] = [];
+  const seen = new Set<unknown>();
+  const queue: Array<{ value: unknown; depth: number }> = [{ value: error, depth: 0 }];
+  let visited = 0;
+
+  for (
+    let index = 0;
+    index < queue.length && visited < MAX_ERROR_NODES && codes.length < MAX_ERROR_CODES;
+    index += 1
+  ) {
+    const item = queue[index];
+    const current = item.value;
+    if (current === null || typeof current !== 'object') continue;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    visited += 1;
+
+    let code: string | undefined;
+    try {
+      code = readWhitelistedErrorCode((current as { code?: unknown }).code);
+    } catch {
+    }
+    if (code && !codes.includes(code)) {
+      codes.push(code);
+      if (codes.length >= MAX_ERROR_CODES) break;
+    }
+
+    let errno: string | undefined;
+    try {
+      errno = readWhitelistedErrorCode((current as { errno?: unknown }).errno);
+    } catch {
+    }
+    if (errno && !codes.includes(errno)) {
+      codes.push(errno);
+      if (codes.length >= MAX_ERROR_CODES) break;
+    }
+
+    if (item.depth >= MAX_ERROR_DEPTH) continue;
+
+    try {
+      const cause = (current as { cause?: unknown }).cause;
+      if (
+        cause !== null &&
+        typeof cause === 'object' &&
+        !seen.has(cause) &&
+        queue.length < MAX_ERROR_NODES
+      ) {
+        queue.push({ value: cause, depth: item.depth + 1 });
+      }
+    } catch {
+    }
+
+    let nestedErrors: unknown;
+    try {
+      nestedErrors = (current as { errors?: unknown }).errors;
+    } catch {
+      nestedErrors = undefined;
+    }
+
+    let isArray = false;
+    try {
+      isArray = Array.isArray(nestedErrors);
+    } catch {
+      isArray = false;
+    }
+
+    if (isArray) {
+      let length = 0;
+      try {
+        length = Math.min((nestedErrors as unknown[]).length, MAX_AGGREGATE_ERRORS);
+      } catch {
+        length = 0;
+      }
+      for (let i = 0; i < length && queue.length < MAX_ERROR_NODES; i += 1) {
+        try {
+          const child = (nestedErrors as unknown[])[i];
+          if (child !== null && typeof child === 'object' && !seen.has(child)) {
+            queue.push({ value: child, depth: item.depth + 1 });
+          }
+        } catch {
+        }
+      }
+    }
+  }
+
+  return codes.length > 0 ? codes.join(', ') : 'UNKNOWN';
+}
+
+function formatSafeRecoveryDisposeError(error: unknown): string {
+  try {
+    return `${readSafeErrorCategory(error)} (${readSafeErrorCodes(error)})`;
+  } catch {
+    return FALLBACK_SAFE_ERROR_SUMMARY;
+  }
+}
+
 export type LifecycleDbClientMode =
   | 'worker'
   | 'inproc-fallback'
@@ -50,6 +226,26 @@ export function createLifecycleDbClientManager(
     LifecycleDbClientMode,
     'worker' | 'inproc-fallback'
   > | null = null;
+  let lastRecoveryDisposeWarnAt: number | null = null;
+
+  function logRecoveryDisposeFailure(userId: string, err: unknown): void {
+    try {
+      const now = Date.now();
+      if (
+        lastRecoveryDisposeWarnAt !== null &&
+        now >= lastRecoveryDisposeWarnAt &&
+        now - lastRecoveryDisposeWarnAt < RECOVERY_DISPOSE_LOG_THROTTLE_MS
+      ) {
+        return;
+      }
+      lastRecoveryDisposeWarnAt = now;
+      deps.log.warn('[DbClient] dispose during corruption recovery failed', {
+        userId,
+        error: formatSafeRecoveryDisposeError(err),
+      });
+    } catch {
+    }
+  }
 
   async function dispose(reason: string): Promise<void> {
     const client = lifecycleDbClient;
@@ -84,10 +280,7 @@ export function createLifecycleDbClientManager(
     try {
       await client.dispose();
     } catch (err) {
-      deps.log.warn('[DbClient] dispose during corruption recovery failed', {
-        userId,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      logRecoveryDisposeFailure(userId, err);
     }
     if (lifecycleDbClient !== client || !isCurrent()) return;
     deps.closeMainDb(userId);
