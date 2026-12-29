@@ -5010,8 +5010,10 @@ test('only an explicit choice on the new task updates the last selected permissi
   app.openTask = async id => app.show({ task: id });
   app.invoke = async (channel, args) => {
     if (channel === 'maker:get-new-maker-defaults') return { selectedAgentKind: 'codex', permissionMode: 'ask', model: 'sample' };
-    if (channel === 'maker:list-available-agents') return ['codex'];
-    if (channel === 'maker:get-capabilities') return { permissionModes: [{ id: 'auto' }, { id: 'ask' }] };
+    if (channel === 'maker:list-available-agents') return ['codex', 'claude-code'];
+    if (channel === 'maker:get-capabilities') return { permissionModes: [
+      { id: 'auto' }, { id: 'ask' }, { id: 'bypassPermissions' }, ...(args[0] === 'claude-code' ? [{ id: 'acceptEdits' }] : []),
+    ] };
     if (channel === 'local-db:sessions:get-many') return [];
     if (channel === 'maker:create-session') {
       created.push(args[0].permissionMode);
@@ -5030,7 +5032,27 @@ test('only an explicit choice on the new task updates the last selected permissi
   await app.create('', '', '', '', true);
   await app.settings.setDefaultPermission('');
   await start();
+  assert.equal(app.state.permission, 'ask');
+  assert.equal(app.newDraft.permission, 'ask');
+  await app.create('', '', '', '', true);
+  assert.equal(await app.settings.startingPermission('ask'), 'acceptEdits');
+  await start();
+  await app.configureNew('claude-code');
   assert.equal(app.state.permission, 'acceptEdits');
+  assert.equal(app.newDraft.permission, 'acceptEdits');
+  const pickModel = async agent => {
+    const id = agent + '-model';
+    app.preferenceList = { v:app.version, kind:'model', draft:app.newDraft, task:app.state.task, agent:app.state.agent,
+      options:[{id, kind:'model', model:id, agent}] };
+    await app.applyPreference('model', id);
+  };
+  await pickModel('codex');
+  assert.equal(app.state.permission, 'ask');
+  assert.equal(app.newDraft.permission, 'ask');
+  await pickModel('claude-code');
+  assert.equal(app.state.permission, 'acceptEdits');
+  await app.configureNew('codex');
+  assert.equal(app.state.permission, 'ask');
   await app.preferences('permission');
   await app.applyPreference('permission', 'auto');
   await app.create('', '', '', '', true);
@@ -5043,7 +5065,41 @@ test('only an explicit choice on the new task updates the last selected permissi
   await app.create('', '', '', '', true);
   await app.settings.setDefaultPermission('');
   assert.equal(await app.settings.startingPermission('ask'), 'auto');
-  assert.deepEqual(created, ['bypassPermissions', 'auto', 'bypassPermissions']);
+  assert.deepEqual(created, ['bypassPermissions', 'ask', 'auto', 'bypassPermissions']);
+});
+
+test('remembered permissions use engine capabilities and ignore late responses after switching engine', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#supported-permissions');
+  const app = new Workspace(() => {});
+  app.session = {id:'owner'};
+  app.show({device:'desk',linked:true});
+  app.readProviderCatalog = async () => ({providers:[]});
+  app.settings.startingPermission = async () => 'acceptEdits';
+  const response = Promise.withResolvers(), started = Promise.withResolvers();
+  app.invoke = async (channel, [agent]) => {
+    if (channel === 'maker:get-new-maker-defaults') return { model:'sample', permissionMode:'bypassPermissions' };
+    if (channel === 'maker:get-capabilities') {
+      if (agent === 'claude-code') { started.resolve(); return response.promise; }
+      return { permissionModes:[{id:'ask'},{id:'auto'},{id:'bypassPermissions'}] };
+    }
+    assert.fail(channel);
+  };
+  app.beginNew();
+  const stale = app.configureNew('claude-code');
+  await started.promise;
+  await app.configureNew('pi');
+  response.resolve({permissionModes:[{id:'ask'},{id:'acceptEdits'}]});
+  await stale;
+  assert.equal(app.state.agent, 'pi');
+  assert.equal(app.state.permission, 'ask');
+  assert.equal(app.newDraft.permission, 'ask');
+  app.settings.startingPermission = async () => 'bypassPermissions';
+  app.invoke = async channel => channel === 'maker:get-capabilities'
+    ? {permissionModes:[{id:'default'},{id:'auto'}]} : {model:'sample',permissionMode:'bypassPermissions'};
+  await app.configureNew('codex');
+  assert.equal(app.newDraft.permission, 'default');
 });
 
 test('new task permission is explicit, follows last selection per account and fails closed on unreadable state',async t=>{

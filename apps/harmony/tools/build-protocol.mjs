@@ -271,7 +271,7 @@ const bundle = await build({
         RELAY_ACCOUNT_ACK_WAIT_MS, RELAY_JOIN_PREFERENCE, RELAY_OFFERS_PREFERENCE } from './packages/device-link/src/relayAccountDirectory.ts';
       export { RoutedDeviceLinkClient } from './packages/device-link/src/routedClient.ts';
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';
-      export { permissionModeOrAsk } from './packages/maker-shared/src/permissionMode.ts';
+      export { permissionModeOrAsk, resolvePermissionModeForOptions } from './packages/maker-shared/src/permissionMode.ts';
       export { questionToolImageRefs } from './packages/maker-shared/src/payloadSummary.ts';
       export { findAskQuestionContextTarget, buildAskUserFollowUpIndex, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId, asyncQuestionReplyDisplayText, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer, selectionFromAnswer, buildPermissionReviewPresentation } from './packages/maker-shared/src/interaction.ts';
       export { readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from './packages/maker-shared/src/remoteTextStream.ts';
