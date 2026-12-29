@@ -1991,6 +1991,7 @@ function parseArithBuiltin(
 
 const MAX_ARITH_VAR_STEPS = 512;
 const MAX_ARITH_VAR_HOPS = 32;
+const MAX_NAMEREF_STEPS = 4_096;
 
 function recordVarValue(varValues: Map<string, Set<string>>, name: string, value: string): void {
   if (!value || !/[A-Za-z_$`]/.test(value)) return;
@@ -2048,9 +2049,20 @@ function hasHighRiskCommand(
   const varValues = new Map<string, Set<string>>();
   const namerefs = new Map<string, Set<string>>();
   const unboundNamerefs = new Set<string>();
+  const safeNamerefs = new Set<string>();
+  let namerefSteps = 0;
+  const setNameref = (variable: string, target: string) => {
+    const prevSize = namerefs.get(variable)?.size ?? 0;
+    recordVarValue(namerefs, variable, target);
+    if ((namerefs.get(variable)?.size ?? 0) !== prevSize) safeNamerefs.clear();
+  };
+  const deleteNameref = (variable: string) => {
+    if (namerefs.delete(variable)) safeNamerefs.clear();
+    unboundNamerefs.delete(variable);
+  };
   const deferredArithExprs: string[] = extraArithExprs.length ? [...extraArithExprs] : [];
   const dereferenceNameref = (startName: string): boolean => {
-    if (!namerefs.has(startName)) return false;
+    if (safeNamerefs.has(startName) || !namerefs.has(startName)) return false;
     const visited = new Set<string>([startName]);
     const queue: [string, number][] = [[startName, 0]];
     for (let q = 0; q < queue.length; q += 1) {
@@ -2059,6 +2071,8 @@ function hasHighRiskCommand(
       if (!targets) continue;
       if (hop >= MAX_ARITH_VAR_HOPS) return true;
       for (const target of targets) {
+        namerefSteps += 1;
+        if (namerefSteps > MAX_NAMEREF_STEPS) return true;
         const subMatch = SUBSCRIPT_VAR.exec(target);
         if (subMatch) {
           const sub = subMatch[2]!;
@@ -2072,12 +2086,13 @@ function hasHighRiskCommand(
         }
       }
     }
+    safeNamerefs.add(startName);
     return false;
   };
   const writeThroughNameref = (varName: string, value: string): boolean => {
     if (unboundNamerefs.has(varName)) {
       unboundNamerefs.delete(varName);
-      recordVarValue(namerefs, varName, value);
+      setNameref(varName, value);
       return false;
     }
     return dereferenceNameref(varName);
@@ -2155,13 +2170,10 @@ function hasHighRiskCommand(
     }
     const name = commandName(head);
     const arith = parseArithBuiltin(name, args);
-    for (const variable of arith.removeNamerefs) {
-      namerefs.delete(variable);
-      unboundNamerefs.delete(variable);
-    }
+    for (const variable of arith.removeNamerefs) deleteNameref(variable);
     for (const [variable, target] of arith.addNamerefs) {
       if (target !== null) {
-        recordVarValue(namerefs, variable, target);
+        setNameref(variable, target);
         unboundNamerefs.delete(variable);
       } else if (!namerefs.has(variable)) {
         unboundNamerefs.add(variable);
@@ -2203,7 +2215,7 @@ function hasHighRiskCommand(
       if (wasUnbound) unboundNamerefs.delete(arith.printfVarTarget.varName);
       for (const candidate of candidates) {
         recordVarValue(varValues, arith.printfVarTarget.varName, candidate);
-        if (wasUnbound) recordVarValue(namerefs, arith.printfVarTarget.varName, candidate);
+        if (wasUnbound) setNameref(arith.printfVarTarget.varName, candidate);
         if (intVars.has(arith.printfVarTarget.varName)) {
           if ((candidate.includes('$(') || candidate.includes('`')) && isHighRiskScript(candidate, { depth: context.depth + 1, outputShown: false }, true)) {
             return true;

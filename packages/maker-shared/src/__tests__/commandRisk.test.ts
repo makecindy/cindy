@@ -18,6 +18,7 @@ describe('command risk', () => {
     '[[ "$(declare -a a; declare -n ref=\'a[$(true; git push)0]\'; printf -v ref %s x)" == ok ]]',
     '[[ "$(declare -a a; declare -n ref=\'a[$(true; git push)0]\'; echo "$ref")" == ok ]]',
     '[[ "$(declare -a a; declare -n r1=\'a[$(true; git push)0]\'; declare -n r2=r1; r2=x)" == ok ]]',
+    '[[ "$(declare -a a; declare -n r1=safe; declare -n r2=r1; echo "$r2"; declare -n r1=\'a[$(true; git push)0]\'; echo "$r2")" == ok ]]',
     '[[ "$(declare -a a; target=\'a[$(true; git push)0]\'; declare -n ref="$target"; ref=x)" == ok ]]',
     '[[ "$(declare -a a; expr=\'$(true; git push)\'; declare -n ref=\'a[expr]\'; ref=x)" == ok ]]',
   ])('tracks indexed nameref targets on subsequent dereference: %s', (command) => {
@@ -1653,6 +1654,14 @@ describe('command risk', () => {
   });
 
   it.each([
+    [
+      'repeated reads on deep nameref tree',
+      Array.from({ length: 512 }, (_, i) => (
+        i < 64
+          ? Array.from({ length: 8 }, (__, j) => `declare -n r${i}=r${i * 8 + j + 1}`).join('; ')
+          : `declare -n r${i}=leaf`
+      )).join('; ') + `; echo ${'$r0 '.repeat(8_000)}`,
+    ],
     ['deeply nested arithmetic expansions', 'echo ' + '$(('.repeat(64_000) + 'x' + '))'.repeat(64_000)],
     ['repeated arithmetic variable references', 'x=foo; ' + '((x)) && '.repeat(10_000) + 'true'],
     ['repeated unclosed printf time specifiers', "printf '" + '%('.repeat(40_000) + "' | bash"],
@@ -1737,6 +1746,11 @@ describe('command risk', () => {
     ['nested podman run runners', 'podman run img '.repeat(3_000) + 'true'],
     ['nested kubectl exec runners', 'kubectl exec pod -- '.repeat(3_000) + 'true'],
     ['nested env split-string runners', 'env -S '.repeat(3_000) + "'echo ok'"],
+    [
+      'repeated nameref graph mutations and reads',
+      Array.from({ length: 64 }, (_, i) => Array.from({ length: 8 }, (__, j) => `declare -n r${i}=r${i * 8 + j + 1}`).join('; ')).join('; ')
+        + '; ' + Array.from({ length: 500 }, (_, i) => `declare -n x${i}=y; echo $r0`).join('; '),
+    ],
   ])('asks for confirmation when launchers are nested too deeply to follow: %s', (_label, command) => {
     const startedAt = performance.now();
     expect(flagged(command)).toBe(true);
