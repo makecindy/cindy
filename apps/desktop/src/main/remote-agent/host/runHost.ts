@@ -796,6 +796,7 @@ function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoo
     writableDirs,
     virtualWorkspace,
     imessageSendContext: true,
+    cindySendContext: true,
     ...(previousMirrorRoots.length ? { previousMirrorRoots } : {}),
     methods,
     ...(handle.requestSessionId ? { requestSessionId: handle.requestSessionId } : {}),

@@ -3450,6 +3450,22 @@
       "harnessUpdateAvailable": "有更新",
       "harnessCheck": "檢查更新",
       "harnessCheckedAt": "上次檢查：{{time}}",
+      "harnessUninstallButton": "解除安裝 {{name}}",
+      "harnessCleanupResidualButton": "清理殘留檔案",
+      "harnessUninstallTitle": "解除安裝 {{name}}",
+      "harnessUninstallDescription": "將刪除 Cindy 在本機託管的 {{name}} CLI 檔案，停止正在使用 {{name}} 的本機任務，並關閉自動背景下載。之後隨時可以在這裡重新安裝。",
+      "harnessUninstallConfirm": "確認解除安裝",
+      "harnessUninstalling": "解除安裝中…",
+      "harnessUninstalledToast": "已解除安裝 {{name}} 並關閉自動下載",
+      "harnessUninstallPartialToast": "已關閉 {{name}} 自動下載，但部分檔案仍被佔用，重啟 Cindy 後可再次解除安裝清理。",
+      "harnessUninstallFailed": "解除安裝 {{name}} 失敗，請稍後重試。",
+      "harnessUninstalledFootnote": "已從本機解除安裝，不會自動預下載或更新。",
+      "harnessEnvDisabledFootnote": "已透過環境變數停用，不會自動下載。",
+      "harnessInstallButton": "安裝 {{name}}",
+      "harnessInstalling": "安裝中…",
+      "harnessInstalledToast": "已安裝 {{name}}",
+      "harnessInstallFailed": "安裝 {{name}} 失敗，請檢查網路後重試。",
+      "harnessUninstalledError": "已從本機解除安裝。如需使用，請在「設定 → 關於」重新安裝。",
       "logsDirLabel": "日誌目錄",
       "openLogsDir": "開啟",
       "openLogsDirTooltip": "在系統檔案管理器中開啟日誌目錄",
@@ -3565,7 +3581,8 @@
       "version": {
         "loading": "檢測中…",
         "notReady": "尚未就緒",
-        "unknown": "未知"
+        "unknown": "未知",
+        "uninstalled": "已解除安裝"
       },
       "storage": {
         "dialogueDirectoryTitle": "對話工作區",
@@ -17592,7 +17609,7 @@
         "remoteOffline": "「{{device}}」已離線，請上線後重試。",
         "remoteControlOff": "「{{device}}」未開放遠端控制。",
         "remoteMainTaskUnavailable": "目標夥伴的主任務暫時無法使用。請在「{{device}}」上開啟「{{target}}」後再試。",
-        "remoteModelUnavailable": "請先在「{{device}}」設定可用的夥伴預設模型，再重試。",
+        "remoteModelUnavailable": "請在「{{device}}」開啟「模型供應商 → 智慧路由 → 夥伴的模型」，選擇可用的預設模型，再重試複製。",
         "cindyBlocked": "不能跨裝置複製預設 Cindy 身分。",
         "failed": "未能將「{{name}}」的設定複製到「{{device}}」，請重試。",
         "partialRemoteCreate": "已在「{{device}}」建立「{{createdName}}」，但寫入設定失敗。確認下方選項後可繼續更新該夥伴。"
@@ -24859,6 +24876,7 @@
       "singlePrompt": "請幫我排查下面這條執行受阻的自動化，查明完整原因與目前可用的解決選項：\n\n自動化：{{name}}\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。",
       "multiPrompt_other": "請幫我排查下面這 {{count}} 項執行受阻的自動化，彙整共同原因與各自狀態，並查明目前可用的解決選項：\n\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。"
     },
+    "permissionAutoPaused": "連續 {{runs}} 次執行時無人核准工具權限{{tools}}，工作已自動暫停。請切換至「自動審核」或核准工具權限，再恢復工作。",
     "groupRunPending": "計畫已執行成功，群組傳送待確認。請在執行電腦的自動化詳情中查看。",
     "groupRunHistory": "有一次執行的結果因等待群組傳送確認而保留在紀錄中。確認僅適用於之後的執行。",
     "groupConfirmOnDevice": "請在「{{device}}」上開啟此計畫的自動化詳情，核對群組和傳送身分。",
@@ -27706,7 +27724,7 @@
     },
     "requirements": {
       "platform": "支援 Windows x64、macOS x64/arm64、Linux x64/arm64，在對應系統上建置。",
-      "git": "需要可執行的 Git 2.x 或更新版本，不需要 GitHub 帳號。",
+      "git": "需要可執行的 Git 2.36 或更新版本，版本過低時請先升級 Git；不需要 GitHub 帳號。",
       "gitLfs": "需要 Git LFS，以取得原始碼中的大型檔案。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；建議 10.33.2。檢查時禁止自動下載。",
@@ -29657,6 +29675,7 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外結束了",
     "description": "要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。強制結束或斷電也可能造成意外結束。",
+    "windowsHangHint": "如果 Windows 事件檢視器中有與這次結束時間相符的 Cindy AppHang 記錄，表示應用程式當時沒有回應。",
     "windowProcessKilled": {
       "title": "Cindy 上次的視窗處理程序被外部終止了",
       "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
@@ -29798,7 +29817,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。智慧模型把幾個指定的模型放在一起，由路由挑一個用；智慧供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
+    "routesDescription": "智慧模型從你指定的模型裡挑一個。智慧供應商自動合併同一家的帳號和電腦，你選模型，路由選來源。要按時段換模型，先建兩個智慧模型路由，再在常用路由的「例外」裡選「某個時段」。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {

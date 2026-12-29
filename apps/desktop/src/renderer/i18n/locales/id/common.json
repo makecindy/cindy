@@ -3485,6 +3485,22 @@
       "harnessUpdateAvailable": "Ada pembaruan",
       "harnessCheck": "Periksa pembaruan",
       "harnessCheckedAt": "Terakhir diperiksa: {{time}}",
+      "harnessUninstallButton": "Copot {{name}}",
+      "harnessCleanupResidualButton": "Bersihkan file tersisa",
+      "harnessUninstallTitle": "Copot {{name}}",
+      "harnessUninstallDescription": "Menghapus file CLI {{name}} lokal yang dikelola Cindy, menghentikan tugas lokal aktif yang memakai {{name}}, dan menonaktifkan unduhan otomatis di latar belakang. Anda dapat memasangnya lagi di sini kapan saja.",
+      "harnessUninstallConfirm": "Copot {{name}}",
+      "harnessUninstalling": "Mencopot…",
+      "harnessUninstalledToast": "{{name}} dicopot dan unduhan otomatis dinonaktifkan",
+      "harnessUninstallPartialToast": "Unduhan otomatis untuk {{name}} telah dinonaktifkan, tetapi beberapa file masih dipakai. Mulai ulang Cindy lalu copot lagi untuk menyelesaikan pembersihan.",
+      "harnessUninstallFailed": "Tidak dapat mencopot {{name}}. Coba lagi nanti.",
+      "harnessUninstalledFootnote": "Dicopot dari komputer ini. Unduhan otomatis dinonaktifkan.",
+      "harnessEnvDisabledFootnote": "Dinonaktifkan oleh variabel lingkungan. Unduhan otomatis dinonaktifkan.",
+      "harnessInstallButton": "Pasang {{name}}",
+      "harnessInstalling": "Memasang…",
+      "harnessInstalledToast": "{{name}} terpasang",
+      "harnessInstallFailed": "Tidak dapat memasang {{name}}. Periksa jaringan Anda lalu coba lagi.",
+      "harnessUninstalledError": "Dicopot dari komputer ini. Pasang kembali di Pengaturan → Tentang untuk menggunakannya.",
       "logsDirLabel": "Direktori log",
       "openLogsDir": "Buka",
       "openLogsDirTooltip": "Buka direktori log di pengelola berkas sistem",
@@ -3600,7 +3616,8 @@
       "version": {
         "loading": "Mendeteksi…",
         "notReady": "Belum siap",
-        "unknown": "Tidak diketahui"
+        "unknown": "Tidak diketahui",
+        "uninstalled": "Dicopot"
       },
       "storage": {
         "dialogueDirectoryTitle": "Ruang kerja obrolan",
@@ -17654,7 +17671,7 @@
         "remoteOffline": "{{device}} sedang offline. Online-kan lalu coba lagi.",
         "remoteControlOff": "{{device}} tidak mengizinkan kontrol jarak jauh.",
         "remoteMainTaskUnavailable": "Tugas utama rekan tujuan tidak tersedia. Buka {{target}} di {{device}}, lalu coba lagi.",
-        "remoteModelUnavailable": "Atur model default rekan yang tersedia di {{device}}, lalu coba lagi.",
+        "remoteModelUnavailable": "Di {{device}}, buka Penyedia model → Grup model → Model rekan. Pilih model default yang tersedia, lalu coba salin rekan lagi.",
         "cindyBlocked": "Identitas Cindy default tidak dapat disalin ke komputer lain.",
         "failed": "Gagal menyalin konfigurasi “{{name}}” ke {{device}}.",
         "partialRemoteCreate": "“{{createdName}}” dibuat di “{{device}}”, tetapi penerapan pengaturannya gagal. Konfirmasi di bawah untuk mencoba pembaruan lagi."
@@ -24960,6 +24977,7 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "permissionAutoPaused": "Tugas dijeda otomatis karena penggunaan alat{{tools}} tidak disetujui dalam {{runs}} eksekusi berturut-turut. Aktifkan “Peninjauan otomatis” (“Otomatis” untuk ACP) atau izinkan penggunaan alat, lalu lanjutkan jadwal.",
     "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
     "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
     "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
@@ -27816,7 +27834,7 @@
     },
     "requirements": {
       "platform": "Mendukung Windows x64, macOS x64/arm64, dan Linux x64/arm64; build di OS yang sesuai.",
-      "git": "Perlu Git 2.x atau lebih baru yang bisa dijalankan; akun GitHub tidak diperlukan.",
+      "git": "Perlu Git 2.36 atau lebih baru yang bisa dijalankan (perbarui Git jika lebih lama); akun GitHub tidak diperlukan.",
       "gitLfs": "Perlu Git LFS untuk mengambil berkas besar di kode sumber.",
       "node": "Perlu Node.js ≥ 22.12.",
       "pnpm": "Perlu pnpm ≥ 10.7 dan < 11; 10.33.2 direkomendasikan. Unduhan otomatis dimatikan saat pemeriksaan.",
@@ -29776,6 +29794,7 @@
   "crashDiagnosis": {
     "title": "Cindy terakhir keluar secara tak terduga",
     "description": "Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim. Keluar paksa atau listrik mati juga bisa menyebabkan keluar tak terduga.",
+    "windowsHangHint": "Jika Peraga Peristiwa Windows mencatat AppHang untuk Cindy pada saat aplikasi keluar, berarti aplikasi saat itu tidak merespons.",
     "windowProcessKilled": {
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
@@ -29917,7 +29936,7 @@
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",
-    "routesDescription": "Gabungkan beberapa sumber menjadi satu pilihan. Model cerdas mengumpulkan beberapa model tertentu dan memilih satu untuk digunakan. Penyedia cerdas menyatukan beberapa akun atau komputer dari penyedia yang sama: pilih model seperti biasa dan rute menentukan mana yang menjalankannya. Penyedia dengan merek yang sama digabungkan secara otomatis.",
+    "routesDescription": "Model cerdas memilih dari model yang Anda tentukan. Penyedia cerdas otomatis menggabungkan akun dan komputer dari penyedia yang sama. Anda memilih model, rute memilih sumbernya. Untuk mengganti model berdasarkan waktu, buat dua rute model cerdas, lalu pilih “Waktu tertentu” di “Pengecualian” pada rute biasa.",
     "sourceCount_one": "{{count}} sumber",
     "sourceCount_other": "{{count}} sumber",
     "strategy": {

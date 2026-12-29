@@ -246,6 +246,7 @@ import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
+  PiByomModelAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
   type AgentDeps,
   type PiNativeProvidersResult,
@@ -6877,6 +6878,16 @@ describe("Pi provider-aware model routing", () => {
       message: expect.stringMatching(/BYOM provider 'my-local' cannot serve model 'local-model'/),
       cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
     });
+    await expect(
+      agent.startSession({
+        sessionId: "byom-resolve-fail-not-model-absent",
+        workingDir: cwd,
+        model: "local-model",
+        providerId: "my-local",
+      }),
+    ).rejects.toMatchObject({
+      cause: expect.not.objectContaining({ name: "PiByomModelAbsentError" }),
+    });
     expect(captured.args).toEqual([]);
   });
 
@@ -6904,8 +6915,23 @@ describe("Pi provider-aware model routing", () => {
       }),
     ).rejects.toMatchObject({
       message: expect.stringMatching(/cannot serve model 'local-model'.*refusing to fall back/s),
-      cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+      cause: expect.any(PiByomModelAbsentError),
     });
+    await expect(
+      agent.startSession({
+        sessionId: "byom-model-removed-not-route-absent",
+        workingDir: cwd,
+        model: "local-model",
+        providerId: "my-local",
+      }),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        name: "PiByomModelAbsentError",
+        providerId: "my-local",
+        modelId: "local-model",
+      }),
+    });
+    expect(new PiByomModelAbsentError("my-local", "local-model", "absent")).not.toBeInstanceOf(PiByomRouteAbsentError);
     expect(captured.args).toEqual([]);
   });
 
