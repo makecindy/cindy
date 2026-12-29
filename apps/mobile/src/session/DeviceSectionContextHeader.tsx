@@ -12,6 +12,7 @@ export interface DeviceSectionContextHeaderProps {
   deviceName: string;
   device?: DeviceView | null;
   online: boolean;
+  slow?: boolean;
   connection?: DeviceConnectionReading;
   compact?: boolean;
 }
@@ -21,6 +22,7 @@ export function DeviceSectionContextHeader({
   deviceName,
   device,
   online,
+  slow = false,
   connection,
   compact = false,
 }: DeviceSectionContextHeaderProps) {
@@ -34,11 +36,11 @@ export function DeviceSectionContextHeader({
   const osVersion = device?.deviceInfo?.osVersion?.trim() || null;
   const hardwareLine = [modelLabel || platformLabel, osVersion].filter(Boolean).join(' · ');
 
-  const statusText = online
-    ? t('devices.glance.online')
-    : t('devices.presentation.deviceList.status.offline');
+  const statusText = !online
+    ? t('devices.presentation.deviceList.status.offline')
+    : slow ? t('deviceLink.slow.title') : t('devices.glance.online');
   const pathKey = online ? (connection?.path ?? 'pending') : 'offline';
-  const pathLabel = online ? t(`devices.management.connection.${pathKey}`) : null;
+  const pathLabel = online && !slow ? t(`devices.management.connection.${pathKey}`) : null;
   let transportLabel = online && connection?.transport
     ? t(`devices.management.transport.${connection.transport}`)
     : null;
@@ -79,7 +81,7 @@ export function DeviceSectionContextHeader({
           <View
             style={[
               styles.statusDot,
-              { backgroundColor: online ? colors.statusReady : colors.statusUnavailable },
+              { backgroundColor: online && !slow ? colors.statusReady : colors.statusUnavailable },
             ]}
           />
           <Text numberOfLines={1} style={styles.connectionText}>

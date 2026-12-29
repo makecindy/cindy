@@ -236,6 +236,7 @@ function uuidFromBytes(bytes: Uint8Array): string {
 }
 
 export const LINK_OPEN_LOST = 'LINK_OPEN_LOST';
+export const PEER_UNREACHABLE = 'PEER_UNREACHABLE';
 
 export interface WsWireEpochCheck {
   buffer: SharedArrayBuffer;
@@ -517,6 +518,8 @@ export interface DeviceLinkPeerTransportReset {
 export class DeviceLinkRegistrationRemovedError extends Error {}
 
 class RetiredUnwrittenRequest extends DeviceLinkError {}
+
+class TransportDisabledError extends DeviceLinkError {}
 
 const SCHEDULED_MODEL_RETRY_DELAY_MS = 350;
 
@@ -899,6 +902,7 @@ export class DeviceLinkClient {
   private legacyInboundGeneration = 0;
   private pendingPresence: PresenceSetPayload | null = null;
   private presenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenceBlockedByPolicy = false;
 
   private statusHandlers = new Set<(s: DeviceLinkStatus) => void>();
   private staleLinkHandlers = new Set<(deviceId: string) => unknown>();
@@ -3862,7 +3866,19 @@ export class DeviceLinkClient {
     try {
       this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'presence-set', payload: patch });
       if (this.pendingPresence === patch) this.pendingPresence = null;
+      if (this.presenceBlockedByPolicy) {
+        this.presenceBlockedByPolicy = false;
+        this.log.info('presence-set resumed after transport policy denial');
+      }
     } catch (err) {
+      if (err instanceof TransportDisabledError) {
+        this.clearPendingPresence();
+        if (!this.presenceBlockedByPolicy) {
+          this.presenceBlockedByPolicy = true;
+          this.log.warn('presence-set dropped by transport policy code=CHANNEL_NOT_ALLOWED');
+        }
+        return;
+      }
       if (
         err instanceof DeviceLinkError
         && (err.code === 'BACKPRESSURE' || err.code === 'NOT_CONNECTED')
@@ -4322,6 +4338,9 @@ export class DeviceLinkClient {
           if (env.id && !env.src && payload.dst) this.resendLostLinkOpen(env.id, payload.dst);
           return true;
         }
+        const unreachable = (payload?.code as string) === PEER_UNREACHABLE;
+        if (unreachable && env.src) return true;
+        const peerRouteLost = unreachable || payload.code === 'DEVICE_OFFLINE';
         if (env.id && env.providerShare !== undefined && payload.dst
           && this.providerShareSignalRouteIds.get(env.id)?.dst === payload.dst) {
           this.providerShareSignalRouteIds.delete(env.id);
@@ -4347,13 +4366,14 @@ export class DeviceLinkClient {
             releasedOrSettledRouteError
             || routeLinkGeneration < this.getPeerLinkGeneration(routeDeviceId)
           );
-        const retainedDirectRoute = payload.code === 'DEVICE_OFFLINE' && !!routeDeviceId
+        const retainedDirectRoute = peerRouteLost && !!routeDeviceId
           && !isScopedPeer(routeDeviceId) && !stalePeerRouteError && this.retainDirectPathOnSignalingLoss(routeDeviceId, true);
         const terminalRouteFailure = payload.code === 'REMOTE_DISABLED'
-          || (payload.code === 'DEVICE_OFFLINE' && !retainedDirectRoute);
-        if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
+          || (peerRouteLost && !retainedDirectRoute);
+        if (peerRouteLost && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
           this.updateRecoveryPresence(routeDeviceId, false);
         }
+        if (unreachable && routeDeviceId && !stalePeerRouteError) this.peerOfflineGate.markReachable(routeDeviceId);
         if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !releasedOrSettledRouteError && !retainedDirectRoute) {
           this.notifyPeerRouteOffline(routeDeviceId, routeLinkGeneration);
         }
@@ -4375,7 +4395,9 @@ export class DeviceLinkClient {
               this.dropReliablePendingForRequest(p.reliableDst, env.id);
             }
           }
-          p.reject(new DeviceLinkError(payload.code, payload.message));
+          p.reject(unreachable
+            ? new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet')
+            : new DeviceLinkError(payload.code, payload.message));
           return true;
         }
         if (payload.dst && terminalRouteFailure && !stalePeerRouteError) {
@@ -4406,7 +4428,7 @@ export class DeviceLinkClient {
           `relay-error: [${payload.code}] ${payload.message}`
           + (payload.dst ? ` dst=${shortDeviceRef(payload.dst)}` : ''),
         );
-        return this.emitFrame(env);
+        return unreachable ? true : this.emitFrame(env);
       }
       default:
         if (env.kind === 'link-open' && env.src) {
@@ -6589,7 +6611,7 @@ export class DeviceLinkClient {
 
   private assertTransportAllowed(): void {
     if (this.opts.transportAllowed?.() === false) {
-      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
+      throw new TransportDisabledError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
     }
   }
 

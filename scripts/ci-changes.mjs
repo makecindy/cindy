@@ -74,6 +74,7 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/native/menubar/**",
 	"apps/desktop/native/agent-island/**",
 	"apps/desktop/src/renderer/vendor/drawio/**",
+	"apps/desktop/src/main/remote-desktop/__tests__/windowsViewerHost.ts",
 ]);
 
 export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
@@ -190,9 +191,11 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
 	"apps/host/scripts/host-shard-plan.ts",
+	"apps/host/scripts/host-shard-steps.ts",
 	"apps/host/scripts/host-windows-startup-mutex-tests.txt",
 	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
+	"apps/host/src/loaders/test-file-timing.mjs",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",

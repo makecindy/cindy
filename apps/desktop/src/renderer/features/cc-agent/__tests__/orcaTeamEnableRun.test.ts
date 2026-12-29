@@ -7,7 +7,7 @@ import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride 
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
-import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
+import { createOrcaEnableRequest, requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { createOrcaMemberCreationQueue, type OrcaActiveTeamCreationState, type OrcaMemberCreationQueueSnapshot } from '../orcaMemberCreationQueue';
 import { createdTeamWorkerIds, getTeamEnableDisplay, isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
@@ -694,6 +694,75 @@ describe('Orca team enable progress', () => {
     }
   });
 
+  it.each([
+    { scenario: 'single uncertain', statuses: ['uncertain'] as const, leadStatus: 'completed', workerStatus: undefined, releases: true },
+    { scenario: 'failed first then uncertain', statuses: ['not-created', 'uncertain'] as const, leadStatus: 'cancelled', workerStatus: undefined, releases: true },
+    { scenario: 'failed first, created second, uncertain third with replacement team', statuses: ['not-created', 'created', 'uncertain'] as const, leadStatus: 'active-replacement', workerStatus: 'failed', releases: true },
+    { scenario: 'team still active', statuses: ['uncertain'] as const, leadStatus: 'active', workerStatus: undefined, releases: false },
+    { scenario: 'wrong team id', statuses: ['uncertain'] as const, leadStatus: 'wrong-team', workerStatus: undefined, releases: false },
+    { scenario: 'wrong lead id', statuses: ['uncertain'] as const, leadStatus: 'wrong-lead', workerStatus: undefined, releases: false },
+    { scenario: 'team record missing', statuses: ['uncertain'] as const, leadStatus: 'missing', workerStatus: undefined, releases: false },
+    { scenario: 'team lookup failed', statuses: ['uncertain'] as const, leadStatus: 'reject', workerStatus: undefined, releases: false },
+  ])('checks whether an append team ended when the first member is not created ($scenario)', async ({
+    statuses, leadStatus, workerStatus, releases,
+  }) => {
+    hostCreation();
+    setDataOwnerGeneration(`append-ended-${leadStatus}-${statuses.join('-')}`);
+    const leadSessionId = `append-lead-${statuses.length}`;
+    const appendTeam = { id: 'old-team', existingMembers: [] };
+    const getByLeadSession = vi.fn(async () => {
+      if (leadStatus === 'reject') throw new Error('Team lookup failed');
+      if (leadStatus === 'missing') return null;
+      return {
+        id: leadStatus === 'wrong-team' || leadStatus === 'active-replacement' ? 'other-team' : appendTeam.id,
+        leadSessionId: leadStatus === 'wrong-lead' ? 'other-lead' : leadSessionId,
+        status: leadStatus === 'active-replacement' ? 'active' : leadStatus === 'wrong-team' || leadStatus === 'wrong-lead' ? 'completed' : leadStatus,
+      };
+    });
+    const getByWorkerSession = vi.fn(async () => ({
+      id: appendTeam.id,
+      leadSessionId,
+      status: workerStatus ?? 'active',
+    }));
+    vi.stubGlobal('window', {
+      electronAPI: { localDb: { orcaWorkflows: { getByLeadSession, getByWorkerSession } } },
+    });
+    const batchMembers = statuses.map((_, index) => ({ id: `m-${index}`, form, displayName: `Reviewer ${index + 1}` }));
+    const seen = new Set<number>();
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId,
+      expectedTeamId: appendTeam.id,
+      members: batchMembers,
+      readActiveTeamState: async () => teamWithFirst(),
+      readRoster: async () => teamWithFirst(),
+      append: async ({ label }) => {
+        const index = statuses.findIndex((_, i) => !seen.has(i));
+        seen.add(index);
+        const status = statuses[index];
+        if (status === 'created') {
+          return {
+            status: 'created', leadSessionId, workerId: `worker-${index}`,
+            workerSessionId: `session-${index}`, label, dispatched: true,
+          };
+        }
+        return { status, leadSessionId, error: { code: 'OTHER', cause: new Error(status) } };
+      },
+    }, draft, undefined, { viewId, appendTeam })!;
+    await run.queue.start();
+    expect(isTeamEnableRunBlocking(run)).toBe(true);
+
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(isTeamEnableRunBlocking(run)).toBe(!releases);
+    if (workerStatus) {
+      expect(getByWorkerSession).toHaveBeenCalledExactlyOnceWith('session-1');
+      expect(getByLeadSession).not.toHaveBeenCalled();
+    } else {
+      expect(getByLeadSession).toHaveBeenCalledExactlyOnceWith(leadSessionId);
+      expect(getByWorkerSession).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['ended', 'replaced'] as const)('keeps an append run on its original team when it is %s', async state => {
     const createWorker = hostCreation();
     const leadSessionId = 'existing-lead';
@@ -782,6 +851,39 @@ describe('Orca team enable progress', () => {
       }
     },
   );
+
+  it.each([
+    { code: 'ORCA_ENABLE_ROLLED_BACK', retryable: true },
+    { code: 'INTERNAL', retryable: false },
+    { code: 'DEVICE_LINK_TIMEOUT', retryable: false },
+  ])('only unlocks first enable after an explicit rollback receipt ($code)', async ({ code, retryable }) => {
+    const append = hostCreation();
+    const leadSessionId = 'local-first-' + code;
+    const enableOrca = vi.fn().mockRejectedValue(new Error(`Error invoking remote method 'maker:session:enable-orca': Error: [${code}] failed`));
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    const readActiveTeamState = vi.fn(async () => noTeam);
+    const input = {
+      translate: (key: string) => key, leadSessionId, members, readActiveTeamState,
+      enableFirst: createOrcaEnableRequest(), append: requestCreateOrcaMember,
+    };
+    const run = orcaTeamEnableRuns.start(input, draft, undefined, { viewId })!;
+    await run.queue.start();
+    expect(run.queue.getSnapshot().members.map(member => member.progress.status))
+      .toEqual([retryable ? 'not-created' : 'uncertain', 'not-started']);
+    expect(run.queue.canEditFailedEnable()).toBe(retryable);
+    expect(run.queue.canRetry('first')).toBe(retryable);
+    expect(isTeamEnableRunBlocking(run)).toBe(!retryable);
+    expect(await orcaTeamEnableRuns.complete(run, viewId)).toBe(true);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+    readActiveTeamState.mockResolvedValue(teamWithFirst());
+    const reopened = orcaTeamEnableRuns.start({ ...input, single: true, members: members.slice(0, 1) }, draft, undefined, { viewId });
+    expect(!!reopened).toBe(retryable);
+    await reopened?.queue.start();
+    expect(enableOrca).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+  });
 
   it.each(['leave', 'reopen', 'switch view', 'switch owner', 'stay'] as const)(
     'only completes the original progress view after the team check (%s)', async (action) => {

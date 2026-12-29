@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { measureTraceOperation } from '../../performance-trace/measure';
-import { isDeliveryProseText, isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
+import { isDeliveryProseText, isSteerUserRow, isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
   HISTORY_VIEW_LIMIT_MESSAGES, HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
@@ -10,6 +10,8 @@ import {
 } from '@cindy/maker-shared/message-window';
 
 export const MAX_HISTORY_SCAN_ROWS = 2000;
+export const HISTORY_OUTLINE_QUERY_CHUNK = 200;
+export const HISTORY_OUTLINE_BATCH_SIZE = 1000;
 const MAX_HISTORY_OUTLINE_SCAN_ROWS = 12000;
 const MAX_HISTORY_SCAN_BYTES = 8 * 1024 * 1024;
 const WORK_LINE_SOURCE_BATCH = 24;
@@ -109,7 +111,8 @@ function firstId<T extends HistoryMessageSource>(item: HistoryViewItem<T>): stri
 }
 
 function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
-  if (row.role === 'user' || row.role === 'system') return true;
+  if (row.role === 'user') return !isSteerUserRow(row);
+  if (row.role === 'system') return true;
   const meta = row.agentMeta as { parentUuid?: unknown; turnCompleted?: unknown } | null;
   return row.role === 'assistant' && !meta?.parentUuid && meta?.turnCompleted === true
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
@@ -157,7 +160,7 @@ function historyCallIndexes(rows: readonly HistoryMessageSource[]): HistoryCallI
   });
 }
 
-function historyPageBoundary(rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[]): number {
+function historyPageBoundary(rows: readonly HistoryMessageSource[], calls: readonly HistoryCallIndexes[], selfContained: boolean): number {
   let boundary = -1;
   let subagent = rows.length;
   let tool = rows.length;
@@ -165,7 +168,7 @@ function historyPageBoundary(rows: readonly HistoryMessageSource[], calls: reado
     subagent = Math.min(subagent, calls[index].subagent);
     tool = Math.min(tool, calls[index].tool);
     if (subagent >= index && isHistoryPageBoundary(rows[index])
-      && (rows[index].role !== 'assistant' || tool >= index)) boundary = index;
+      && ((!selfContained && rows[index].role !== 'assistant') || tool >= index)) boundary = index;
   }
   return boundary;
 }
@@ -200,7 +203,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       sessionId: string, before?: string, lazyDetails = false, options: HistoryPageOptions = {}, knownRevision?: string,
     ): Promise<HistoryViewPage<T>> {
       const outlined = lazyDetails && !!deps.outline && !!deps.hydrate;
-      const batchSize = outlined ? 1000 : 100;
+      const batchSize = outlined ? HISTORY_OUTLINE_BATCH_SIZE : 100;
       const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
       const read = outlined ? deps.outline! : deps.list;
       const sourceRevision = outlined ? knownRevision ?? await deps.revision?.(sessionId) : undefined;
@@ -213,12 +216,12 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
-      let scannedRows = 0;
+      const rowBytes: number[] = [];
       let scannedBytes = 0;
-      const project = (live: T[], split = false) => {
+      const project = (live: T[], split = false, selfContained = false) => {
         const rows = [...raw, ...live];
         const calls = historyCallIndexes(rows);
-        let boundary = exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls);
+        let boundary = exhausted ? 0 : split ? raw.findIndex(isHistoryPageBoundary) : historyPageBoundary(rows, calls, selfContained);
         if (boundary < 0) return [];
         if (split) {
           for (let reach = boundary; ; boundary = reach) {
@@ -241,33 +244,50 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const liveRows = (stored: readonly T[]) => {
         const ids = new Set(stored.map((row) => row.clientId));
         const live: T[] = [];
-        let bytes = scannedBytes;
+        let bytes = 0;
         for (const row of !before ? (deps.live?.(sessionId) ?? []) : []) {
           if (ids.has(row.clientId)) continue;
           bytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
           if (live.length >= MAX_HISTORY_SCAN_ROWS || bytes > MAX_HISTORY_SCAN_BYTES) unavailable();
           live.push(row);
         }
-        return live;
+        return { rows: live, bytes };
       };
       let cut = false;
       let boundaryRows = 0;
       let settled = false;
       let stale = true;
-      const projectAll = () => {
+      const projectAll = (selfContained = false) => {
         raw = chunks.slice().reverse().flat();
-        live = liveRows(raw);
+        const current = liveRows(raw);
+        live = current.rows;
+        if (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) {
+          while (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) scannedBytes -= rowBytes.pop()!;
+          raw = raw.slice(raw.length - rowBytes.length);
+          exhausted = false;
+          cut = true;
+        }
         options.onLiveRows?.(live.map((row) => row.id));
-        items = measureTraceOperation('local-db:messages:project', () => project(live));
+        items = measureTraceOperation('local-db:messages:project', () => project(live, false, selfContained && !cut));
         stale = false;
       };
-      for (let scan = 0; ; scan++) {
-        if (scannedRows >= rowBudget) { cut = true; break; }
-        const rows = await read(sessionId, { limit: batchSize, ...(cursor ? { before: cursor } : {}) }, scan > 0);
-        for (const row of rows) {
-          scannedRows++;
-          scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-          if (scannedRows > rowBudget || scannedBytes > MAX_HISTORY_SCAN_BYTES) { cut = true; break; }
+      for (let scan = 0; !cut; scan++) {
+        if (rowBytes.length >= rowBudget) { cut = true; break; }
+        const firstChunk = outlined && scan === 0;
+        const limit = firstChunk ? HISTORY_OUTLINE_QUERY_CHUNK : batchSize - (rowBytes.length % batchSize);
+        const rows = await read(sessionId, { limit, ...(cursor ? { before: cursor } : {}) }, scan > 0);
+        for (let index = 0; index < rows.length; index++) {
+          const bytes = Buffer.byteLength(JSON.stringify(rows[index]), 'utf8');
+          if (rowBytes.length >= rowBudget || scannedBytes + bytes > MAX_HISTORY_SCAN_BYTES) {
+            if (index > 0) {
+              chunks.push(rows.slice(0, index).reverse());
+              stale = true;
+            }
+            cut = true;
+            break;
+          }
+          rowBytes.push(bytes);
+          scannedBytes += bytes;
         }
         if (cut) break;
         if (rows.length === 0) {
@@ -280,13 +300,13 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         cursor = next;
         chunks.push(rows.slice().reverse());
         stale = true;
-        exhausted = rows.length < batchSize;
+        exhausted = rows.length < limit;
         const batchBoundaries = rows.reduce((total, row) => total + (isHistoryPageBoundary(row) ? 1 : 0), 0);
         boundaryRows += batchBoundaries;
         if (!settled) {
           if (!exhausted && boundaryRows === 0) continue;
-          projectAll();
-          settled = true;
+          projectAll(firstChunk);
+          settled = !firstChunk;
         } else if (outlined && !exhausted) {
           if (boundaryRows < HISTORY_VIEW_PAGE_ITEMS + 1) continue;
           projectAll();
@@ -457,7 +477,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           if (!first.id.startsWith('history-live:')) {
             append([first]);
             let cursor = first.id;
-            const limit = outlined ? 1000 : 100;
+            const limit = outlined ? HISTORY_OUTLINE_BATCH_SIZE : 100;
             while (cursor !== (ref.lastStoredMessageId ?? last.id)) {
               const batch = (await read(sessionId, { limit, after: cursor }, true)).slice().reverse();
               if (!batch.length) break;

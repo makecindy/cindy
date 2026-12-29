@@ -1,6 +1,7 @@
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import { SessionImportSection } from '../../../src/renderer/components/settings/SessionImportSection';
-import type { ImportCandidate, ImportJobView, ImportScanResult, ImportSourceId } from '../../../src/shared/sessionImport';
+import type { PluginEngineView } from '../../../src/shared/pluginEngines';
+import type { ImportCandidate, ImportJobView, ImportScanResult, ImportSourceId, OriginalSession } from '../../../src/shared/sessionImport';
 
 const NOW = 1793250000000;
 const DAY = 86_400_000;
@@ -55,12 +56,30 @@ const RUNNING: ImportJobView = {
       : { ...item, status: 'queued', messagesWritten: 0, sessionId: null }),
 };
 
+const engine = (id: string, name: string): PluginEngineView => ({
+  key: `${id}:main`, providerId: `acp-plugin:${id}:main`, ghostId: id, harnessId: 'main', name,
+  availability: { state: 'available' }, models: [], permissionModes: [], defaultPermissionMode: 'ask',
+});
+const ENGINES = [engine('sample', 'Sample Engine'), engine('list-only', 'List-only Engine')];
+const original = (index: number, title: string, project: string, extra: Partial<OriginalSession> = {}): OriginalSession => ({
+  id: `original-${index}`, title, cwd: `/Users/alex/Projects/${project}`, updatedAt: NOW - index * DAY, taskId: null, copied: false, ...extra,
+});
+const ORIGINALS = [
+  original(0, 'Fix the parser for nested lists', 'cindy'),
+  original(1, '整理发布说明并核对改动范围，确认每一项都能在提交记录里找到出处', 'orbit-garden-site', { taskId: 'task-1' }),
+  original(2, 'Clean up duplicated billing events', 'billing-jobs', { copied: true }),
+];
+
 (window as unknown as { __importResult: ImportJobView }).__importResult = RESULT;
 
 mountPage({
   route: '/settings?tab=import',
   host: (ctx) => ({
     platform: 'darwin',
+    maker: {
+      listPluginEngines: async () => (ctx.case === 'originals' ? ENGINES : []),
+      onPluginEnginesChanged: subscription('engines'),
+    },
     localDb: { sessionImport: {
       scan: async () => (ctx.case === 'empty' ? { ...SCAN, candidates: [], sources: [], sourceErrors: [] } : SCAN),
       status: async () => (ctx.case === 'result' || ctx.case === 'running' ? RUNNING : null),
@@ -68,6 +87,11 @@ mountPage({
       start: forbid('localDb.sessionImport.start'),
       cancel: forbid('localDb.sessionImport.cancel'),
       relocate: forbid('localDb.sessionImport.relocate'),
+      listOriginal: async ({ providerId }: { providerId: string }) => ({
+        listable: true, canContinue: providerId === ENGINES[0]!.providerId, truncated: false, issue: null,
+        sessions: providerId === ENGINES[0]!.providerId ? ORIGINALS : ORIGINALS.slice(0, 1),
+      }),
+      openOriginal: forbid('localDb.sessionImport.openOriginal'),
     } },
     showOpenDirectoryDialog: forbid('showOpenDirectoryDialog'),
   }),

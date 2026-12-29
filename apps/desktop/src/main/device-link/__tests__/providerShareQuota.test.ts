@@ -52,10 +52,12 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPoolAccountUsages: async () => state.pool,
 }));
 import {
-  readProviderShareQuota,
+  createDesktopShareQuotaReader,
   readProviderShareQuotaAccount,
   readProviderShareQuotaAccountResult,
 } from '../providerShareQuota';
+const readReshare = vi.fn();
+const readProviderShareQuota = createDesktopShareQuotaReader(readReshare);
 const ready = {
   state: 'ready',
   updatedAt: 1,
@@ -74,6 +76,7 @@ beforeEach(() => {
   state.endpoint = 'region-a';
   readers.plugin.mockReset().mockImplementation(async () => state.pluginPool);
   remote.mockReset().mockResolvedValue(ready);
+  readReshare.mockReset();
 });
 afterEach(() => vi.useRealTimers());
 describe('share quota projection', () => {
@@ -347,7 +350,7 @@ describe('share quota projection', () => {
     expect(quota.accounts).toHaveLength(512);
     expect(quota.partial).toBe(members > 16);
   });
-  it('excludes borrowed accounts and strips remote identity fields while coalescing repeated queries', async () => {
+  it('omits borrowed accounts without a viewer and strips remote identity fields while coalescing repeated queries', async () => {
     state.group = {
       members: [
         { kind: 'device', agentDeviceId: 'own-device', providerId: 'xd' },
@@ -369,6 +372,48 @@ describe('share quota projection', () => {
     expect(remote).toHaveBeenCalledTimes(1);
     expect(remote.mock.calls[0][1]).toBe('own-device');
     expect(JSON.stringify(first)).not.toMatch(/secret|email|deviceId|credential/);
+    expect(readReshare).not.toHaveBeenCalled();
+  });
+  it('includes every approved upstream account without forwarding identities or sharing cached permissions', async () => {
+    state.group = { members: [
+      { kind: 'device', agentDeviceId: 'own-device', providerId: 'xd' },
+      { kind: 'share', agentDeviceId: 'share:b', providerId: 'xd' },
+      { kind: 'share', agentDeviceId: 'share:c', providerId: 'xd' },
+    ] };
+    const viewer = { shareId: 'downstream', memberId: 'one' };
+    readReshare.mockImplementation(async (device, target) => {
+      if (target.memberId !== viewer.memberId) throw new Error('PERMISSION_DENIED');
+      const accounts = device === 'share:b' ? [{ ...ready, updatedAt: 2 }, { ...ready, updatedAt: 3 }] : [{ ...ready, updatedAt: 4 }];
+      return {
+        capabilities: { quota: true }, status: { quota: 'ready' },
+        quota: { partial: false, accounts: accounts.map(account => ({
+          ...account, email: 'hidden@example.test', deviceId: device, routing: { models: ['private'] },
+        })) },
+        usage: { parties: ['private'] }, memberBudget: { used: 100 },
+      };
+    });
+    expect(await readProviderShareQuota('xd', viewer)).toEqual({
+      group: true, partial: false, accounts: [ready, ...[2, 3, 4].map(updatedAt => ({ ...ready, updatedAt }))],
+    });
+    expect(readReshare).toHaveBeenCalledWith('share:b', viewer);
+    expect(readReshare).toHaveBeenCalledWith('share:c', viewer);
+    const next = await readProviderShareQuota('xd', { ...viewer, memberId: 'two' });
+    expect(next.partial).toBe(true);
+    expect(next.accounts.map(account => account.state)).toEqual(['ready', 'unavailable', 'unavailable']);
+    expect(remote).toHaveBeenCalledTimes(1);
+  });
+  it('keeps other accounts for hidden, offline and legacy upstreams and retries without reusing a revoked view', async () => {
+    state.group = { members: ['b', 'c', 'd'].map(id => ({ kind: 'share', agentDeviceId: 'share:' + id, providerId: 'xd' })) };
+    const viewer = { shareId: 'downstream', memberId: 'one' };
+    readReshare.mockResolvedValueOnce({ capabilities: { quota: true }, status: { quota: 'ready' }, quota: { accounts: [ready] } })
+      .mockRejectedValueOnce({ code: 'DEVICE_LINK_DEVICE_OFFLINE' })
+      .mockRejectedValueOnce({ code: 'UNSUPPORTED_CAPABILITY' });
+    const view = await readProviderShareQuota('xd', viewer);
+    expect(view.partial).toBe(true);
+    expect(view.accounts.map(account => account.state)).toEqual(['ready', 'offline', 'needs-update']);
+    readReshare.mockResolvedValue({ capabilities: { quota: false }, status: { quota: 'disabled' }, quota: { accounts: [ready] } });
+    expect(await readProviderShareQuota('xd', viewer)).toEqual({ group: true, partial: true, accounts: [] });
+    expect(remote).not.toHaveBeenCalled();
   });
   it.each([
     ['[UNSUPPORTED_CAPABILITY]', 'needs-update'],
@@ -407,6 +452,14 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
     expect(quota.accounts[0]?.windows.map(window => window.label)).toEqual(resolved
       ? ['Account · weekly']
       : ['Claude and GPT models · weekly', 'Account · weekly']);
+  });
+
+  it('does not offer a shortened usage report to guests, who route on it', async () => {
+    const now = Date.now();
+    const windows = [{ label: 'Account · weekly', remainingPercent: 0, resetsAt: now + 86_400_000 }];
+    state.pluginPool = [{ usage: { updatedAt: now, windows } }, { usage: { updatedAt: now, windows, windowsTruncated: true } }];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts.map(account => [account.state, account.windows.length])).toEqual([['ready', 1], ['unavailable', 0]]);
   });
 
   it('limits routing metadata to disclosed quota models, current admission and cooldown scopes', async () => {

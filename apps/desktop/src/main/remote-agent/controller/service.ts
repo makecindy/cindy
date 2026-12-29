@@ -261,6 +261,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     let assertOwnerLinkCurrent: (() => void) | undefined;
     let startupOwnerPeer: string | undefined;
     let inheritsProjectMemory = false;
+    const sharedTrusted = () => deps.skipSharedProviderCredentialConsent?.(input.deviceId) === true;
     const requireCurrent = () => {
       attempt.signal.throwIfAborted();
       assertOwnerLinkCurrent?.();
@@ -268,7 +269,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
       }
       if (inheritsProjectMemory && (getRemoteLinkCloseEpoch(input.deviceId) !== initialRouteCloseEpoch
-        || deps.makerMemory()?.isEnabled() !== true)) {
+        || deps.makerMemory()?.isEnabled() !== true
+        || (shared && !sharedTrusted()))) {
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] Project memory access changed during startup');
       }
       if (initialShareId && initialAccessEpoch !== undefined && (findReceivedShareForExecution(initialShareId)?.status !== 'active'
@@ -279,9 +281,18 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     };
     requireCurrent();
     const opts: StartSessionOptions = { ...input.options };
-    if (opts.makerMemoryEnabled === undefined && opts.sessionId && !shared && !isScopedPeer(input.deviceId)
+    if (shared) {
+      delete opts.makerMemoryIndexSnapshot;
+      delete opts.makerMemoryScopeKey;
+      delete opts.makerMemoryProjectDir;
+      opts.makerMemoryEnabled = false;
+    }
+    const allowProjectMemoryInheritance = shared
+      ? input.options.makerMemoryEnabled !== false && !input.options.makerMemoryScopeKey && sharedTrusted()
+      : opts.makerMemoryEnabled === undefined && !opts.makerMemoryScopeKey;
+    if (allowProjectMemoryInheritance && opts.sessionId && !isScopedPeer(input.deviceId)
       && !opts[LOCAL_AGENT_CLIENT] && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned
-      && !opts.makerMemoryScopeKey && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
+      && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
       && opts.workspaceKind !== 'dialogue') {
       opts.makerMemoryEnabled = deps.makerMemory()?.isEnabled() === true
         && (await opts.isNewMakerTask?.() === true || await deps.canInheritProjectMemory?.(opts.sessionId) === true);
@@ -297,7 +308,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         if (inheritsProjectMemory) opts.makerMemoryScopeKey = workScope;
       }
     }
-    await prepareRemoteMemorySnapshot(opts, deps.makerMemory, requireCurrent, log);
+    await prepareRemoteMemorySnapshot(
+      opts,
+      deps.makerMemory,
+      requireCurrent,
+      log,
+      shared ? { projectOnly: true } : undefined,
+    );
     const isolatedBot = isolatedBotProfile(opts.botRuntimeProfile);
     if (opts.ghostRosterSnapshot === undefined && isolatedBot) {
       opts.ghostRosterSnapshot = '';
@@ -886,6 +903,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),
       recoverSharedReconnect: shared && target === input.deviceId,
+      ...(shared ? { commandShareId: input.deviceId } : {}),
       sendDiagnosticHop: shared
         ? (selectedDirectRoute ? 'local-to-executor' : 'local-to-host')
         : undefined,
@@ -971,6 +989,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           workingDir: startOpts.workingDir,
           ...(startOpts.makerMemoryScopeKey ? { memoryScopeKey: startOpts.makerMemoryScopeKey } : {}),
           memoryEnabled: startOpts.makerMemoryEnabled === true,
+          ...(shared ? { memoryProjectOnly: true, isMemoryAccessAllowed: sharedTrusted } : {}),
           ...(isolatedBotProfile(startOpts.botRuntimeProfile)?.mcpPolicy ? { botMcpPolicy: isolatedBotProfile(startOpts.botRuntimeProfile)!.mcpPolicy } : {}),
           vendorOptions,
           mcpCallerKind: 'root',

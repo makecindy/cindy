@@ -95,6 +95,16 @@ describe('buildSessionNotifyPayload', () => {
     expect(long.title).toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
   });
 
+  it('opens a topic reply at that topic and falls back to the task when the link is too long', () => {
+    const threadRoot = { rootSessionId: 'chat/1', rootClientId: 'root 1' };
+    const topic = { ...base, teammateBotId: 'bot-1', linkToTeammate: false, threadRoot };
+    expect(buildSessionNotifyPayload(topic).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd&resourceCollectionId=teammates&resourceId=bot-1&resourceKind=bot'
+      + '&resourceThreadRootSessionId=chat%2F1&resourceThreadRootClientId=root%201');
+    expect(buildSessionNotifyPayload({ ...topic, threadRoot: undefined }).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd');
+    expect(buildSessionNotifyPayload({ ...topic, threadRoot: { ...threadRoot, rootClientId: 'x'.repeat(NOTIFY_DEEP_LINK_MAX_LENGTH) } }).deepLink)
+      .toBe('/sessions/session-1234?deviceId=desktop-abcd');
+  });
+
   it('opens a teammate main chat as that teammate, with the same params the roster uses', () => {
     const payload = buildSessionNotifyPayload({ ...base, teammateBotId: 'bot/1' });
     expect(payload.deepLink).toBe(
@@ -292,6 +302,17 @@ describe('buildPermissionAlert', () => {
       .toBe('Q:file-write\nupdate README.md\n+1\ndelete backup.sql');
     expect(buildPermissionAlert(request('file_change', { changes: changes('+1'.repeat(NOTIFY_BODY_MAX_LENGTH)) }), question))
       .toBeUndefined();
+  });
+
+  it.each([
+    ['apply_patch', { path: 'a.ts' }, 'a.ts'],
+    ['patch', { path: 'a.ts' }, 'a.ts'],
+    ['apply_patch', { changes: [{ path: 'a.ts', kind: 'update' }] }, 'update a.ts'],
+  ])('%s %j 的补丁正文放得下就全部写出,放不下就不能在通知里批准', (toolName, target, shown) => {
+    const head = `Q:file-write\n${shown}\n`;
+    const fits = '+'.repeat(NOTIFY_BODY_MAX_LENGTH - head.length);
+    expect(buildPermissionAlert(request(toolName, { ...target, patch: fits }), question)?.body).toBe(`${head}${fits}`);
+    expect(buildPermissionAlert(request(toolName, { ...target, patch: `${fits}+` }), question)).toBeUndefined();
   });
 
   it('正文恰好占满通知上限时仍可批准,多一个字符就不行', () => {
