@@ -11,11 +11,16 @@ import { useTranslation } from 'react-i18next';
 import type { MessageRenderTodoItem } from '@cindy/maker-shared/message-render';
 
 import { Tip } from '@/components/ui/tooltip';
+import { isAppInteractionLocked } from '@/lib/appInteractionLock';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { cn } from '@/lib/utils';
 
 export type TodoItem = MessageRenderTodoItem;
 
 type FlyoutOpenMode = 'closed' | 'hover' | 'pinned';
+
+const MODAL_OVERLAY_SELECTOR =
+  '[role="dialog"][aria-modal="true"]:not([hidden]):not([aria-hidden="true"]), [role="alertdialog"]:not([hidden]):not([aria-hidden="true"])';
 
 function ProgressRing({
   progress,
@@ -250,7 +255,19 @@ export const TodoListCard = memo(function TodoListCard({
       setOpenMode('closed');
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenMode('closed');
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        isAppInteractionLocked() ||
+        hasOpenLightboxLayer() ||
+        document.querySelector(MODAL_OVERLAY_SELECTOR) !== null
+      ) return;
+      event.preventDefault();
+      setOpenMode('closed');
     };
 
     document.addEventListener('pointerdown', handlePointerDownOutside, true);

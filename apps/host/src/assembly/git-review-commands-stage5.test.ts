@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
+import { createReadOnlyReviewBackend } from '../agent/git-review-backend.js';
+import type { GitReadAdmission } from '../agent/git-read-admission.js';
 import type { GitReviewSshPool } from '../agent/git-review-ssh.js';
 import { sharedTaskGuestPeer, GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -16,8 +18,10 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { enqueueGitRepoWrite } from '../../../desktop/src/main/git-snapshot/gitRepoWriteQueue.js';
+import { withGitExecutionBackend } from '../../../desktop/src/main/git-review/gitRunner.js';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
+import { discardTargetFromDiff } from '../../../desktop/src/shared/gitReviewDiscardSnapshot.js';
 import type { FileDiff, ReviewScope } from '../../../desktop/src/main/git-review/types.js';
 import {
   assembleDeviceGitReviewReads,
@@ -26,7 +30,7 @@ import {
 } from './git-review-commands-stage5.js';
 
 function git(cwd: string, ...args: string[]) {
-  return execFileSync('git', ['--no-optional-locks', ...args], {
+  return execFileSync('git', ['--no-optional-locks', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'receive.autogc=false', ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -48,7 +52,48 @@ function stored(root: string) {
   );
 }
 
+const escapeGitConfigValue = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+const gitSeedTemplates = new Map<boolean, { root: string; bare: string; oid: string }>();
+after(() => {
+  for (const seed of gitSeedTemplates.values()) {
+    fs.rmSync(seed.root, { recursive: true, force: true });
+  }
+  gitSeedTemplates.clear();
+});
+
+async function ensureGitSeedTemplate(reflog: boolean) {
+  const existing = gitSeedTemplates.get(reflog);
+  if (existing) return existing;
+  const seedRoot = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-seed-')));
+  const seedRepo = path.join(seedRoot, 'repo');
+  const seedBare = path.join(seedRoot, 'remote.git');
+  git(seedRoot, 'init', '-q', '-b', 'main', seedRepo);
+  git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
+  if (!reflog) git(seedRepo, 'config', 'core.logAllRefUpdates', 'false');
+  git(seedRepo, 'config', 'core.autocrlf', 'false');
+  git(seedRepo, 'config', 'user.email', 'fixture@example.invalid');
+  git(seedRepo, 'config', 'user.name', 'fixture');
+  git(seedRepo, 'config', 'commit.gpgsign', 'false');
+  await fs.promises.writeFile(path.join(seedRepo, 'guide.md'), '# Guide\none\ntwo\n');
+  await fs.promises.writeFile(
+    path.join(seedRepo, 'logo.png'),
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  );
+  git(seedRepo, 'add', '.');
+  git(seedRepo, 'commit', '-qm', 'seed');
+  git(seedRepo, 'remote', 'add', 'origin', seedBare);
+  git(seedRepo, 'push', '-qu', 'origin', 'main');
+  const oid = git(seedRepo, 'rev-parse', 'HEAD');
+  const created = { root: seedRoot, bare: seedBare, oid };
+  gitSeedTemplates.set(reflog, created);
+  return created;
+}
+
 async function fixture(t: TestContext, reflog = true) {
+  const seed = await ensureGitSeedTemplate(reflog);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-')));
   let connection: Database.Database | undefined;
   let currentDb: ReturnType<typeof createDbClientForHandle> | undefined;
@@ -57,32 +102,19 @@ async function fixture(t: TestContext, reflog = true) {
     if (connection?.open) connection.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
+  fs.cpSync(seed.root, root, { recursive: true, filter: () => true });
   const repo = path.join(root, 'repo'),
     bare = path.join(root, 'remote.git'),
     profile = path.join(root, 'profile');
   fs.mkdirSync(profile);
   configureUserDataDir(profile);
-  git(root, 'init', '-q', '-b', 'main', repo);
-  git(root, 'init', '--bare', '-q', '-b', 'main', bare);
-  if (!reflog) git(repo, 'config', 'core.logAllRefUpdates', 'false');
-  git(repo, 'config', 'core.autocrlf', 'false');
-  git(repo, 'config', 'user.email', 'fixture@example.invalid');
-  git(repo, 'config', 'user.name', 'fixture');
-  git(repo, 'config', 'commit.gpgsign', 'false');
-  const file = path.join(repo, 'guide.md');
-  await fs.promises.writeFile(file, '# Guide\none\ntwo\n');
-  await fs.promises.writeFile(
-    path.join(repo, 'logo.png'),
-    Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-      'base64',
-    ),
+  const configPath = path.join(repo, '.git', 'config');
+  fs.writeFileSync(
+    configPath,
+    fs.readFileSync(configPath, 'utf8').replaceAll(escapeGitConfigValue(seed.bare), escapeGitConfigValue(bare)),
   );
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-qm', 'seed');
-  git(repo, 'remote', 'add', 'origin', bare);
-  git(repo, 'push', '-qu', 'origin', 'main');
-  const oid = git(repo, 'rev-parse', 'HEAD');
+  const file = path.join(repo, 'guide.md');
+  const oid = seed.oid;
   const sqlite = path.join(profile, 'session.sqlite');
   const init = new Database(sqlite);
   connection = init;
@@ -264,6 +296,25 @@ test('local index, file, HEAD and bare remote change only on authorized dispatch
   assert.equal(fs.existsSync(untracked), false);
 });
 
+test('a commit returns while a hook background process still holds the git pipes', async (t) => {
+  const f = await fixture(t);
+  const release = path.join(f.repo, '.git', 'hook-release');
+  const finished = path.join(f.repo, '.git', 'hook-finished');
+  fs.writeFileSync(path.join(f.repo, '.git', 'hooks', 'post-commit'), `#!/bin/sh
+(i=0; while [ ! -f .git/hook-release ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done
+echo background; touch .git/hook-finished) &
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(f.repo, 'guide.md'), '# Guide\nbackground\n');
+  git(f.repo, 'add', 'guide.md');
+  await f.writes.write('git-review:commit', { sessionId: 'task', message: 'background hook' });
+  const returnedFirst = !fs.existsSync(finished);
+  fs.writeFileSync(release, '');
+  // real-wait: the hook's background shell touches hook-finished only after the release file appears; poll that real file.
+  while (!fs.existsSync(finished)) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(returnedFirst, true);
+  assert.equal(git(f.repo, 'log', '-1', '--format=%s'), 'background hook');
+});
+
 test('file, batch and hunk writes share the same target semantics as the desktop panel', async (t) => {
   const f = await fixture(t);
   const paths = ['guide.md', 'second.md'];
@@ -346,8 +397,8 @@ test('a quiet apply conflict restores the original branch and OID', async t => {
   assert.equal(fs.existsSync(path.join(f.writer.gitDir, 'rebase-apply')), false);
 });
 
-for (const backend of ['merge', 'apply']) test('a signing failure during ' + backend + ' rebase restores the original branch', async t => {
-  const f = await fixture(t);
+for (const [backend, reflog] of [['merge', true], ['apply', true], ['merge', false], ['apply', false]] as const) test('a signing failure during ' + backend + ' rebase restores the original branch with reflog ' + reflog, async t => {
+  const f = await fixture(t, reflog);
   git(f.repo, 'switch', '-qc', 'upstream-change');
   fs.writeFileSync(path.join(f.repo, 'upstream.txt'), 'upstream only\n');
   git(f.repo, 'add', 'upstream.txt');
@@ -359,7 +410,7 @@ for (const backend of ['merge', 'apply']) test('a signing failure during ' + bac
   git(f.repo, 'commit', '-qam', 'local');
   const before = f.snapshot();
   git(f.repo, 'config', 'rebase.backend', backend);
-  git(f.repo, 'config', 'core.logAllRefUpdates', 'true');
+  git(f.repo, 'config', 'core.logAllRefUpdates', String(reflog));
   git(f.repo, 'config', 'gpg.format', 'openpgp');
   git(f.repo, 'config', 'gpg.openpgp.program', path.join(f.root, 'missing-signer'));
   git(f.repo, 'config', 'commit.gpgsign', 'true');
@@ -725,6 +776,82 @@ test('in-flight Git diff drops its payload when the original device or owner los
     await assert.rejects(result, change === 'owner' ? /OWNER_CHANGED/ : /PERMISSION_DENIED/, change);
     assert.equal(d.checks.every(check => check()), false, change);
   }
+});
+
+test('Host discard validation matches read-only preview isolation when a repository configures textconv', async t => {
+  const f = await fixture(t);
+  const extraFile = path.join(f.repo, 'notes.md');
+  fs.writeFileSync(extraFile, 'notes base\n');
+  git(f.repo, 'add', 'notes.md');
+  git(f.repo, 'commit', '-qm', 'add notes');
+  fs.writeFileSync(path.join(f.repo, '.git', 'info', 'attributes'), '*.md diff=demo\n');
+  git(f.repo, 'config', 'diff.demo.textconv', 'echo TEXTCONV_TRANSFORMED #');
+  git(f.repo, 'config', 'diff.external', 'false');
+
+  const previewDiffs = async () => {
+    const admission = { owner: 'owner', assertCurrent() {} } as unknown as GitReadAdmission;
+    const backend = createReadOnlyReviewBackend(admission, new AbortController().signal, performance.now() + 10_000);
+    try {
+      return await withGitExecutionBackend(backend, async () => {
+        const status = await readStatus(f.writer.scope);
+        return (await readDiffs(status.scope, status)).unstaged;
+      });
+    } finally {
+      await backend.dispose();
+    }
+  };
+
+  fs.appendFileSync(f.file, 'seen single edit\n');
+  const singleDiff = (await previewDiffs()).find(item => item.path === 'guide.md');
+  assert.ok(singleDiff);
+  assert.doesNotMatch(singleDiff.rawPatch, /TEXTCONV_TRANSFORMED/);
+  const singleResult = await f.writes.write('git-review:discard-file', {
+    sessionId: 'task',
+    targets: [discardTargetFromDiff(singleDiff)],
+    expectedRepoRoot: f.repo,
+  });
+  assert.ok('operation' in singleResult && 'failed' in singleResult.operation);
+  assert.deepEqual(singleResult.operation.failed, []);
+  assert.deepEqual(singleResult.operation.succeeded, ['guide.md']);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), '# Guide\none\ntwo\n');
+
+  fs.appendFileSync(f.file, 'seen batch edit\n');
+  fs.appendFileSync(extraFile, 'seen notes edit\n');
+  const batchDiffs = await previewDiffs();
+  const batchTargets = batchDiffs
+    .filter(item => item.path === 'guide.md' || item.path === 'notes.md')
+    .map(discardTargetFromDiff);
+  assert.equal(batchTargets.length, 2);
+
+  fs.appendFileSync(f.file, 'unseen external edit\n');
+  const partialResult = await f.writes.write('git-review:discard-all', {
+    sessionId: 'task',
+    targets: batchTargets,
+    expectedRepoRoot: f.repo,
+  });
+  assert.ok('operation' in partialResult && 'failed' in partialResult.operation);
+  assert.deepEqual(partialResult.operation.succeeded, ['notes.md']);
+  assert.equal(partialResult.operation.failed.length, 1);
+  assert.equal(partialResult.operation.failed[0]?.path, 'guide.md');
+  assert.match(partialResult.operation.failed[0]?.error ?? '', /diff is stale/);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), '# Guide\none\ntwo\nseen batch edit\nunseen external edit\n');
+  assert.equal(fs.readFileSync(extraFile, 'utf8'), 'notes base\n');
+
+  fs.appendFileSync(extraFile, 'seen second batch edit\n');
+  const cleanBatchDiffs = await previewDiffs();
+  const cleanBatchTargets = cleanBatchDiffs
+    .filter(item => item.path === 'guide.md' || item.path === 'notes.md')
+    .map(discardTargetFromDiff);
+  const cleanResult = await f.writes.write('git-review:discard-all', {
+    sessionId: 'task',
+    targets: cleanBatchTargets,
+    expectedRepoRoot: f.repo,
+  });
+  assert.ok('operation' in cleanResult && 'failed' in cleanResult.operation);
+  assert.deepEqual(cleanResult.operation.failed, []);
+  assert.deepEqual(cleanResult.operation.succeeded.sort(), ['guide.md', 'notes.md']);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), '# Guide\none\ntwo\n');
+  assert.equal(fs.readFileSync(extraFile, 'utf8'), 'notes base\n');
 });
 
 test('device reads refuse the execution row when a local session becomes SSH before dispatch', async t => {

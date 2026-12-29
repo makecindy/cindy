@@ -167,4 +167,76 @@ describe('ProviderShareApplyDialog', () => {
     const { toast } = await import('@/lib/toast');
     expect(toast.success).toHaveBeenCalledWith('providerShare.apply.withdrawn');
   });
+
+  describe('when a decision arrives before the pending reply', () => {
+    type Status = ProviderShareSettledEvent['state']['status'];
+    const stateOf = (requestId: string, status: Status) => ({
+      requestId, status, pairingCode: '4827', expiresAt: '2026-10-08T10:00:00Z',
+    });
+    const settle = (requestId: string, status: Status) => act(() => {
+      for (const listener of [...state.settledListeners]) listener({ state: stateOf(requestId, status), preview });
+    });
+
+    async function startSend() {
+      const replies: PromiseWithResolvers<unknown>[] = [];
+      state.command.mockImplementation((command: { action: string }) => {
+        if (command.action === 'preview') return Promise.resolve(preview);
+        const reply = Promise.withResolvers<unknown>();
+        replies.push(reply);
+        return reply.promise;
+      });
+      const callbacks = renderDialog();
+      fireEvent.click(await screen.findByRole('button', { name: 'providerShare.apply.send' }));
+      return { ...callbacks, replies };
+    }
+
+    it.each([
+      ['approved', 'done'],
+      ['rejected', 'rejected'],
+      ['expired', 'expired'],
+    ] as const)('shows %s once the reply names the same request', async (status, view) => {
+      const { replies } = await startSend();
+      settle('req-1', status);
+      settle('req-1', status);
+      expect(dialogState()).toBe('ask');
+      await act(async () => replies[0]!.resolve(stateOf('req-1', 'pending')));
+      expect(dialogState()).toBe(view);
+      expect(isProviderShareRequestTrackedByDialog('req-1')).toBe(false);
+    });
+
+    it('closes when the request was already withdrawn', async () => {
+      const { onClose, replies } = await startSend();
+      settle('req-1', 'withdrawn');
+      await act(async () => replies[0]!.resolve(stateOf('req-1', 'pending')));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps waiting when only another request was decided', async () => {
+      const { replies } = await startSend();
+      settle('req-other', 'approved');
+      await act(async () => replies[0]!.resolve(stateOf('req-1', 'pending')));
+      expect(dialogState()).toBe('wait');
+      settle('req-other', 'rejected');
+      expect(dialogState()).toBe('wait');
+      settle('req-1', 'approved');
+      expect(dialogState()).toBe('done');
+    });
+
+    it('does not carry a decision over from a failed attempt', async () => {
+      const { replies } = await startSend();
+      settle('req-1', 'expired');
+      await act(async () => replies[0]!.reject(ipcError('DEVICE_LINK_NOT_CONNECTED')));
+      expect(dialogState()).toBe('error');
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.apply.retry' }));
+      await act(async () => replies[1]!.resolve(stateOf('req-1', 'pending')));
+      expect(dialogState()).toBe('wait');
+    });
+
+    it('prefers a final reply over an earlier decision', async () => {
+      const { replies } = await startSend();
+      settle('req-1', 'expired');
+      await act(async () => replies[0]!.resolve(stateOf('req-1', 'approved')));
+      expect(dialogState()).toBe('done');
+    });
+  });
 });

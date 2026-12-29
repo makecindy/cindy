@@ -18,6 +18,30 @@ export class Pcm16Decoder {
   }
 }
 
+class StreamingPcmResampler {
+  private phase = 0;
+  private previous = 0;
+
+  constructor(private readonly inputRate: number, private readonly outputRate: number) {}
+
+  convert(input: Float32Array, final: boolean): Float32Array<ArrayBuffer> {
+    const end = (final ? input.length : input.length - 1) * this.outputRate;
+    const count = Math.max(0, Math.ceil((end - this.phase) / this.inputRate));
+    const output = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      const index = Math.floor(this.phase / this.outputRate);
+      const fraction = (this.phase - index * this.outputRate) / this.outputRate;
+      const left = index < 0 ? this.previous : input[index];
+      const right = input[index + 1] ?? left;
+      output[i] = left + (right - left) * fraction;
+      this.phase += this.inputRate;
+    }
+    this.phase -= input.length * this.outputRate;
+    if (input.length) this.previous = input[input.length - 1];
+    return output;
+  }
+}
+
 export interface SpeechPlayer {
   playedMilliseconds?(): number;
   play(
@@ -62,6 +86,7 @@ export class PcmSpeechPlayer implements SpeechPlayer {
     let sampleRate: number;
     let decoded: Float32Array<ArrayBuffer> | undefined;
     if (typeof audio === 'number') {
+      if (!Number.isInteger(audio) || audio < 3_000 || audio > 384_000) throw new Error('Invalid speech audio');
       sampleRate = audio;
     } else {
       if (audio.format !== 'mp3' || !audio.data.byteLength || audio.data.byteLength > MAX_ENCODED_SPEECH_BYTES)
@@ -81,6 +106,11 @@ export class PcmSpeechPlayer implements SpeechPlayer {
         decoded = mono;
       }
     }
+    const outputRate = decoded ? sampleRate : this.context.sampleRate;
+    const resampler = sampleRate !== outputRate
+      ? new StreamingPcmResampler(sampleRate, outputRate)
+      : undefined;
+    const partLength = Math.round(sampleRate / 10);
     let nextAt = this.context.currentTime;
     let started = false;
     this.updateContext();
@@ -89,14 +119,17 @@ export class PcmSpeechPlayer implements SpeechPlayer {
       const chunk = decoded ? null : await read();
       await this.waitUntilRunning(generation);
       const samples = decoded ?? decoder.decode(chunk!.pcm);
-      const partLength = Math.round(sampleRate / 10);
-      for (let offset = 0; offset < samples.length; offset += partLength) {
+      const flushTail = resampler && chunk?.done && samples.length === 0;
+      for (let offset = 0; offset < samples.length || (offset === 0 && flushTail); offset += partLength) {
+        const input = samples.subarray(offset, offset + partLength);
+        const final = !!chunk?.done && offset + input.length === samples.length;
+        const part = resampler ? resampler.convert(input, final) : input;
+        if (!part.length) continue;
         while (nextAt - this.context.currentTime > 0.3) {
           await new Promise((resolve) => setTimeout(resolve, 25));
           await this.waitUntilRunning(generation);
         }
-        const part = samples.subarray(offset, offset + partLength);
-        const buffer = this.context.createBuffer(1, part.length, sampleRate);
+        const buffer = this.context.createBuffer(1, part.length, outputRate);
         buffer.copyToChannel(part, 0);
         const source = this.context.createBufferSource();
         source.buffer = buffer;
@@ -106,26 +139,29 @@ export class PcmSpeechPlayer implements SpeechPlayer {
           this.sources.delete(source);
           source.disconnect();
         };
-        nextAt = Math.max(nextAt, this.context.currentTime + 0.015);
+        const now = this.context.currentTime;
+        if (!started || nextAt < now) nextAt = now + 0.015;
         const level = Math.min(
           1,
           Math.sqrt(part.reduce((sum, value) => sum + value * value, 0) / part.length) * 5,
         );
+        const startFrame = Math.round(nextAt * outputRate);
+        const startAt = startFrame / outputRate;
         const timer = setTimeout(
           () => {
             this.timers.delete(timer);
             if (generation === this.generation && !this.paused) this.onLevel(level);
           },
-          Math.max(0, nextAt - this.context.currentTime) * 1000,
+          Math.max(0, startAt - this.context.currentTime) * 1000,
         );
         this.timers.add(timer);
-        source.start(nextAt);
-        this.playedSegments.push({ at: nextAt, duration: part.length / sampleRate });
+        source.start(startAt);
+        this.playedSegments.push({ at: startAt, duration: part.length / outputRate });
         if (!started) {
           started = true;
           onStarted?.();
         }
-        nextAt += part.length / sampleRate;
+        nextAt = (startFrame + part.length) / outputRate;
       }
       if (decoded || chunk?.done) break;
     }

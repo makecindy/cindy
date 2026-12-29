@@ -105,6 +105,97 @@ describe('remote agent installer', () => {
     expect(BOOTSTRAP_SH).toContain('sh "$INSTALLER_TMP" --release "$CODEX_RELEASE"');
   });
 
+  it.each(['missing', 'broken', 'complete', 'incomplete archive', 'interrupted extraction', 'install fails', 'rollback fails'])(
+    'checks bundled npm before installing Claude Code (%s)',
+    (scenario) => {
+      const home = mkdtempSync(path.join(os.tmpdir(), 'cindy npm-'));
+      try {
+        const run = (setup: string) => {
+          const result = spawnSync(bash, ['-s', '--', 'claude-code', 'v1', '22.13.0', 'https://example.invalid', '', '1.2.3'], {
+            cwd: home, encoding: 'utf8', windowsHide: true, timeout: 15_000,
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+            input: [
+              'export HOME="$PWD" PATH="$PWD/system:$PATH"',
+              'uname() { if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi; }',
+              'curl() { echo download >> "$HOME/downloads"; cp "$HOME/release.tgz" "$5"; }',
+              'wget() { return 1; }',
+              setup, BOOTSTRAP_SH,
+            ].join('\n'),
+          });
+          if (result.error) throw result.error;
+          return result;
+        };
+        const failed = scenario === 'incomplete archive' || scenario === 'interrupted extraction';
+        const moveFailed = scenario === 'install fails' || scenario === 'rollback fails';
+        const result = run([
+          'set -e',
+          'bin=.xdt-server/v1/node/bin',
+          'mkdir -p "$bin" system release/bin',
+          'printf \'#!/bin/sh\\necho system >> "$HOME/system-used"\\nexit 1\\n\' > system/node',
+          'cp system/node system/npm',
+          'printf "#!/bin/sh\\necho 22.13.0\\n" > release/bin/node',
+          'cat > release/bin/npm <<\'EOF\'',
+          '#!/bin/sh',
+          '[ "$(node -p process.versions.node)" = 22.13.0 ] || exit 1',
+          'if [ "$1" = --version ]; then echo 10.0.0; exit 0; fi',
+          '[ "$1" = install ] || exit 1',
+          'mkdir -p node_modules/.bin',
+          'printf "#!/bin/sh\\necho 1.2.3\\n" > node_modules/.bin/claude',
+          'chmod +x node_modules/.bin/claude',
+          'EOF',
+          'chmod +x system/* release/bin/*',
+          failed ? '' : 'cp release/bin/node "$bin/node"',
+          'echo old > "$bin/old"',
+          scenario === 'complete' ? 'cp release/bin/npm "$bin/npm"' : '',
+          scenario === 'broken' ? 'printf "#!/bin/sh\\nexit 1\\n" > "$bin/npm"; chmod +x "$bin/npm"' : '',
+          scenario === 'incomplete archive' ? 'rm release/bin/npm' : '',
+          'tar -czf release.tgz release',
+          moveFailed ? 'mv() { [ "$1" != "$STAGE/new" ] && ' +
+            (scenario === 'rollback fails' ? '[ "$1" != "$STAGE/old" ] && ' : '') + 'command mv "$@"; }' : '',
+          scenario === 'interrupted extraction' ? 'tar() { command tar "$@"; return 1; }' : '',
+          'set +e',
+        ].join('\n'));
+
+        const install = path.join(home, '.xdt-server', 'v1');
+        if (moveFailed) {
+          expect(result.status, result.stdout + result.stderr).toBe(7);
+          const stages = readdirSync(install).filter(name => name.startsWith('.node-stage.'));
+          const rollbackFailed = scenario === 'rollback fails';
+          expect(stages).toHaveLength(rollbackFailed ? 1 : 0);
+          const location = rollbackFailed ? stages[0] + '/old' : 'node';
+          if (rollbackFailed) expect(result.stdout).toContain('/.xdt-server/v1/' + location);
+          expect(existsSync(path.join(install, location, 'bin', 'old'))).toBe(true);
+          const check = spawnSync(bash, ['-c', './' + location + '/bin/node -p process.versions.node'], {
+            cwd: install, encoding: 'utf8', windowsHide: true, timeout: 5_000,
+          });
+          expect(check.status).toBe(0);
+          expect(check.stdout.trim()).toBe('22.13.0');
+          return;
+        }
+        const cached = scenario === 'complete';
+        expect(result.status, result.stdout + result.stderr).toBe(failed ? 7 : 0);
+        expect(existsSync(path.join(install, 'node', 'bin', 'old'))).toBe(cached || failed);
+        expect(existsSync(path.join(install, '.installed-claude-code'))).toBe(!failed);
+        expect(existsSync(path.join(home, 'system-used'))).toBe(false);
+        if (failed) {
+          expect(existsSync(path.join(install, 'node', 'bin', 'node'))).toBe(false);
+          expect(run('').status).toBe(scenario === 'interrupted extraction' ? 0 : 7);
+        } else {
+          expect(result.stdout).toContain('READY 1.2.3');
+          const ready = run('');
+          expect(ready.stdout).toContain('READY 1.2.3');
+          expect(ready.stdout).not.toContain('NODE_CACHED');
+          expect(ready.stdout).not.toContain('NODE_INSTALL_START');
+          const downloads = path.join(home, 'downloads');
+          if (cached) expect(existsSync(downloads)).toBe(false);
+          else expect(readFileSync(downloads, 'utf8').trim()).toBe('download');
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('keeps the generated bootstrap valid bash', () => {
     const result = spawnSync(bash, ['-n'], { input: BOOTSTRAP_SH, encoding: 'utf8' });
     expect(result.error).toBeUndefined();
@@ -129,6 +220,7 @@ describe('remote agent installer', () => {
       };
       stub('node', 'echo 22.13.0');
       stub('npm', [
+        'if [ "$1" = --version ]; then echo 10.0.0; exit 0; fi',
         'echo run >> "$HOME/calls"',
         "awk 'BEGIN { for (i=0; i<205; i++) print \"fixture-private-path\" }'",
         `echo "npm ${prefix} code ${code}" >&2`,
@@ -157,7 +249,8 @@ describe('remote agent installer', () => {
       expect(readFileSync(path.join(root, 'calls'), 'utf8').trim().split(/\r?\n/)).toHaveLength(conflict ? 1 : 2);
       expect(existsSync(path.join(dir, '.installed-claude-code'))).toBe(false);
       if (conflict) expect(JSON.stringify(events)).not.toContain('fixture-private-path');
-      stub('npm', `mkdir -p node_modules/.bin
+      stub('npm', `if [ "$1" = --version ]; then echo 10.0.0; exit 0; fi
+mkdir -p node_modules/.bin
 printf '#!/bin/sh\\necho ${PINNED_CLAUDE_CODE_VERSION}\\n' > node_modules/.bin/claude
 chmod +x node_modules/.bin/claude`);
       expect((await installRemoteAgent(host, 'claude-code')).ready).toBe(true);
@@ -183,6 +276,7 @@ chmod +x node_modules/.bin/claude`);
       };
       stub('node', 'echo 22.13.0');
       stub('npm', [
+        'if [ "$1" = --version ]; then echo 10.0.0; exit 0; fi',
         `if [ -f node_modules/@anthropic-ai/claude-code/bin/claude.exe ]; then echo kept > "$HOME/observed"; else echo wiped > "$HOME/observed"; fi`,
         'mkdir -p node_modules/@anthropic-ai/claude-code/bin node_modules/.bin',
         `printf '#!/bin/sh\\nprintf "${PINNED_CLAUDE_CODE_VERSION}\\\\n"\\n' > node_modules/@anthropic-ai/claude-code/bin/claude.exe`,
@@ -209,9 +303,15 @@ chmod +x node_modules/.bin/claude`);
           return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
         },
       };
-      const result = await installRemoteAgent(host, 'claude-code');
+      const events: unknown[] = [];
+      const result = await installRemoteAgent(host, 'claude-code', event => events.push(event));
       expect(readFileSync(path.join(root, 'observed'), 'utf8').trim()).toBe(expected);
       expect(result.ready).toBe(true);
+      const logs = events
+        .map(event => (event as { kind?: string; line?: string }))
+        .filter(event => event.kind === 'install-log')
+        .map(event => event.line ?? '');
+      expect(logs.some(line => line.includes('NFS') || line.includes('.nfs'))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -233,6 +333,7 @@ chmod +x node_modules/.bin/claude`);
       };
       stub('node', 'echo 22.13.0');
       stub('npm', [
+        'if [ "$1" = --version ]; then echo 10.0.0; exit 0; fi',
         'if [ -e node_modules/@anthropic-ai/.claude-code-stale ]; then echo not-quarantined > "$HOME/observed"; else echo quarantined > "$HOME/observed"; fi',
         'mkdir -p node_modules/.bin',
         `printf '#!/bin/sh\\nprintf "${PINNED_CLAUDE_CODE_VERSION}\\\\n"\\n' > node_modules/.bin/claude`,
@@ -250,11 +351,18 @@ chmod +x node_modules/.bin/claude`);
         },
       };
 
-      const result = await installRemoteAgent(host, 'claude-code');
+      const events: unknown[] = [];
+      const result = await installRemoteAgent(host, 'claude-code', event => events.push(event));
 
       expect(result.ready).toBe(true);
       expect(readFileSync(path.join(root, 'observed'), 'utf8').trim()).toBe('quarantined');
       expect(readdirSync(dir).some(entry => entry.startsWith('.anthropic-ai-retired-'))).toBe(true);
+      const logs = events
+        .map(event => (event as { kind?: string; line?: string }))
+        .filter(event => event.kind === 'install-log')
+        .map(event => event.line ?? '');
+      expect(logs.some(line => line.includes('.nfs') && line.includes('NFS') && line.toLowerCase().includes('local disk'))).toBe(true);
+      expect(logs.every(line => !line.includes(root))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -276,6 +384,7 @@ chmod +x node_modules/.bin/claude`);
       };
       stub('node', 'echo 22.13.0');
       stub('npm', [
+        'if [ "$1" = --version ]; then echo 10.0.0; exit 0; fi',
         'attempts=$(cat "$HOME/npm-attempts" 2>/dev/null || echo 0)',
         'attempts=$((attempts + 1))',
         'echo "$attempts" > "$HOME/npm-attempts"',

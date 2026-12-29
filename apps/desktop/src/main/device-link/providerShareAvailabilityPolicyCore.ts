@@ -6,23 +6,17 @@ import { captureProviderManagementScope } from '../provider-group/managementScop
 import { ownerScopedUserDataPath, activeOwnerScopeKey } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { createLogger } from '../logger.js';
+import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityErrorsCore.js';
 
+export { isShareAvailabilityNotFoundError };
 
-export function isShareAvailabilityNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; statusCode?: unknown; status?: unknown };
-  const status = typeof candidate.statusCode === 'number'
-    ? candidate.statusCode
-    : typeof candidate.status === 'number'
-      ? candidate.status
-      : undefined;
-  return candidate.code === 'NOT_FOUND' && status === 404;
-}
+const POOL_PREFIX = '!agent-net:';
 
 export function createAvailabilityPolicy(
   disableShareAvailability: (shareId: string) => Promise<void>,
-  options?: { assertWritable?: () => void },
+  options?: { assertWritable?: () => void; disableAgentNetPool?: (shareId: string) => Promise<void> },
 ) {
+
 const log = createLogger('provider-share-availability');
 const registry = createOverrideSettingsFile<{ shares: Record<string, string> | null }>({
   filePath: () => ownerScopedUserDataPath('provider-share-availability.json'), scopeKey: activeOwnerScopeKey,
@@ -54,10 +48,17 @@ function withAvailabilityPolicyLock<T>(work: () => Promise<T>): Promise<T> {
   tail = result.catch(() => undefined);
   return result;
 }
-async function rememberAvailabilityShare(shareId: string, providerId: string): Promise<void> {
+function hasAgentNetPoolRegistration(shareId: string): boolean {
+  registry.invalidateIfChanged();
+  const shares = registry.read().shares;
+  if (!shares) throw new Error('Shared standby registrations could not be read');
+  return Object.hasOwn(shares, POOL_PREFIX + shareId);
+}
+async function rememberAvailabilityShare(shareId: string, providerId: string, transport?: 'agent-net'): Promise<void> {
+  const key = transport === 'agent-net' ? POOL_PREFIX + shareId : shareId;
   await registry.updateAtomic(({ value }) => {
     if (value.shares === null) throw new Error('Shared standby registrations could not be read');
-    return { shares: { ...value.shares, [shareId]: providerId } };
+    return { shares: { ...value.shares, [key]: providerId } };
   });
 }
 function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work: () => Promise<T>): Promise<T> {
@@ -73,7 +74,10 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
       for (const [id] of shares) {
         options?.assertWritable?.();
         try {
-          await disableShareAvailability(id);
+          if (id.startsWith(POOL_PREFIX)) {
+            if (!options?.disableAgentNetPool) throw new Error('Native pool revocation is unavailable');
+            await options.disableAgentNetPool(id.slice(POOL_PREFIX.length));
+          } else await disableShareAvailability(id);
         } catch (error) {
           if (!isShareAvailabilityNotFoundError(error)) throw error;
           log.debug('shared standby registration already absent on server; pruning stale entry');
@@ -100,5 +104,5 @@ function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work:
   });
 }
 
-return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation };
+return { withAvailabilityPolicyLock, rememberAvailabilityShare, withAvailabilityPolicyMutation, hasAgentNetPoolRegistration };
 }

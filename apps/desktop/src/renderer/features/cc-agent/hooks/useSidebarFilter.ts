@@ -26,6 +26,8 @@ import {
   persistHideIm,
   loadHideTaskCreated,
   persistHideTaskCreated,
+  loadHideGroupChat,
+  persistHideGroupChat,
   loadPluginSources,
   persistPluginSources,
   pluginSourcesStorageKey,
@@ -53,6 +55,7 @@ import {
   HIDE_AUTOMATIONS_KEYS,
   HIDE_IM_KEYS,
   HIDE_TASK_CREATED_KEYS,
+  HIDE_GROUP_CHAT_KEYS,
   HIDE_EMPTY_PROJECTS_KEY,
   STATUS_KEY,
   GROUP_BY_KEY,
@@ -135,6 +138,8 @@ export interface UseSidebarFilterReturn {
   setHideIm?: (hide: boolean) => void;
   hideTaskCreated: boolean;
   setHideTaskCreated: (hide: boolean) => void;
+  hideGroupChat?: boolean;
+  setHideGroupChat?: (hide: boolean) => void;
   hideEmptyProjects?: boolean;
   setHideEmptyProjects?: (hide: boolean) => void;
   creatorOptions: readonly TaskBotIdentity[];
@@ -342,7 +347,7 @@ export function useSidebarFilter(
   projectKeyScope: ProjectKeyComparisonScope = window.electronAPI.platform,
 ): UseSidebarFilterReturn & {
   captureProjectFilter: (projectKey: string) => (() => Promise<void>) | undefined;
-  inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated'>;
+  inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'hideGroupChat'>;
 } {
   const { mode } = useTaskListMode();
   const [hideAutomations, setHideAutomationsState, inboxHideAutomations] = useModeFilterState(mode, loadHideAutomations, scope => HIDE_AUTOMATIONS_KEYS[scope]);
@@ -359,6 +364,11 @@ export function useSidebarFilter(
   const setHideTaskCreated = useStableCallback((hide: boolean) => {
     setHideTaskCreatedState(hide);
     persistHideTaskCreated(hide, mode);
+  });
+  const [hideGroupChat, setHideGroupChatState, inboxHideGroupChat] = useModeFilterState(mode, loadHideGroupChat, scope => HIDE_GROUP_CHAT_KEYS[scope]);
+  const setHideGroupChat = useStableCallback((hide: boolean) => {
+    setHideGroupChatState(hide);
+    persistHideGroupChat(hide, mode);
   });
   const [hideEmptyProjects, setHideEmptyProjectsState] = useModeFilterState(
     mode, loadHideEmptyProjects, scope => sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, scope),
@@ -804,9 +814,9 @@ export function useSidebarFilter(
   });
 
   const isSessionContentFiltered =
-    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || Array.isArray(creators) || hideAutomations || hideIm || hideTaskCreated || pluginSources !== 'all';
+    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideIm || hideTaskCreated || hideGroupChat || pluginSources !== 'all';
 
-  const isFilterActive = isSessionContentFiltered || (groupBy === 'project' && hideEmptyProjects) || groupBy !== 'project' || sortBy !== 'recency';
+  const isFilterActive = isSessionContentFiltered || (groupBy !== 'flat' && hideEmptyProjects) || groupBy !== 'project' || sortBy !== 'recency';
 
   const inbox = useMemo(() => {
     const visibleProjects = removeProjectsFromFilter(inboxProjects, hiddenProjectKeys, projectKeyScope);
@@ -819,8 +829,9 @@ export function useSidebarFilter(
       hideAutomations: inboxHideAutomations,
       hideIm: inboxHideIm,
       hideTaskCreated: inboxHideTaskCreated,
+      hideGroupChat: inboxHideGroupChat,
     };
-  }, [inboxProjects, hiddenProjectKeys, projectKeyScope, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated]);
+  }, [inboxProjects, hiddenProjectKeys, projectKeyScope, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated, inboxHideGroupChat]);
 
   return {
     inbox,
@@ -830,6 +841,8 @@ export function useSidebarFilter(
     setHideIm,
     hideTaskCreated,
     setHideTaskCreated,
+    hideGroupChat,
+    setHideGroupChat,
     hideEmptyProjects,
     setHideEmptyProjects,
     creators,

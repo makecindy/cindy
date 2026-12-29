@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { useWallpaper } from '@/theme/wallpaper';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
@@ -135,7 +135,7 @@ function SwipeableSessionRowInner({
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  const handledIm = inboxMode && isHandledImTask(session);
+  const handledIm = inboxMode && isHandledCompletedTask(session);
   const completeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   const instanceId = useId();

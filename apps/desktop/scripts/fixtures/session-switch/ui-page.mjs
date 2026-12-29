@@ -67,7 +67,7 @@ export default {
     await page.evaluate(() => {
       for (const id of ['long', 'lead', 'long']) document.querySelector('[data-testid="' + id + '"]').click();
     });
-    await page.getByText('已完成 long 的本组测量。', { exact: false }).last().waitFor();
+    await page.locator('[data-pane="long"] .msg-stream-items').getByText('已完成 long 的本组测量。', { exact: false }).last().waitFor();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.deepEqual(await page.locator('[data-pane]').evaluateAll(nodes => nodes.map(n => n.dataset.pane)), ['long']);
     await ui.capture('last-switch');

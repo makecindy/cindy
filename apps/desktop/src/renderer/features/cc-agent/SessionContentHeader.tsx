@@ -1,11 +1,12 @@
 import { readBindingActionState } from './lib/sessionBindingAction';
+import { pickMoveProjectFolder, registerProjectFolderForMove, type MoveProjectFolderPick } from './lib/moveSessionToProjectFolder';
 import { SessionProjectMenuButton } from './sidebar/SessionProjectMenuButton';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionDeviceIndicator } from './SessionDeviceIndicator';
-import { SessionTaskMenu } from './sidebar/SessionTaskMenu';
+import { SessionTaskMenu, isUnlandedCreationPreview } from './sidebar/SessionTaskMenu';
 import { PluginUiSlot } from '@/cindy-brain/PluginUiContributions';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowLeft, Ellipsis, MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -51,7 +52,7 @@ import {
   getVisibleSidebarSessionIds,
   pickSessionIdAfterRemoval,
 } from './lib/sessionRemovalNavigation';
-import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { GitContextBadge } from './GitContextBadge';
 import { OrcaRemoteLeadBadge } from './OrcaRemoteLeadBadge';
 import { SessionOriginChip } from './SessionOriginChip';
@@ -77,7 +78,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
-import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import {
   removeOfflineInboxIntent,
   useOfflineInboxIntent,
@@ -151,6 +152,10 @@ export function SessionContentHeader({
     [sessions, remoteProjectSessions],
   );
   const session = routeSessionById.get(sessionProp.id) ?? sessionProp;
+  const previewOnly = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => (session.deviceLinkDeviceId ? isUnlandedCreationPreview(session) : false),
+  );
   const sharedGuest = isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const { runningSessionIds } = useSessionRunningStatus(session.id, { registerViewed: false });
   const { confirm: confirmDialog, confirmThree } = useConfirmDialog();
@@ -164,6 +169,7 @@ export function SessionContentHeader({
   const isEmpty = isEmptyDraftSession(session);
   const remoteWritesBlocked =
     readOnly || sharedGuest || remoteSessionUnavailable || isRemoteSessionWriteBlocked(session);
+  const remoteActionsBlocked = remoteWritesBlocked || previewOnly;
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
     taskListMode === 'inbox' &&
@@ -188,7 +194,11 @@ export function SessionContentHeader({
   const displayTitle =
     getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)?.trim() ||
     t('ccAgent.sessionHeader.untitled');
-  const [isEditing, setIsEditing] = useState(false);
+  const titleKey = JSON.stringify([session.deviceLinkDeviceId ?? null, session.id]);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState('');
+  const committedRef = useRef(false);
+  const isEditing = editingKey === titleKey;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
@@ -196,6 +206,9 @@ export function SessionContentHeader({
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
   const snoozeAction = useSessionSnooze(session);
   useEffect(() => {
+    setEditingKey(null);
+    setEditValue('');
+    committedRef.current = true;
     setMenuOpen(false);
     setTagEditorOpen(false);
     setSnoozePickerOpen(false);
@@ -217,22 +230,19 @@ export function SessionContentHeader({
       }}
     />
   );
-  const [editValue, setEditValue] = useState(displayTitle);
-  const committedRef = useRef(false);
-
   const showRemoteWriteBlockedToast = useCallback(() => {
     toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
   }, [t]);
 
   const startEdit = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteActionsBlocked) {
       showRemoteWriteBlockedToast();
       return;
     }
     setEditValue(displayTitle);
     committedRef.current = false;
-    setIsEditing(true);
-  }, [displayTitle, remoteWritesBlocked, showRemoteWriteBlockedToast]);
+    setEditingKey(titleKey);
+  }, [displayTitle, remoteActionsBlocked, showRemoteWriteBlockedToast, titleKey]);
 
   const titleManualDrag = useManualWindowDrag();
 
@@ -241,9 +251,9 @@ export function SessionContentHeader({
       if (committedRef.current) return;
       committedRef.current = true;
       const trimmed = raw.trim();
-      setIsEditing(false);
+      setEditingKey(null);
       const unchanged = !trimmed || trimmed === session.title || trimmed === displayTitle;
-      if (remoteWritesBlocked) {
+      if (remoteActionsBlocked) {
         if (!unchanged) showRemoteWriteBlockedToast();
         return;
       }
@@ -261,8 +271,9 @@ export function SessionContentHeader({
     },
     [
       displayTitle,
-      remoteWritesBlocked,
+      remoteActionsBlocked,
       session.id,
+      session.deviceLinkDeviceId,
       session.title,
       patchLocal,
       showRemoteWriteBlockedToast,
@@ -271,7 +282,7 @@ export function SessionContentHeader({
   );
 
   const handleTogglePin = useCallback(async () => {
-    if (remoteWritesBlocked) {
+    if (remoteActionsBlocked) {
       showRemoteWriteBlockedToast();
       return;
     }
@@ -288,7 +299,7 @@ export function SessionContentHeader({
   }, [
     isPinned,
     patchLocal,
-    remoteWritesBlocked,
+    remoteActionsBlocked,
     session.id,
     session.pinnedAt,
     showRemoteWriteBlockedToast,
@@ -314,12 +325,12 @@ export function SessionContentHeader({
   }, { enabled: canShowTaskMenu });
 
   const handleOpenInNewWindow = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteActionsBlocked) {
       showRemoteWriteBlockedToast();
       return;
     }
     void window.electronAPI.maker.openSessionInNewWindow(session.id, session.deviceLinkDeviceId);
-  }, [remoteWritesBlocked, session.deviceLinkDeviceId, session.id, showRemoteWriteBlockedToast]);
+  }, [remoteActionsBlocked, session.deviceLinkDeviceId, session.id, showRemoteWriteBlockedToast]);
 
   const [newProjectTask, setNewProjectTask] = useState<Pick<Session, 'id' | 'orcaRole'> | null>(null);
   const closeNewProjectDialog = useCallback((open: boolean) => {
@@ -346,11 +357,13 @@ export function SessionContentHeader({
       }
 
       let targetWorkingDir = target.kind === 'project' ? target.workingDir : undefined;
+      let moveProjectRegistration: MoveProjectFolderPick | null = null;
       if (target.kind === 'browseProject') {
         try {
-          const result = await window.electronAPI.showOpenDirectoryDialog();
-          if (result.canceled || !result.path) return;
-          targetWorkingDir = result.path;
+          const picked = await pickMoveProjectFolder();
+          if (!picked) return;
+          targetWorkingDir = picked.workingDir;
+          moveProjectRegistration = picked;
         } catch (err) {
           log.warn('[session move to project] directory picker failed', err);
           toast.error(t('ccAgent.sidebar.sessionMenu.moveToProjectFailed'));
@@ -362,6 +375,18 @@ export function SessionContentHeader({
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
+      const registerPickedProject = async () => {
+        if (!moveProjectRegistration) return true;
+        try {
+          return await registerProjectFolderForMove(moveProjectRegistration);
+        } catch (err) {
+          log.warn('[session move to project] project registration failed', err);
+          const feedback = sessionMoveFailureFeedback(target.kind, err);
+          if (feedback.level === 'warning') toast.warning(t(feedback.key));
+          else toast.error(t(feedback.key));
+          return false;
+        }
+      };
       const move = async () => {
         const moved = await sessionService.update(session.id, request);
         patchLocal(session.id, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
@@ -388,6 +413,7 @@ export function SessionContentHeader({
         const name = taskMoveTargetName(t, targetWorkingDir, projectOptions);
         const choice = await askRunningTaskMove(confirmThree, t, name);
         if (!choice) return;
+        if (!(await registerPickedProject())) return;
         moveTaskAfterTurn({
           sessionId: session.id,
           memberIds: members,
@@ -401,6 +427,7 @@ export function SessionContentHeader({
         return;
       }
 
+      if (!(await registerPickedProject())) return;
       await moveTaskNow(session.id, null, move).catch(reportFailure);
     },
     [confirmThree, patchLocal, projectOptions, session, t],
@@ -408,6 +435,10 @@ export function SessionContentHeader({
 
   const [shareExportOpen, setShareExportOpen] = useState(false);
   const handleArchive = useCallback(async (action: 'archive' | 'complete' = 'archive') => {
+    if (previewOnly) {
+      showRemoteWriteBlockedToast();
+      return;
+    }
     if (remoteWritesBlocked && action === 'archive' && canQueueOfflineArchive) {
       await queueOfflineArchive(session, session.id);
       return;
@@ -461,6 +492,7 @@ export function SessionContentHeader({
     canQueueOfflineArchive,
     confirmTaskArchive,
     markSessionsRead,
+    previewOnly,
     queueOfflineArchive,
     remoteWritesBlocked,
     runSessionAction,
@@ -471,6 +503,10 @@ export function SessionContentHeader({
   ]);
 
   const handleUnarchive = useCallback(async () => {
+    if (previewOnly) {
+      showRemoteWriteBlockedToast();
+      return;
+    }
     if (canUndoOfflineComplete && session.deviceLinkDeviceId) {
       try {
         await removeOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
@@ -486,6 +522,7 @@ export function SessionContentHeader({
     await unarchiveSession(session.id);
   }, [
     canUndoOfflineComplete,
+    previewOnly,
     remoteWritesBlocked,
     session.deviceLinkDeviceId,
     session.id,
@@ -495,23 +532,30 @@ export function SessionContentHeader({
   ]);
 
   const handleDelete = useCallback(async () => {
-    if (remoteWritesBlocked) {
+    const deletion = capturePreviewDeletion(session);
+    if (deletion?.kind === 'blocked' || readOnly || sharedGuest || (remoteWritesBlocked && !deletion)) {
       showRemoteWriteBlockedToast();
       return;
     }
-    const warningKey = deleteWorktreeWarningKey(
+    const discardFailedPreview = deletion?.discard;
+    const warningKey = discardFailedPreview ? null : deleteWorktreeWarningKey(
       await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId),
     );
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.confirmDelete.title'),
       description:
         t('ccAgent.sidebar.confirmDelete.description') +
+        (isOrcaLeadSession(session) ? ' ' + t('ccAgent.sidebar.confirmDelete.collaborationHint') : '') +
         (warningKey ? ' ' + t(warningKey) : ''),
       confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
       confirmVariant: 'destructive',
     });
     if (!ok) return;
+    if (!discardFailedPreview && capturePreviewDeletion(session)) {
+      showRemoteWriteBlockedToast();
+      return;
+    }
     const visibleSessionIds = getVisibleSidebarSessionIds();
     const hasVisibleListContext = visibleSessionIds.includes(session.id);
     const nextSessionId = pickSessionIdAfterRemoval(
@@ -526,6 +570,7 @@ export function SessionContentHeader({
         : null;
     await runSessionAction(session.id, 'delete', {
       activeSessionId: session.id,
+      discardFailedPreview,
       deleteRedirectRoute,
       deleteTarget: session.sideChatPromoted ? 'task' : session.source === 'side-chat' ? 'side-chat' : undefined,
     });
@@ -534,9 +579,9 @@ export function SessionContentHeader({
     remoteWritesBlocked,
     routeSessionById,
     runSessionAction,
-    session.id,
-    session.sideChatPromoted,
-    session.source,
+    readOnly,
+    session,
+    sharedGuest,
     showRemoteWriteBlockedToast,
     t,
   ]);
@@ -581,7 +626,7 @@ export function SessionContentHeader({
           return true;
         case 'edit-task-tags':
           if (sharedGuest) return false;
-          if (remoteWritesBlocked) {
+          if (previewOnly || remoteWritesBlocked) {
             showRemoteWriteBlockedToast();
           } else {
             setTagEditorOpen(true);
@@ -589,7 +634,7 @@ export function SessionContentHeader({
           return true;
         case 'snooze-task':
           if (sharedGuest || isArchived || isInboxWorking) return false;
-          if (remoteWritesBlocked && !canOfflineInboxQueue) {
+          if (previewOnly || (remoteWritesBlocked && !canOfflineInboxQueue)) {
             showRemoteWriteBlockedToast();
           } else {
             setSnoozePickerOpen(true);
@@ -638,6 +683,7 @@ export function SessionContentHeader({
     isArchived,
     isEmpty,
     isInboxWorking,
+    previewOnly,
     remoteWritesBlocked,
     session.deviceLinkDeviceId,
     sharedGuest,
@@ -713,7 +759,7 @@ export function SessionContentHeader({
             onCommit={(raw) => void commitTitle(raw)}
             onCancel={() => {
               committedRef.current = true;
-              setIsEditing(false);
+              setEditingKey(null);
             }}
             containerClassName="w-72 max-w-[40vw]"
             inputClassName="h-7 text-sm font-medium text-foreground"
@@ -795,6 +841,7 @@ export function SessionContentHeader({
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
+            allowDeleteWhenWriteBlocked={!readOnly && !sharedGuest && menuOpen && capturePreviewDeletion(session)?.kind === 'discard'}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}
@@ -845,7 +892,7 @@ export function SessionContentHeader({
 
       <GitContextBadge session={session} />
 
-      {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
+      {tagEditorOpen && !previewOnly && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
 
       {snoozePickerOpen && !isArchived && !sharedGuest && (
         <SessionSnoozePickerDialog

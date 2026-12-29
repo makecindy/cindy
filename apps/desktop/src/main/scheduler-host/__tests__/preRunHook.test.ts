@@ -62,12 +62,118 @@ const payload: PreRunHookStdinPayload = {
 };
 
 describe('executePreRunHook', () => {
+  describe('UTF-8 output', () => {
+    async function capture(stdout: Buffer, stderr: Buffer, split: number, exitCode: number) {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      spawnOverride.fn = () => {
+        queueMicrotask(() => {
+          child.stdout.emit('data', stdout.subarray(0, split));
+          child.stderr.emit('data', stderr.subarray(0, split));
+          child.stdout.emit('data', stdout.subarray(split));
+          child.stderr.emit('data', stderr.subarray(split));
+          child.emit('close', exitCode);
+        });
+        return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      };
+      try {
+        return await executePreRunHook({ command: 'cindy-node-script "fixture.cjs"', stdinPayload: payload });
+      } finally {
+        spawnOverride.fn = null;
+      }
+    }
+
+    it.each([1, 2, 3, 4, 5, 6])('keeps interleaved streams separate at byte %i', async split => {
+      const result = await capture(Buffer.from('中😀文'), Buffer.from('错🛠误'), split, 1);
+      expect(result).toMatchObject({
+        stdout: '中😀文', stderr: '错🛠误', stdoutTruncated: false, stderrTruncated: false, decision: 'block',
+      });
+      expect(formatPreRunHookFailure(result)).toContain('错🛠误');
+    });
+
+    it.each([0, 1])('counts original bytes for a recheck marker ending at the cap plus %i', async extra => {
+      const marker = '\nCINDY_RECHECK_PENDING=r1\n';
+      const prefix = '界' + 'x'.repeat(8192 + extra - Buffer.byteLength('界' + marker));
+      const result = await capture(Buffer.from(prefix + marker), Buffer.alloc(0), 1, 0);
+      expect(result.stdout).toBe(prefix + '\n');
+      expect(result.stdoutTruncated).toBe(false);
+      expect(result.recheckPending).toBe(extra ? undefined : true);
+    });
+
+    it('flushes incomplete sequences at close and applies the output cap to the final text', async () => {
+      const tail = Buffer.from([0xe4, 0xb8]);
+      const result = await capture(Buffer.concat([Buffer.alloc(8192, 120), tail]), tail, 1, 0);
+      expect(result).toMatchObject({
+        stdout: 'x'.repeat(8192), stdoutTruncated: true, stderr: '\uFFFD', stderrTruncated: false,
+      });
+    });
+
+    it.runIf(process.platform === 'win32')('decodes split GB18030 cmd.exe stderr without mojibake on Windows shell hooks', async () => {
+      const gbkStderr = Buffer.from([
+        0x27, 0x6e, 0x6f, 0x64, 0x65, 0x27, 0x20,
+        0xb2, 0xbb, 0xca, 0xc7, 0xc4, 0xda, 0xb2, 0xbf, 0xbb, 0xf2, 0xcd, 0xe2, 0xb2, 0xbf, 0xc3, 0xfc, 0xc1, 0xee,
+      ]);
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      spawnOverride.fn = () => {
+        queueMicrotask(() => {
+          child.stderr.emit('data', gbkStderr.subarray(0, 8));
+          child.stderr.emit('data', gbkStderr.subarray(8));
+          child.emit('close', 1);
+        });
+        return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      };
+      try {
+        const result = await executePreRunHook({ command: 'echo check', stdinPayload: payload });
+        expect(result.stderr).toBe("'node' 不是内部或外部命令");
+        expect(formatPreRunHookFailure(result)).toContain("'node' 不是内部或外部命令");
+      } finally {
+        spawnOverride.fn = null;
+      }
+    });
+  });
+
   it.each([0, 1, 2])('only successful exits can attest healthy checks (exit %s)', async (exitCode) => {
     const result = await executePreRunHook({
       command: `node -e "console.log('CINDY_PRECHECK_OK'); process.exit(${exitCode})"`,
       stdinPayload: payload,
     });
     expect(result.checkSucceeded).toBe(exitCode === 1 ? undefined : true);
+  });
+
+  it.each([
+    ['exact line', 'report\nCINDY_RECHECK_PENDING=r1\ndetail\n', 0, true, false],
+    ['different run', 'CINDY_RECHECK_PENDING=old\n', 0, false, false],
+    ['extra characters', 'CINDY_RECHECK_PENDING=r1 \n', 0, false, false],
+    ['duplicate', 'CINDY_RECHECK_PENDING=r1\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
+    ['marker before the cap', 'CINDY_RECHECK_PENDING=r1\r\n' + 'x'.repeat(8200), 0, true, true],
+    ['marker past the byte cap', '界'.repeat(2800) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, false],
+    ['marker cut in half', 'x'.repeat(8190) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['line ending past the cap', 'x'.repeat(8167) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['duplicate past the cap', 'CINDY_RECHECK_PENDING=r1\n' + 'x'.repeat(8200) + '\nCINDY_RECHECK_PENDING=r1\n', 0, false, true],
+    ['skip', 'CINDY_RECHECK_PENDING=r1\n', 2, false, false],
+    ['failure', 'CINDY_RECHECK_PENDING=r1\n', 1, false, false],
+  ] as const)('reads recheck declarations from stdout: %s', async (scenario, stdout, exitCode, pending, truncated) => {
+    const outputExpression = stdout.split(/(x{100,}|界{100,})/u).map((part, index) => index % 2
+      ? `String.fromCodePoint(${part.codePointAt(0)}).repeat(${part.length})`
+      : `Buffer.from('${Buffer.from(part).toString('base64')}','base64').toString()`).join('+');
+    const result = await executePreRunHook({
+      command: `node -e "const input=JSON.parse(require('fs').readFileSync(0,'utf8')); if(input.recheckPendingSupported!==true) process.exit(8); process.stdout.write(${outputExpression},()=>process.exit(${exitCode}));"`,
+      stdinPayload: payload,
+    });
+    expect(result.exitCode).toBe(exitCode);
+    expect(result.recheckPending).toBe(pending ? true : undefined);
+    expect(result.stdoutTruncated).toBe(truncated);
+    if (scenario === 'exact line') expect(result.stdout).toBe('report\ndetail\n');
+    if (pending) expect(result.stdout).not.toContain('CINDY_RECHECK_PENDING');
+  });
+
+  it('keeps skip control lines when 2800 Chinese characters only exceed the byte limit', async () => {
+    const nextCheckAt = Date.now() + 60_000;
+    const result = await executePreRunHook({
+      command: `node -e "console.log('CINDY_PRECHECK_OK'); console.log('CINDY_NEXT_CHECK_AT=${nextCheckAt}'); console.log(String.fromCodePoint(30028).repeat(2800)); process.exitCode=2;"`,
+      stdinPayload: payload,
+    });
+    expect(result).toMatchObject({ exitCode: 2, decision: 'skip', checkSucceeded: true, nextCheckAt, stdoutTruncated: false });
+    expect(result.stdout).toContain('界'.repeat(2800));
   });
 
   it.runIf(process.platform !== 'win32')('exposes a user-installed gh only to the PR gate with Node already on PATH', async () => {

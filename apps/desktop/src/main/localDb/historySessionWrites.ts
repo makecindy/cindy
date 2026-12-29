@@ -10,7 +10,8 @@ export function installHistorySessionWriteCounters(db: Database.Database): void 
   db.exec(`
     CREATE TEMP TABLE IF NOT EXISTS history_session_writes (
       session_id TEXT PRIMARY KEY NOT NULL,
-      version INTEGER NOT NULL
+      version INTEGER NOT NULL,
+      hidden_edits INTEGER NOT NULL DEFAULT 0
     ) WITHOUT ROWID;
     CREATE TEMP TRIGGER IF NOT EXISTS history_session_writes_message_insert
     AFTER INSERT ON main.messages BEGIN ${bump('NEW.session_id')} END;
@@ -20,6 +21,15 @@ export function installHistorySessionWriteCounters(db: Database.Database): void 
       INSERT INTO temp.history_session_writes(session_id, version)
         SELECT OLD.session_id, 1 WHERE OLD.session_id IS NOT NEW.session_id
         ON CONFLICT(session_id) DO UPDATE SET version = version + 1;
+    END;
+    CREATE TEMP TRIGGER IF NOT EXISTS history_session_writes_message_hidden_edit
+    AFTER UPDATE OF content ON main.messages
+    WHEN length(OLD.content) IS length(NEW.content)
+      AND substr(OLD.content, -24) IS substr(NEW.content, -24)
+      AND OLD.content IS NOT NEW.content
+    BEGIN
+      INSERT INTO temp.history_session_writes(session_id, version, hidden_edits) VALUES (NEW.session_id, 1, 1)
+        ON CONFLICT(session_id) DO UPDATE SET version = version + 1, hidden_edits = hidden_edits + 1;
     END;
     CREATE TEMP TRIGGER IF NOT EXISTS history_session_writes_message_delete
     AFTER DELETE ON main.messages BEGIN ${bump('OLD.session_id')} END;

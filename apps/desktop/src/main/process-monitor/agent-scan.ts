@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
-import { buildClaudePathMarkers } from '../claude-orphan-reaper.js';
+import { buildClaudePathMarkers, registerClaudeEngineRootMarkers } from '../claude-orphan-reaper.js';
 import {
   listWin32ProcessesNative,
   type Win32NativeProcessInfo,
@@ -21,6 +21,7 @@ export interface OsProcessRow {
   ppid: number;
   state: string | null;
   cmdLineLower: string;
+  executablePath?: string | null;
   memoryKb: number;
   cpuPercent: number | null;
   cpuTimeMs: number | null;
@@ -82,24 +83,35 @@ const runtimeUserDataMarkers: { claude: string[]; codex: string[]; pi: string[] 
   pi: [],
 };
 
-export function registerUserDataMarkers(userDataPath: string): void {
-  const markersFor = (kind: 'claude-code' | 'codex' | 'pi'): string[] => {
-    const lower = userDataPath.toLowerCase();
-    const variants = new Set([lower.replace(/\\/g, '/'), lower.replace(/\//g, '\\')]);
-    const out: string[] = [];
-    const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
-    for (const v of variants) {
-      const sep = v.includes('\\') ? '\\' : '/';
-      for (const installSubdir of installSubdirs) {
-        out.push(`${v}${sep}${installSubdir}${sep}`);
-      }
-      out.push(`${v}${sep}agent-runtime${sep}${kind}${sep}`);
+const runtimeEngineRootMarkers: { claude: string[]; codex: string[] } = {
+  claude: [],
+  codex: [],
+};
+
+function markersForRoot(rootPath: string, kind: 'claude-code' | 'codex' | 'pi'): string[] {
+  const slashBase = rootPath.trim().replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  if (!rootPath.trim()) return [];
+  const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
+  const out: string[] = [];
+  for (const [base, sep] of [[slashBase, '/'], [slashBase.replace(/\//g, '\\'), '\\']] as const) {
+    for (const installSubdir of installSubdirs) {
+      out.push(`${base}${sep}${installSubdir}${sep}`);
     }
-    return out;
-  };
-  runtimeUserDataMarkers.claude = markersFor('claude-code');
-  runtimeUserDataMarkers.codex = markersFor('codex');
-  runtimeUserDataMarkers.pi = markersFor('pi');
+    out.push(`${base}${sep}agent-runtime${sep}${kind}${sep}`);
+  }
+  return out;
+}
+
+export function registerUserDataMarkers(userDataPath: string): void {
+  runtimeUserDataMarkers.claude = markersForRoot(userDataPath, 'claude-code');
+  runtimeUserDataMarkers.codex = markersForRoot(userDataPath, 'codex');
+  runtimeUserDataMarkers.pi = markersForRoot(userDataPath, 'pi');
+}
+
+export function registerEngineRootMarkers(engineRootPath: string): void {
+  runtimeEngineRootMarkers.claude = markersForRoot(engineRootPath, 'claude-code');
+  runtimeEngineRootMarkers.codex = markersForRoot(engineRootPath, 'codex');
+  registerClaudeEngineRootMarkers(engineRootPath);
 }
 
 export function classifyAgentCommandLine(
@@ -107,13 +119,15 @@ export function classifyAgentCommandLine(
 ): 'claude' | 'codex' | 'pi' | null {
   if (
     CLAUDE_MARKERS.some((m) => cmdLineLower.includes(m)) ||
-    runtimeUserDataMarkers.claude.some((m) => cmdLineLower.includes(m))
+    runtimeUserDataMarkers.claude.some((m) => cmdLineLower.includes(m)) ||
+    runtimeEngineRootMarkers.claude.some((m) => cmdLineLower.includes(m))
   ) {
     return 'claude';
   }
   if (
     CODEX_MARKERS.some((m) => cmdLineLower.includes(m)) ||
-    runtimeUserDataMarkers.codex.some((m) => cmdLineLower.includes(m))
+    runtimeUserDataMarkers.codex.some((m) => cmdLineLower.includes(m)) ||
+    runtimeEngineRootMarkers.codex.some((m) => cmdLineLower.includes(m))
   ) {
     return 'codex';
   }
@@ -221,7 +235,7 @@ export function parseWindowsProcessTable(stdout: string): OsProcessRow[] {
     const line = raw.trim();
     if (!line) continue;
     const parts = line.split('|');
-    if (parts.length < 6) continue;
+    if (parts.length < 7) continue;
     const pid = Number.parseInt(parts[0]?.trim() ?? '', 10);
     const ppid = Number.parseInt(parts[1]?.trim() ?? '', 10);
     const workingSetBytes = Number.parseInt(parts[2]?.trim() ?? '', 10);
@@ -231,7 +245,8 @@ export function parseWindowsProcessTable(stdout: string): OsProcessRow[] {
       pid,
       ppid,
       state: null,
-      cmdLineLower: parts.slice(5).join('|').toLowerCase(),
+      executablePath: parts[5] || null,
+      cmdLineLower: parts.slice(6).join('|').toLowerCase(),
       memoryKb: Number.isFinite(workingSetBytes) ? Math.round(workingSetBytes / 1024) : 0,
       cpuPercent: null,
       cpuTimeMs: Number.isFinite(cpuTime100ns) ? cpuTime100ns / 10_000 : null,
@@ -326,6 +341,7 @@ export function win32NativeRowsToOsProcessRows(
     pid: row.pid,
     ppid: row.ppid,
     state: null,
+    executablePath: row.executablePath,
     cmdLineLower: (row.commandLine || row.executablePath || row.executableName || '')
       .replace(/\r|\n/g, ' ')
       .toLowerCase(),
@@ -350,7 +366,7 @@ export function createWindowsSyncProcessScanner(
       listWin32ProcessesNative({
         includeMemory: true,
         includeCommandLine: true,
-        includeExecutablePath: false,
+        includeExecutablePath: true,
       }));
   const runPowerShellSync =
     options.runPowerShellSync ??

@@ -11,19 +11,6 @@ import kotlin.math.roundToInt
 
 enum class WidgetKind { Quota, Usage }
 
-enum class WidgetFamily(val refWidth: Float, val refHeight: Float) {
-  Strip(110f, 48f), Small(158f, 158f), Medium(338f, 158f), Large(338f, 354f);
-
-  companion object {
-    fun of(widthDp: Float, heightDp: Float): WidgetFamily = when {
-      heightDp < 120f && widthDp >= 250f && widthDp >= heightDp * 1.4f -> Strip
-      widthDp < 220f -> Small
-      heightDp >= 240f -> Large
-      else -> Medium
-    }
-  }
-}
-
 internal data class WidgetRenderGeometry(
   val widthDp: Float,
   val heightDp: Float,
@@ -65,7 +52,7 @@ object WidgetRenderer {
   fun render(
     context: Context, kind: WidgetKind, state: WidgetState, widthDp: Float, heightDp: Float, density: Float, dark: Boolean,
     nowMs: Long = System.currentTimeMillis(), family: WidgetFamily? = null,
-    pinnedCount: Int = 0,
+    pinnedCount: Int = 0, allSubscriptions: Boolean = false, page: Int = 0,
   ): Bitmap {
     val geometry = computeWidgetRenderGeometry(widthDp, heightDp, density, family)
     val bitmap = Bitmap.createBitmap(geometry.pxWidth, geometry.pxHeight, Bitmap.Config.ARGB_8888)
@@ -77,7 +64,9 @@ object WidgetRenderer {
       val corner = cornerRadiusDp(context) / geometry.scale
       drawBackdrop(painter, palette, geometry.layoutWidth, geometry.layoutHeight, corner)
       canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, geometry.layoutWidth, geometry.layoutHeight), corner, corner, Path.Direction.CW) })
-      val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), geometry.layoutWidth, geometry.layoutHeight, geometry.family, pinnedCount)
+      val pager = widgetPagerGeometry(geometry.widthDp, geometry.heightDp, geometry.scale)
+      val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), geometry.layoutWidth, geometry.layoutHeight,
+        geometry.family, pinnedCount, allSubscriptions, page, pager)
       when (kind) {
         WidgetKind.Quota -> scene.quota(state)
         WidgetKind.Usage -> scene.usage(state)
@@ -110,6 +99,9 @@ object WidgetRenderer {
   private class Scene(
     val p: WidgetPainter, val pal: WidgetPalette, val f: WidgetFormat, val w: Float, val h: Float, val family: WidgetFamily,
     val pinnedCount: Int = 0,
+    val allSubscriptions: Boolean = false,
+    val pageRequested: Int = 0,
+    val pager: WidgetPagerGeometry = widgetPagerGeometry(w, h, 1f),
   ) {
     fun sys(size: Float, color: Int, weight: Weight = Weight.Regular) = TextStyle(size, color, weight)
     fun num(size: Float, color: Int, weight: Weight = Weight.Semibold) = TextStyle(size, color, weight, barlow = true)
@@ -335,18 +327,36 @@ object WidgetRenderer {
           when {
             sources.isEmpty() -> empty(f.text("noSources"), f.text("emptyBody"))
             single != null -> singleSource(sources[0], single)
-            else -> quotaColumns(sources)
+            else -> {
+              val page = widgetQuotaRows(sources, pinnedCount, w, family, allSubscriptions, pageRequested, pager.scale)
+              quotaColumns(page)
+              drawQuotaPager(page)
+            }
           }
         }
       }
     }
 
-    private fun quotaStrip(sources: List<WidgetSource>) {
-      val pool = subscriptionsFirst(sources)
+    private fun drawQuotaPager(page: WidgetQuotaPage) {
+      if (!page.hasPager) return
+      val scale = pager.scale
+      val rect = RectF(pager.layoutLeft, pager.layoutTop, pager.layoutRight, pager.layoutBottom)
+      val radius = rect.height() / 2
+      p.fillRect(rect, radius, pal.tile)
+      p.borderRect(rect, radius, max(0.5f, 0.6f / scale), pal.line)
+      val style = TextStyle(10.5f / scale, pal.ink2, Weight.Medium)
+      val lineHeight = p.lineHeight(style)
+      val label = "${page.index + 1}/${page.count} ›"
+      p.fitText(label, rect.left + 4f / scale, rect.top + (rect.height() - lineHeight) / 2, style,
+        rect.width() - 8f / scale, Align.Center, minScale = 0.8f)
+    }
+
+    private fun quotaStrip(sources: List<WidgetSource>, reservedRight: Float = 0f) {
+      val list = sources
+      if (list.isEmpty()) return
       val pad = 10f
-      val count = ((w - 2 * pad) / 66f).toInt().coerceIn(1, 6).coerceAtMost(pool.size)
-      val list = pool.take(count)
-      val colWidth = (w - 2 * pad) / list.size
+      val contentRight = w - reservedRight
+      val colWidth = (contentRight - 2 * pad) / list.size
       val valueStyle = num(17f, pal.ink)
       val nameStyle = sys(9.5f, pal.ink2)
       val whenStyle = sys(9.5f, pal.ink2, Weight.Medium)
@@ -393,38 +403,33 @@ object WidgetRenderer {
       }
     }
 
-    private fun subscriptionsFirst(sources: List<WidgetSource>): List<WidgetSource> {
-      val rest = sources.drop(pinnedCount)
-      val subscriptions = rest.filter { it.kind == "subscription" }
-      return sources.take(pinnedCount) + (if (subscriptions.isEmpty()) rest else subscriptions)
-    }
-
-    private fun quotaColumns(sources: List<WidgetSource>) {
+    private fun quotaColumns(page: WidgetQuotaPage) {
+      val list = page.rows
+      val paged = page.hasPager
+      val reserveTop = if (paged) widgetPagerReserveTop(pager.scale, family) else 0f
       when (family) {
-        WidgetFamily.Strip -> quotaStrip(sources)
+        WidgetFamily.Strip -> quotaStrip(list, if (paged) widgetPagerReserveRight(pager.scale, family) else 0f)
         WidgetFamily.Small -> {
-          val list = subscriptionsFirst(sources).take(4)
           val stale = f.staleLabel(6.0)
-          var top = 13f
-          if (stale != null) top += staleLine(stale, 8f, 13f, w - 16f) + 4f
+          var top = maxOf(13f, if (paged) reserveTop else 13f)
+          if (stale != null) top += staleLine(stale, 8f, top, w - 16f) + 4f
           columns(list, 8f, w - 8f, top, h - 12f, 0f, 22f, if (stale == null) 62f else 44f, 400f, 16f, 9.5f, 10f, 10f, stacked = true, coarseWhen = true)
         }
         WidgetFamily.Large -> {
-          val list = sources.take(7)
           val stale = f.staleLabel(6.0) != null
           val update = sys(11f, if (stale) pal.warn else pal.ink3, if (stale) Weight.Medium else Weight.Regular)
-          p.fitText(f.updatedLabel(), 14f, 16f, update, w - 28f, Align.End)
+          val headerTop = maxOf(16f, if (paged) reserveTop else 16f)
+          p.fitText(f.updatedLabel(), 14f, headerTop, update, w - 28f, Align.End)
           val card = monthCardHeight()
-          val top = 16f + p.lineHeight(update) + 10f
+          val top = headerTop + p.lineHeight(update) + 10f
           columns(list, 14f, w - 14f, top, h - 14f - card - 8f, if (list.size > 6) 2f else 4f, 38f, 100f, 400f, 20f, 12f, 10.5f, 10.5f, stacked = true, coarseWhen = false)
           monthCard(f.snapshot, 14f, h - 14f - card, w - 28f, card)
         }
         WidgetFamily.Medium -> {
-          val list = sources.take(6)
           val stacked = list.size > 4 && list.any { it.countLabel != null }
           val stale = f.staleLabel(6.0)
-          var top = 14f
-          if (stale != null) top += staleLine(stale, 16f, 14f, w - 32f) + 4f
+          var top = maxOf(14f, if (paged) reserveTop else 14f)
+          if (stale != null) top += staleLine(stale, 16f, top, w - 32f) + 4f
           columns(list, 12f, w - 12f, top, h - 12f, 0f, 28f, if (stale == null) 72f else 54f, 400f, 18f, 11f, 10.5f, 10f, stacked = stacked, coarseWhen = false)
         }
       }

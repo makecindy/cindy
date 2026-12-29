@@ -280,6 +280,46 @@ describe('native image delivery', () => {
     },
   );
 
+  it('delivers a pool-backed image through its ephemeral pool peer without owner authorization', async () => {
+    raw.exec("UPDATE sessions SET agent_device_id = 'share:shared'");
+    const resourceId = 'pool-05d8fbf5-4026-48ce-b40f-9347304da50c';
+    const target = providerShareHostPeer(resourceId, 'pool-host');
+    const transported = await prepareTransport(
+      'remote:pool-task',
+      event({ data: png.toString('base64') }),
+    );
+    const authorizeSharedTaskHistory = vi.fn(async (_sessionId: string, ownerRoute: string) => {
+      expect(ownerRoute).toBe('share:shared');
+      return target;
+    });
+    const invoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
+      const request = args[0] as Parameters<typeof handleGeneratedImageArtifacts>[1];
+      expect(device).toBe(target);
+      return {
+        ok: true,
+        result:
+          request.op === 'images'
+            ? await handleGeneratedImageArtifacts('pool-task', request)
+            : { imageRecovery: true },
+      };
+    });
+    const delivery = createGeneratedImageDelivery({
+      invoke,
+      publish: vi.fn(),
+      authorizeSharedTaskHistory,
+      liveSharedTaskTarget: () => target,
+      logicalShareId: (shareId) => (shareId === resourceId ? 'shared' : shareId),
+    });
+    await delivery.deliver('task', transported);
+    expect(authorizeSharedTaskHistory).toHaveBeenCalledWith('task', 'share:shared');
+    expect(await captureGeneratedImageStorage().journal.read('task:task', id)).toMatchObject({
+      agentDeviceId: target,
+      state: 'stored',
+      sourceReleased: true,
+    });
+    expect(invoke.mock.calls.every(([device]) => device === target)).toBe(true);
+  });
+
   it.each([true, false])(
     'keeps the direct image source across an O outage and restart (inline=%s)',
     async (inline) => {
@@ -574,6 +614,23 @@ describe('native image delivery', () => {
       native_image_delivery: { state: 'failed', errorCode: 'REMOTE_SOURCE_REQUIRED' },
     });
     expect(raw.prepare('SELECT * FROM media_blobs').all()).toHaveLength(0);
+  });
+
+  it('publishes an explicit error status on the synthetic tool result when delivery fails', async () => {
+    const file = path.join(state.root, 'native.png');
+    await fs.writeFile(file, png);
+    const host = createGeneratedImageDelivery({
+      invoke: vi.fn(),
+      publish: vi.fn(),
+      readSource: vi.fn(async () => ({ buffer: png, mimeType: 'image/png' })),
+    });
+    const run = host.start('task', event({ path: file, pathOrigin: 'remote-agent' }))!;
+    const published = await run.published;
+    await run.completion;
+    expect(result().ok).toBe(false);
+    expect(published.find((item) => item.type === 'tool_result_full')?.data).toMatchObject({
+      isError: true,
+    });
   });
 
   it.each(['clear', 'delete', 'owner'])(

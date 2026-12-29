@@ -5,7 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isSystemPermissionDenialReason } from '@cindy/maker-core';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createInteractionBroker } from './interactions.mjs';
+import { createTurnExecutor } from './turn-executor.mjs';
 import { redactToolInputForUntrustedBoundary } from '../../../desktop/src/main/toolInputRedaction.ts';
 import { beginUnattendedTurn } from '../../../desktop/src/main/mcp-integrations/unattendedTurn.ts';
 import { defaultDecisionForPending } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
@@ -414,4 +417,60 @@ test('getPending keeps full plugin confirmation request while findPending projec
   assert.equal(broker.findPending('req-settled'), undefined);
 
   broker.dispose();
+});
+
+test('a tool request raised while the Host closes its runtime is a system denial without a card', async t => {
+  const events = [];
+  const broker = createInteractionBroker({ hub: { publish: event => events.push(event) } });
+  t.after(() => broker.dispose());
+  const maker = createFakeMaker();
+  const id = 'closing-runtime';
+  const runtime = { id, agentKind: 'codex', status: 'active', model: 'fixture-model' };
+  const executor = createTurnExecutor({ getMaker: () => maker, assertCurrent() {}, isCurrent: () => true,
+    readSession: async () => runtime, interactions: broker });
+  const session = await maker.createSession(runtime);
+  session.setInteractionListener = listener => { session.listener = listener; };
+  executor.startPorts.bindSession(id, session);
+  const close = maker.closeSession.bind(maker);
+  let decision;
+  maker.closeSession = async (...args) => {
+    decision = await session.listener({ requestId: 'late-tool', kind: 'permission', toolName: 'mcp:cindy_helper' });
+    return close(...args);
+  };
+  await executor.closeRuntime(id);
+  assert.deepEqual(decision, { kind: 'permission', behavior: 'deny', reason: 'owner_changed' });
+  assert.deepEqual(events.filter(event => event.type === 'interaction_request'), []);
+  assert.equal(isSystemPermissionDenialReason(decision.reason), true);
+});
+
+test('Host boundary denials after a card differ from user and unlisted denials', async t => {
+  const events = [];
+  const broker = createInteractionBroker({ hub: { publish: event => events.push(event) } });
+  t.after(() => broker.dispose());
+  let current = true;
+  const cards = () => events.filter(event => event.type === 'interaction_request').length;
+  const ask = (session, requestId) => session.listener({ requestId, kind: 'permission' });
+  const first = createSession();
+  broker.attach(first, first.id, { isCurrent: () => current });
+
+  for (const [requestId, reason] of [['user', 'User denied'], ['unlisted', 'unknown_code']]) {
+    const answered = ask(first, requestId);
+    assert.equal(broker.respond(first.id, requestId, { behavior: 'deny', reason }), true);
+    assert.deepEqual(await answered, { kind: 'permission', behavior: 'deny', reason });
+    assert.equal(isSystemPermissionDenialReason(reason), false);
+  }
+
+  const replaced = ask(first, 'replaced');
+  assert.equal(cards(), 3);
+  const second = createSession();
+  broker.attach(second, second.id, { isCurrent: () => current });
+  assert.deepEqual(await replaced, { kind: 'permission', behavior: 'deny', reason: 'session_replaced' });
+
+  const changed = ask(second, 'changed');
+  assert.equal(cards(), 4);
+  current = false;
+  assert.equal(broker.respond(second.id, 'changed', { behavior: 'allow' }), false);
+  assert.deepEqual(await changed, { kind: 'permission', behavior: 'deny', reason: 'owner_changed' });
+
+  for (const reason of ['session_replaced', 'owner_changed']) assert.equal(isSystemPermissionDenialReason(reason), true);
 });

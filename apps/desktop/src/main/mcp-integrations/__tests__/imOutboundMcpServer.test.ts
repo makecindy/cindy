@@ -7,8 +7,14 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { registerImOutboundBridge, unregisterImOutboundBridge, type ImOutboundBridge } from '../../hook-control/imOutboundBridge.js';
-import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
+import {
+  registerSlackToolBridge,
+  unregisterSlackToolBridge,
+  type SlackToolBridge,
+} from '../../hook-control/slackToolBridge.js';
 import { dingtalkIm, telegramIm, wechatIm } from '../../im/index.js';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
+import { readTaskActionInput } from '../../maker-ipc/taskActionInput.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
 import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
@@ -95,7 +101,7 @@ describe('cindy_im caller authorization policy', () => {
           channelScope: null,
           accountScopedInput: true,
         }),
-      ).toEqual({ allowed: true, scope: 'peer_only' });
+      ).toEqual({ allowed: true, scope: 'full' });
     }
 
     expect(
@@ -104,7 +110,7 @@ describe('cindy_im caller authorization policy', () => {
         channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
         accountScopedInput: false,
       }),
-    ).toEqual({ allowed: true, scope: 'peer_only' });
+    ).toEqual({ allowed: true, scope: 'full' });
   });
 
   it('fails closed on non-users, guest companion turns, shared guests, unscoped non-channel turns, and X/shared/bot sessions', () => {
@@ -175,7 +181,7 @@ describe('cindy_im caller authorization policy', () => {
       }),
     ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
 
-    for (const source of ['shared', 'x', 'bot']) {
+    for (const source of ['shared', 'x']) {
       expect(
         evaluateImOutboundCallerPolicy({
           sessionRow: { source, status: 'active', botId: null },
@@ -192,6 +198,42 @@ describe('cindy_im caller authorization policy', () => {
         accountScopedInput: true,
       }),
     ).toMatchObject({ allowed: false, code: 'CALLER_UNAVAILABLE' });
+
+    const pluginHash = 'e'.repeat(64);
+    for (const deniedRow of [
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:chat:1' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:tools:1:policy:ro' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:tools:1:mask:u1:policy:auto' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'channel', botRouteKey: `im:plugin:abcdef123456:guest:${pluginHash}` },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: 1700000000000 },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null, botStatus: 'paused' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null, botStatus: 'deleted' },
+      { source: 'future-external-source', status: 'active', botId: null },
+      { source: 'review', status: 'active', botId: null },
+      { source: 'cindy-make-merge', status: 'active', botId: null },
+    ]) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: deniedRow,
+          channelScope: null,
+          accountScopedInput: true,
+        }),
+      ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
+    }
+
+    for (const allowedRow of [
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:owner:2:thread:t1', botArchivedAt: null },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'channel', botRouteKey: `im:plugin:abcdef123456:owner:${pluginHash}`, botArchivedAt: null },
+    ]) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: allowedRow,
+          channelScope: null,
+          accountScopedInput: true,
+        }),
+      ).toEqual({ allowed: true, scope: 'full' });
+    }
   });
 });
 
@@ -233,8 +275,7 @@ describe('cindy_im caller authorizer lifecycle', () => {
       getActiveAccountScopeKey: () => state.accountScope,
       isAppSessionBoundaryPending: () => state.boundaryPending,
       getSessionInstanceId: () => state.sessionInstanceId,
-      getInputBoundary: () => state.inputBoundary,
-      getInputKey: () => state.inputKey,
+      getInputState: () => ({ boundary: state.inputBoundary, key: state.inputKey, groupInput: false }),
       readChannelScope: () => state.channelScope,
       resolveFeishuPlacement: overrides?.resolveFeishuPlacement,
       isSharedGuestTurnActive: () => state.sharedGuestTurnActive,
@@ -382,7 +423,7 @@ describe('cindy_im caller authorizer lifecycle', () => {
       channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
       accountScopedInput: false,
     });
-    await expect(companionTurn.authorize()).resolves.toMatchObject({ scope: 'peer_only' });
+    await expect(companionTurn.authorize()).resolves.toMatchObject({ scope: 'full' });
 
     const companionGuestTurn = createAuthorizerHarness({
       source: 'wechat',
@@ -418,6 +459,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
   });
 
   async function createHarness(options: {
+    authorizeCaller?: ReturnType<typeof createImOutboundCallerAuthorizer>;
     workingDir?: string;
     remoteHostId?: string;
     authorizeFile?: (ctx: unknown, file: string) => Promise<boolean>;
@@ -539,13 +581,13 @@ describe('cindy_im MCP server (v2 full surface)', () => {
         workingDir: options.workingDir ?? os.tmpdir(),
         ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
       }),
-      authorizeCaller: async () => ({
+      authorizeCaller: options.authorizeCaller ?? (async () => ({
         assertCurrent: () => {
           if (!valid) throw new ImOutboundError('CALLER_CHANGED', 'Account changed');
         },
         ...(options.scope ? { scope: options.scope } : {}),
         ...(options.feishuPlacement ? { feishuPlacement: options.feishuPlacement } : {}),
-      }),
+      })),
       authorizeFile,
       adapter,
       ...(options.peer ? { peer: options.peer } : {}),
@@ -566,6 +608,59 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     };
     return { call, client, adapter, authorizeFile, invalidate: () => { valid = false; } };
   }
+
+  it.each([
+    ['bot-group:g1:t1:b1', undefined, 'cloud-group'],
+    ['group-task:t1:1', undefined, 'cloud-group'],
+    ['retry-1', 'bot-group:g1:t1:b1', 'cloud-group'],
+    ['legacy', undefined, 'im-bot'],
+  ] as const)('reports the guest source for %s on an owner route', async (clientId, supersedesUserClientId, surface) => {
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async () => { throw new Error('unexpected send'); },
+      steerToAgent: async () => {},
+      abortSession: async () => {},
+      isTurnRunning: () => true,
+      isLiveTurnRunning: () => true,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'sdk',
+      createUserMessage: vi.fn<AgentInputCoordinatorDeps['createUserMessage']>(),
+      touchUserSend: vi.fn<AgentInputCoordinatorDeps['touchUserSend']>(),
+      emitProjection: () => {},
+    });
+    await coordinator.steer('sess-1', {
+      clientId, supersedesUserClientId, channelGuestInput: true, autoReviewUserText: '',
+      text: 'hello', persistedContent: 'hello', model: 'model', effort: '', permissionMode: 'ask',
+      workingDir: os.tmpdir(),
+      chatMessage: { clientId, role: 'user', content: 'hello' },
+      createOpts: { agentKind: 'claude-code', workingDir: os.tmpdir(), model: 'model' },
+    });
+    const db = {};
+    const getInputState = (id: string) => readTaskActionInput(id, () => undefined, coordinator);
+    const authorizeCaller = createImOutboundCallerAuthorizer({
+      getDb: () => db,
+      getActiveAccountScopeKey: () => 'acct-1',
+      isAppSessionBoundaryPending: () => false,
+      getSessionInstanceId: () => 'inst-1',
+      getInputState,
+      readChannelScope: () => null,
+      isSharedGuestTurnActive: () => false,
+      isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
+      loadSessionRow: async () => ({
+        source: 'bot', status: 'active', botId: 'b1', botRole: 'group', botRouteKey: 'group:g1:access:owner:1',
+      }),
+    });
+    const h = await createHarness({ authorizeCaller });
+    const denied = {
+      isError: true,
+      body: { ok: false, errorCode: 'PERMISSION_DENIED', error: `External surface "${surface}" does not allow capability "outboundIm".` },
+    };
+    expect(await h.call('list_targets')).toEqual(denied);
+    expect(await h.call('send_message', { target_id: 'official:telegram:bind-1:group:-100888', text: 'test' })).toEqual(denied);
+    expect(h.adapter.listTargets).not.toHaveBeenCalled();
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+  });
 
   it('reports send_file limits in MiB for adapter and fallback formatting', async () => {
     const h = await createHarness({
@@ -1353,6 +1448,770 @@ describe('Slack adapter for cindy_im', () => {
     expect(fakeFetch).toHaveBeenLastCalledWith(uploadUrl, expect.objectContaining({
       method: 'POST', redirect: 'error', credentials: 'omit', body: new Uint8Array(Buffer.from('abc')),
     }));
+  });
+
+  it('uses valid Slack MCP search limits and channel_types, discovers DM users, and parses JSON-wrapped markdown', async () => {
+    const seenChannelArgs: Array<Record<string, unknown>> = [];
+    const seenUserArgs: Array<Record<string, unknown>> = [];
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              {
+                name: 'slack_search_channels',
+                inputSchema: {
+                  properties: {
+                    query: { type: 'string' },
+                    limit: { type: 'integer' },
+                    channel_types: { type: 'string' },
+                  },
+                  required: ['query'],
+                },
+              },
+              {
+                name: 'slack_search_users',
+                inputSchema: {
+                  properties: {
+                    query: { type: 'string' },
+                    limit: { type: 'integer', maximum: 15 },
+                  },
+                  required: ['query'],
+                },
+              },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+              { name: 'slack_read_channel', inputSchema: { properties: { channel_id: { type: 'string' }, limit: { type: 'integer' } } } },
+              { name: 'slack_add_reaction', inputSchema: { properties: { channel_id: { type: 'string' }, timestamp: { type: 'string' }, name: { type: 'string' } } } },
+              { name: 'slack_get_file_upload_url', inputSchema: { properties: { filename: { type: 'string' }, content_length: { type: 'integer' } } } },
+              { name: 'slack_complete_file_upload', inputSchema: { properties: { channel_id: { type: 'string' }, file_id: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_channels') {
+        const callArgs = (args.arguments ?? {}) as Record<string, unknown>;
+        seenChannelArgs.push(callArgs);
+        if (callArgs.query === 'cindy-private') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: JSON.stringify({
+                  results: '### 1. #cindy-private\n- **Channel ID:** `C0BEVD4N13R`\n- **Status:** CONNECTED\n',
+                }),
+              }],
+            },
+          };
+        }
+        return { ok: true as const, result: { content: [{ type: 'text', text: JSON.stringify({ results: 'No channels found.' }) }] } };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        const callArgs = (args.arguments ?? {}) as Record<string, unknown>;
+        seenUserArgs.push(callArgs);
+        if (callArgs.query === '郭智鹏') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: JSON.stringify({
+                  results: '### 1. 郭智鹏\n- **User ID:** `U02PL6UB7UJ`\n- **Email:** guozhipeng@xd.com\n',
+                }),
+              }],
+            },
+          };
+        }
+        return { ok: true as const, result: { content: [{ type: 'text', text: JSON.stringify({ results: 'No users found.' }) }] } };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_send_message') {
+        expect(args.arguments).toEqual({ channel_id: 'U02PL6UB7UJ', message: 'hello dm' });
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                message_link: 'https://xindong.slack.com/archives/D0D15BGU680/p1798339708467689',
+                message_context: { message_ts: '1798339708.467689', channel_id: 'D0D15BGU680' },
+              }),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T02AYQYFS', teamName: 'XD Inc.' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const channelTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const channelStatuses: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(channelTargets, channelStatuses, { query: '#cindy-private' }, true, noop);
+
+    expect(seenChannelArgs[0]).toEqual({
+      query: 'cindy-private',
+      limit: 20,
+      channel_types: 'public_channel,private_channel',
+    });
+    expect(seenUserArgs).toHaveLength(0);
+    expect(channelTargets).toHaveLength(1);
+    expect(channelTargets[0]).toMatchObject({
+      target_id: 'official:slack:T02AYQYFS:channel:C0BEVD4N13R',
+      kind: 'channel',
+      name: '#cindy-private',
+      can_send_text: true,
+      can_send_file: true,
+    });
+
+    const dmTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const dmStatuses: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(dmTargets, dmStatuses, { query: '郭智鹏' }, true, noop);
+
+    expect(seenUserArgs[0]).toEqual({ query: '郭智鹏', limit: 15 });
+    expect(dmTargets).toHaveLength(1);
+    expect(dmTargets[0]).toMatchObject({
+      target_id: 'official:slack:T02AYQYFS:dm:U02PL6UB7UJ',
+      kind: 'dm',
+      chat_id: 'U02PL6UB7UJ',
+      name: '郭智鹏',
+      can_send_text: true,
+      can_send_file: false,
+      capabilities: {
+        sendText: true,
+        sendFile: false,
+        editMessage: false,
+        deleteMessage: false,
+        replyMessage: true,
+        reactions: false,
+        pinMessage: false,
+        readMessages: true,
+        sendPoll: false,
+      },
+    });
+
+    const dmTarget = parseImTargetId(dmTargets[0]!.target_id)!;
+    const sent = await helper.sendMessage(dmTarget, { text: 'hello dm', threadId: null }, noop);
+    expect(sent).toMatchObject({ ok: true, messageId: '1798339708.467689' });
+  });
+
+  it('skips blank queries on search-only Slack catalogs and surfaces upstream search errors', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              {
+                name: 'slack_search_channels',
+                inputSchema: {
+                  properties: {
+                    query: { type: 'string' },
+                    limit: { type: 'integer', maximum: 20 },
+                    channel_types: { type: 'array', items: { type: 'string', enum: ['public_channel', 'private_channel'] } },
+                  },
+                  required: ['query'],
+                },
+              },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_channels') {
+        const callArgs = (args.arguments ?? {}) as Record<string, unknown>;
+        if (callArgs.query === 'recover') {
+          if (callArgs.channel_types !== undefined) {
+            expect(callArgs.channel_types).toEqual(['public_channel', 'private_channel']);
+            return {
+              ok: true as const,
+              result: { isError: true, content: [{ type: 'text', text: 'invalid channel_types' }] },
+            };
+          }
+          return {
+            ok: true as const,
+            result: { content: [{ type: 'text', text: JSON.stringify({ channels: [{ id: 'C09999999', name: 'recover' }] }) }] },
+          };
+        }
+        return {
+          ok: true as const,
+          result: { isError: true, content: [{ type: 'text', text: 'invalid_arguments: search failed' }] },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const emptyTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const emptyChannels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(emptyTargets, emptyChannels, {}, true, noop);
+    expect(callTool.mock.calls.some(([op]) => op === 'callTool')).toBe(false);
+    expect(emptyTargets).toHaveLength(0);
+    expect(emptyChannels[0]).toMatchObject({ available: true, incomplete: true });
+    expect(emptyChannels[0]?.note).toContain('non-empty query');
+
+    const recoveredTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const recoveredChannels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(recoveredTargets, recoveredChannels, { query: 'recover' }, true, noop);
+    expect(recoveredTargets).toHaveLength(1);
+    expect(recoveredTargets[0]).toMatchObject({ target_id: 'official:slack:T01:channel:C09999999', name: '#recover' });
+
+    const failedTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const failedChannels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(failedTargets, failedChannels, { query: 'broken' }, true, noop);
+    expect(failedTargets).toHaveLength(0);
+    expect(failedChannels[0]?.note).toContain('invalid_arguments: search failed');
+  });
+
+  it('uses slack_list_user_channels when query is omitted and retries without optional types on scope error', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              {
+                name: 'slack_list_user_channels',
+                inputSchema: {
+                  properties: {
+                    types: { type: 'string' },
+                    limit: { type: 'integer' },
+                  },
+                },
+              },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_list_user_channels') {
+        const callArgs = (args.arguments ?? {}) as Record<string, unknown>;
+        if (callArgs.types) {
+          return { ok: true as const, result: { isError: true, content: [{ type: 'text', text: 'missing_scope: im:read' }] } };
+        }
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                channels: [
+                  { id: 'C01111111', name: 'general', is_im: false },
+                  { id: 'C02222222', name: 'cindy-private', is_private: true },
+                ],
+              }),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const allTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const allChannels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(allTargets, allChannels, {}, true, noop);
+    expect(allTargets.map((t) => t.chat_id)).toEqual(['C01111111', 'C02222222']);
+
+    const filteredTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const filteredChannels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(filteredTargets, filteredChannels, { query: 'private' }, true, noop);
+    expect(filteredTargets.map((t) => t.chat_id)).toEqual(['C02222222']);
+  });
+
+  it('preserves channel and user names across blank lines and passes @mention/email matches through outer listTargets', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              {
+                name: 'slack_search_channels',
+                inputSchema: {
+                  properties: {
+                    query: { type: 'string' },
+                    limit: { type: 'integer', maximum: 20 },
+                  },
+                  required: ['query'],
+                },
+              },
+              {
+                name: 'slack_search_users',
+                inputSchema: {
+                  properties: {
+                    query: { type: 'string' },
+                    limit: { type: 'integer', maximum: 20 },
+                  },
+                  required: ['query'],
+                },
+              },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_channels') {
+        const q = (args.arguments as Record<string, unknown> | undefined)?.query;
+        if (q === 'eng') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: 'Channel Name: #eng-alerts\n\nChannel ID: C01234567\n\n### 2. #eng-ops\n\n- **Channel ID:** `C07654321`\n',
+              }],
+            },
+          };
+        }
+        return { ok: true as const, result: { content: [{ type: 'text', text: 'No channels found.' }] } };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        const q = (args.arguments as Record<string, unknown> | undefined)?.query;
+        if (q === '郭智鹏') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: '### 1. 郭智鹏\n\n- **User ID:** `U02PL6UB7UJ`\n',
+              }],
+            },
+          };
+        }
+        if (q === 'guozhipeng@xd.com') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: JSON.stringify({
+                  users: [{
+                    id: 'U02PL6UB7UJ',
+                    name: 'guozhipeng',
+                    real_name: '郭智鹏',
+                    profile: { email: 'guozhipeng@xd.com' },
+                  }],
+                }),
+              }],
+            },
+          };
+        }
+        return { ok: true as const, result: { content: [{ type: 'text', text: 'No users found.' }] } };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T02AYQYFS', teamName: 'XD Inc.' }],
+      }),
+      callTool,
+    };
+
+    registerSlackToolBridge(bridge);
+    try {
+      const adapter = createDesktopImOutboundAdapter(vi.fn());
+      const noop = () => {};
+
+      const channelsRes = await adapter.listTargets({ channel: 'slack', query: 'eng' }, noop);
+      expect(channelsRes.targets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+        { id: 'C01234567', name: '#eng-alerts' },
+        { id: 'C07654321', name: '#eng-ops' },
+      ]);
+
+      const mentionRes = await adapter.listTargets({ channel: 'slack', query: '@郭智鹏' }, noop);
+      expect(mentionRes.targets).toHaveLength(1);
+      expect(mentionRes.targets[0]).toMatchObject({
+        target_id: 'official:slack:T02AYQYFS:dm:U02PL6UB7UJ',
+        name: '郭智鹏',
+      });
+
+      const emailRes = await adapter.listTargets({ channel: 'slack', query: 'guozhipeng@xd.com' }, noop);
+      expect(emailRes.targets).toHaveLength(1);
+      expect(emailRes.targets[0]).toMatchObject({
+        target_id: 'official:slack:T02AYQYFS:dm:U02PL6UB7UJ',
+        name: '郭智鹏 (@guozhipeng)',
+      });
+    } finally {
+      unregisterSlackToolBridge();
+    }
+  });
+
+  it('preserves underscores in structured channel names and keeps deleted-only user lists empty', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              {
+                name: 'slack_list_channels',
+                inputSchema: { properties: { limit: { type: 'integer' } } },
+              },
+              {
+                name: 'slack_search_users',
+                inputSchema: { properties: { query: { type: 'string' }, limit: { type: 'integer' } } },
+              },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_list_channels') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                channels: [
+                  { id: 'C03333333', name: 'eng_', is_im: false },
+                  { id: 'C04444444', name: '_ops_', is_im: false },
+                ],
+              }),
+            }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                users: [{ id: 'U01234567', name: 'former', real_name: 'Former User', deleted: true }],
+              }),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const targets: Parameters<typeof helper.listTargets>[0] = [];
+    const channels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(targets, channels, { query: 'eng_' }, true, noop);
+    expect(targets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C03333333', name: '#eng_' },
+    ]);
+
+    const deletedOnlyTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const deletedOnlyChannels: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(deletedOnlyTargets, deletedOnlyChannels, { query: '@former' }, true, noop);
+    expect(deletedOnlyTargets).toHaveLength(0);
+  });
+
+  it('handles textual JSON arrays, backtick-formatted inline entries, and ID-first secondary name fields without cross-record leakage', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              { name: 'slack_list_channels', inputSchema: { properties: { limit: { type: 'integer' } } } },
+              { name: 'slack_search_users', inputSchema: { properties: { query: { type: 'string' }, limit: { type: 'integer' } } } },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_list_channels') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                results: [
+                  '`#eng-alerts` (C01234567)',
+                  'Channel ID: C02345678\nChannel Name: #ops-primary\nName: ops-alias\n\nChannel ID: C03456789\nChannel Name: #ops-secondary',
+                ],
+              }),
+            }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                results: [
+                  'User ID: U01234567\nReal Name: Alex Smith\nUsername: asmith\n\nUser ID: U02345678\nReal Name: Alex Jones',
+                  'Real Name: Ada Lovelace\nUser ID: U04567890',
+                  '`Grace Hopper` (`U03456789`)',
+                ],
+              }),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const channelTargets: Parameters<typeof helper.listTargets>[0] = [];
+    const channelStatuses: Parameters<typeof helper.listTargets>[1] = [];
+    await helper.listTargets(channelTargets, channelStatuses, { query: '#eng' }, true, noop);
+    expect(channelTargets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C01234567', name: '#eng-alerts' },
+    ]);
+
+    const allChannels: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(allChannels, [], {}, true, noop);
+    expect(allChannels.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C01234567', name: '#eng-alerts' },
+      { id: 'C02345678', name: '#ops-primary' },
+      { id: 'C03456789', name: '#ops-secondary' },
+    ]);
+
+    const userTargets: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(userTargets, [], { query: '@alex' }, true, noop);
+    expect(userTargets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'U01234567', name: 'Alex Smith' },
+      { id: 'U02345678', name: 'Alex Jones' },
+      { id: 'U04567890', name: 'Ada Lovelace' },
+      { id: 'U03456789', name: 'Grace Hopper' },
+    ]);
+  });
+
+  it('parses adjacent name-first, mixed-order, and secondary-field Slack records without blank separators', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              { name: 'slack_list_channels', inputSchema: { properties: { limit: { type: 'integer' } } } },
+              { name: 'slack_search_users', inputSchema: { properties: { query: { type: 'string' }, limit: { type: 'integer' } } } },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_list_channels') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: [
+                'Channel Name: #eng-primary',
+                'Channel ID: C01234567',
+                'Channel Name: #eng-secondary',
+                'Channel ID: C02345678',
+                '',
+                'Name: #eng-tertiary',
+                'Channel ID: C03456789',
+                'Channel ID: C04567890 | Channel Name: #eng-inline',
+                'Channel ID: C05678901',
+                'Channel Name: #eng-id-first',
+                'Name: eng-alias',
+                'Channel ID: C06789012',
+                'Channel Name: #eng-after-id-first',
+                'Channel ID: C07890123',
+                '',
+                'Channel Name: #eng-blank-after-id',
+                'Channel ID: C08901234',
+                'Link: https://workspace.slack.com/archives/C08901234',
+                'Channel Name: #eng-dup-url',
+              ].join('\n'),
+            }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        const searchQuery = String((args.arguments as Record<string, unknown> | undefined)?.query ?? '');
+        if (searchQuery === 'secondary') {
+          return {
+            ok: true as const,
+            result: { content: [{ type: 'text', text: JSON.stringify({ results: [] }) }] },
+          };
+        }
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: [
+                'Real Name: Alex Smith',
+                'User ID: U01234567',
+                'Username: asmith',
+                'Real Name: Alex Jones',
+                'User ID: U02345678',
+                'User ID: U03456789',
+                'Username: alovelace',
+                'Real Name: Ada Lovelace',
+                'User ID: U04567890',
+                'Real Name: Grace Hopper',
+                'Username: ghopper',
+                'Real Name: Alan Turing',
+                'User ID: U05678901',
+                'User ID: U06789012',
+                '',
+                'Real Name: Blank Separated',
+                '',
+                '### Will Jones (william1)',
+                'User ID: U07890123',
+                '',
+                'Will Jones (william1)',
+                'User ID: U08901234',
+                'Real Name: Will Jones',
+                '',
+                'Username: bkerninghan',
+                'User ID: U09012345',
+                'Real Name: Brian Kernighan',
+                'User ID: U09123456',
+                'Profile: https://workspace.slack.com/team/U09123456',
+                'Real Name: Dennis Ritchie',
+                'User ID: U09234567',
+                'Real Name: Ken Thompson',
+                '',
+                'Real Name: Smith, Alex',
+                'User ID: U09345678',
+                'Display Name: Alex',
+                'Real Name: Smith, Brian',
+                'User ID: U09456789',
+                'Display Name: Brian',
+              ].join('\n'),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const secondaryChannel: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(secondaryChannel, [], { query: 'secondary' }, true, noop);
+    expect(secondaryChannel.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C02345678', name: '#eng-secondary' },
+    ]);
+
+    const allChannels: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(allChannels, [], {}, true, noop);
+    expect(allChannels.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C01234567', name: '#eng-primary' },
+      { id: 'C02345678', name: '#eng-secondary' },
+      { id: 'C03456789', name: '#eng-tertiary' },
+      { id: 'C04567890', name: '#eng-inline' },
+      { id: 'C05678901', name: '#eng-id-first' },
+      { id: 'C06789012', name: '#eng-after-id-first' },
+      { id: 'C07890123', name: '#eng-blank-after-id' },
+      { id: 'C08901234', name: '#eng-dup-url' },
+    ]);
+
+    const userTargets: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(userTargets, [], { query: '@alex' }, true, noop);
+    expect(userTargets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'U01234567', name: 'Alex Smith' },
+      { id: 'U02345678', name: 'Alex Jones' },
+      { id: 'U03456789', name: 'Ada Lovelace' },
+      { id: 'U04567890', name: 'Grace Hopper' },
+      { id: 'U05678901', name: 'Alan Turing' },
+      { id: 'U06789012', name: 'Blank Separated' },
+      { id: 'U07890123', name: 'Will Jones (william1)' },
+      { id: 'U08901234', name: 'Will Jones' },
+      { id: 'U09012345', name: 'Brian Kernighan' },
+      { id: 'U09123456', name: 'Dennis Ritchie' },
+      { id: 'U09234567', name: 'Ken Thompson' },
+      { id: 'U09345678', name: 'Smith, Alex' },
+      { id: 'U09456789', name: 'Smith, Brian' },
+    ]);
   });
 });
 

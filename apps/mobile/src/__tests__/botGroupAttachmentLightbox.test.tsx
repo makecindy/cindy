@@ -24,7 +24,7 @@ const runtime = vi.hoisted(() => ({
   userId: undefined as string | null | undefined,
   clearMemoryCache: vi.fn(async () => true),
   clearDiskCache: vi.fn(async () => true),
-  imageEvents: new Map<string, { onLoad?: (event: unknown) => void; onError?: () => void }>(),
+  imageEvents: new Map<string, { onLoad?: (event: unknown) => void; onError?: () => void; onDisplay?: () => void }>(),
 }));
 const openBrowserAsync = vi.hoisted(() => vi.fn(async (_url: string) => ({})));
 vi.mock("expo-sharing", () => ({ shareAsync: vi.fn() }));
@@ -87,8 +87,8 @@ vi.mock('react-native-uitextview', () => ({ UITextView: () => null }));
 vi.mock('expo-image', async () => {
   const { createElement } = await import('react');
   const Image = Object.assign(
-    ({ source, recyclingKey, style, onLoad, onError }: any) => {
-      runtime.imageEvents.set(source.uri, { onLoad, onError });
+    ({ source, recyclingKey, style, onLoad, onError, onDisplay }: any) => {
+      runtime.imageEvents.set(source.uri, { onLoad, onError, onDisplay });
       const frame = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
       return createElement('img', {
         src: source.uri,
@@ -108,6 +108,7 @@ vi.mock('expo-image', async () => {
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn() }), useFocusEffect: vi.fn(),
   useNavigation: () => ({ isFocused: () => true, addListener: () => () => {}, setOptions: () => undefined }),
+  useIsFocused: () => true,
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({ status: 'offline', connectionEpoch: 0, getPresenceAvailability: () => false, invoke: vi.fn(), openLink: vi.fn() }),
@@ -168,6 +169,7 @@ vi.mock('react-native-reanimated', async () => {
 });
 
 import { BotGroupMessageAttachments } from '@/session/BotGroupMessageAttachments';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { MessageListVisibility, MessageListVisibilityContext } from '@/session/messageListVisibility';
 import {
   __testing as mediaCacheTesting,
@@ -221,6 +223,30 @@ const click = (element: Element | null | undefined) => act(async () => { (elemen
 const loadFailedKey = 'message.lightbox.loadFailed';
 
 describe('Chat Server group image attachments (#5875)', () => {
+  it.each(['prepare', 'share'])('reports an image %s failure once and leaves the group image available to retry', async stageName => {
+    const { downloadRemoteMediaShareTemp } = await import('@/session/remoteMediaDiskCacheExpo');
+    const { shareAsync } = await import('expo-sharing');
+    const stage = vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValue('file:///cache/share/1.png');
+    const share = vi.mocked(shareAsync).mockReset().mockResolvedValue(undefined);
+    if (stageName === 'prepare') stage.mockResolvedValueOnce(null);
+    else share.mockRejectedValueOnce(new Error('system share unavailable'));
+    const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
+    const container = await render({ resolveServerMedia });
+    await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+    act(() => runtime.imageEvents.get(signedImageUrl)!.onLoad?.({ source: { width: 1200, height: 900 } }));
+    const button = container.querySelector('[data-testid="message.imageLightboxShareButton"]');
+    await click(button);
+    expect(stage).toHaveBeenCalledOnce();
+    expect(share).toHaveBeenCalledTimes(stageName === 'prepare' ? 0 : 1);
+    expect(runtime.alerts).toHaveLength(1);
+    expect(runtime.alerts[0][0]).toBe('files.browser.shareFailed');
+    await click(button);
+    expect(stage).toHaveBeenCalledTimes(2);
+    expect(share).toHaveBeenCalledTimes(stageName === 'prepare' ? 1 : 2);
+    expect(runtime.alerts).toHaveLength(1);
+    expect(container.querySelector('[data-testid="message.imageLightbox"]')).not.toBeNull();
+  });
+
   it('loads only visible messages and preserves loaded previews when scrolling back', async () => {
     const visibility = new MessageListVisibility();
     const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
@@ -763,4 +789,126 @@ it('authorizes the selected attachment only, skips unavailable items and keeps d
   await move('previous');
   expect(title()).toBe('1 / 3');
   expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report', 'last', 'report', 'first']);
+});
+
+describe('group image open timing', () => {
+  const imageAttachment = (overrides: Partial<BotGroupAttachment> = {}): BotGroupAttachment => ({
+    ...serverAttachment, ...overrides, category: 'image', mimeType: 'image/png', size: 10, url: signedImageUrl,
+  });
+  const capture = () => {
+    const events: Array<Record<string, unknown>> = [];
+    setMobileDebugSink((_level, _scope, args) => {
+      if (args[0] === 'message image open') events.push(args[1] as Record<string, unknown>);
+    });
+    return events;
+  };
+
+  it('times a tapped group image once until it actually displays, without restarting on rerender', async () => {
+    vi.useFakeTimers();
+    const events = capture();
+    const resolveServerMedia = vi.fn(async (id: string) => imageAttachment({ id }));
+    try {
+      const container = await render({ resolveServerMedia });
+      expect(events).toEqual([]);
+      await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ stage: 'tap', elapsedMs: 0 });
+      const openId = events[0].openId;
+      act(() => vi.advanceTimersByTime(120));
+      await act(async () => root!.render(createElement(MessageListVisibilityContext.Provider, { value: null },
+        createElement(BotGroupMessageAttachments, {
+          messageId: 'message-1', align: 'left', attachments: [serverAttachment],
+          onResolveRemoteMedia: vi.fn<ResolveRemoteMediaFn>(), resolveServerMedia,
+        }),
+      )));
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ stage: 'tap', openId, elapsedMs: 0 });
+      act(() => vi.advanceTimersByTime(80));
+      const image = runtime.imageEvents.get(signedImageUrl);
+      expect(image?.onDisplay).toBeTypeOf('function');
+      expect(events).toHaveLength(1);
+      act(() => image!.onDisplay!());
+      expect(events).toHaveLength(2);
+      expect(events[1]).toMatchObject({ stage: 'full', openId, elapsedMs: 200, displayMs: 200 });
+      expect(JSON.stringify(events)).not.toContain('photo.png');
+      expect(JSON.stringify(events)).not.toContain('chat.example.invalid');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it('records an early close and the next open as separate timers', async () => {
+    const events = capture();
+    const resolveServerMedia = vi.fn(async (id: string) => imageAttachment({ id, name: 'photo.png' }));
+    try {
+      const container = await render({ resolveServerMedia });
+      await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+      expect(events.map(event => event.stage)).toEqual(['tap']);
+      await click(container.querySelector('[data-testid="message.imageLightboxCloseButton"]'));
+      expect(events.map(event => event.stage)).toEqual(['tap', 'left']);
+      await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+      const taps = events.filter(event => event.stage === 'tap');
+      expect(taps).toHaveLength(2);
+      expect(taps[1].openId).not.toBe(taps[0].openId);
+      expect(events.find(event => event.stage === 'left')?.openId).toBe(taps[0].openId);
+      act(() => runtime.imageEvents.get(signedImageUrl)!.onDisplay!());
+      const full = events.find(event => event.stage === 'full');
+      expect(full).toMatchObject({ openId: taps[1].openId });
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it('times a group image preview served from cache from tap to display', async () => {
+    vi.useFakeTimers();
+    const events = capture();
+    setCachedServerMedia('gen:1', 'room-1', imageAttachment());
+    const resolveServerMedia = vi.fn(async (id: string) => imageAttachment({ id }));
+    try {
+      const container = await render({ roomId: 'room-1', resolveServerMedia });
+      expect(resolveServerMedia).not.toHaveBeenCalled();
+      await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+      act(() => runtime.imageEvents.get(signedImageUrl)!.onDisplay!());
+      expect(events.map(event => event.stage)).toEqual(['tap', 'full']);
+      expect(events[1]).toMatchObject({ openId: events[0].openId, elapsedMs: 0, displayMs: 0 });
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it('records display failure from the lightbox', async () => {
+    const events = capture();
+    const resolveServerMedia = vi.fn(async (id: string) => imageAttachment({ id }));
+    try {
+      const container = await render({ resolveServerMedia });
+      await click(container.querySelector('[data-testid="message.mediaPreviewButton"]'));
+      await act(async () => {
+        runtime.imageEvents.get(signedImageUrl)!.onError?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(events.map(event => event.stage)).toEqual(['tap', 'failed']);
+      expect(events[1].openId).toBe(events[0].openId);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
+
+  it.each([
+    ['video', 'clip.mp4', 'video/mp4'],
+    ['document', 'report.pdf', 'application/pdf'],
+  ])('does not start image timing for %s', async (_kind, name, mimeType) => {
+    const events = capture();
+    const resolveServerMedia = vi.fn(async (id: string): Promise<BotGroupAttachment> => ({
+      ...serverAttachment, id, name, mimeType, category: 'file', url: 'https://chat.example.invalid/media/' + name,
+    }));
+    try {
+      const container = await render({ resolveServerMedia, previewServerImages: false,
+        attachments: [{ ...serverAttachment, name }] });
+      await click(container.querySelector('[data-testid^="message.filePreviewButton"]'));
+      expect(events).toEqual([]);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
 });

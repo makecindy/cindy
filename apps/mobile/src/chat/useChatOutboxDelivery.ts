@@ -1,6 +1,6 @@
 import { createOutboxWatchdog } from '@/session/outboxWatchdog';
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
@@ -12,7 +12,7 @@ import {
   subscribeNativeBackgroundUploadComplete,
 } from '@/session/nativeBackgroundUpload';
 import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
-import { createChatOutboxDelivery, suspendChatOutbox } from './chatOutbox';
+import { createChatOutboxDelivery, hasUnsavedChatReceipt, suspendChatOutbox } from './chatOutbox';
 import { forgetChatMessages, subscribeChatInvalidation } from './chatMessageCache';
 import { useChatClient } from './useChatServer';
 
@@ -26,7 +26,7 @@ export function useChatOutboxDelivery(accountId: string) {
     let active = true;
     const current = () => active && api.current() && isMobileAuthOwnerCurrent(owner)
       && owner.accountKey === accountId && owner.accountId === api.userId;
-    let foreground = AppState.currentState === 'active';
+    let foreground = getEffectiveAppState() === 'active';
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDueAt = 0;
     let bgLease: {
@@ -36,7 +36,8 @@ export function useChatOutboxDelivery(accountId: string) {
       end(abortIfBackground: boolean): void;
     } | null = null;
     const hasPendingChatWork = () => mobileDurableOutbox.getSnapshot().some(
-      row => row.chat && row.accountId === accountId && !row.suspended && row.state !== 'failed',
+      row => row.chat && row.accountId === accountId && !row.suspended
+        && (row.state !== 'failed' || hasUnsavedChatReceipt(row)),
     );
     const hasPendingNativeUploads = () => isNativeBackgroundUploadSupported()
       && mobileDurableOutbox.getSnapshot().some(
@@ -144,7 +145,8 @@ export function useChatOutboxDelivery(accountId: string) {
       return () => {
         if (released) return;
         released = true;
-        if (!foreground && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
+        if (!foreground && !hasPendingNativeUploads()
+          && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
           delivery.controller.abort();
       };
     }, beginBackgroundWork);
@@ -201,7 +203,7 @@ export function useChatOutboxDelivery(accountId: string) {
       if (current()) void suspendChatOutbox(mobileDurableOutbox, roomId).catch(() => undefined);
     });
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => resume(true));
-    const app = AppState.addEventListener('change', state => {
+    const app = subscribeAppForegroundState(state => {
       if (foreground === (state === 'active')) return;
       foreground = state === 'active';
       if (!foreground) {

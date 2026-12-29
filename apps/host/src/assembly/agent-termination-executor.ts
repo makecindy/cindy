@@ -1,7 +1,7 @@
 import { createAgentProcessTermination } from '../../../desktop/src/main/process-monitor/terminateAgentCore.js';
 import { resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { classifyMonitoredAgentCommandLine, isElectronNodeUtilityCommandLine, scanOsProcessesSync } from '../../../desktop/src/main/process-monitor/agent-scan.js';
-import { killProcessTree } from '../../../desktop/src/main/claude-orphan-reaper.js';
+import { killPinnedWindowsProcessTree, killProcessTree } from '../../../desktop/src/main/claude-orphan-reaper.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admission.js';
 
@@ -12,7 +12,11 @@ export function createAgentTerminationExecutor<Document>(ports: {
 }, backend: Parameters<typeof createAgentProcessTermination>[0] = {
   selfPid: process.pid, classify: classifyMonitoredAgentCommandLine, isAcpHarnessCmd: isElectronNodeUtilityCommandLine,
   resolveAgentRegistration: resolveAgentProcessRegistration, ownershipScanSync: scanOsProcessesSync,
-  killTree: killProcessTree, signalProcess: (pid, signal) => { process.kill(pid, signal); },
+  killTree: (pid, children, original) =>
+    process.platform === 'win32' && original
+      ? killPinnedWindowsProcessTree(pid, original)
+      : killProcessTree(pid, children, original),
+  signalProcess: (pid, signal) => { process.kill(pid, signal); },
   platform: process.platform, log: createLogger('agent-termination'),
 }) {
   const terminate = createAgentProcessTermination(backend);

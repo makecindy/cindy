@@ -1,3 +1,4 @@
+import { poolTargetFor, receivedHostPeer } from './agentNetPoolTarget.js';
 import type { CatalogInvoke } from './providerShareCommandsCore.js';
 import {
   PROVIDER_METADATA_TRUST_MS,
@@ -12,7 +13,7 @@ import {
 } from '@cindy/device-link';
 
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import type { ProviderShareFavoriteRecovery, ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '../../shared/providerShare.js';
+import { PROVIDER_SHARE_ID_PATTERN, type ProviderShareFavoriteRecovery, type ProviderShareReceivedSnapshot, type ProviderShareRegionBudget } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 import { getPowerSleepTime } from '../sleepAware.js';
 import { providerListElapsed, providerListTime, type ProviderListTime } from './providerShareListAuthority.js';
@@ -32,7 +33,6 @@ const GROUP_LOCAL_REFRESH_INTERVAL_MS = 30_000;
 const CONSENT_DIAGNOSTIC_INTERVAL_MS = 30_000;
 const MAX_CONSENT_DIAGNOSTICS = 128;
 const SHARE_DEVICE_PREFIX = 'share:';
-const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
 
 export function providerCatalogLinkOpen(appVersion: string) {
   return {
@@ -61,6 +61,7 @@ export interface ProviderShareGuestPendingRequest {
   preview: ProviderShareLinkPreview | null;
   timer: ReturnType<typeof setTimeout> | null;
   cross: { region: Region; requestToken: string } | null;
+  requestedLocally: boolean;
 }
 
 export interface ProviderShareGuestCrossRegion {
@@ -194,14 +195,14 @@ export function isProviderShareRefusal(code: string, message: string): boolean {
 }
 
 export function providerShareAgentDeviceId(shareId: string): string {
-  if (!SHARE_ID.test(shareId)) throw new Error('Invalid provider share id');
+  if (!PROVIDER_SHARE_ID_PATTERN.test(shareId)) throw new Error('Invalid provider share id');
   return `${SHARE_DEVICE_PREFIX}${shareId}`;
 }
 
 export function parseProviderShareAgentDeviceId(value: string | null | undefined): string | null {
   if (!value || !value.startsWith(SHARE_DEVICE_PREFIX)) return null;
   const shareId = value.slice(SHARE_DEVICE_PREFIX.length);
-  return SHARE_ID.test(shareId) ? shareId : null;
+  return PROVIDER_SHARE_ID_PATTERN.test(shareId) ? shareId : null;
 }
 
 function isAuthoritativeShareListDenial(error: unknown): boolean {
@@ -432,7 +433,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       throw removed();
     }
     if (share.status !== 'active') throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
-    return providerShareHostPeer(share.shareId, share.hostDeviceId);
+    return receivedHostPeer(share);
   }
 
   function assertReceivedShareNotRemoved(shareId: string): void {
@@ -508,7 +509,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function refreshReceivedShares(reason: string): Promise<void> {
     const rt = runtime;
     if (!rt) return Promise.resolve();
-    if (rt.refreshing) return rt.refreshing;
+    if (rt.refreshing) {
+      return reason === 'approved' ? refreshReceivedSharesAfterCurrent(reason, rt) : rt.refreshing;
+    }
     const run = (async () => {
       try {
         while (current(rt)) {
@@ -752,12 +755,21 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
     },
 
+    receivedShareRemoved(shareId: string): boolean {
+      const rt = runtime;
+      if (!rt || !current(rt)) return false;
+      if (rt.removalReceipts.get(shareId)?.isCurrent() || rt.leftShareIds.has(shareId)) return true;
+      return membershipConfirmedRegions(rt).length === 2 && !allReceived(rt).some(share => share.shareId === shareId);
+    },
+
     skipsReceivedShareCredentialConsent(agentDeviceId: string): boolean {
       const rt = runtime;
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
       if (shareId === null || !ports.isAuthenticated() || ports.isBoundaryPending() ||
         !ports.ownerPushStamp().dataOwnerId) return false;
       if (rt && current(rt) && rt.leftShareIds.has(shareId)) return declineAfterExplicitLeave(shareId);
+      const currentShare = findReceivedShare(shareId);
+      if (currentShare && poolTargetFor(currentShare)) return false;
       if (!ports.prefs.isCredentialConsentSkipped(shareId)) return false;
       consentDiagnostics.delete(shareId);
       return true;
@@ -769,7 +781,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (!rt || !current(rt) || shareId === null) return null;
       if (rt.retained.has(shareId)) return null;
       const share = findReceivedShare(shareId);
-      if (!share || share.status !== 'active' || rt.knownMembers.get(shareId) !== share.memberId) return null;
+      if (!share || poolTargetFor(share) || share.status !== 'active' || rt.knownMembers.get(shareId) !== share.memberId) return null;
       const ownerName = share.owner.displayName?.trim();
       if (!ownerName) return null;
       const providerLabel = share.providerLabel?.trim() || undefined;
@@ -916,16 +928,22 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
             if (omission && snapshot.previouslyListedShareIds) for (const id of snapshot.previouslyListedShareIds) {
               if (!next.has(id) && rt.shareAuthorities.get(id) === snapshot.sourceKey) rt.removalReceipts.set(id, omission);
             }
+            const snapshotIdentity = (share: ProviderShareReceived) => {
+              const pool = poolTargetFor(share);
+              return pool
+                ? { memberId: share.memberId, providerId: pool.shareProviderId, hostDeviceId: pool.shareHostDeviceId }
+                : { memberId: share.memberId, providerId: share.providerId, hostDeviceId: share.hostDeviceId };
+            };
             renewed = rt.received.filter(share => {
-              const after = next.get(share.shareId);
+              const after = next.get(share.shareId), expected = snapshotIdentity(share);
               return rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey && after?.status === 'active'
-                && after.memberId === share.memberId && after.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
+                && after.memberId === expected.memberId && after.providerId === expected.providerId && after.hostDeviceId === expected.hostDeviceId;
             }).map(share => share.shareId);
             for (const share of rt.received) if (snapshot.previousShareIds.has(share.shareId)
               || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey) {
-              const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
+              const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId), expected = snapshotIdentity(share);
               if (source && source !== snapshot.sourceKey || !after || after.status !== 'active'
-                || after.memberId !== share.memberId || after.providerId !== share.providerId || after.hostDeviceId !== share.hostDeviceId) {
+                || after.memberId !== expected.memberId || after.providerId !== expected.providerId || after.hostDeviceId !== expected.hostDeviceId) {
                 unavailable.add(share.shareId);
               }
             }

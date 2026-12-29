@@ -1,7 +1,7 @@
 import { isKnownEmbeddingModel } from '@cindy/embedding-client';
 
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
-import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { isXdGatewayProviderReadyWith } from '../../../desktop/src/main/cindy-brain/cindyMediaCatalogConfigCore.js';
 import { isCatalogMediaModelVisible } from '../../../desktop/src/main/cindy-brain/mediaDisplayVisibility.js';
 import { callCindyMedia } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
@@ -18,6 +18,7 @@ import {
 } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { fetchGatewayVideoSettlementWith } from '../../../desktop/src/main/usage/gatewayVideoSettlementPollCore.js';
 import {
   createGatewayVideoSettlementService,
@@ -26,6 +27,8 @@ import {
 } from '../../../desktop/src/main/usage/gatewayVideoSettlementServiceCore.js';
 import { refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
+import type { GatewayMediaServices } from '../agent/wave4/modelServicesCore.js';
+import { notifyHostScheduleChanged } from '../agent/schedule-changed.js';
 import { hostBlobStore } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
 import { hostPluginVideoCatalog, type HostPluginCindyVideoService } from '../plugins/pluginCindyVideoCore.js';
@@ -35,7 +38,8 @@ import { hostPluginModelAccess, type HostPluginModelAccessSource } from './plugi
 const log = createLogger('plugin-cindy-videos');
 
 export interface HostPluginCindyVideoSources {
-  modelAccess(): HostPluginModelAccessSource | null;
+  gatewayMedia?(): Pick<GatewayMediaServices, 'captureGateway'> | null | undefined;
+  modelAccess(): (HostPluginModelAccessSource & { reportRejectedKey?(usedKey: string): void }) | null;
   holdGeneration(): number;
   assertWritable(): void;
 }
@@ -68,12 +72,6 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     return registry.value;
   };
 
-  const gatewayConnection = () => resolveGatewayConnectionWith({
-    canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
-    baseUrl: endpoint,
-    apiKey: () => sources.modelAccess()?.gateway.credential ?? '',
-    reportRejectedKey: () => {},
-  }, 'xd');
   const writable = () => {
     try {
       sources.assertWritable();
@@ -81,6 +79,35 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     } catch {
       return false;
     }
+  };
+  const gatewayConnection = () => {
+    if (sources.gatewayMedia) {
+      const lease = sources.gatewayMedia()?.captureGateway() ?? null;
+      return resolveGatewayConnectionWith({
+        canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
+        baseUrl: () => lease?.endpoint ?? '',
+        apiKey: () => lease?.credential ?? '',
+        reportRejectedKey: apiKey => lease?.reportRejected(apiKey),
+      }, 'xd');
+    }
+    const original = sources.modelAccess();
+    const ready = original && !isAppSessionBoundaryPending() && writable();
+    const baseUrl = ready ? original.gateway.endpoint : '';
+    const apiKey = ready ? original.gateway.credential : '';
+    const owner = getActiveDataOwnerPushStamp();
+    const hold = sources.holdGeneration();
+    return resolveGatewayConnectionWith({
+      canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
+      baseUrl: () => baseUrl,
+      apiKey: () => apiKey,
+      reportRejectedKey: usedKey => {
+        if (!original?.reportRejectedKey || !apiKey || usedKey !== apiKey || isAppSessionBoundaryPending()) return;
+        const now = getActiveDataOwnerPushStamp();
+        if (now.dataOwnerId !== owner.dataOwnerId || now.ownerGeneration !== owner.ownerGeneration) return;
+        if (sources.modelAccess() !== original || sources.holdGeneration() !== hold || !writable()) return;
+        original.reportRejectedKey(usedKey);
+      },
+    }, 'xd');
   };
   const generation = (): VideoSettlementGeneration => `${getActiveAppSession().generation}:${sources.holdGeneration()}`;
   const isCurrent = (snapshot: CurrentDbClientSnapshot, captured: VideoSettlementGeneration) => {
@@ -101,9 +128,9 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     },
     refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
     broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-    broadcastSchedulerChanged: () => {},
+    broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
     broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
-    rebroadcastTodaySpend: () => {},
+    rebroadcastTodaySpend: scope => rebroadcastTodaySpend(scope),
     log,
   });
 

@@ -191,4 +191,61 @@ describe('groupBotSettingsStore', () => {
     });
     expect(validateProjectDir).toHaveBeenCalledWith('/repos/unregistered');
   });
+
+  it('preserves modelGroup and fastMode in profile fallback and fills modelGroup routes in service', async () => {
+    expect(extractGroupBotProfileFallback({
+      modelChain: [{
+        harness: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'share:agy',
+        effort: 'high',
+        fastMode: true,
+        modelGroup: 'smart-auto',
+      }],
+    })).toEqual({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity:agy',
+      agentDeviceId: 'share:agy',
+      effort: 'high',
+      fastMode: true,
+      modelGroup: 'smart-auto',
+    });
+
+    const fillModelGroupRoute = vi.fn(async (route) => ({
+      ...route,
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    }));
+    const service = createGroupBotSettingsService({
+      ownerRoot: () => state.ownerRoot,
+      getGroupProjectDir: async () => null,
+      listVisibleProjectPaths: async () => [],
+      readModelGroups: () => ({
+        routes: [{ id: 'smart-auto', name: 'Smart Auto', strategy: 'order', candidates: [] }],
+      }),
+      fillModelGroupRoute,
+    });
+
+    const initial = await service.get(GROUP_ID, BOT_ID);
+    expect(initial.modelGroups?.routes.map((route) => route.id)).toEqual(['smart-auto']);
+
+    const saved = await service.set(GROUP_ID, BOT_ID, {
+      modelRoute: {
+        agentKind: 'claude-code',
+        model: 'placeholder',
+        providerId: null,
+        modelGroup: 'smart-auto',
+      },
+    });
+    expect(fillModelGroupRoute).toHaveBeenCalledOnce();
+    expect(saved.settings.modelRoute).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      modelGroup: 'smart-auto',
+    });
+  });
 });

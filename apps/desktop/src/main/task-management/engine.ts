@@ -265,6 +265,15 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
   return {
     preview,
     settled: () => flight ?? Promise.resolve(),
+    isCheckDue(): boolean {
+      let scope: string;
+      try {
+        scope = ports.scope();
+      } catch {
+        return false;
+      }
+      return !(lastCheck?.scope === scope && ports.now() - lastCheck.at < TASK_ARCHIVE_DAY_MS);
+    },
     invalidate() {
       revision++;
     },

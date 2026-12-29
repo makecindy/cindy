@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { EngineKind, Maker } from '@cindy/maker-core';
+import {
+  evaluateMessageSourcePolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
@@ -55,6 +59,7 @@ export function createHostSessionControl(ports: {
   commitSessionContextWindowBudget: SessionControlServiceDeps['commitSessionContextWindowBudget'];
   detachSessionModelGroup: SessionControlServiceDeps['detachSessionModelGroup'];
   assertLocalOrcaExecution?(sessionId: string, row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>): Promise<void>;
+  authorizeSessionQueueRead?(targetSessionId: string, callerSessionId?: string): Promise<{ allowed: true } | { allowed: false; errorCode: 'NOT_AUTHORIZED'; message: string }>;
 }) {
   const guards = new WeakMap<AgentInputQueuedMessage, TaskActionDeliveryGuard>();
   const coordinator = (): AgentInputCoordinator => ports.input.orcaCoordinator();
@@ -195,7 +200,14 @@ export function createHostSessionControl(ports: {
       const live = getLive(callerSessionId);
       const planning = live?.stablePlanModeState?.enabled === true
         || live?.stablePermissionModeState?.mode === 'plan';
-      const ownerVerified = !planning && coordinator().isActiveInputOwnerContinuation(callerSessionId);
+      const senderSubject = resolveHostExecutionSubject({
+        accountScopeActive:
+          coordinator().isActiveInputOwnerContinuation(callerSessionId)
+          || coordinator().isActiveInputAccountScoped(callerSessionId),
+        outlet: 'session-handoff',
+        sessionId: callerSessionId,
+      });
+      const ownerVerified = !planning && evaluateMessageSourcePolicy(senderSubject).ownerVerified;
       const relayed = !planning && (accepted?.delegatedRequest?.ownerVerified === true
         || accepted?.delegatedRequest?.delegatedText !== undefined);
       const captured = await captureAgentRequest(callerSessionId, message, accepted,
@@ -225,7 +237,8 @@ export function createHostSessionControl(ports: {
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
           ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
           displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}),
-          ...(params.remoteSender.replyUnavailable ? { replyUnavailable: true as const } : {}) }
+          ...(params.remoteSender.replyUnavailable ? { replyUnavailable: true as const } : {}),
+          ...(params.remoteSender.groupReplyUnavailable ? { groupReplyUnavailable: true as const } : {}) }
         : params.callerSessionId
           ? { kind: 'session', senderSessionId: params.callerSessionId,
             ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),
@@ -332,13 +345,25 @@ export function createHostSessionControl(ports: {
         beforeMutation: before(check, params.beforeMutation),
         preserveLocalTaskActionBaseline: !params.beforeMutation,
       }), false, params.action === 'compact'),
-    listSessionQueue: (id: string) => read(id, async check => {
+    listSessionQueue: (id: string, callerSessionId?: string) => read(id, async check => {
+      if (ports.authorizeSessionQueueRead) {
+        const auth = await ports.authorizeSessionQueueRead(id, callerSessionId);
+        if (!auth.allowed) {
+          return { ok: false as const, errorCode: auth.errorCode, message: auth.message };
+        }
+        check();
+      }
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();
       const liveQueue = () => ports.input.profileHoldReason()
         ? null : coordinator().getQueueInspectionIfRestored(id);
+      const queueStall = await readVisibleSessionQueueBlock(
+        () => ports.input.profileHoldReason() ? undefined : coordinator().getQueueStall?.(id),
+        () => getSessionRowSnapshotStrict(id),
+      );
+      check();
       const live = liveQueue();
-      if (live) return { ok: true as const, messages: live };
+      if (live) return { ok: true as const, messages: live, ...(queueStall && { queueStall }) };
       const [{ items }, row] = await Promise.all([
         loadAgentInputQueueSnapshotState(id, { repair: false }),
         getSessionRowSnapshotStrict(id),
@@ -366,6 +391,7 @@ export function createHostSessionControl(ports: {
       write(params.targetSessionId, check => service.holdQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
       write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+    applyPendingAgentSwitch: (id: string) => write(id, check => ports.runtime.applyPendingAgentSwitchForControl(id, check)),
     isSelfDeviceId: ports.isSelfDeviceId,
     supportsModelGroupDetach: true as const,
   };

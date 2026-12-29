@@ -40,6 +40,10 @@ function mergeDiscoveredModel(previous: DiscoveredModel, model: DiscoveredModel)
   };
 }
 
+function outputSignature(model: DiscoveredModel): string {
+  return JSON.stringify([...(model.discoveredMetadata?.modalities?.output ?? [])].sort());
+}
+
 function appendImageOutput(models: Map<string, DiscoveredModel>, model: DiscoveredModel): void {
   const image = model.discoveredMetadata?.modalities;
   if (!image?.output.includes('image')) return;
@@ -111,9 +115,12 @@ async function collectCatalog(
   let page = first;
   let current = origin;
   let complete = false;
+  let pageErrorSeen = false;
   for (let count = 0; count < 100; count++) {
     const parsed = parseModelsListResponse(page, endpoint, recordId, discoverOpenRouterImages);
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
+    const pageError = (page as { error?: unknown }).error;
+    if (supplementModality && pageError != null && pageError !== '') pageErrorSeen = true;
     append(parsed);
     const collected = openRouterIds?.size ?? models.size;
     if (models.size >= MAX_MODELS || collected >= MAX_MODELS) return partial();
@@ -145,6 +152,7 @@ async function collectCatalog(
     current = next;
   }
   if (openRouterIds && !origin.search && !origin.username && !origin.password) {
+    const ordinaryOutputs = new Map([...models.values()].map(model => [model.id, outputSignature(model)]));
     for (const modality of ['speech', 'image'] as const) {
       if (modality === 'image' && !discoverOpenRouterImages) { complete = false; break; }
       const url = new URL(origin);
@@ -156,16 +164,22 @@ async function collectCatalog(
         complete = false;
         continue;
       }
-      if (!supplement.complete) complete = false;
       const rows = supplement.models ?? [];
+      const imageRows = rows.filter(model => model.discoveredMetadata?.modalities?.output.includes('image'));
+      const repeatsOrdinaryCatalog = rows.length === ordinaryOutputs.size
+        && rows.every(model => ordinaryOutputs.get(model.id) === outputSignature(model));
+      const ignoredImageFilter = modality === 'image' && rows.length > 0
+        && (imageRows.length === 0 || (imageRows.length < rows.length && repeatsOrdinaryCatalog));
+      const supplementComplete = supplement.complete && !ignoredImageFilter;
+      if (!supplementComplete) complete = false;
       if (modality === 'speech') {
         append(rows.filter(model => model.discoveredMetadata?.mode === 'audio_speech'));
       } else {
-        imageCatalogComplete = supplement.complete;
+        imageCatalogComplete = supplementComplete;
         for (const model of rows) appendImageOutput(models, model);
       }
       if (models.size >= MAX_MODELS) complete = false;
     }
   }
-  return { models: collectedModels(), complete };
+  return { models: collectedModels(), complete: complete && !pageErrorSeen };
 }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isValidPluginResourceId, parsePutMyPluginReview, parsePutMyPluginReviewResponse, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { pendingUpdateForGhost } from '../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
@@ -89,7 +90,7 @@ interface Request {
   readonly installed: ReturnType<typeof roster>;
   check(): void;
   deliver(): void;
-  verifyInstallation?: (path: string) => void;
+  write?: { path: string; kind: 'review'; verifyInstallation(): void } | { path: string; kind: 'feedback' };
   readonly lease: Lease;
   verifyIcons?: () => void;
   attempted: boolean;
@@ -243,9 +244,9 @@ function marketTransport(ports: MarketPorts, identity: Identity, request: () => 
     if (call.runtime !== runtime || call.attempted) changed();
     call.check();
     const method = options.method ?? 'GET';
-    const write = method === 'PUT';
-    if (write) {
-      if (!call.verifyInstallation || mode !== 'cloud' || !options.token ||
+    const write = method === 'PUT' ? call.write : undefined;
+    if (method === 'PUT') {
+      if (!write || path !== write.path || mode !== 'cloud' || !options.token ||
           options.token !== ports.currentSessionToken) changed();
       call.attempted = true;
     } else if (method !== 'GET' && !(method === 'POST' && path.split('?')[0] === '/api/plugins/resolve')) {
@@ -259,7 +260,7 @@ function marketTransport(ports: MarketPorts, identity: Identity, request: () => 
       signal: options.signal ? AbortSignal.any([call.signal, options.signal]) : call.signal,
       redirect: 'error' as const,
       token: write ? options.token : authenticated ? undefined : null,
-      skipAutoRefresh: write || !authenticated,
+      skipAutoRefresh: Boolean(write) || !authenticated,
       skipSessionInvalidation: true,
       transientGatewayRetries: 0 as const,
       authAdmission() {
@@ -277,7 +278,7 @@ function marketTransport(ports: MarketPorts, identity: Identity, request: () => 
         if (token !== ports.currentSessionToken) changed();
         if (write) {
           if (dispatched || options.token !== token) changed();
-          call.verifyInstallation!(path);
+          if (write.kind === 'review') write.verifyInstallation();
         }
         options.beforeDispatch?.();
         call.check();
@@ -286,7 +287,7 @@ function marketTransport(ports: MarketPorts, identity: Identity, request: () => 
     };
     const result = await transport<T>(path, settings);
     if (!dispatched) changed();
-    if (write) {
+    if (write?.kind === 'review') {
       parsePutMyPluginReviewResponse(result);
       call.completed = true;
     }
@@ -374,9 +375,11 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     const version = current.installedVersion ?? notInstalled();
     const { proof, releaseId } = installation(pluginId, version);
     const token = ports.currentSessionToken ?? changed();
-    call.verifyInstallation = path => {
-      if (path !== '/api/plugins/' + encodeURIComponent(pluginId) + '/reviews/mine') changed();
-      if (installation(pluginId, version).proof !== proof) changed();
+    call.write = {
+      kind: 'review', path: '/api/plugins/' + encodeURIComponent(pluginId) + '/reviews/mine',
+      verifyInstallation() {
+        if (installation(pluginId, version).proof !== proof) changed();
+      },
     };
     return api.putMyReview(pluginId, {
       anonymous: draft.anonymous, stars: draft.stars, text: draft.text,
@@ -857,8 +860,13 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
       });
     }),
     'plugin-market:snapshot': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true }))),
+    'plugin-market:pending-updates': bindWith({ rejectDeviceLink: true }, async () => {
+      const call = requests.getStore() ?? changed();
+      return call.installed.flatMap(ghost => pendingUpdateForGhost(ghost) ?? []);
+    }),
     'plugin-market:query': bind(({ service, project }, ...args: Parameters<PluginMarketService['query']>) => project(service.query(...args))),
     'plugin-market:recommendations': bind(({ service }, ids?: unknown) => service.recommendations(ids, 'public')),
+    'plugin-market:organization-previews': bind(({ service }, ids: string[]) => service.organizationPreviews(ids)),
     'plugin-market:lookup': bind(({ service, project }, ids: string[]) => project(service.lookup(ids))),
     'plugin-market:detail': bind((
       { service, project },
@@ -868,8 +876,21 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
       includeReadme: options?.includeReadme !== false,
       includeUpdates: options?.includeUpdates === true,
     }))),
+    'plugin-market:feedback': bind(({ service }, ...args: Parameters<PluginMarketService['feedback']>) => service.feedback(...args)),
+    'plugin-market:feedback-write': bind(async ({ service }, target: PluginReviewTarget | null, input: unknown) => {
+      const call = requests.getStore() ?? changed();
+      const pluginId = target?.pluginId ?? (input && typeof input === 'object' && 'pluginId' in input && typeof input.pluginId === 'string' ? input.pluginId : '');
+      call.write = { kind: 'feedback', path: '/api/plugins/' + encodeURIComponent(pluginId) + '/reviews/feedback' };
+      const applied = await service.writeFeedback(target, input);
+      call.completed = true;
+      call.deliver();
+      return applied;
+    }),
     'plugin-market:review-target': bind(({ service }, ...args: Parameters<PluginMarketService['reviewTarget']>) => service.reviewTarget(...args)),
     'plugin-market:reviews': bind(({ service }, ...args: Parameters<PluginMarketService['reviews']>) => service.reviews(...args)),
+    'plugin-market:reviews:v2': bind(({ service }, ...args: Parameters<PluginMarketService['reviews']>) => service.reviews(...args)),
+    'plugin-market:reviews:v3': bind(({ service }, ...args: Parameters<PluginMarketService['reviewsV3']>) => service.reviewsV3(...args)),
+    'plugin-market:reviews:v4': bind(({ service }, ...args: Parameters<PluginMarketService['reviewsV4']>) => service.reviewsV4(...args)),
     'plugin-market:my-review': bind(({ service }, target: PluginReviewTarget) => service.myReview(target)),
     'plugin-market:put-my-review': bind(({ put }, target: PluginReviewTarget, input: ReviewInput) => put(target, input)),
     reconcileServerRemovals(options?: Parameters<Catalog['reconcileServerRemovals']>[0]) {

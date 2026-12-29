@@ -19,6 +19,13 @@ export interface GhostRosterOptions {
   readBrief?(item: GhostRosterItem): string | undefined;
 }
 
+export interface GhostRosterFormatResult {
+  readonly text: string;
+  readonly fullCount: number;
+  readonly shortCount: number;
+  readonly omittedCount: number;
+}
+
 export interface CindyGhostToolInfo {
   name: string;
   description: string;
@@ -107,6 +114,8 @@ export interface CindyGhostSetupPlan {
 
 export interface CindyGhostInfo {
   id: string;
+  version?: string;
+  pendingUpdate?: { version: string; reason: "plugin-busy" };
   namespace?: string | null;
   name: string;
   command?: string;
@@ -114,6 +123,18 @@ export interface CindyGhostInfo {
   manual?: CindyGhostManualIndexItem[];
   tools: CindyGhostToolInfo[];
   setup?: CindyGhostSetupAssessment;
+}
+
+export interface CindyRemoteGhostSummary {
+  device: string;
+  device_name?: string;
+  ghost_id: string;
+  namespace?: string | null;
+  name: string;
+  when_to_use?: string;
+  description?: string;
+  account_hint?: string;
+  execution_note: string;
 }
 
 export type CindyGhostCallErrorCode =
@@ -131,16 +152,41 @@ export type CindyGhostCallErrorCode =
   | 'ATTACHMENT_INVALID'
   | 'DIR_INVALID'
   | 'PLUGIN_TOOL_ERROR'
+  | 'PERMISSION_DENIED'
+  | 'CANCELLED'
+  | 'RATE_LIMITED'
+  | 'PAYLOAD_TOO_LARGE'
+  | 'REMOTE_UNSUPPORTED'
+  | 'REMOTE_UNAVAILABLE'
+  | 'REMOTE_SETUP_REQUIRED'
+  | 'REMOTE_SETUP_UNSUPPORTED'
+  | 'REMOTE_LOCAL_RESOURCE_UNSUPPORTED'
+  | 'REMOTE_HOP_LIMIT_EXCEEDED'
+  | 'REMOTE_RESULT_UNKNOWN'
   | 'INTERNAL';
 
 export type CindyGhostInfoErrorCode = Extract<
   CindyGhostCallErrorCode,
-  'GHOST_NOT_FOUND' | 'GHOST_AMBIGUOUS' | 'GHOST_NAMESPACE_MISMATCH' | 'GHOST_ASLEEP' | 'GHOST_DISABLED_IN_WORKDIR' | 'GHOST_RETIRED'
+  | 'GHOST_NOT_FOUND'
+  | 'GHOST_AMBIGUOUS'
+  | 'GHOST_NAMESPACE_MISMATCH'
+  | 'GHOST_ASLEEP'
+  | 'GHOST_DISABLED_IN_WORKDIR'
+  | 'GHOST_RETIRED'
+  | 'PERMISSION_DENIED'
+  | 'REMOTE_UNSUPPORTED'
+  | 'REMOTE_UNAVAILABLE'
 >;
 
 export type CindyGhostInfoHostResult =
-  | { ok: true; ghost: CindyGhostInfo }
-  | { ok: false; errorCode: CindyGhostInfoErrorCode; message: string; candidates?: Array<{ ghostId: string; namespace: string | null }> };
+  | { ok: true; ghost: CindyGhostInfo; device?: string; deviceName?: string }
+  | {
+    ok: false;
+    errorCode: CindyGhostInfoErrorCode;
+    message: string;
+    candidates?: Array<{ ghostId: string; namespace: string | null }>;
+    remoteHints?: CindyRemoteGhostSummary[];
+  };
 
 export type CindyGhostInfoResult =
   | CindyGhostInfoHostResult
@@ -156,9 +202,11 @@ export type CindyGhostManualErrorCode =
   | "MANUAL_INVALID_ARGUMENT"
   | "MANUAL_PATH_NOT_FOUND"
   | "MANUAL_UNAVAILABLE"
+  | "REMOTE_SETUP_REQUIRED"
   | "INTERNAL";
 
 export interface CindyGhostManualRequest {
+  device?: string;
   ghostId?: string;
   namespace?: string | null;
   path?: string;
@@ -282,6 +330,7 @@ export type CindyForgeInstallResult =
     };
 
 export interface CindyForgePublishAudienceHint {
+  mode?: 'all' | 'edit';
   departments?: string[];
   members?: string[];
   emails?: string[];
@@ -346,7 +395,9 @@ export type CindyMediaCapability =
   | 'image.generate'
   | 'image.edit'
   | 'video.generate'
-  | 'video.image_to_video';
+  | 'video.image_to_video'
+  | 'video.draft_to_video'
+  | 'audio.generate';
 
 export type CindyMediaToolRequest =
   | { action: 'list_models'; capability?: CindyMediaCapability }
@@ -394,6 +445,7 @@ export type PluginSettingsAction =
 export type PluginAutomationHostAction = { action: 'read' } | { action: 'select'; revision: number };
 
 export interface CindyGhostsMcpDeps {
+  readonly progressiveDisclosure?: boolean;
   searchMarket?(query: string, device?: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
   installMarket?(request: { pluginId: string; releaseId: string; source?: PluginAgentSource }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   updateMarket?(request: {
@@ -416,10 +468,12 @@ export interface CindyGhostsMcpDeps {
     fullText: string;
     isError: boolean;
   }): void;
-  listAwakeGhosts(): Promise<CindyGhostInfo[]>;
-  getAwakeGhost(ghostId: string, namespace?: string | null): Promise<CindyGhostInfoHostResult>;
+  listAwakeGhosts(device?: string): Promise<CindyGhostInfo[]>;
+  listRemoteGhosts?(device?: string): Promise<{ plugins: CindyRemoteGhostSummary[]; partial?: boolean }>;
+  getAwakeGhost(ghostId: string, namespace?: string | null, device?: string): Promise<CindyGhostInfoHostResult>;
   readGhostManual(request: CindyGhostManualRequest): Promise<CindyGhostManualResult>;
   callGhostTool(request: {
+    device?: string;
     ghostId: string;
     namespace?: string | null;
     tool: string;
@@ -465,11 +519,19 @@ export interface CindyGhostsMcpDeps {
   forgePublish(request: { token: string; audienceHint?: CindyForgePublishAudienceHint }): Promise<CindyForgePublishResult>;
   forgePublishStatus(request: { transferId: string }): Promise<CindyForgePublishStatusResult>;
   communityContribution?(request:
+    | { action: 'read-reviews'; query:
+        | { action: 'inbox'; watch?: string }
+        | { action: 'list'; pluginId: string; cursor?: string; textOnly?: boolean; unreplied?: boolean; sort?: 'latest' | 'activity'; limit?: number; includeThreads?: boolean }
+        | { action: 'mine'; pluginId: string }
+        | { action: 'thread'; pluginId: string; reviewId: string; before?: string; after?: string; recent?: boolean } }
+    | { action: 'mark-review-read'; pluginId: string; kind: 'review' | 'reply' }
+    | { action: 'reply-to-review'; reviewRef: string; text: string; anonymous?: boolean }
     | { action: 'prepare'; ghostId: string; namespace?: string | null }
     | { action: 'submit' | 'status' | 'cancel'; id: string }
     | { action: 'list'; query?: string; filter?: 'all' | 'pending' | 'needs_action' | 'published'; cursor?: string }
     | { action: 'detail'; pluginId: string; cursor?: string }
     | { action: 'submission'; pluginId: string; submissionId: string }
+    | { action: 'delist'; pluginId: string; expectedListingRevision: string; reason: string }
     | { action: 'cancel-review'; pluginId: string; release: { releaseId: string; sha256: string; revision: string } }
   ): Promise<unknown>;
   logger?: {

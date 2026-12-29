@@ -37,6 +37,7 @@ interface PendingSessionRemovalState extends PendingRemovalState {
 
 const pendingCreations = new Map<string, DesktopRemoteOutboxCreationRecord>();
 const failedCreationRemovals = new Map<string, { clientId: string; deviceId: string }>();
+const replacementWrites = new Set<DesktopRemoteOutboxCreationRecord>();
 const creationWaiters = new Map<string, Set<() => void>>();
 const persistedMessagesByKey = new Map<string, DesktopRemoteOutboxMessageRecord>();
 const pendingMessageRemovals = new Map<string, PendingRemovalState>();
@@ -74,6 +75,7 @@ export function toOutboxAttachments(
     ...(file.annotationSourceUrl ? { annotationSourceUrl: file.annotationSourceUrl } : {}),
     ...(file.annotationStrokes ? { annotationStrokes: [...file.annotationStrokes] } : {}),
     ...(file.annotationRegions ? { annotationRegions: [...file.annotationRegions] } : {}),
+    ...(file.annotationCrop ? { annotationCrop: file.annotationCrop } : {}),
     ...(file.cacheUrlShared ? { cacheUrlShared: true } : {}),
     ...(file.stagedPathShared ? { stagedPathShared: true } : {}),
     ...(file.remoteTargetDeviceId ? { remoteTargetDeviceId: file.remoteTargetDeviceId } : {}),
@@ -112,6 +114,9 @@ export function fromOutboxAttachments(
         : {}),
       ...(att.annotationRegions
         ? { annotationRegions: att.annotationRegions as AttachedFile['annotationRegions'] }
+        : {}),
+      ...(att.annotationCrop
+        ? { annotationCrop: att.annotationCrop as AttachedFile['annotationCrop'] }
         : {}),
       ...(att.cacheUrlShared ? { cacheUrlShared: true } : {}),
       ...(att.stagedPathShared ? { stagedPathShared: true } : {}),
@@ -292,10 +297,15 @@ export async function recordPendingRemoteCreation(input: {
     if (epoch !== hydrationEpoch || !isDataOwnerGenerationCurrent(owner)) throw new Error('Remote outbox owner changed');
     if (failedCreationRemovals.get(input.sessionId) === removal) failedCreationRemovals.delete(input.sessionId);
   }
-  await window.electronAPI!.remoteOutbox!.upsert(record);
-  if (epoch !== hydrationEpoch || !isDataOwnerGenerationCurrent(owner)) throw new Error('Remote outbox owner changed');
-  pendingCreations.set(input.sessionId, record);
-  return record;
+  if (existing?.state === 'failed') replacementWrites.add(record);
+  try {
+    await window.electronAPI!.remoteOutbox!.upsert(record);
+    if (epoch !== hydrationEpoch || !isDataOwnerGenerationCurrent(owner)) throw new Error('Remote outbox owner changed');
+    pendingCreations.set(input.sessionId, record);
+    return record;
+  } finally {
+    replacementWrites.delete(record);
+  }
 }
 
 export function updatePendingRemoteCreationAttachments(
@@ -444,6 +454,32 @@ export function completePendingRemoteCreation(sessionId: string): void {
   }
 }
 
+export function captureFailedCreationRemoval(sessionId: string, deviceId: string, clientId: string) {
+  const record = pendingCreations.get(sessionId);
+  if (record?.state !== 'failed' || record.deviceId !== deviceId || record.clientId !== clientId) return;
+  const owner = getDataOwnerGeneration();
+  const epoch = hydrationEpoch;
+  const current = () => epoch === hydrationEpoch && isDataOwnerGenerationCurrent(owner) &&
+    pendingCreations.get(sessionId) === record &&
+    !Array.from(replacementWrites).some(write => write.sessionId === sessionId);
+  return async (previewCurrent: () => boolean): Promise<boolean> => {
+    const outbox = window.electronAPI?.remoteOutbox;
+    if (!outbox || !current() || !previewCurrent()) return false;
+    try {
+      const stored = await outbox.list();
+      if (!current() || !previewCurrent() || !stored.some(row => row.kind === 'creation' &&
+        row.sessionId === sessionId && row.deviceId === deviceId && row.clientId === clientId && row.state === 'failed')) return false;
+      const removed = await outbox.remove({ sessionId, clientId, kind: 'creation' });
+      if (!removed || !current()) return false;
+      pendingCreations.delete(sessionId);
+      return true;
+    } catch (err) {
+      log.warn('remote outbox could not discard failed creation', err);
+      return false;
+    }
+  };
+}
+
 export function retainFailedRemoteCreation(sessionId: string, clientId: string): void {
   const existing = getPendingRemoteCreation(sessionId);
   if (!existing || existing.clientId !== clientId) return;
@@ -532,6 +568,7 @@ export function waitForRemoteCreationReconnect(
 
 export async function persistRemoteOutboxMessage(input: {
   deviceId: string;
+  companionId?: string;
   sessionId: string;
   clientId: string;
   deliveryMode: DesktopRemoteOutboxDeliveryMode;
@@ -562,6 +599,7 @@ export async function persistRemoteOutboxMessage(input: {
     kind: 'message',
     id: existing?.id ?? messageRecordId(clientId),
     deviceId,
+    ...(input.companionId ? { companionId: input.companionId } : {}),
     sessionId,
     clientId,
     createdAt: existing?.createdAt ?? now,

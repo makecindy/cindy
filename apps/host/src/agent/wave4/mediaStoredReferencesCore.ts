@@ -90,6 +90,28 @@ export function captureStoredMediaReferences(client: DbClient) {
   return { hashes: initial as ReadonlySet<string>, assertCurrent: check };
 }
 
+function assertSettledJournals(directory: string) {
+  for (const endpoint of fs.readdirSync(directory)) {
+    if (!/^[a-f0-9]{64}$/.test(endpoint)) unavailable();
+    const root = path.join(directory, endpoint);
+    const status = fs.lstatSync(root, { bigint: true });
+    if (!status.isDirectory() || fs.realpathSync.native(root) !== root) unavailable();
+    for (const name of fs.readdirSync(root)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) unavailable();
+      const file = path.join(root, name);
+      const info = fs.lstatSync(file, { bigint: true });
+      if (!info.isFile() || info.nlink !== 1n || fs.realpathSync.native(file) !== file || info.size > 8n * 1024n * 1024n)
+        unavailable();
+      let row: unknown;
+      try { row = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { unavailable(); }
+      if (!row || typeof row !== 'object' || Array.isArray(row)) unavailable();
+      const entry = row as Record<string, unknown>;
+      if (entry.version !== 1 || typeof entry.signature !== 'string' || !entry.signature ||
+          'intent' in entry || typeof entry.receipt !== 'string' || !entry.receipt) unavailable();
+    }
+  }
+}
+
 export function assertNoPendingMediaRecovery(profile: string, owner: string) {
   for (const root of [profile, ownerScopedPath(profile, owner)]) {
     const status = fs.lstatSync(root, { throwIfNoEntry: false });
@@ -99,7 +121,9 @@ export function assertNoPendingMediaRecovery(profile: string, owner: string) {
       if (/^(?:composer-drafts|desktop-remote-outbox)\.json[.-]/i.test(name)) unavailable();
       if (!/^(?:bot-group-outbox|chat-send-journal)$/i.test(name)) continue;
       const dir = path.join(root, name);
-      if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync.native(dir) !== dir || fs.readdirSync(dir).length) unavailable();
+      if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync.native(dir) !== dir) unavailable();
+      if (/^chat-send-journal$/i.test(name)) assertSettledJournals(dir);
+      else if (fs.readdirSync(dir).length) unavailable();
     }
   }
 }

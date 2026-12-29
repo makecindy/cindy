@@ -17,6 +17,7 @@ import {
   ListOrdered,
   MessageCircle,
   MessageSquare,
+  MessagesSquare,
   Monitor,
   MonitorSmartphone,
   Puzzle,
@@ -32,6 +33,7 @@ import {
   Filter,
   Folder,
   Folders,
+  GitBranch,
   GitPullRequest,
   Globe,
   Info,
@@ -178,6 +180,7 @@ const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
 ];
 
 const TASK_META_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
+  { value: 'unmerged', labelKey: 'ccAgent.sidebar.unmergedChanges.label', Icon: GitBranch },
   { value: 'time', labelKey: 'ccAgent.sidebar.taskInfo.time', Icon: Clock },
   { value: 'pr', labelKey: 'ccAgent.sidebar.taskInfo.pr', Icon: GitPullRequest },
   { value: 'worktree', labelKey: 'ccAgent.sidebar.taskInfo.worktree', Icon: Folders },
@@ -556,6 +559,7 @@ export function SidebarFilterPopover({
     hideAutomations,
     hideIm = false,
     hideTaskCreated,
+    hideGroupChat = false,
     hideEmptyProjects = false,
     setStatus,
     toggleProject,
@@ -574,6 +578,7 @@ export function SidebarFilterPopover({
     setHideAutomations,
     setHideIm,
     setHideTaskCreated,
+    setHideGroupChat,
     setHideEmptyProjects,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
@@ -592,9 +597,14 @@ export function SidebarFilterPopover({
         }]
       : []),
     {
-      key: 'project', Icon: Folder, checked: groupBy === 'project',
-      onToggle: () => setGroupBy(groupBy === 'project' ? 'flat' : 'project'),
+      key: 'project', Icon: Folder, checked: groupBy !== 'flat',
+      onToggle: () => setGroupBy(groupBy !== 'flat' ? 'flat' : 'project'),
       hintKey: undefined,
+    },
+    {
+      key: 'worktree', Icon: GitBranch, checked: groupBy === 'worktree',
+      onToggle: () => setGroupBy(groupBy === 'worktree' ? 'project' : 'worktree'),
+      hintKey: 'ccAgent.sidebar.filterGroupByHint.worktree',
     },
     {
       key: 'dialogue', Icon: MessageSquare, checked: groupDialogue, onToggle: () => setGroupDialogue(!groupDialogue),
@@ -640,7 +650,7 @@ export function SidebarFilterPopover({
   const setProjectOrder = (next: FilterProjectOrder) => {
     if (
       projectOrderScope.kind === 'viewer' ||
-      groupBy !== 'project' ||
+      groupBy === 'flat' ||
       projectOrderWriteLedger(projectOrderScope, hostSnapshotForWrite) === 'viewer'
     ) {
       setViewerProjectOrder(next);
@@ -732,6 +742,12 @@ export function SidebarFilterPopover({
       key: 'teammates', Icon: Users, checked: creators === 'none',
       onToggle: () => (creators === 'none' ? setCreatorsAll() : setCreatorsNone()),
     },
+    ...(setHideGroupChat
+      ? [{
+          key: 'groupChat', Icon: MessagesSquare, checked: hideGroupChat,
+          onToggle: () => setHideGroupChat(!hideGroupChat),
+        }]
+      : []),
     ...(canHideEmptyProjects(filter, taskListMode) && setHideEmptyProjects
       ? [{
           key: 'emptyProjects', Icon: Folder, checked: hideEmptyProjects,
@@ -894,7 +910,7 @@ export function SidebarFilterPopover({
                       tip={option.tipKey ? t(option.tipKey) : undefined}
                     />
                   ))}
-                  {groupBy === 'project' && (
+                  {groupBy !== 'flat' && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>

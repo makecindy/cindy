@@ -1,7 +1,7 @@
 import { actualSourceIdForModel, effectiveSourceIdForModel, findCatalogModel, displayNameOfStoredModelId, unifiedModelKeyId, type ProviderView, type ListedSourceRef } from '@cindy/model-providers';
 import { dbToMakerAgentKind, isPluginEngineKind, normalizeDbEngineKind } from '../../../shared/agentKindConversion';
-import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
-import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
+import { isPluginEngineModelDisabled, PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { isPersistentScheduleExecutionBlocker, isScheduleFailureSupersededBySession } from '@cindy/maker-shared/schedule-model';
@@ -21,7 +21,8 @@ type TaskProviderName = Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlia
 type PluginEngineIdentity = Partial<Pick<PluginEngineView, 'name' | 'iconDataUrl'>>;
 
 export interface ProviderTaskNextTurn {
-  kind: 'pendingSwitch' | 'pendingRoute';
+  kind: 'pendingSwitch' | 'pendingRoute' | 'disabledSource';
+  disabledReason?: 'source' | 'model';
   modelName?: string;
   source?: TaskProviderName | string;
   engineName?: string;
@@ -84,9 +85,10 @@ export function providerTaskKey(deviceId: string | null, providerId: string): st
 export interface ProviderTaskRouteIndex {
   selfDeviceId: string | null;
   local: readonly ProviderView[];
-  remote: ReadonlyMap<string, { providers: readonly ProviderView[] }>;
+  remote: ReadonlyMap<string, { providers: readonly ProviderView[]; retained?: boolean }>;
   shares: readonly { shareId: string; providerId: string; providerLabel?: string }[];
-  engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> & PluginEngineIdentity }[];
+  engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> & PluginEngineIdentity
+    & Partial<Pick<PluginEngineView, 'suspended' | 'disabledModels' | 'defaultModelAllowed'>> }[];
   sourceLabels?: ReadonlyMap<string, string>;
   deviceNames?: ReadonlyMap<string, string>;
   engineIdentities?: ProviderTaskRouteIndex['engines'];
@@ -153,7 +155,8 @@ export function describeProviderTaskTarget(
     && (!catalogName || catalogName === model || catalogName === providerModel?.id)
     ? sourceRouteCatalogName(model) : undefined;
   const modelName = fallbackName ?? catalogName ?? displayNameOfStoredModelId(model);
-  return { modelName, provider, engine };
+  const source = hostProviderId && provider ? provider : engine?.name ?? provider;
+  return { modelName, provider, engine, source };
 }
 
 export const OTHER_ROUTE_TASK_SOURCE = 'other';
@@ -270,7 +273,7 @@ function taskRouteProvider(index: ProviderTaskRouteIndex, route: TaskRouteTarget
 export function recordedProviderTaskSource(
   index: ProviderTaskRouteIndex,
   target: { providerId: string; deviceId: string | null; accountId?: string },
-  { provider, engine }: ReturnType<typeof describeProviderTaskTarget>,
+  { source }: ReturnType<typeof describeProviderTaskTarget>,
   fallback?: string,
 ): string | TaskProviderName | undefined {
   const { providerId, deviceId, accountId } = target;
@@ -278,9 +281,9 @@ export function recordedProviderTaskSource(
   const label = index.sourceLabels?.get(key);
   if (label) return label;
   const location = deviceId ? index.deviceNames?.get(deviceId) : undefined;
-  const name = engine?.name ?? provider?.name ?? providerId;
+  const name = typeof source === 'string' ? source : source?.name ?? providerId;
   if (location) return `${name} · ${location}`;
-  return fallback ?? (deviceId ? name : accountId ? undefined : engine?.name ?? provider);
+  return fallback ?? (deviceId ? name : accountId ? undefined : source);
 }
 
 function taskRouteChanges(
@@ -300,7 +303,7 @@ function taskRouteChanges(
   const engineChanged = agentKind !== normalizeDbEngineKind(current.agentKind);
   if (!sourceChanged && !modelChanged && !engineChanged) return undefined;
   const description = describeProviderTaskTarget(index, target.deviceId, { ...target, providerId });
-  const { modelName, provider, engine } = description;
+  const { modelName, engine } = description;
   const sourceKey = providerId ? modelGroupSourceKey({
     providerId, agentDeviceId: target.deviceId ?? undefined, accountId: target.accountId,
   }) : undefined;
@@ -308,14 +311,16 @@ function taskRouteChanges(
   const recordedSource = recordedAlignment && providerId
     ? recordedProviderTaskSource(index, { ...target, providerId }, description) : undefined;
   const source = sourceChanged
-    ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? engine?.name ?? provider)
+    ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? description.source)
     : undefined;
-  if (sourceChanged && !source) return undefined;
+  if (sourceChanged && !source && !modelChanged && !engineChanged) return undefined;
+  const hostEngineChanged = engine?.name && description.provider && pluginEngineHostProviderIdFromProviderId(providerId)
+    && (engineChanged || pluginEngineKeyFromProviderId(providerId) !== pluginEngineKeyFromProviderId(currentProvider.providerId));
   return {
     kind: 'pendingSwitch',
     ...(modelChanged || source ? { modelName } : {}),
     ...(source ? { source } : {}),
-    ...(engineChanged && !source ? { agentKind, ...(engine?.name ? { engineName: engine.name } : {}) } : {}),
+    ...((engineChanged && !source) || hostEngineChanged ? { agentKind, ...(engine?.name ? { engineName: engine.name } : {}) } : {}),
   };
 }
 
@@ -372,7 +377,25 @@ export function resolveProviderTaskNextTurn(
       return modelName ? { kind: 'pendingRoute', modelName, routing } : undefined;
     }
   }
-  return target ? taskRouteChanges(index, currentTarget, target, !!alignmentTarget) : undefined;
+  if (target) return taskRouteChanges(index, currentTarget, target, !!alignmentTarget);
+  const providerId = current.providerId?.trim();
+  if (!providerId || !currentTaskRouteSelection(session) || isProviderShareAgentDeviceId(currentDeviceId)) return undefined;
+  const remote = currentDeviceId ? index.remote.get(currentDeviceId) : undefined;
+  if (currentDeviceId && (!remote || remote.retained)) return undefined;
+  const catalog = remote?.providers ?? index.local;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+  const provider = catalog.find(view => view.id === (hostProviderId ?? providerId));
+  const isPlugin = isPluginEngineKind(current.agentKind);
+  const engine = isPlugin ? taskEngine(index, providerId, currentDeviceId) : undefined;
+  if (provider?.suspended === true || provider?.removed === true || engine?.suspended === true) {
+    return { kind: 'disabledSource', disabledReason: 'source' };
+  }
+  const disabledModel = isPlugin
+    ? (current.model === PLUGIN_ENGINE_DEFAULT_MODEL && engine?.defaultModelAllowed === false)
+      || isPluginEngineModelDisabled(current.model, engine?.disabledModels?.map(model => model.id))
+    : findCatalogModel(provider, current.model, dbToMakerAgentKind(current.agentKind), { exact: true })?.disabled === true;
+  if (disabledModel) return { kind: 'disabledSource', disabledReason: 'model' };
+  return undefined;
 }
 
 export function rankProviderTasks(

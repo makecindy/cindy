@@ -439,7 +439,7 @@ export function WorkerModelField({
   const { t } = useTranslation();
   const control = selector ? (
     <ModelSelector {...selector} purpose="task-config"
-      {...(panel ? { triggerVariant: 'field', engineIconOnly: true, ariaContext: t('orca.teamView.engineAndModel') } : {})} />
+      {...(panel ? { triggerVariant: 'field', ariaContext: t('orca.teamView.engineAndModel') } : {})} />
   ) : (
     <Button type="button" size="sm" variant="secondary" disabled>
       {t('settings.remote.deviceUnavailable')}

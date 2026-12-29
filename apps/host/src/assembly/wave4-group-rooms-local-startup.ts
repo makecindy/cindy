@@ -1,3 +1,4 @@
+import { inheritedSessionSpeed } from '../../../desktop/src/shared/pluginEngines.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { connectedProvidersForAgent, isModelSelectableForNewRoute, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -38,7 +39,7 @@ export function createHostGroupExecutionBinder(ports: HostGroupExecutionBinderPo
         model: selected.model,
         providerId: selected.providerId,
         effort: selected.effort ?? '',
-        fastMode: selected.fastMode,
+        ...inheritedSessionSpeed(agentKind, selected.fastMode),
         permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(agentKind).permissionMode),
       };
     }
@@ -73,6 +74,7 @@ export function createHostGroupExecutionBinder(ports: HostGroupExecutionBinderPo
     sessionCreated: ports.sessionCreated,
     sessionPatched: ports.sessionPatched,
     pendingInteraction: ports.pendingInteraction,
+    acknowledgeAttention: ports.acknowledgeAttention,
     readLocalActivity: ports.readLocalActivity,
     openDefaults,
   });

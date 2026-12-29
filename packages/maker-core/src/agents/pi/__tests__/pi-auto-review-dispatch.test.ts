@@ -886,6 +886,42 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it.each((['ask', 'auto', 'bypassPermissions'] as const).flatMap((mode) =>
+    (['input', 'confirm'] as const).map((method) => ({ mode, method }))),
+  )('denies an unreadable permission request: $mode/$method', async ({ mode, method }) => {
+    const review = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const handle = await start(mode, review);
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
+    handle.setInteractionResolver(resolver);
+    try {
+      captured.onEvent!({
+        type: 'extension_ui_request', id: 'unreadable', method, title: 'cindy:permission',
+        [method === 'input' ? 'placeholder' : 'message']: '{"toolName":"write","input":{"path":"a.txt","content":"xxx',
+      });
+      expect(await waitForResponse('unreadable')).toMatchObject(method === 'input'
+        ? { value: 'system-deny:Request unreadable; try a smaller operation.' } : { confirmed: false });
+      expect(resolver).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it.each(['ask', 'auto', 'bypassPermissions'] as const)('asks the user about a shortened command in %s mode', async (mode) => {
+    const review = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const handle = await start(mode, review);
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' }) as const);
+    handle.setInteractionResolver(resolver);
+    const input = { command: '[Content omitted: showing the first 4 of 900000 characters]\necho' };
+    try {
+      captured.onEvent!({
+        type: 'extension_ui_request', id: 'shortened', method: 'input', title: 'cindy:permission',
+        placeholder: JSON.stringify({ toolName: 'bash', input, inputIncomplete: true, resolvedCredentialPaths: [] }),
+      });
+      expect(await waitForResponse('shortened')).toMatchObject({ value: 'user-deny' });
+      expect(resolver).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'bash', input }));
+      expect(review).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
   it.each([false, true])('skips owner queries without a host approval (extension owned: %s)', async (extensionOwned) => {
     const scope = vi.spyOn(subagentRuns, 'piSubagentApprovalScope').mockResolvedValue('refused');
     let scansFinished = 0;
@@ -4747,6 +4783,18 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await systemHandle.close();
   });
 
+  it.each([
+    ['owner_changed', 'system-deny:owner_changed'],
+    ['session_replaced', 'system-deny:session_replaced'],
+    ['unknown_code', 'user-deny:unknown_code'],
+  ])('reports the Host denial %s with its source', async (reason, value) => {
+    const handle = await start('ask');
+    handle.setInteractionResolver?.(async () => ({ kind: 'permission', behavior: 'deny', reason }) as never);
+    firePermissionInputRequest('deny-host', 'write', { path: '/tmp/host-denied.txt' });
+    expect(await waitForResponse('deny-host')).toMatchObject({ value });
+    await handle.close();
+  });
+
   it('passes the actual Auto-review reason back to the Pi tool hook', async () => {
     const handle = await start('auto', async () => ({ verdict: 'block' as const, reason: 'User requested read-only analysis.' }));
     firePermissionInputRequest('deny-auto-reason', 'write', { path: '/tmp/blocked.txt' });
@@ -4773,6 +4821,45 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(JSON.parse((review.mock.calls[0]?.[0].action as { description: string }).description)).toEqual({
       toolName, input, resolvedCredentialPaths: null, credentialEvidenceStatus: 'unverifiable',
     });
+  });
+
+  it('auto mode hands Pi powershell to review as PowerShell and keeps bash unchanged', async () => {
+    const review = vi.fn<(request: AutoReviewRequest) => Promise<{ verdict: 'allow' }>>(async () => ({ verdict: 'allow' }));
+    const handle = await start('auto', review);
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
+    handle.setInteractionResolver?.(resolver as never);
+    const noCredentials = { resolvedCredentialPaths: [] };
+
+    firePermissionRequest('ps-readonly', 'powershell', { command: 'git status' }, noCredentials);
+    expect(await waitForResponse('ps-readonly')).toMatchObject({ confirmed: true });
+    expect(review).toHaveBeenCalledOnce();
+    expect(review.mock.calls[0]?.[0].action).toEqual({
+      kind: 'exec', command: "pwsh -Command 'git status'",
+    });
+
+    firePermissionRequest('bash-readonly', 'bash', { command: 'git status' }, noCredentials);
+    expect(await waitForResponse('bash-readonly')).toMatchObject({ confirmed: true });
+    expect(review).toHaveBeenCalledOnce();
+    expect(resolver).not.toHaveBeenCalled();
+    await handle.close();
+  });
+
+  it.each([
+    { mode: 'ask', prompts: 1 },
+    { mode: 'bypassPermissions', prompts: 0 },
+  ])('$mode mode keeps Pi powershell out of auto-review and shows the original command', async ({ mode, prompts }) => {
+    const review = vi.fn(async () => ({ verdict: 'block' as const }));
+    const handle = await start(mode, review);
+    const resolver = vi.fn<(request: InteractionRequest) => Promise<InteractionDecision>>(async () => ({ kind: 'permission', behavior: 'allow' }));
+    handle.setInteractionResolver?.(resolver as never);
+    const input = { command: 'git status' };
+
+    firePermissionRequest('ps-mode', 'powershell', input, { resolvedCredentialPaths: [] });
+    expect(await waitForResponse('ps-mode')).toMatchObject({ confirmed: true });
+    expect(review).not.toHaveBeenCalled();
+    expect(resolver).toHaveBeenCalledTimes(prompts);
+    if (prompts) expect(resolver.mock.calls[0]?.[0]).toMatchObject({ toolName: 'powershell', input });
+    await handle.close();
   });
 
   it('auto mode lets the current-model reviewer allow a gray write without prompting', async () => {
@@ -4854,6 +4941,25 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
 
+  it('checks queued Worker input again on a cached approval without changing the turn intent', async () => {
+    let pending = false;
+    const review = Object.assign(vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const })), {
+      hasQueuedWorkerUserInput: (id: string) => id === 's1' && pending,
+    });
+    const handle = await start('auto', review);
+    try {
+      await handle.send({ type: 'user', content: 'Write the result.' });
+      const action = { kind: 'exec' as const, command: './runtime/node lab/preflight.cjs', cwd };
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
+      pending = true;
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'ask' });
+      pending = false;
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
+      expect(review).toHaveBeenCalledOnce();
+      expect(review.mock.calls[0][0].userIntent).toBe('Write the result.');
+    } finally { await handle.close(); }
+  });
+
   it('re-resolves Host plugin scope before cached approvals and blocks revocation', async () => {
     let active = true;
     const review = Object.assign(vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const })), {
@@ -4914,7 +5020,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();

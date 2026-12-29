@@ -1,6 +1,7 @@
 export { AgentNetSocket } from './portableSocket.js';
-export type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
+export type { PeerDialReport, PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
 export type { DiscoveryOptions, SocketDiscovery } from './socketPorts.js';
+export { DiscoverySchedule } from './discovery.js';
 export type { NetworkChangedOptions, PeerChannel, RosterEntry, Transport, TransportOptions, TransportDiagnostics, NatMappingKind, PortMapController, PortMappingEntry, PortMapProtocol } from './types.js';
 export { AGENT_NET_SESSION_V2, ChannelEvents, classifyNatMapping, formatTransportDiagnosticsLog, isUsableIpv6Candidate } from './types.js';
 export {
@@ -14,7 +15,10 @@ export { PortableAgentNetClient, type AgentNetSigner, type PortableClientOptions
 export { uploadNativeMedia, readNativeMedia, type NativeMediaApi, type NativeMediaOptions } from './nativeMedia.js';
 export { openNativeMediaStream, openNativeByteStream, type NativeMediaStream } from './nativeMediaStream.js';
 export { AgentNetSharingClient, AgentNetSharingError, type SharingClientOptions, type SharingRequestOptions } from './sharingClient.js';
-export { AgentNetSharingTransport, type SharingTransportScope, type SharingTransportOptions } from './sharingTransport.js';
+export {
+  AgentNetSharingTransport, isAgentNetGuestAuthRejection, isAgentNetDelegationExpired,
+  type SharingTransportScope, type SharingTransportOptions,
+} from './sharingTransport.js';
 export { syncAgentNetSharingOrigins } from './sharingOrigins.js';
 export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, buildAgentNetSharingInvitation, parseAgentNetSharingInvitation,
   type AgentNetSharingInvitation, type AgentNetSharingInvitationIntent } from './sharingInvitation.js';
@@ -50,11 +54,15 @@ export {
   encodeRtcPing,
   encodeRtcPong,
   parseAgentNetRtcSignal,
+  selectRelayTlsIceServers,
   stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
+  type AgentNetRtcIceTransportPolicy,
+  type AgentNetRtcOfferOptions,
   type AgentNetRtcOpenInfo,
   type AgentNetRtcPeerPort,
+  type AgentNetRtcRetryMemory,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,

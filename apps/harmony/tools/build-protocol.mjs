@@ -12,14 +12,23 @@ export function matchesImporter(importer, suffix) {
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const managementMessages = {};
-for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
+for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
   const directory = resolve(root, 'apps/mobile/src/i18n/locales', locale);
+  const connectionSettings = JSON.parse(readFileSync(resolve(directory, 'settings.json'), 'utf8'));
+  const relay = JSON.parse(readFileSync(resolve(directory, 'relay.json'), 'utf8'));
   const devices = JSON.parse(readFileSync(resolve(directory, 'devices.json'), 'utf8'));
   const { status, detail, lastSeen, emptyTitle, emptyCopy } = devices.presentation.deviceList;
   const { details, fields, currentlyOnline, availableSection, offlineSection, showAllOffline, showFewerOffline, unknown } = devices.management;
   const shared = JSON.parse(readFileSync(resolve(directory, 'sharedTask.json'), 'utf8'));
   const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
   const deviceLink = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8'));
+  const remoteGuide = {
+    ...devices.presentation.home.noDevice,
+    loading: devices.list.loading,
+    ...Object.fromEntries(['brandEyebrow', 'connectStep1', 'connectStep2', 'connectStep3',
+      'sectionFirstRun', 'sectionOffline', 'sectionRemoteDisabled', 'sectionAccessRevoked',
+      'retryAccess', 'recheck', 'cloudTeaserTitle', 'cloudTeaserCopy'].map(key => [key, deviceLink[key]])),
+  };
   const connection = deviceLink.avatarConnection;
   const connectionNotice = {
     cachedHistoryTitle: deviceLink.cachedHistory.title,
@@ -41,11 +50,18 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
   const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
   const models = JSON.parse(readFileSync(resolve(directory, 'models.json'), 'utf8'));
+  const settings = JSON.parse(readFileSync(resolve(directory, 'settings.json'), 'utf8'));
+  const { muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge } = settings.projectInfo;
+  const { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } =
+    JSON.parse(readFileSync(resolve(directory, 'providerShare.json'), 'utf8')).manage.link;
+  const providerShare = { manage: { link: { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } } };
   const giftCard = JSON.parse(readFileSync(resolve(directory, 'giftCard.json'), 'utf8'));
-  managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
+  managementMessages[locale] = { providerShare, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
+    mcp: connectionSettings.mcp, voice: connectionSettings.voice, callSettings: message.voiceCall.settings, relay,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
+    remoteGuide,
     searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection, connectionNotice,
     models: {
       picker: models.picker,
@@ -56,6 +72,8 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
       switchOutcome: models.switchOutcome,
       modelHiddenReselect: session.common.modelHiddenReselect,
     },
+    group: { ...group.groupSettings, settings: group.settings, lifecycle: group.lifecycle, mask: { catchup: group.mask.catchup }, errors: group.errors,
+      emptyTopics: group.thread.indexEmptyAll, memberCount: group.memberCount_other, memberCountOne: group.memberCount_one, external: group.externalBadge },
     mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
       allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
       owner: group.settings.roles.owner, admin: group.settings.roles.admin, member: group.settings.roles.member, guest: group.settings.roles.guest,
@@ -66,6 +84,11 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
     preview: devices.list.preview, viewAllRuns: devices.list.viewAllRuns,
     taskDetail: {
       replyFailed: session.tail.replyFailed,
+      codexCompactionNotConverging: session.tail.codexCompactionNotConverging,
+      codexCompactionNotConvergingModelSwitch: session.tail.codexCompactionNotConvergingModelSwitch,
+      remoteRunWaiting: session.tail.remoteRunWaiting,
+      remoteRunEnded: session.tail.remoteRunEnded,
+      remoteRunManual: session.tail.remoteRunManual,
       showErrorDetails: session.tail.showErrorDetails,
       hideErrorDetails: session.tail.hideErrorDetails,
       continueTask: session.tail.continueTask,
@@ -102,7 +125,7 @@ const bundle = await build({
       export { readSessionMenuAccountUsage } from './apps/mobile/src/session/readSessionMenuAccountUsage.ts';
       export { NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './packages/model-providers/src/types.ts';
       export { summarizeContextUsage, summarizeAccountRateLimits } from './packages/maker-shared/src/sessionControls.ts';
-      export { patchSessionWithDeleteTarget, isTransientRemoteError } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { patchSessionWithDeleteTarget, isTransientRemoteError, withTransientRemoteRetry } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
       export { sharedTaskErrorKey } from './apps/mobile/src/device-link/sharedTaskCompatibility.ts';
       export { CINDY_MAKE_ENABLED, filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
@@ -121,7 +144,7 @@ const bundle = await build({
       export { isTeammateProjectPath } from './packages/maker-shared/src/teammateProject.ts';
       export { textComposerDocument, composerDocumentFromSerializedMessage, composerDocumentProjectedText, reconcileComposerProjectedText, serializeComposerDocument } from './apps/mobile/src/session/composerDocument.ts';
       export { filterMobileDesktopCommands, parseMobileDesktopCommand, buildLearnStartRequest } from './apps/mobile/src/session/desktopSlashCommands.ts';
-      export { buildQueueRowPresentation, queueItemVisibleText } from './packages/maker-shared/src/queue.ts';
+      export { buildQueueRowPresentation, queueItemVisibleText, queueMoveTargetIndex, queueMoveAnchor, isQueueMoveAnchorStaleError } from './packages/maker-shared/src/queue.ts';
       export { prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer } from './apps/mobile/src/session/sessionReferences.ts';
       export { parseGoalCommand } from './packages/maker-shared/src/goalCommand.ts';
       export { detectComposerPluginTrigger, appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin } from './apps/mobile/src/session/composerPlugins.ts';
@@ -135,7 +158,7 @@ const bundle = await build({
       export { default as enTagNames } from './apps/mobile/src/i18n/locales/en/taskTags.json';
       export { PROJECT_EMOJIS, validProjectIcon } from './packages/maker-shared/src/projectIcons.ts';
       export { parseProjectDirectories } from './packages/maker-shared/src/projectDirectories.ts';
-      export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
+      export { HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED, parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
       export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters, defaultProjectLetters, defaultProjectColor, projectDirectoryName } from './packages/maker-shared/src/projectIcons.ts';
       export { redactSensitiveText, requiresAgentErrorConfigurationChange } from './packages/maker-shared/src/errorRedaction.ts';
       export { isHookSchedulerOrigin } from './packages/maker-shared/src/messageSource.ts';
@@ -155,7 +178,7 @@ const bundle = await build({
       export { splitRichAnswer, RichAnswerStream, RichInteractionMemory, RichSubmissionController, richResolvedValues, richLabel, richAction, richSendText, richOptions, richRange, richChart, richLinePlot, richVector, richMediaSource, richTableColumns, richTableRows, richDisplay, richSafeUrl, richOpenTarget, richRepeat, richRepeatScope, richCallPreview, richCallOptions, RichCallController, RICH_ANSWER_CALL_CHANNEL, richMarkTools, richMarks, richMarksValue, richNextMarkId } from './packages/maker-shared/src/richAnswer.ts';
       export { groupWorkRuns, isDeliveryProseText, isSteerUserRow, formatDuration } from './packages/maker-shared/src/messageRender.ts';
       export { findMessageTodoInsertions, isAgentPlanToolName, isPlanUserBoundary, applyCodexPlanSnapshotOnDone } from './packages/maker-shared/src/messageRender.ts';
-      export { isContinuationMessage } from './packages/maker-shared/src/syntheticTrigger.ts';
+      export { isContinuationMessage, remoteRunInterruptionKey } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
       export { RemoteDesktopViewerSession } from './packages/device-link/src/remoteDesktopViewerSession.ts';
       export { resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH } from './packages/device-link/src/remoteDesktopIceConfig.ts';
@@ -183,6 +206,7 @@ const bundle = await build({
       export { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeDeviceDisconnected } from './apps/mobile/src/components/connectionBannerVisibility.ts';
       export { CONNECTION_NOTICE_DELAY_MS } from './apps/mobile/src/components/connectionNoticeDelay.ts';
       export const managementMessages = ${JSON.stringify(managementMessages)};
+      export { classifyMobileHomeNoDevice } from './packages/maker-shared/src/mobileHome.ts';
       export { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
       export { buildDeviceManagementSections, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT, deviceManagementStatusText } from './apps/mobile/src/session/deviceManagementSections.ts';
       export { readChatReplyQuote } from './packages/maker-shared/src/chatReplyQuote.ts';
@@ -194,6 +218,11 @@ const bundle = await build({
       export function createRoomMemberSearch(members) {
         return require('./packages/maker-shared/src/botGroupMemberSearch.ts').createBotGroupMemberSearch(members);
       }
+      export { createBotGroupMemberSearch } from './packages/maker-shared/src/botGroupMemberSearch.ts';
+      export { chatGroupMembership, chatGroupInvitationActor, chatGroupCanInviteBots, sortBotGroupMembers } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { chatGroupNotificationPreference, resolveBotGroupMemberInvitePermission, resolveBotGroupBotInvitePermission,
+        BOT_GROUP_MIN_MEMBERS, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS, BOT_GROUP_SLOWMODE_PRESET_SECONDS,
+        normalizeBotGroupSlowmodeSeconds } from './packages/maker-shared/src/botGroupChat.ts';
       export { chatGroupMentionRoster, chatGroupOwnerName, sortBotGroupMentionCandidates, botGroupMentionOptions, isActiveBotGroupMember } from './packages/maker-shared/src/botGroupPresentation.ts';
       export { botGroupMemberMentionLabels, botGroupMentionDisplayName, botGroupMentionMember, chatMessageMentions,
         LEGACY_BOT_GROUP_ALL_BOTS_LABELS, splitMobileBotGroupMentionSegments } from './apps/mobile/src/session/botGroupMentions.ts';
@@ -208,22 +237,36 @@ const bundle = await build({
       export { parseMobilePiSessionTree } from './apps/mobile/src/session/piSessionTreeModel.ts';
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
-      export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
+      export { resolveTeammateStatus, isUnreadGroupMentionForSelf } from './packages/maker-shared/src/teammateStatus.ts';
       export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
-      export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
-      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey } from './packages/maker-shared/src/sessionList.ts';
+      export { taskInboxSection, taskInboxWakeAt, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
+      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey, inboxAutoRuns } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
       export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
       export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';
-      export { historyViewLeaves, isHistoryViewUnavailable } from './packages/maker-shared/src/historyView.ts';
+      export { historyDetailRevision, historyViewLeaves, isHistoryViewUnavailable } from './packages/maker-shared/src/historyView.ts';
       export { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './packages/device-link/src/transport.ts';
       export { exportDeviceFile } from './packages/device-link/src/fileAccess.ts';
       export { readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, emptyRateHistory, recordTokenSpeed, recordRunningTokenRate, RATE_SAMPLE_FRESH_MS } from './packages/maker-shared/src/runningTokenRateHistory.ts';
       export { getSessionListCollapseView } from './packages/maker-shared/src/sessionListCollapse.ts';
       export { sessionTaskProjectIconDirectory } from './packages/maker-shared/src/worktreePaths.ts';
-      export { getSessionArchivedActivityAt, hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
+      export { getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
       export { resolveLoginStage } from './apps/mobile/src/auth/loginSkinLayout.ts';
       export { buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey } from './packages/device-link/src/attachmentOssRef.ts';
+      export { listRemoteMcpForDevice, runRemoteMcpAction, inferMcpDefaultsFromUrl, isValidMcpHeaderName } from './apps/mobile/src/settings/remoteMcpManagement.ts';
+      export { COMPATIBLE_REMOTE_REALTIME_PROTOCOLS, COMPATIBLE_REMOTE_SPEECH_PROTOCOLS, classifyRemoteVoiceSettingsError,
+        parseRemoteVoiceSettingsResult, isRemoteVoiceSettingsV2, isRemoteVoiceSettingsV3, supportsRealtimeSpeed,
+        visibleRemoteVoiceModels, visibleRemoteSpeechModels, remoteSpeechModelKey, remoteVoiceModelKey,
+        findRemoteVoiceModel, findRemoteSpeechModel, buildSelectionForModel, buildSpeechSelectionForModel,
+        resolveRemoteVoiceOptions, findRecommendedRemoteTierModel, VOICE_SPEED_PRESETS, parseRemoteVoiceVoicesResult }
+        from './apps/mobile/src/voice-call/mobileVoiceSettingsModel.ts';
+      export { mobileRelayAuthCrypto } from './apps/mobile/src/device-link/relayAuthCrypto.ts';
+      export { createRelaySigningKey, isRelayPublicKey, relayPublicKeyOf, RelayFrameAuthenticator } from './packages/device-link/src/selfHostedRelayAuth.ts';
+      export { createRelayJoinIdentity, normalizeRelayBaseUrl, fetchRelayCertificates, acceptRelayDeviceCert, parseRelayJoinLink,
+        isRelayLinkForOtherAccount, fetchRelayInfo, submitRelayPairRequest, waitForRelayApproval } from './packages/device-link/src/selfHostedRelay.ts';
+      export { parseRelayAccountOffers, parseRelayAccountJoinBoard, serializeRelayAccountJoinBoard, RELAY_ACCOUNT_INVITE_WAIT_MS,
+        RELAY_ACCOUNT_ACK_WAIT_MS, RELAY_JOIN_PREFERENCE, RELAY_OFFERS_PREFERENCE } from './packages/device-link/src/relayAccountDirectory.ts';
+      export { RoutedDeviceLinkClient } from './packages/device-link/src/routedClient.ts';
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';
       export { permissionModeOrAsk } from './packages/maker-shared/src/permissionMode.ts';
       export { questionToolImageRefs } from './packages/maker-shared/src/payloadSummary.ts';
@@ -251,9 +294,9 @@ const bundle = await build({
         CINDY_MARK_TRANSFORM, CINDY_MARK_PATH, CINDY_MARK_EARRING_PATH, CINDY_MARK_EARRING_COLOR } from './packages/model-providers/src/providerBranding.ts';
       export { OPENAI_PROVIDER_PATH, ANTHROPIC_PROVIDER_PATH, XD_SYMBOL_PATHS, XD_VIEW_BOX } from './apps/mobile/src/components/vendorIconPaths.ts';
       export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
-      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer, CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from './packages/device-link/src/protocol.ts';
+      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer, CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1 } from './packages/device-link/src/protocol.ts';
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
-      export { dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
+      export { dbToMakerAgentKind, dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
       export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
       export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
@@ -272,6 +315,7 @@ const bundle = await build({
       export { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES } from './apps/mobile/src/session/htmlDirectorySnapshot.ts';
       export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
       export { uploadPublicAvatar, GROUP_AVATAR_MAX_BYTES } from './apps/mobile/src/chat/publicAvatarUpload.ts';
+      export { formatShareExpiry, shareableProviders } from './apps/mobile/src/provider-share/providerShareManagementPresentation.ts';
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl, ossApiBaseUrl } from './config/endpoint.json';
     `,
   },
@@ -279,6 +323,7 @@ const bundle = await build({
     "const harmonyNow = () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE); " +
     "const harmonyURL = harmonyUrl.URL; const harmonySearchParams = harmonyUrl.URLParams;" },
   define: { 'performance.now': 'harmonyNow', URL: 'harmonyURL', URLSearchParams: 'harmonySearchParams', '__DEV__': 'false' },
+  inject: [fileURLToPath(new URL('abort-controller.mjs', import.meta.url))],
   metafile: true, bundle: true, format: 'esm', target: 'es2021', minifyWhitespace: true, legalComments: 'none',
   nodePaths: [fileURLToPath(new URL('node_modules', import.meta.url))],
   outfile: 'apps/harmony/entry/src/main/ets/services/protocol.generated.js',
@@ -295,7 +340,15 @@ const bundle = await build({
         {path:'plugin-channels',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
-      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>matchesImporter(importer, '/MobileVoiceCallController.ts') ?
+      b.onResolve({filter:/^expo-crypto$/}, ({importer}) => matchesImporter(importer, '/relayAuthCrypto.ts')
+        ? {path:'relay-random',namespace:'harmony'} : undefined);
+      b.onLoad({filter:/^relay-random$/,namespace:'harmony'}, () => ({contents:
+        "import crypto from '@ohos.security.cryptoFramework';export const getRandomBytes=size=>crypto.createRandom().generateRandomSync(size).data;"}));
+      b.onResolve({ filter: /^@ohos\.security\.cryptoFramework$/ }, ({path}) => ({ path, external: true }));
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) => matchesImporter(importer, '/remoteMcpManagement.ts')
+        ? {path:resolve(root,'packages/device-link/src/deviceRemoteSettings.ts')} : undefined);
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>matchesImporter(importer, '/MobileVoiceCallController.ts') ||
+        matchesImporter(importer, '/mobileVoiceSettingsModel.ts') ?
         {path:'voice-call-link',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^voice-call-link$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export * from './packages/device-link/src/voiceCall'; export { remoteVoiceExitIntent } from './packages/device-link/src/voiceExitIntent';"}));
@@ -303,6 +356,8 @@ const bundle = await build({
         matchesImporter(importer, '/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
       b.onResolve({filter:/^\.\/pluginEngines$/}, ({importer}) =>
         matchesImporter(importer, '/providerModelSections.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
+      b.onResolve({filter:/^@\/session\/pluginEngines$/}, ({importer}) =>
+        matchesImporter(importer, '/providerShareManagementPresentation.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
       b.onResolve({filter:/^\.\/sourceRouteProviders$/}, ({importer}) =>
         matchesImporter(importer, '/mobileModelRowPresentation.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
       b.onResolve({filter:/^@\/device-link\/remoteResources$/}, ({importer}) =>
@@ -338,8 +393,15 @@ for (const pkg of inventory.packages) {
 for (const [input, usage] of Object.entries(Object.values(bundle.metafile.outputs)[0].inputs)) {
   if (!usage.bytesInOutput || !input.includes('node_modules/')) continue;
   let dir = dirname(resolve(root, input));
-  while (!existsSync(resolve(dir, 'package.json')) && dirname(dir) !== dir) dir = dirname(dir);
-  const pkg = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
+  let pkg;
+  while (dirname(dir) !== dir && dir !== root) {
+    if (existsSync(resolve(dir, 'package.json'))) {
+      const manifest = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
+      if (manifest.name && manifest.version) { pkg = manifest; break; }
+    }
+    dir = dirname(dir);
+  }
+  if (!pkg) throw new Error('Missing package identity for ' + input);
   if (!packages.has(pkg.name + '@' + pkg.version)) throw new Error('Missing Harmony HAP notice for ' + input);
 }
 const legalDir = resolve(rawDir, 'legal');

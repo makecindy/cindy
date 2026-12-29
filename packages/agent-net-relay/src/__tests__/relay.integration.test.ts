@@ -12,8 +12,10 @@ import { createHmac } from 'node:crypto';
 import { MEDIA_ENCRYPTED_HEADER_BYTES, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
 import { DIRECT_GRANT_MAX_MS, RelayMediaStorageError, type RelayMediaStorage } from '../mediaStorage.js';
 import WebSocket from 'ws';
-import { API, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid } from '@cindy/agent-net-protocol';
+import { API, AgentNetClockOffsetStore, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid, type DeviceCertificate } from '@cindy/agent-net-protocol';
 import { startAgentNetRelay, type Bootstrap, type RelayHandle, type RelayOptions } from '../server.js';
+import { Store } from '../store.js';
+import { RelayStateUnavailableError } from '../clusterStore.js';
 import { generateIdentity, issueCertificate, publicBytes, createJoinRequest, approveJoin, createDelegation, createRequestProof, signature, type Identity,
   createTenantJoinRequest, verifyTenantPairingProof, tenantVerifyCode } from '../identity.js';
 import { AppError } from '@cindy/device-link-sharing/errors';
@@ -1008,6 +1010,616 @@ describe('independent V2 relay', () => {
     expect(await after).toEqual(['member', opaque]);
   });
 
+  it.each(['timeout', 'two peers', 'reconnected', 'inherited', 'unannounced', 'close'])(
+    'publishes the final directory once per visible change during a heartbeat sweep: %s', async scenario => {
+      const start = Date.now();
+      let clock = start;
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        const f = await fixture({ now: () => clock });
+        const connect = async (client: AgentNetClient, report = true) => {
+          const link = await client.connect();
+          f.uplinks.push(link);
+          if (report) {
+            const published = once(link, 'directory');
+            link.presence(true, ['files']);
+            await published;
+          }
+          return link;
+        };
+        const member = await f.join();
+        const second = scenario === 'two peers' ? await f.join('second') : undefined;
+        let peer = await connect(member.client, scenario !== 'unannounced');
+        if (scenario === 'inherited') {
+          const replaced = once(peer, 'close');
+          peer = await connect(member.client, false);
+          expect((await replaced)[0]).toBe(4409);
+        }
+        const expiring = [peer];
+        if (second) expiring.push(await connect(second.client));
+        clock += 5_000;
+        const owner = await connect(f.client);
+        const online = () => owner.devices.filter(d => d.online).map(d => d.certificate.deviceId).sort();
+        if (scenario === 'reconnected') {
+          const replaced = once(peer, 'close');
+          const updated = once(owner, 'directory');
+          await connect(member.client);
+          expect((await replaced)[0]).toBe(4409);
+          await updated;
+          expiring.length = 0;
+        }
+        if (scenario !== 'unannounced' && scenario !== 'inherited') expect(online()).toContain('member');
+        const views: string[][] = [];
+        owner.on('directory', () => views.push(online()));
+        const closed = expiring.map(link => once(link, 'close'));
+        const txSpy = vi.spyOn(Store.prototype, 'transaction');
+        if (scenario === 'close') {
+          const offline = once(owner, 'directory');
+          peer.close();
+          await offline;
+        } else {
+          clock = start + 90_001;
+          await vi.advanceTimersByTimeAsync(30_000);
+        }
+        for (const result of await Promise.all(closed)) {
+          expect(result[0]).toBe(scenario === 'close' ? 1000 : 1001);
+        }
+        const sweepTransactions = txSpy.mock.calls.length;
+        txSpy.mockRestore();
+        if (scenario === 'two peers' || scenario === 'timeout' || scenario === 'inherited' || scenario === 'unannounced') {
+          expect(sweepTransactions).toBe(1);
+          await vi.waitFor(async () => {
+            const list = await f.client.directory();
+            expect(list.find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(start + 90_001);
+            if (second) expect(list.find(d => d.certificate.deviceId === 'second')?.lastSeenAt).toBe(start + 90_001);
+          });
+        } else if (scenario === 'reconnected') {
+          expect(sweepTransactions).toBe(0);
+        }
+        owner.presence(true, ['after-sweep']);
+        await vi.waitFor(() => expect(owner.devices.find(d => d.certificate.deviceId === 'owner')?.capabilities)
+          .toContain('after-sweep'));
+        const final = scenario === 'reconnected' ? ['member', 'owner'] : ['owner'];
+        expect(views.pop()).toEqual(final);
+        expect(views).toEqual(scenario === 'reconnected' || scenario === 'unannounced' ? [] : [final]);
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it.each(['normal-close', 'http-delete', 'cert-expiry', 'grant-expiry', 'grant-expiry-offline', 'access-revoked', 'access-invalidated', 'heartbeat-timeout'] as const)(
+    'notifies peers and updates lastSeenAt consistently on sweep disconnect: %s',
+    async (mode) => {
+      const start = Date.now();
+      let clock = start;
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        const f = await fixture({ now: () => clock });
+        const clockFetch: typeof fetch = async (input, init) => {
+          const response = await fetch(input, init);
+          const headers = new Headers(response.headers);
+          headers.set('date', new Date(clock).toUTCString());
+          return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+        };
+        const clockOffsets = new AgentNetClockOffsetStore(() => clock);
+        const ownerApi = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.rootPublicKey, undefined, { fetch: clockFetch, clockOffsets });
+        const openRaw = async (
+          identity: Identity,
+          certificate: DeviceCertificate,
+          options?: { autoPong?: boolean },
+        ) => {
+          const ws = new WebSocket(f.relay.url.replace(/^http/, 'ws') + API + '/ws', {
+            headers: { authorization: authorization(identity, certificate, 'GET', API + '/ws', '', clock) },
+            autoPong: options?.autoPong ?? true,
+          });
+          cleanups.push(() => { if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.terminate(); });
+          const frames: Array<{ type: string; devices?: Array<{ certificate: DeviceCertificate; online: boolean; lastSeenAt?: number }>; delegations?: unknown[] }> = [];
+          const waiters: Array<() => void> = [];
+          ws.on('message', (raw, isBinary) => {
+            if (isBinary) return;
+            const parsed = JSON.parse(raw.toString('utf8')) as { type: string; devices?: Array<{ certificate: DeviceCertificate; online: boolean; lastSeenAt?: number }>; delegations?: unknown[] };
+            if (parsed.type === 'hello' || parsed.type === 'directory') {
+              frames.push(parsed);
+              for (const wake of waiters.splice(0)) wake();
+            }
+          });
+          await once(ws, 'open');
+          const waitForFrame = async (predicate: (frame: (typeof frames)[number]) => boolean) => {
+            const hit = frames.find(predicate);
+            if (hit) return hit;
+            return await new Promise<(typeof frames)[number]>((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error('timed out waiting for directory frame')), 2_000);
+              const check = () => {
+                const found = frames.find(predicate);
+                if (found) {
+                  clearTimeout(timer);
+                  resolve(found);
+                } else {
+                  waiters.push(check);
+                }
+              };
+              waiters.push(check);
+            });
+          };
+          await waitForFrame(frame => frame.type === 'hello');
+          return { ws, frames, waitForFrame };
+        };
+
+        const ownerSock = await openRaw(f.owner, f.certificate);
+        ownerSock.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [] }));
+        await ownerSock.waitForFrame(frame => frame.type === 'directory');
+
+        if (mode === 'grant-expiry' || mode === 'grant-expiry-offline') {
+          const guest = generateIdentity('guest-exp');
+          const delegation = createDelegation(f.owner, f.certificate, {
+            kind: 'shared-task',
+            resourceId: 'task-exp',
+            guest,
+            now: clock,
+            lifetimeMs: 40_000,
+          });
+          await ownerApi.request('POST', '/grants', { delegation });
+          await ownerSock.waitForFrame(frame => frame.type === 'directory' && (frame.delegations?.length ?? 0) === 1);
+          ownerSock.frames.length = 0;
+
+          let closed: Promise<unknown[]> | null = null;
+          if (mode === 'grant-expiry') {
+            const guestWs = new WebSocket(f.relay.url.replace(/^http/, 'ws') + API + '/guest/ws', {
+              headers: {
+                authorization: 'AgentNetGuest ' + Buffer.from(JSON.stringify({
+                  delegation,
+                  proof: createRequestProof(guest, 'GET', API + '/guest/ws', '', clock),
+                })).toString('base64url'),
+              },
+            });
+            cleanups.push(() => { if (guestWs.readyState === WebSocket.OPEN || guestWs.readyState === WebSocket.CONNECTING) guestWs.terminate(); });
+            await once(guestWs, 'message');
+            closed = once(guestWs, 'close');
+          }
+
+          const txSpy = vi.spyOn(Store.prototype, 'transaction');
+          clock += 45_000;
+          await vi.advanceTimersByTimeAsync(30_000);
+          if (closed) expect((await closed)[0]).toBe(4408);
+          const updated = await ownerSock.waitForFrame(frame => frame.type === 'directory' && (frame.delegations?.length ?? 0) === 0);
+          expect(updated.delegations).toEqual([]);
+          expect(txSpy).toHaveBeenCalledTimes(1);
+          txSpy.mockRestore();
+          await vi.waitFor(async () => {
+            const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as {
+              networks: Record<string, { grants: Record<string, unknown>; devices: Record<string, { lastSeenAt?: number }> }>;
+            };
+            expect(Object.keys(saved.networks[f.certificate.networkId]?.grants ?? {})).toEqual([]);
+            expect(saved.networks[f.certificate.networkId]?.devices.owner?.lastSeenAt).toBe(start);
+          });
+          return;
+        }
+
+        const memberId = generateIdentity('member');
+        const { joinCode } = await ownerApi.request<{ joinCode: string }>('POST', '/join-codes');
+        const secret = randomBytes(32).toString('base64url');
+        const req = createJoinRequest(memberId, f.certificate.networkId, joinCode, 'member', secret);
+        await submitJoin(f.relay.url, req);
+        const memberCert = issueCertificate(f.root, {
+          networkId: f.certificate.networkId,
+          subject: f.certificate.subject,
+          identity: memberId,
+          role: 'member',
+          now: clock,
+          lifetimeMs: mode === 'cert-expiry' ? 40_000 : 3_600_000,
+        });
+        await ownerApi.request('POST', '/join-requests/' + req.requestId + '/approve', { certificate: memberCert });
+        const memberSock = await openRaw(memberId, memberCert, { autoPong: mode !== 'heartbeat-timeout' });
+        memberSock.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [] }));
+        await ownerSock.waitForFrame(
+          frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && d.online),
+        );
+        await vi.waitFor(async () => {
+          const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
+          expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
+        });
+        ownerSock.frames.length = 0;
+
+        if (mode === 'normal-close') {
+          const closed = once(memberSock.ws, 'close');
+          clock += 10_000;
+          memberSock.ws.close(1000, 'bye');
+          await closed;
+          await ownerSock.waitForFrame(
+            frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && !d.online),
+          );
+          await vi.waitFor(async () => {
+            const devices = await ownerApi.directory();
+            expect(devices.find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(clock);
+          });
+          return;
+        }
+
+        if (mode === 'http-delete') {
+          const closed = once(memberSock.ws, 'close');
+          await ownerApi.request('DELETE', '/devices/member');
+          expect((await closed)[0]).toBe(4410);
+          await ownerSock.waitForFrame(
+            frame => frame.type === 'directory' && !frame.devices?.some(d => d.certificate.deviceId === 'member'),
+          );
+          return;
+        }
+
+        if (mode === 'cert-expiry') {
+          const txSpy = vi.spyOn(Store.prototype, 'transaction');
+          const closed = once(memberSock.ws, 'close');
+          clock += 45_000;
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect((await closed)[0]).toBe(4408);
+          await ownerSock.waitForFrame(
+            frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && !d.online),
+          );
+          expect(txSpy).toHaveBeenCalledTimes(1);
+          txSpy.mockRestore();
+          await vi.waitFor(async () => {
+            const devices = await ownerApi.directory();
+            expect(devices.find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(clock);
+          });
+          return;
+        }
+
+        if (mode === 'access-revoked' || mode === 'access-invalidated') {
+          const spy = vi.spyOn(Store.prototype, 'peekNetwork').mockImplementation(function (this: Store, id: string) {
+            const net = Store.prototype.network.call(this, id);
+            if (!net) return net;
+            return {
+              ...net,
+              devices: {
+                ...net.devices,
+                member: mode === 'access-revoked'
+                  ? { ...net.devices.member, revokedAt: clock - 1 }
+                  : { ...net.devices.member, notBefore: memberCert.issuedAt + 1 },
+              },
+            };
+          });
+          const txSpy = vi.spyOn(Store.prototype, 'transaction');
+          const closed = once(memberSock.ws, 'close');
+          clock += 10_000;
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect((await closed)[0]).toBe(4410);
+          await ownerSock.waitForFrame(
+            frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && !d.online),
+          );
+          if (mode === 'access-revoked') {
+            expect(txSpy).not.toHaveBeenCalled();
+          } else {
+            expect(txSpy).toHaveBeenCalledTimes(1);
+          }
+          spy.mockRestore();
+          txSpy.mockRestore();
+          await vi.waitFor(async () => {
+            const devices = await ownerApi.directory();
+            expect(devices.find(d => d.certificate.deviceId === 'member')?.lastSeenAt)
+              .toBe(mode === 'access-revoked' ? start : clock);
+          });
+          return;
+        }
+
+        const ping1 = once(ownerSock.ws, 'ping');
+        clock += 30_000;
+        await vi.advanceTimersByTimeAsync(30_000);
+        await ping1;
+        await ownerApi.directory();
+
+        const ping2 = once(ownerSock.ws, 'ping');
+        clock += 35_000;
+        await vi.advanceTimersByTimeAsync(30_000);
+        await ping2;
+        await ownerApi.directory();
+
+        const txSpy = vi.spyOn(Store.prototype, 'transaction');
+        const closed = once(memberSock.ws, 'close');
+        clock += 35_000;
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await closed)[0]).toBe(1001);
+        await ownerSock.waitForFrame(
+          frame => frame.type === 'directory' && !!frame.devices?.some(d => d.certificate.deviceId === 'member' && !d.online),
+        );
+        expect(txSpy).toHaveBeenCalledTimes(1);
+        txSpy.mockRestore();
+        await vi.waitFor(async () => {
+          const devices = await ownerApi.directory();
+          expect(devices.find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(clock);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ['a listed code', () => Object.assign(new Error("ENOSPC: no space left on device, open '/private/relay-secret'"), { code: 'ENOSPC' }), 'ENOSPC'],
+    ['an unlisted error', () => Object.assign(new Error('/private/relay-secret'), { code: '/private/relay-secret' }), 'unknown'],
+    ['unavailable cluster state', () => new RelayStateUnavailableError('STATE_UNAVAILABLE', { cause: new Error('/private/relay-secret') }), 'STATE_UNAVAILABLE'],
+  ])('logs only a controlled diagnostic when the follow-up lastSeenAt write fails with %s', async (_label, failure, code) => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      const first = await f.join('first-device');
+      const second = await f.join('second-device');
+      const clockFetch: typeof fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        const headers = new Headers(response.headers);
+        headers.set('date', new Date(clock).toUTCString());
+        return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      };
+      const clockOffsets = new AgentNetClockOffsetStore(() => clock);
+      const connect = async (member: typeof first) => {
+        const api = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined, { fetch: clockFetch, clockOffsets });
+        const link = await api.connect();
+        f.uplinks.push(link);
+        const published = once(link, 'directory');
+        link.presence(true, ['files']);
+        await published;
+        return link;
+      };
+
+      const origTx = Store.prototype.transaction;
+      let mode: 'pass' | 'hold' | 'fail' = 'pass';
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const txSpy = vi.spyOn(Store.prototype, 'transaction').mockImplementation(function (this: Store, update) {
+        const current = mode;
+        mode = 'pass';
+        if (current === 'fail') return Promise.reject(failure());
+        if (current === 'hold') return gate.then(() => origTx.call(this, update));
+        return origTx.call(this, update);
+      });
+
+      const firstClosed = once(await connect(first), 'close');
+      clock += 90_001;
+      mode = 'hold';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await firstClosed)[0]).toBe(1001);
+
+      const secondClosed = once(await connect(second), 'close');
+      clock += 90_001;
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await secondClosed)[0]).toBe(1001);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'last-seen', code }, message: 'agent-net state cleanup failed' }]));
+      for (const secret of ['relay-secret', 'no space left', 'second-device']) expect(JSON.stringify(logged)).not.toContain(secret);
+      release();
+      await Promise.allSettled(txSpy.mock.results.map(result => result.value as Promise<unknown>));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['a listed code', () => Object.assign(new Error("ENOSPC: no space left on device, open '/private/relay-secret'"), { code: 'ENOSPC' }), 'ENOSPC'],
+    ['an unlisted error', () => Object.assign(new Error('/private/relay-secret'), { code: '/private/relay-secret' }), 'unknown'],
+    ['unavailable cluster state', () => new RelayStateUnavailableError('STATE_UNAVAILABLE', { cause: new Error('/private/relay-secret') }), 'STATE_UNAVAILABLE'],
+  ])('logs a controlled diagnostic when a regular sweep cannot write lastSeenAt because of %s', async (_label, failure, code) => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      const member = await f.join('quiet-device');
+      const clockFetch: typeof fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        const headers = new Headers(response.headers);
+        headers.set('date', new Date(clock).toUTCString());
+        return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      };
+      const api = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined,
+        { fetch: clockFetch, clockOffsets: new AgentNetClockOffsetStore(() => clock) });
+      const link = await api.connect();
+      f.uplinks.push(link);
+      const published = once(link, 'directory');
+      link.presence(true, ['files']);
+      await published;
+
+      const txSpy = vi.spyOn(Store.prototype, 'transaction').mockImplementationOnce(() => Promise.reject(failure()));
+      const closed = once(link, 'close');
+      clock += 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await closed)[0]).toBe(1001);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'last-seen', code }, message: 'agent-net state cleanup failed' }]));
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      for (const secret of ['relay-secret', 'no space left', 'quiet-device']) expect(JSON.stringify(logged)).not.toContain(secret);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the expired stage and code when a sweep cannot remove stale entries', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      await f.client.request('POST', '/join-codes');
+      vi.spyOn(Store.prototype, 'transaction')
+        .mockImplementationOnce(() => Promise.reject(Object.assign(new Error('/private/relay-secret'), { code: 'EACCES' })));
+      clock += 300_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'expired', code: 'EACCES' }, message: 'agent-net state cleanup failed' }]));
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the media stage and code when a sweep cannot remove an expired upload', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      const member = await f.join();
+      await f.client.request('POST', '/media', { recipient: member.certificate.deviceId, size: 1 });
+      const txSpy = vi.spyOn(Store.prototype, 'transaction')
+        .mockImplementation(() => Promise.reject(Object.assign(new Error('/private/relay-secret'), { code: 'EIO' })));
+      clock += 24 * 60 * 60 * 1000 + 1;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net media cleanup failed'))
+        .toEqual([{ fields: { stage: 'media', code: 'EIO' }, message: 'agent-net media cleanup failed' }]));
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+      txSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the wrapped media storage error code when removing an expired upload file fails', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    const leakedPath = '/private/relay-secret/expired-upload';
+    const remove = vi.fn().mockRejectedValue(Object.assign(new Error(`EACCES: permission denied, unlink '${leakedPath}'`), { code: 'EACCES' }));
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record }, mediaStorage: {
+        length: async () => 0,
+        append: async () => 0,
+        read: async () => Readable.from([]),
+        remove,
+      } });
+      const member = await f.join();
+      const created = await f.client.request<{ id: string }>('POST', '/media', { recipient: member.certificate.deviceId, size: 1 });
+      clock += 24 * 60 * 60 * 1000 + 1;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net media cleanup failed'))
+        .toEqual([{ fields: { stage: 'media', code: 'EACCES' }, message: 'agent-net media cleanup failed' }]));
+      expect(remove).toHaveBeenCalledWith(created.id);
+      expect(JSON.stringify(logged)).not.toContain(leakedPath);
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves broadcast when lastSeenAt write fails and guards fast reconnect against stale sweep writes', async () => {
+    const start = Date.now();
+    let clock = start;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock });
+      const member = await f.join();
+      const clockFetch: typeof fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        const headers = new Headers(response.headers);
+        headers.set('date', new Date(clock).toUTCString());
+        return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      };
+      const clockOffsets = new AgentNetClockOffsetStore(() => clock);
+      const ownerApi = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.rootPublicKey, undefined, { fetch: clockFetch, clockOffsets });
+      const memberApi = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined, { fetch: clockFetch, clockOffsets });
+      const connect = async (client: AgentNetClient) => {
+        const link = await client.connect();
+        f.uplinks.push(link);
+        const published = once(link, 'directory');
+        link.presence(true, ['files']);
+        await published;
+        return link;
+      };
+      const firstMember = await connect(memberApi);
+      await vi.waitFor(async () => {
+        const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
+        expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(start);
+      });
+      clock += 5_000;
+      const owner = await connect(ownerApi);
+
+      const origTx = Store.prototype.transaction;
+      let mode: 'fail' | 'defer' | 'pass' = 'fail';
+      let releaseDeferred: (() => void) | undefined;
+      const deferredEntered = new Promise<void>(resolve => { releaseDeferred = resolve; });
+      let continueDeferred!: () => void;
+      const gate = new Promise<void>(resolve => { continueDeferred = resolve; });
+      const txSpy = vi.spyOn(Store.prototype, 'transaction').mockImplementation(function (this: Store, update) {
+        if (mode === 'fail') return Promise.reject(new Error('ENOSPC'));
+        if (mode === 'defer') {
+          mode = 'pass';
+          releaseDeferred?.();
+          return gate.then(() => origTx.call(this, update));
+        }
+        return origTx.call(this, update);
+      });
+
+      const offlineOnFailure = once(owner, 'directory');
+      const firstClosed = once(firstMember, 'close');
+      clock = start + 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await firstClosed)[0]).toBe(1001);
+      await offlineOnFailure;
+      expect(owner.devices.find(d => d.certificate.deviceId === 'member')?.online).toBe(false);
+      expect((await ownerApi.directory()).find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(start);
+
+      mode = 'pass';
+      clock += 2_000;
+      const secondMemberConnectedAt = clock;
+      const secondMember = await connect(memberApi);
+      await vi.waitFor(() => expect(owner.devices.find(d => d.certificate.deviceId === 'member')?.online).toBe(true));
+
+      clock += 5_000;
+      const replacedOwner = once(owner, 'close');
+      const liveOwner = await connect(ownerApi);
+      expect((await replacedOwner)[0]).toBe(4409);
+
+      mode = 'defer';
+      const secondClosed = once(secondMember, 'close');
+      const offlineBeforeReconnect = once(liveOwner, 'directory');
+      const timeoutAt = secondMemberConnectedAt + 90_001;
+      clock = timeoutAt;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await secondClosed)[0]).toBe(1001);
+      await offlineBeforeReconnect;
+      await deferredEntered;
+
+      clock = timeoutAt + 5_000;
+      const reconnectedAt = clock;
+      const thirdMember = await connect(memberApi);
+      await vi.waitFor(() => expect(liveOwner.devices.find(d => d.certificate.deviceId === 'member')?.online).toBe(true));
+
+      const staleViews: boolean[] = [];
+      liveOwner.on('directory', () => {
+        const m = liveOwner.devices.find(d => d.certificate.deviceId === 'member');
+        if (m) staleViews.push(m.online);
+      });
+      continueDeferred();
+      await vi.waitFor(async () => {
+        const saved = JSON.parse(await readFile(path.join(f.dataDir, 'agent-net-state.json'), 'utf8')) as { networks: Record<string, { devices: Record<string, { lastSeenAt?: number }> }> };
+        expect(saved.networks[f.certificate.networkId]?.devices.member?.lastSeenAt).toBe(reconnectedAt);
+        const devices = await ownerApi.directory();
+        expect(devices.find(d => d.certificate.deviceId === 'member')?.online).toBe(true);
+      });
+      expect(staleViews.every(Boolean)).toBe(true);
+
+      const thirdClosed = once(thirdMember, 'close');
+      clock = reconnectedAt + 2_000;
+      thirdMember.close();
+      await thirdClosed;
+      await vi.waitFor(async () => {
+        const devices = await ownerApi.directory();
+        expect(devices.find(d => d.certificate.deviceId === 'member')?.lastSeenAt).toBe(reconnectedAt + 2_000);
+      });
+      txSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('withholds online status until the first valid presence frame while still forwarding datagrams and handling replacement close', async () => {
     const f = await fixture();
     const m = await f.join();
@@ -1418,4 +2030,145 @@ describe('independent V2 relay', () => {
     );
     expect(await badClosed).toEqual([1008, expect.any(String), undefined]);
   });
+
+  it('sends Date on WS upgrade 401 so a 135s-fast client calibrates once and subsequent clients succeed immediately', async () => {
+    const f = await fixture();
+    const fastClockOffsets = new AgentNetClockOffsetStore(() => Date.now() + 135_000);
+    let upgradeRejects = 0;
+    const rawFetch = fetch;
+    const httpStatuses: number[] = [];
+    const trackedFetch: typeof fetch = async (input, init) => {
+      const response = await rawFetch(input, init);
+      httpStatuses.push(response.status);
+      return response;
+    };
+    const first = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.bootstrap.rootPublicKey, undefined, {
+      clockOffsets: fastClockOffsets,
+      fetch: trackedFetch,
+      createWebSocket: (url, options) => {
+        const ws = new WebSocket(url, options);
+        ws.once('unexpected-response', (_req, res) => {
+          if (res.statusCode === 401 && typeof res.headers.date === 'string') upgradeRejects++;
+        });
+        return ws;
+      },
+    });
+    const uplink = await first.connect();
+    f.uplinks.push(uplink);
+    expect(upgradeRejects).toBe(1);
+    expect(Math.abs(fastClockOffsets.offsetMs(f.relay.url) + 135_000)).toBeLessThanOrEqual(5_000);
+
+    const second = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.bootstrap.rootPublicKey, undefined, {
+      clockOffsets: fastClockOffsets,
+      fetch: trackedFetch,
+    });
+    const directory = await second.directory();
+    expect(directory.some((entry) => entry.certificate.deviceId === f.certificate.deviceId)).toBe(true);
+    expect(httpStatuses).toEqual([200]);
+  });
+});
+
+it('routes a pool guest over a native scoped socket with the group owner offline and fences revoked grants', async () => {
+  const root = generateKeyPairSync('ed25519').privateKey;
+  const identities = [generateIdentity('group'), generateIdentity('source'), generateIdentity('guest')];
+  const certificates = identities.map(identity => issueCertificate(root, { networkId: 'account:' + identity.deviceId,
+    subject: identity.deviceId, identity, role: 'owner' }));
+  const f = await fixture({ mode: 'official', bootstrap: undefined, enroll: async req => {
+    const certificate = certificates[Number(req.headers['x-test-device'])];
+    return { certificate, rootPublicKey: publicBytes(root), networkId: certificate.networkId,
+      name: 'Account network', deviceName: certificate.deviceId };
+  }, sharing: {
+    async authenticate(req) {
+      const identity = identities[Number(req.headers['x-test-device'])];
+      return { accountId: identity.deviceId, deviceId: identity.deviceId, networkId: String(req.headers['x-test-network']) };
+    },
+    providers: { hostCapability: 'provider-share-v1', identityCards: {
+      async verify() { return { displayName: 'Unit guest', avatarUrl: null, region: 'global' as const }; },
+      async inspect() { throw new Error('Unused'); },
+    } },
+  } });
+  for (const i of [0, 1, 2]) {
+    expect((await fetch(f.relay.url + API + '/enroll', { method: 'POST', headers: { 'x-test-device': String(i) }, body: '{}' })).status).toBe(200);
+  }
+  const clients = identities.map((identity, i) => new AgentNetClient(f.relay.url, identity, certificates[i], publicBytes(root)));
+  const call = async (who: number, network: number, path: string, data?: unknown, status = 200) => {
+    const target = API + '/sharing' + path, method = data ? 'POST' : 'GET';
+    const body = data ? JSON.stringify(data) : '';
+    const response = await fetch(f.relay.url + target, { method, headers: {
+      'x-test-device': String(who), 'x-test-network': certificates[network].networkId,
+      ...(who === network ? { 'x-agent-net-authorization': clients[who].header(method, target, body) } : {}),
+      ...(path.startsWith('/transport') ? { 'x-agent-net-applicant':
+        Buffer.from(JSON.stringify(createRequestProof(identities[who], method, target, body))).toString('base64url') } : {}),
+    }, ...(body ? { body } : {}) });
+    const result = await response.json();
+    expect(response.status, path + ' ' + JSON.stringify(result.error)).toBe(status);
+    return result;
+  };
+  async function share(owner: number, guest: number) {
+    const link = await call(owner, owner, '/provider-shares/links', { providerId: 'unit-provider', providerLabel: 'Provider',
+      deviceName: 'Host', identityCard: 'unit-card' });
+    const request = await call(guest, owner, '/provider-shares/requests', { invitation: link.invitation, identityCard: 'unit-card' });
+    return call(owner, owner, '/provider-shares/requests/' + request.requestId + '/approve', {});
+  }
+  const source = await share(1, 0);
+  const { shareId, memberId } = await share(0, 2);
+  const transport = (who: number, resourceId: string, member: string, status = 200) =>
+    call(who, 1, '/transport', { kind: 'provider-share', resourceId, memberId: member,
+      signingKey: identities[who].signingKey, transportKey: identities[who].transportKey }, status);
+  await transport(0, source.shareId, source.memberId);
+  const key = createHash('sha256').update('provider-group-reshare\0' + shareId + '\0' + memberId).digest('hex').slice(0, 32);
+  const pin = { certificate: certificates[0], signature: signature(identities[0].signingPrivateKey,
+    JSON.stringify(['cindy-agent-net/pool-route/1', shareId, memberId, certificates[1].networkId, publicBytes(root),
+      'source', 'unit-provider'])) };
+  const policy = { shareId, entries: [{ memberId, pin, sourceShareId: source.shareId, sourceMemberId: source.memberId,
+    models: ['permitted'], limit: 1 }] };
+  await call(0, 0, '/provider-shares/pool/publish', { shareId, entries: [{ ...policy.entries[0],
+    pin: { ...pin, signature: signature(identities[1].signingPrivateKey, 'untrusted') } }] }, 403);
+  await call(0, 0, '/provider-shares/pool/publish', policy);
+  const list = () => call(2, 0, '/provider-shares/received');
+  expect((await list()).shares[0]).not.toHaveProperty('poolRoutes');
+  const approve = (sourceDeviceId: string, approvedAt = Date.now(), generation = 'decision-1') => call(1, 1, '/provider-shares/pool/approve', {
+    sourceShareId: source.shareId, entries: [{ sourceMemberId: source.memberId, key, generation, approvedAt, sourceDeviceId }],
+  });
+  expect((await approve('other')).routes).toEqual([]);
+  expect((await approve('group', 1)).routes).toEqual([]);
+  const host = await clients[1].connect();
+  f.uplinks.push(host);
+  host.presence(true, ['provider-share-v1']);
+  const { routes } = await approve('group');
+  expect(routes).toMatchObject([{ memberId, key, guestSubject: 'guest', models: ['permitted'], limit: 1 }]);
+  const { resourceId } = routes[0];
+  expect((await approve('group')).routes[0].resourceId).toBe(resourceId);
+  await expect.poll(async () => (await list()).shares[0]).toMatchObject({ hostOnline: false,
+    poolRoutes: [{ resourceId, hostDeviceId: 'source', hostDeviceOnline: true, memberId, pin }] });
+  await transport(0, resourceId, memberId, 404);
+  await transport(2, source.shareId, source.memberId, 404);
+  await transport(2, resourceId, memberId);
+  const { delegationRequests } = await clients[1].request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+  const csr = delegationRequests.find(item => item.resourceId === resourceId)!;
+  expect(csr).toMatchObject({ hostDeviceId: 'source', scope: { memberId, guestSubject: 'guest' } });
+  const grant = await clients[1].acceptDelegationRequest(csr, () => undefined);
+  const visitor = new AgentNetClient(f.relay.url, identities[2], certificates[1], publicBytes(root), grant);
+  const uplink = await visitor.connect();
+  f.uplinks.push(uplink);
+  const packet = randomBytes(64), received = nextPacket(host);
+  uplink.send('source', packet);
+  expect((await received)[1]).toEqual(packet);
+  const closed = once(uplink, 'close');
+  await call(1, 1, '/provider-shares/pool/approve', { sourceShareId: source.shareId, entries: [] });
+  expect(await closed).toEqual([4410, 'access unavailable', undefined]);
+  await expect(visitor.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+  expect((await list()).shares[0]).not.toHaveProperty('poolRoutes');
+  expect((await approve('group')).routes).toEqual([]);
+  const nextApproval = Date.now() + 1;
+  const next = await approve('group', nextApproval, 'decision-2');
+  expect(next.routes[0].resourceId).not.toBe(resourceId);
+  await call(0, 0, '/provider-shares/pool/publish', { shareId, entries: [{ ...policy.entries[0], limit: 2 }] });
+  await expect.poll(async () => (await list()).shares[0]).toMatchObject({ poolRoutes: [{ resourceId: next.routes[0].resourceId }] });
+  const changed = await approve('group', nextApproval, 'decision-2');
+  expect(changed.routes[0].resourceId).toBe(next.routes[0].resourceId);
+  expect(changed.routes[0].limit).toBe(2);
+  await transport(2, resourceId, memberId, 404);
+  await call(0, 0, '/provider-shares/members/' + memberId + '/pause', {});
+  expect((await list()).shares[0]).not.toHaveProperty('poolRoutes');
 });

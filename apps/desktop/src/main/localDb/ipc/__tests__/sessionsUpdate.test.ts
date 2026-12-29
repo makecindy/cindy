@@ -1,6 +1,8 @@
 import { closeIdleDesktopSessionForMove } from '../sessionWorkingDirMove.desktop.js';
 import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
-import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
+import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { createSessionAutoTitleCore } from '../../../maker-ipc/sessionAutoTitleCore.js';
+import { maybeGenerateSessionTaskSummary, requestSessionRecap, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests, set as setWorktree } from '../../../worktree/worktreeStore.js';
@@ -11,14 +13,16 @@ import { archiveQuietSilentTask } from '../../../scheduler-host/quietRunArchive.
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
-import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { openSession, setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
-import { readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
+import * as projectRoot from '../../../projectDirectoryRoot.js';
+import { readCreateSessionOpts } from '../../../maker-ipc/sessionRequest.js';
+import { projectForMakerSession, projectForUserTask, readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -32,6 +36,7 @@ import * as schema from '../../schema';
 import type { DbClient } from '../../client/DbClient';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import { createDbClientForHandle } from '../../client/createDbClientForHandle';
+import { registerUnicodeLower } from '../../registerUnicodeLower';
 import { tx as runDbTransaction } from '../../worker/opHandlers/tx';
 import type { SessionRouteLock } from '../../sessionRouteLock';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
@@ -53,6 +58,7 @@ const h = vi.hoisted(() => ({
   client: null as { drizzle: ReturnType<typeof drizzle> } | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  projectWarn: vi.fn(),
   setBadgeCount: vi.fn(),
   relocate: vi.fn(async (): Promise<{ persistedSdkSessionId: string | null }> => ({
     persistedSdkSessionId: null,
@@ -138,8 +144,14 @@ vi.mock('../../../appSessionState', () => ({
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.userDataDir!, ...parts),
 }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, realpath: vi.fn(fs.realpath) };
+});
 vi.mock('../../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: (scope: string) => ({
+    debug: vi.fn(), info: vi.fn(), warn: scope === 'mcp/projects' ? h.projectWarn : vi.fn(), error: vi.fn(),
+  }),
 }));
 vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: () => h,
@@ -229,6 +241,7 @@ import {
   createSessionRuntimeProjector,
   createUpdateScheduledPreference,
 } from '../../../maker-ipc/sessionRuntimeProjection.js';
+import type { ScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { projectModelGroupSessionListBinding } from '../../../model-groups/sessionBindings.js';
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
@@ -236,12 +249,16 @@ import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js
 
 import {
   applyAgentSwitchToSessionRow,
+  getOverwritableAutoTitle,
+  isUntitledSessionAwaitingAutoTitle,
+  persistSessionTitleIfStillDraft,
   broadcastSessionPatched,
   clearSessionContextInDb,
   deleteBotProfileAndDetachSessionsInDb,
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
   renameSessionTitlesInDb,
+  setOnUserSessionTitleWritten,
   setSideChatArchiveCleanup,
   restoreArchivedSessionForSend,
   persistSessionFields,
@@ -272,6 +289,8 @@ import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { recordTaskArchiveRestores } from '../../../task-management/restoreObserver.js';
 import { taskManagementStore } from '../../../task-management/store.js';
+import { createTaskArchiveEngine } from '../../../task-management/engine.js';
+import type { ArchiveCandidateRow } from '../../../task-management/eligibility.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { createRemoteSessionsCompleter, createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
 import { completeSessionsOnDesktop } from '../../completeSessions.desktop.js';
@@ -280,7 +299,7 @@ import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../archiveBusyGuard.js';
 import * as sessionQueries from '../../sessionQueries';
 import { getDbClient } from '../../client/current';
 import { sessionToCamel, setSessionRuntimeProjector } from '../../mapper';
-import { readSessionInboxFacts } from '../../sessionInboxFacts';
+import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../../sessionInboxFacts';
 import { keepInboxCountedTasks, projectHostTaskActivity } from '../../../device-link/taskActivity';
 import type { AgentIslandSessionSnapshot } from '../../../../shared/agentIsland';
 
@@ -288,6 +307,7 @@ const importSchema = readFileSync(new URL('../../../../../drizzle/0139_clammy_mo
 
 function createDb(): void {
   const sqlite = new Database(':memory:');
+  registerUnicodeLower(sqlite);
   sqlite.exec(`
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
@@ -436,10 +456,10 @@ async function invokeUpdate(id: string, patch: Record<string, unknown>): Promise
   return handler({}, id, patch);
 }
 
-async function invokePatchMeta(id: string, patch: Record<string, unknown>): Promise<unknown> {
+async function invokePatchMeta(id: string, patch: Record<string, unknown>, ...options: unknown[]): Promise<unknown> {
   const handler = h.handlers.get('local-db:sessions:patch-meta');
   if (!handler) throw new Error('patch-meta handler not registered');
-  return handler({}, id, patch);
+  return handler({}, id, patch, ...options);
 }
 
 async function invokeCreate(body: Record<string, unknown>): Promise<unknown> {
@@ -1093,6 +1113,235 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(notifyGhostSessionEvent).toHaveBeenCalledWith('updated', { sessionId: 'codex-local', changes: { title: 'Renamed' } });
   });
 
+  describe('automatic titles copied from the first message', () => {
+    const long = '0123456789ABCDEFGHIJ0123456789KLMNOPQRST tail';
+    const longWord = 'a'.repeat(48);
+    const opening = 'Celadon lighthouse seven and more words beyond forty';
+    const pluginTitles = () => vi.mocked(notifyGhostSessionEvent).mock.calls
+      .filter(([kind]) => kind === 'updated').map(([, data]) => data.changes?.title);
+    const windowTitles = () => h.tapWindowBroadcast.mock.calls
+      .filter(([channel]) => channel === 'local-db:sessions:patched')
+      .map(([, payload]) => (payload as { patch: { title?: string } }).patch.title);
+    const storedTitle = () => (h.sqlite!.prepare("SELECT title FROM sessions WHERE id = 'codex-local'").get() as { title: string }).title;
+    const autoTitle = (generated: string | null) => createSessionAutoTitleCore({
+      getDefaultDeps: () => ({
+        resolveOverwritableTitle: getOverwritableAutoTitle,
+        generateTitle: async () => generated,
+        persistTitle: persistSessionTitleIfStillDraft,
+      }),
+      isUntitledSessionAwaitingAutoTitle,
+    });
+    beforeEach(() => {
+      h.sqlite!.prepare("UPDATE sessions SET title = 'New Maker' WHERE id = 'codex-local'").run();
+      vi.mocked(notifyGhostSessionEvent).mockClear();
+      h.tapWindowBroadcast.mockClear();
+    });
+
+    const remoteRename = (title: string, ...options: unknown[]) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'peer', channel: 'local-db:sessions:patch-meta' },
+      () => invokePatchMeta('codex-local', { title }, ...options),
+    );
+
+    it('withholds remote automatic titles before the first message is stored', async () => {
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder, { titleRepeatsInput: true });
+      await remoteRename('Reply: Celadon lighthouse', { titleRepeatsInput: true });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Reply: Celadon lighthouse');
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse']);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it('recognizes a legacy remote automatic title from the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder);
+      await remoteRename('Reply: Celadon lighthouse');
+      await remoteRename('Release notes');
+      await remoteRename('Celadon lighthouse');
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse', 'Release notes', 'Celadon lighthouse']);
+      expect(pluginTitles()).toEqual(['Release notes', 'Celadon lighthouse']);
+    });
+
+    it('reports a remote manual rename even when it repeats the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      await remoteRename('Celadon lighthouse', { titleRepeatsInput: false });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Celadon lighthouse');
+      expect(pluginTitles()).toEqual(['Celadon lighthouse']);
+    });
+
+    it.each([
+      { name: 'short text', text: 'Celadon lighthouse seven', isUserText: true },
+      { name: 'long text', text: long, isUserText: true },
+      { name: 'an attachment name', text: 'private-plan.pdf', isUserText: false },
+    ])('shows $name in the app without sending it to plugins', async ({ text, isUserText }) => {
+      await autoTitle(null).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex', isUserText });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(text.slice(0, 40));
+      expect(windowTitles()).toEqual([text.slice(0, 40)]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it('sends only the generated title to plugins', async () => {
+      await autoTitle('Release notes').runSessionAutoTitle({ sessionId: 'codex-local', text: long, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([long.slice(0, 40), 'Release notes']);
+      expect(pluginTitles()).toEqual(['Release notes']);
+    });
+
+    it.each([
+      { text: long, generated: '0123456789abcdefghij' },
+      { text: 'Hello there', generated: 'Reply: Hello there' },
+      { text: 'hi', generated: 'Shipping reply: Hi' },
+      { text: 'fix', generated: 'Prefix (fix) cleanup' },
+      { text: 'fix', generated: '登录fix记录' },
+      { text: 'Login page fail', generated: 'Login page failure' },
+      { text: '修复', generated: '登录修复记录' },
+      { text: '1', generated: 'Option 1 selected' },
+    ])('withholds the generated title $generated when it repeats the message', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(windowTitles()).toEqual([text.slice(0, 40), generated]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: 'hi', generated: 'Shipping checklist' },
+      { text: 'fix', generated: 'Prefix cleanup' },
+      { text: 'a', generated: 'Greeting and planning' },
+    ])('sends $generated when $text only matches letters inside its words', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(windowTitles()).toEqual([text, generated]);
+      expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it.each([
+      ['local-db:sessions:update', (title: string) => invokeUpdate('codex-local', { title })],
+      ['local-db:sessions:patch-meta', (title: string) => patchSessionMetaInDb('codex-local', { title })],
+    ])('keeps a user name that repeats the placeholder when the generated title arrives late via %s', async (_path, rename) => {
+      const generated = Promise.withResolvers<string>();
+      const generating = Promise.withResolvers<void>();
+      const core = createSessionAutoTitleCore({
+        getDefaultDeps: () => ({
+          resolveOverwritableTitle: getOverwritableAutoTitle,
+          generateTitle: () => { generating.resolve(); return generated.promise; },
+          persistTitle: persistSessionTitleIfStillDraft,
+        }),
+        isUntitledSessionAwaitingAutoTitle,
+      });
+      setOnUserSessionTitleWritten((id, owner) => core.markSessionManuallyRenamed(id, owner));
+      try {
+        const running = core.runSessionAutoTitle({ sessionId: 'codex-local', text: long, agentKind: 'codex' });
+        await generating.promise;
+        const placeholder = storedTitle();
+        expect(placeholder).toBe(long.slice(0, 40));
+        await rename(placeholder);
+        generated.resolve('Release notes');
+        await running;
+        expect(storedTitle()).toBe(placeholder);
+      } finally {
+        setOnUserSessionTitleWritten(null);
+      }
+    });
+
+    it.each([
+      ['local-db:sessions:update', (patch: Record<string, unknown>) => invokeUpdate('codex-local', patch)],
+      ['local-db:sessions:patch-meta', (patch: Record<string, unknown>) => invokePatchMeta('codex-local', patch)],
+    ])('renames without moving the task in time via %s', async (_path, rename) => {
+      h.sqlite!.prepare("UPDATE sessions SET updated_at = 1234 WHERE id = 'codex-local'").run();
+      await rename({ title: 'Travel budget' });
+      expect(h.sqlite!.prepare("SELECT title, updated_at AS updatedAt FROM sessions WHERE id = 'codex-local'").get())
+        .toEqual({ title: 'Travel budget', updatedAt: 1234 });
+    });
+
+    it('withholds the formatted placeholder of a created task', async () => {
+      await autoTitle('Release notes').refineCreatedTaskTitle('codex-local', long, {
+        initialTitle: 'New Maker', format: topic => `Chat · ${topic}`,
+      });
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([`Chat · ${long}`.slice(0, 40), 'Chat · Release notes']);
+      expect(pluginTitles()).toEqual(['Chat · Release notes']);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Celadon lighthouse seven' },
+      { text: opening, generated: 'Reply:celadon lighthouse seven' },
+      { text: opening, generated: '[Topic] Celadon lighthouse sev' },
+      { text: opening, generated: 'Chat - Reply: “Celadon lighthouse…”' },
+      { text: opening, generated: 'A longer label: Celadon lighthouse seven and more words' },
+      { text: longWord, generated: normalizeAutoTitle(`Reply: ${longWord}`) },
+      { text: longWord, generated: normalizeAutoTitle(`📌 Re: ${longWord.toUpperCase()}`) },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复：登录失败' },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复「登录失败，请排查」' },
+    ])('withholds $generated as a labeled excerpt of the message opening', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(normalizeAutoTitle(generated));
+      expect(windowTitles()).toEqual([normalizeAutoTitle(text), normalizeAutoTitle(generated)]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Coastal beacon plan' },
+      { text: 'Login page fails after update', generated: 'Bug: Login failure triage' },
+      { text: 'Fix login redirect loop', generated: 'How to fix login redirect' },
+      { text: 'About the launch plan', generated: 'Grade: A' },
+      { text: longWord, generated: 'Review of the launch checklist: Grade: A' },
+      { text: longWord, generated: `Reply: ${'a'.repeat(32)}b` },
+      { text: 'CustomerNotificationPreferenceTests', generated: '📌 Notes: CustomerNotificationPreference' },
+      { text: 'up next we plan the launch', generated: 'Launch follow-up' },
+      { text: '登录失败，请排查原因', generated: '排查：账号登录异常' },
+    ])('sends $generated when it is not a labeled excerpt of $text', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it.each([
+      { topic: 'Celadon lighthouse seven', naming: { format: (topic: string) => `Chat · ${topic} · Team` }, title: 'Chat · Celadon lighthouse seven · Team' },
+      { topic: 'Re: Celadon lighthouse', naming: { compose: async (topic: string) => `${topic} (Team)` }, title: 'Re: Celadon lighthouse (Team)' },
+      { topic: 'Celadon lighthouse seven overview', naming: { compose: async (topic: string) => `Chat · ${topic}`.slice(0, 31) }, title: 'Chat · Celadon lighthouse seven' },
+    ])('withholds the wrapped excerpt $title of a created task', async ({ topic, naming, title }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', opening, { initialTitle: 'New Maker', ...naming });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(title);
+      expect(windowTitles().at(-1)).toBe(title);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, topic: 'Release notes' },
+      { text: 'hi', topic: 'Shipping checklist' },
+      { text: 'fix', topic: 'Prefix cleanup' },
+    ])('sends the composed title of $topic for $text', async ({ text, topic }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', text, {
+        initialTitle: 'New Maker', compose: async value => `Chat · ${value} · Team`,
+      });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual([`Chat · ${topic} · Team`]);
+    });
+
+    it('still reports a manual rename to a labeled excerpt', async () => {
+      await autoTitle('Reply: Celadon lighthouse seven').runSessionAutoTitle({ sessionId: 'codex-local', text: opening, agentKind: 'codex' });
+      await patchSessionMetaInDb('codex-local', { title: 'Reply: Celadon lighthouse' });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual(['Reply: Celadon lighthouse']);
+    });
+
+    it('still reports a manual rename to the same words', async () => {
+      await autoTitle(null).runSessionAutoTitle({ sessionId: 'codex-local', text: 'Hello there', agentKind: 'codex' });
+      await patchSessionMetaInDb('codex-local', { title: 'Hello there' });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual(['Hello there']);
+    });
+  });
+
   it('does not notify plugins of a title change after its owner is retired', async () => {
     h.captureOwnerScope = true;
     const { captureDataOwnerBroadcastScope } = await import('../../../device-link/broadcast-tap.js');
@@ -1646,7 +1895,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
     });
     expect(projector({
@@ -1663,7 +1912,7 @@ describe('local-db:sessions:update handler wiring', () => {
       model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy',
       effort: 'high',
-      fastMode: false,
+      fastMode: 'ultrafast',
       permissionMode: 'bypassPermissions',
       runtimeBaseline: null,
       runtimeEffective: null,
@@ -1998,9 +2247,23 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(persisted.archivedAt).toBeNull();
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'codex-local',
-      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     });
     expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+  });
+
+  it('announces the cleared silent turn policy when unarchiving locally', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 1700000000000, last_turn_inbox_policy = 'silent' WHERE id = ?").run('codex-local');
+
+    await invokeUpdate('codex-local', { status: 'active' });
+    await vi.dynamicImportSettled();
+
+    expect(h.sqlite!.prepare('SELECT status, last_turn_inbox_policy AS policy FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ status: 'active', policy: null });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'codex-local',
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
+    });
   });
 
   it('broadcasts local archive status patches with the unpin merge (#3175)', async () => {
@@ -2925,6 +3188,25 @@ describe('local-db:sessions:set-pinned-card-summaries', () => {
   });
 });
 
+describe('maker:session-recap', () => {
+  const invoke = async (body: unknown) => h.handlers.get('maker:session-recap')!({}, body);
+
+  it('checks the sender and passes a valid request on', async () => {
+    vi.mocked(requestSessionRecap).mockResolvedValueOnce({ recap: { revision: 'm1', text: 'Done.' } });
+    await expect(invoke({ sessionId: 's', mode: 'generate' })).resolves.toEqual({ recap: { revision: 'm1', text: 'Done.' } });
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(1);
+    expect(requestSessionRecap).toHaveBeenCalledWith({ sessionId: 's', mode: 'generate' });
+  });
+
+  it('rejects malformed requests and untrusted senders', async () => {
+    vi.mocked(requestSessionRecap).mockClear();
+    await expect(invoke({ sessionId: 's', mode: 'dismiss' })).rejects.toThrow(/INVALID_PARAMS/);
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('UNTRUSTED_RENDERER'); });
+    await expect(invoke({ sessionId: 's', mode: 'cached' })).rejects.toThrow('UNTRUSTED_RENDERER');
+    expect(requestSessionRecap).not.toHaveBeenCalled();
+  });
+});
+
 it.each([
   { source: 'codex', alias: false },
   { source: 'cursor', alias: false },
@@ -3004,34 +3286,693 @@ it.each(['logical', 'physical'])('excludes a managed worktree in the %s path of 
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
+it('keeps a new local task in an existing visible project folder that is not registered', async () => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/existing-project`;
+  const fallbackDir = `${root}/legacy-project`;
+  const slashDir = `${root}/slash-project`;
+  const promotedSideChatDir = `${root}/promoted-side-chat-project`;
+  const plainDir = `${root}/plain-folder`;
+  await mkdir(projectDir);
+  await mkdir(fallbackDir);
+  await mkdir(slashDir);
+  await mkdir(promotedSideChatDir);
+  await mkdir(plainDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
+    VALUES (?, ?, ?, 'codex', 'project', 1, 1)
+  `).run('existing-project-task', projectDir, projectDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
+    VALUES (?, ?, NULL, 'codex', 'project', 1, 1)
+  `).run('legacy-project-task', fallbackDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
+    VALUES (?, ?, ?, 'codex', 'project', 1, 1)
+  `).run('slash-project-task', `${slashDir}/`, `${slashDir}/`);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, side_chat_promoted, created_at, updated_at)
+    VALUES (?, ?, ?, 'codex', 'project', 'side-chat', 1, 1, 1)
+  `).run('promoted-side-chat-task', promotedSideChatDir, promotedSideChatDir);
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+  expect(await h.handlers.get('local-db:sessions:list')!({}, 20, 'active')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: 'promoted-side-chat-task', projectDir: promotedSideChatDir })]),
+  );
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(fallbackDir)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(`${slashDir}/`)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(promotedSideChatDir)).toBe('project');
+  const prepareSpy = vi.spyOn(db, 'prepare');
+  expect(await readNewTaskWorkspaceKind(plainDir)).toBe('dialogue');
+  const fallbackQueries = prepareSpy.mock.calls
+    .map(([query]) => query)
+    .filter((query) => query.includes('session_imports'));
+  prepareSpy.mockRestore();
+  expect(fallbackQueries).toHaveLength(2);
+  for (const query of fallbackQueries) {
+    const normalized = query.toLowerCase();
+    expect(normalized).toMatch(/^select "sessions"\."id" from /);
+    expect(normalized).toContain('limit');
+    expect(normalized).toMatch(/working_dir|project_dir/);
+  }
+  await expect(invokeCreate({
+    id: 'from-existing-project', workingDir: projectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: projectDir, projectDir });
+  await expect(invokeCreate({
+    id: 'from-legacy-project', workingDir: fallbackDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: fallbackDir, projectDir: fallbackDir });
+  await expect(invokeCreate({
+    id: 'from-slash-project', workingDir: `${slashDir}/`, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: slashDir, projectDir: slashDir });
+  await expect(invokeCreate({
+    id: 'from-promoted-side-chat', workingDir: promotedSideChatDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: promotedSideChatDir, projectDir: promotedSideChatDir });
+  await expect(invokeCreate({
+    id: 'from-plain-folder', workingDir: plainDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+  expect(await projectForNewTask(projectDir)).toEqual({ workspaceKind: 'dialogue', projectDir: null });
+  expect(await resolveSessionProject({ callerSessionId: 'from-existing-project' })).toEqual({ ok: true, projectDir });
+  expect(await resolveSessionProject({ callerSessionId: 'legacy-project-task' })).toEqual({ ok: true, projectDir: fallbackDir });
+  expect(await resolveSessionProject({ callerSessionId: 'from-legacy-project' })).toEqual({ ok: true, projectDir: fallbackDir });
+  expect(await resolveSessionProject({ callerSessionId: 'promoted-side-chat-task' })).toEqual({ ok: true, projectDir: promotedSideChatDir });
+  expect(await resolveSessionProject({ callerSessionId: 'from-existing-project', projectDir }))
+    .toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${projectDir}`] }));
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('dialogue');
+  await expect(invokeCreate({
+    id: 'from-hidden-existing-project', workingDir: projectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+});
+
+it.each(['direct', 'bootstrap', 'deferred'])('keeps device project selection for visible sessions only (%s)', async route => {
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = `${root}/phone-selection`;
+  await mkdir(workingDir);
+  h.sqlite!.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
+    VALUES ('phone-existing', ?, ?, 'codex', 'project', 'desktop', 'active', 1, 1)
+  `).run(workingDir, workingDir);
+  const channel = route === 'deferred' ? 'maker:session:create-and-enqueue' : 'maker:create-session';
+  const create = (id: string) => runDeviceLinkInvokeContext({
+    channel, controllerDeviceId: 'phone', controllerPlatform: 'ios',
+  }, async () => {
+    const body = { id, workingDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture' };
+    if (route === 'direct') return invokeCreate(body);
+    const opts = readCreateSessionOpts(body);
+    const membership = await projectForMakerSession(opts, route === 'deferred' ? 'deferred' : 'bootstrap');
+    if (route === 'bootstrap') return { ...opts, ...membership };
+    return invokeCreate({ ...body, ...membership });
+  });
+  await expect(create('phone-visible')).resolves.toMatchObject({ workspaceKind: 'project', workingDir, projectDir: workingDir });
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${workingDir}`] }));
+  await expect(create('phone-hidden')).resolves.toMatchObject({ workspaceKind: 'dialogue', workingDir, projectDir: null });
+});
+
+it.each([
+  ['send', '.cindy-worktrees', 'pi'],
+  ['goal', '.worktrees', 'codex'],
+  ['plugin', '.claude/worktrees', 'acp'],
+  ['legacy', '.xdt-worktrees', 'cc'],
+] as const)('keeps an existing worktree under the visible unregistered project on %s creation', async (entry, container, agentKind) => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/repo`;
+  const workingDir = `${projectDir}/${container}/feature`;
+  await mkdir(workingDir, { recursive: true });
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
+    VALUES ('repo-task', ?, ?, 'codex', 'project', 'desktop', 'active', 1, 1)
+  `).run(projectDir, projectDir);
+  const task = {
+    id: `existing-wt-${entry}`, agentKind, model: 'fixture', workingDir, workspaceKind: 'project',
+    ...(agentKind === 'acp' ? { providerId: 'acp-plugin:fixture:marker' } : {}),
+  };
+  const membership = { workspaceKind: 'project', projectDir, workingDir };
+  await expect(invokeCreate(task)).resolves.toMatchObject(membership);
+  expect(await h.handlers.get('local-db:sessions:list')!({}, 20, 'active')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: task.id, ...membership })]),
+  );
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+  expect(await projectForNewTask(workingDir)).toEqual({ workspaceKind: 'dialogue', projectDir: null });
+  expect(await readNewTaskWorkspaceKind(`${projectDir}/${container}`)).toBe('dialogue');
+  const settings = path.join(root, 'sidebar-settings.json');
+  for (const hidden of [projectDir, workingDir]) {
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${hidden}`] }));
+    expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+  }
+  await expect(invokeCreate({ ...task, id: 'hidden-selection' }))
+    .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null, workingDir });
+});
+
+it('keeps failed worktree probes unbound and throttles unexpected diagnostics', async () => {
+  const projectDir = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = `${projectDir}/.cindy-worktrees/feature`;
+  h.sqlite!.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(projectDir, projectDir);
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: projectDir });
+  const probe = vi.mocked(realpath);
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  const lookup = async (code: string) => {
+    probe.mockRejectedValueOnce(Object.assign(new Error(workingDir), { code }));
+    expect(await projectForUserTask(workingDir)).toEqual({ workspaceKind: 'dialogue', projectDir: null });
+  };
+  try {
+    await lookup('ENOENT');
+    await lookup('ENOTDIR');
+    expect(h.projectWarn).not.toHaveBeenCalled();
+    await lookup('EIO');
+    await lookup('EIO');
+    expect(h.projectWarn.mock.calls).toEqual([['Worktree realpath failed', { code: 'EIO' }]]);
+    now.mockReturnValue(Date.now() + 60_000);
+    await lookup('EACCES');
+    expect(h.projectWarn).toHaveBeenCalledTimes(2);
+    expect(h.projectWarn).toHaveBeenLastCalledWith('Worktree realpath failed', { code: 'EACCES' });
+  } finally {
+    now.mockRestore();
+    probe.mockReset();
+    existing.mockRestore();
+  }
+});
+
+it.each(['all', 'archived'] as const)('keeps an unregistered local project whose sessions are all archived (%s)', async listFilter => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = `${root}/archived-only-${listFilter}`;
+  const deletedDir = `${root}/deleted-only-${listFilter}`;
+  const worktreeProjectDir = `${root}/archived-wt-repo-${listFilter}`;
+  const worktreeDir = `${worktreeProjectDir}/.claude/worktrees/archived-wt`;
+  await mkdir(workingDir);
+  await mkdir(deletedDir);
+  await mkdir(worktreeDir, { recursive: true });
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
+    VALUES ('archived-project-task', ?, ?, 'codex', 'project', 'desktop', 'archived', 1, 1),
+           ('deleted-project-task', ?, ?, 'codex', 'project', 'desktop', 'deleted', 1, 1),
+           ('archived-wt-task', ?, NULL, 'codex', 'project', 'desktop', 'archived', 1, 1)
+  `).run(workingDir, workingDir, deletedDir, deletedDir, worktreeDir);
+
+  const list = h.handlers.get('local-db:sessions:list')!;
+  const activeRows = await list({}, 20, 'active');
+  expect(activeRows).not.toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'archived-project-task' }),
+  ]));
+  const visibleRows = await list({}, 20, listFilter);
+  expect(visibleRows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'archived-project-task', status: 'archived', projectDir: workingDir, workspaceKind: 'project' }),
+    expect.objectContaining({ id: 'archived-wt-task', status: 'archived', workingDir: worktreeDir, projectDir: null, workspaceKind: 'project' }),
+  ]));
+  expect(visibleRows).not.toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'deleted-project-task' }),
+  ]));
+
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
+  await expect(invokeCreate({
+    id: `create-from-archived-${listFilter}`, workingDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir, projectDir: workingDir });
+  expect(await resolveSessionProject({ callerSessionId: 'archived-project-task' }))
+    .toEqual({ ok: true, projectDir: workingDir });
+
+  expect(await readNewTaskWorkspaceKind(worktreeProjectDir)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(worktreeDir)).toBe('project');
+  expect(await projectForUserTask(worktreeDir)).toEqual({ workspaceKind: 'project', projectDir: worktreeProjectDir });
+  await expect(invokeCreate({
+    id: `create-from-archived-wt-main-${listFilter}`, workingDir: worktreeProjectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: worktreeProjectDir, projectDir: worktreeProjectDir });
+
+  expect(await readNewTaskWorkspaceKind(deletedDir)).toBe('dialogue');
+  await expect(invokeCreate({
+    id: `create-from-deleted-${listFilter}`, workingDir: deletedDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+
+  const settings = path.join(root, 'sidebar-settings.json');
+  await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${workingDir}`] }));
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+  await expect(invokeCreate({
+    id: `create-from-hidden-archived-${listFilter}`, workingDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+});
+
+it.each(['direct', 'bootstrap', 'deferred'])('keeps device project selection for an archived-only unregistered project (%s)', async route => {
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = `${root}/phone-archived-${route}`;
+  const deletedDir = `${root}/phone-deleted-${route}`;
+  await mkdir(workingDir);
+  await mkdir(deletedDir);
+  h.sqlite!.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
+    VALUES ('phone-archived-only', ?, ?, 'codex', 'project', 'desktop', 'archived', 1, 1),
+           ('phone-deleted-only', ?, ?, 'codex', 'project', 'desktop', 'deleted', 1, 1)
+  `).run(workingDir, workingDir, deletedDir, deletedDir);
+  const channel = route === 'deferred' ? 'maker:session:create-and-enqueue' : 'maker:create-session';
+  const create = (id: string, dir: string) => runDeviceLinkInvokeContext({
+    channel, controllerDeviceId: 'phone', controllerPlatform: 'ios',
+  }, async () => {
+    const body = { id, workingDir: dir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture' };
+    if (route === 'direct') return invokeCreate(body);
+    const opts = readCreateSessionOpts(body);
+    const membership = await projectForMakerSession(opts, route === 'deferred' ? 'deferred' : 'bootstrap');
+    if (route === 'bootstrap') return { ...opts, ...membership };
+    return invokeCreate({ ...body, ...membership });
+  });
+  await expect(create('phone-from-archived', workingDir)).resolves.toMatchObject({ workspaceKind: 'project', workingDir, projectDir: workingDir });
+  await expect(create('phone-from-deleted', deletedDir)).resolves.toMatchObject({ workspaceKind: 'dialogue', workingDir: deletedDir, projectDir: null });
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${workingDir}`] }));
+  await expect(create('phone-from-hidden-archived', workingDir)).resolves.toMatchObject({ workspaceKind: 'dialogue', workingDir, projectDir: null });
+});
+
+it('excludes non-sidebar project sessions and non-ready or shared imports from the visible project fallback', async () => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  let sequence = 0;
+  const insertSession = async ({
+    source = 'desktop', status = 'active', hiddenAt = null, remoteHostId = null,
+    orcaRole = null, orcaRemoteLead = null,
+  }: {
+    source?: string; status?: string; hiddenAt?: number | null; remoteHostId?: string | null;
+    orcaRole?: string | null; orcaRemoteLead?: string | null;
+  }) => {
+    sequence += 1;
+    const dir = `${root}/excluded-${sequence}`;
+    await mkdir(dir);
+    db.prepare(`
+      INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status,
+        hidden_at, remote_host_id, orca_role, orca_remote_lead, created_at, updated_at)
+      VALUES (?, ?, ?, 'codex', 'project', ?, ?, ?, ?, ?, ?, 1, 1)
+    `).run(`excluded-task-${sequence}`, dir, dir, source, status, hiddenAt, remoteHostId, orcaRole, orcaRemoteLead);
+    return { id: `excluded-task-${sequence}`, dir };
+  };
+  const addImport = (sessionId: string, source: string, status: string) => {
+    db.prepare(`
+      INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+      VALUES (?, ?, ?, 'handoff', ?, 1, 1)
+    `).run(sessionId, source, `${source}-${sessionId}`, status);
+  };
+  const expectDialogue = async ({ dir }: { dir: string }) => {
+    expect(await readNewTaskWorkspaceKind(dir)).toBe('dialogue');
+    await expect(invokeCreate({
+      id: `create-${path.basename(dir)}`, workingDir: dir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+    })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+  };
+  await expectDialogue(await insertSession({ hiddenAt: 1 }));
+  await expectDialogue(await insertSession({ status: 'deleted' }));
+  await expectDialogue(await insertSession({ remoteHostId: 'remote-host' }));
+  await expectDialogue(await insertSession({ orcaRole: 'worker' }));
+  await expectDialogue(await insertSession({ orcaRemoteLead: '{"releasedAt":1}' }));
+  await expectDialogue(await insertSession({ source: 'review' }));
+  await expectDialogue(await insertSession({ source: 'side-chat' }));
+  await expectDialogue(await insertSession({ source: 'shared' }));
+  const failedImport = await insertSession({});
+  addImport(failedImport.id, 'codex', 'failed');
+  await expectDialogue(failedImport);
+  const importing = await insertSession({});
+  addImport(importing.id, 'codex', 'importing');
+  await expectDialogue(importing);
+  const sharedImport = await insertSession({ source: 'shared' });
+  addImport(sharedImport.id, 'shared', 'ready');
+  await expectDialogue(sharedImport);
+  db.prepare("INSERT INTO bot_profiles (id, status, hidden_at) VALUES ('bot-canonical', 'active', NULL)").run();
+  const botCanonical = await insertSession({ source: 'bot' });
+  db.prepare("INSERT INTO bot_session_links (session_id, bot_id, role) VALUES (?, 'bot-canonical', 'canonical')")
+    .run(botCanonical.id);
+  await expectDialogue(botCanonical);
+  db.prepare("INSERT INTO bot_profiles (id, status, hidden_at) VALUES ('bot-task', 'active', NULL)").run();
+  const botTaskDir = `${root}/bot-task-project`;
+  await mkdir(botTaskDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, created_at, updated_at)
+    VALUES ('bot-task', ?, ?, 'codex', 'project', 'bot', 1, 1)
+  `).run(botTaskDir, botTaskDir);
+  db.prepare("INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('bot-task', 'bot-task', 'routine')").run();
+  expect(await readNewTaskWorkspaceKind(botTaskDir)).toBe('project');
+  await expect(invokeCreate({
+    id: 'from-bot-task-project', workingDir: botTaskDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', projectDir: botTaskDir });
+});
+
+it.each([
+  ['.claude/worktrees/x', false],
+  ['.worktrees/x', false],
+  ['.claude/worktrees/x', true],
+] as const)('keeps the sidebar project when project_dir is a worktree (%s, archived import: %s)', async (suffix, imported) => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/repo`;
+  const workingDir = `${projectDir}/${suffix}`;
+  await mkdir(workingDir, { recursive: true });
+  db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(workingDir);
+  const task = { workspaceKind: 'project' as const, agentKind: 'codex' as const, model: 'fixture' };
+  await expect(invokeCreate({ ...task, id: 'checkout', workingDir }))
+    .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir });
+  if (imported) {
+    db.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'checkout'").run();
+    db.prepare(`
+      INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+      VALUES ('checkout', 'claude-code', 'src-checkout', 'handoff', 'ready', 1, 1)
+    `).run();
+  }
+
+  const settings = path.join(root, 'sidebar-settings.json');
+  await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${projectDir}`] }));
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('dialogue');
+  await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [] }));
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('project');
+  await expect(invokeCreate({ ...task, id: 'sidebar', workingDir: projectDir }))
+    .resolves.toMatchObject({ workspaceKind: 'project', projectDir, workingDir: projectDir });
+});
+
+it.each([
+  ['.claude/worktrees/x', 'active'],
+  ['.worktrees/x', 'active'],
+  ['.claude/worktrees/x', 'archived'],
+] as const)('keeps imported null-project_dir worktree sessions as projects directly and from the main directory (%s, %s)', async (suffix, status) => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/imported-wt-repo`;
+  const workingDir = `${projectDir}/${suffix}`;
+  await mkdir(workingDir, { recursive: true });
+  runSessionImportTransaction(db, {
+    action: 'begin',
+    now: 3,
+    session: {
+      id: 'imported-wt',
+      title: 'Imported worktree',
+      workingDir,
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      model: 'fixture',
+      status,
+      createdAt: 1,
+      updatedAt: 2,
+      userSendAt: 2,
+    },
+    record: {
+      source: 'claude-code',
+      sourceSessionId: `src-${suffix}-${status}`,
+      originalCwd: workingDir,
+      mode: 'handoff',
+    },
+  });
+  runSessionImportTransaction(db, {
+    action: 'commit',
+    sessionId: 'imported-wt',
+    now: 4,
+    unhide: true,
+    status: 'ready',
+  });
+  expect(db.prepare("SELECT project_dir FROM sessions WHERE id = 'imported-wt'").get())
+    .toEqual({ project_dir: null });
+
+  const settings = path.join(root, 'sidebar-settings.json');
+  const task = { workspaceKind: 'project' as const, agentKind: 'codex' as const, model: 'fixture' };
+  try {
+    expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
+    expect(await readNewTaskWorkspaceKind(projectDir)).toBe('project');
+
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${projectDir}`] }));
+    expect(await readNewTaskWorkspaceKind(projectDir)).toBe('dialogue');
+    await expect(invokeCreate({ ...task, id: 'hidden-main', workingDir: projectDir }))
+      .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${workingDir}`] }));
+    expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+    await expect(invokeCreate({ ...task, id: 'hidden-wt', workingDir }))
+      .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [] }));
+    await expect(invokeCreate({ ...task, id: 'direct-wt', workingDir }))
+      .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir, workingDir });
+    db.prepare("DELETE FROM sessions WHERE id = 'direct-wt'").run();
+
+    await expect(invokeCreate({ ...task, id: 'main-dir', workingDir: projectDir }))
+      .resolves.toMatchObject({ workspaceKind: 'project', projectDir, workingDir: projectDir });
+  } finally {
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [] }));
+  }
+});
+
+it('keeps a new local task in an existing visible project when only null-project_dir worktree sessions exist', async () => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const createWorktreeCase = async (name: string, worktreeSuffix: string, options?: {
+    imported?: boolean;
+    status?: string;
+    hiddenAt?: number | null;
+    remoteHostId?: string | null;
+    projectDir?: string | null;
+    importSource?: string;
+    importStatus?: string;
+  }) => {
+    const projectDir = `${root}/${name}`;
+    const workingDir = `${projectDir}/${worktreeSuffix}`;
+    await mkdir(workingDir, { recursive: true });
+    const id = `wt-${name}`;
+    db.prepare(`
+      INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, status, hidden_at, remote_host_id, created_at, updated_at)
+      VALUES (?, ?, ?, 'codex', 'project', ?, ?, ?, 1, 1)
+    `).run(id, workingDir, options?.projectDir ?? null, options?.status ?? 'active', options?.hiddenAt ?? null, options?.remoteHostId ?? null);
+    if (options?.imported) {
+      db.prepare(`
+        INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+        VALUES (?, ?, ?, 'handoff', ?, 1, 1)
+      `).run(id, options.importSource ?? 'claude-code', `src-${id}`, options.importStatus ?? 'ready');
+    }
+    return { id, projectDir, workingDir };
+  };
+
+  const importedClaudeWt = await createWorktreeCase('wt-imported-claude', '.claude/worktrees/x', { imported: true });
+  const archivedImportedWt = await createWorktreeCase('wt-archived-imported-claude', '.claude/worktrees/x', {
+    imported: true,
+    status: 'archived',
+  });
+  const plainClaudeWt = await createWorktreeCase('wt-plain-claude', '.claude/worktrees/x');
+  const plainWorktreesWt = await createWorktreeCase('wt-plain-worktrees', '.worktrees/x');
+  const plainCindyWt = await createWorktreeCase('wt-plain-cindy', '.cindy-worktrees/x');
+  const plainLegacyCindyWt = await createWorktreeCase('wt-plain-xdt', '.xdt-worktrees/x');
+  const nestedInWorktree = await createWorktreeCase('wt-nested-inside', '.claude/worktrees/x/sub/dir');
+  const wildcardProject = await createWorktreeCase('wt_like%100', '.worktrees/x');
+  const doubleSlashWt = await createWorktreeCase('wt-double-slash', '.claude/worktrees/x');
+  db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?')
+    .run(`${doubleSlashWt.projectDir}//.claude//worktrees/x`, doubleSlashWt.id);
+
+  for (const item of [
+    importedClaudeWt,
+    archivedImportedWt,
+    plainClaudeWt,
+    plainWorktreesWt,
+    plainCindyWt,
+    plainLegacyCindyWt,
+    nestedInWorktree,
+    wildcardProject,
+    doubleSlashWt,
+  ]) {
+    expect(await readNewTaskWorkspaceKind(item.projectDir)).toBe('project');
+    await expect(invokeCreate({
+      id: `create-${item.id}`,
+      workingDir: item.projectDir,
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      model: 'fixture',
+    })).resolves.toMatchObject({
+      workspaceKind: 'project',
+      workingDir: item.projectDir,
+      projectDir: item.projectDir,
+    });
+    expect(await resolveSessionProject({ callerSessionId: item.id }))
+      .toEqual({ ok: true, projectDir: item.projectDir });
+  }
+
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${importedClaudeWt.projectDir}`] }));
+  expect(await readNewTaskWorkspaceKind(importedClaudeWt.projectDir)).toBe('dialogue');
+  await expect(invokeCreate({
+    id: 'create-hidden-wt-imported',
+    workingDir: importedClaudeWt.projectDir,
+    workspaceKind: 'project',
+    agentKind: 'codex',
+    model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [] }));
+
+  const otherProject = `${root}/wt-other-explicit-project`;
+  await mkdir(otherProject, { recursive: true });
+  const containerOnlyClaude = await createWorktreeCase('wt-only-claude-container', '.claude/worktrees');
+  const containerTrailingSlash = await createWorktreeCase('wt-only-worktrees-slash', '.worktrees');
+  db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?')
+    .run(`${containerTrailingSlash.projectDir}/.worktrees/`, containerTrailingSlash.id);
+  const wrongContainer = await createWorktreeCase('wt-wrong-container', '.worktrees-other/x');
+  const subprojectWt = await createWorktreeCase('wt-subproject', 'apps/sub/.claude/worktrees/x');
+  const explicitOtherProject = await createWorktreeCase('wt-explicit-other', '.worktrees/x', { projectDir: otherProject });
+  const hiddenWt = await createWorktreeCase('wt-hidden-session', '.claude/worktrees/x', { hiddenAt: 1 });
+  const remoteWt = await createWorktreeCase('wt-remote-session', '.claude/worktrees/x', { remoteHostId: 'remote-host' });
+  const failedImportWt = await createWorktreeCase('wt-failed-import', '.claude/worktrees/x', {
+    imported: true,
+    importStatus: 'failed',
+  });
+  const sharedImportWt = await createWorktreeCase('wt-shared-import', '.claude/worktrees/x', {
+    imported: true,
+    importSource: 'shared',
+  });
+  const prefixBase = `${root}/wt-prefix`;
+  await mkdir(prefixBase, { recursive: true });
+  await createWorktreeCase('wt-prefix-sibling', '.worktrees/x');
+  const wildcardSibling = `${root}/wtXlikeY100`;
+  await mkdir(wildcardSibling, { recursive: true });
+  const nestedWtOwner = await createWorktreeCase('wt-nested-owner', '.claude/worktrees/a/.worktrees/b');
+  const nestedWtDir = `${nestedWtOwner.projectDir}/.claude/worktrees/a`;
+
+  for (const [dir, projectDir] of [
+    [plainClaudeWt.workingDir, plainClaudeWt.projectDir],
+    [plainWorktreesWt.workingDir, plainWorktreesWt.projectDir],
+    [nestedWtDir, nestedWtOwner.projectDir],
+  ]) {
+    expect(await readNewTaskWorkspaceKind(dir)).toBe('project');
+    expect(await projectForUserTask(dir)).toEqual({ workspaceKind: 'project', projectDir });
+  }
+
+  for (const dir of [
+    containerOnlyClaude.projectDir,
+    containerTrailingSlash.projectDir,
+    wrongContainer.projectDir,
+    subprojectWt.projectDir,
+    explicitOtherProject.projectDir,
+    hiddenWt.projectDir,
+    remoteWt.projectDir,
+    failedImportWt.projectDir,
+    sharedImportWt.projectDir,
+    prefixBase,
+    wildcardSibling,
+    explicitOtherProject.workingDir,
+    hiddenWt.workingDir,
+    remoteWt.workingDir,
+    failedImportWt.workingDir,
+    sharedImportWt.workingDir,
+  ]) {
+    expect(await readNewTaskWorkspaceKind(dir)).toBe('dialogue');
+  }
+
+  if (process.platform !== 'win32') {
+    const wrongCaseWt = await createWorktreeCase('wt-wrong-case', '.Worktrees/x');
+    expect(await readNewTaskWorkspaceKind(wrongCaseWt.projectDir)).toBe('dialogue');
+  }
+
+  const winProject = 'C:/École';
+  const winWorkingDir = 'C:\\École\\.CLAUDE\\WORKTREES\\x';
+  db.prepare("UPDATE sessions SET working_dir = ?, project_dir = NULL, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(winWorkingDir);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const absolute = process.platform === 'win32'
+    ? undefined
+    : vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: winProject });
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(await readNewTaskWorkspaceKind(winProject)).toBe('project');
+    expect(await projectForUserTask(winProject)).toEqual({ workspaceKind: 'project', projectDir: winProject });
+    expect(await readNewTaskWorkspaceKind('C:/école')).toBe('project');
+    expect(await projectForUserTask('C:/école')).toEqual({ workspaceKind: 'project', projectDir: 'C:/école' });
+    expect(await readNewTaskWorkspaceKind('C:/Ecole')).toBe('dialogue');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    existing.mockRestore();
+    absolute?.mockRestore();
+  }
+});
+
+it.each([true, false])('preserves Windows non-ASCII project paths (ready import: %s)', async (imported) => {
+  const db = h.sqlite!;
+  const directory = 'C:/École';
+  db.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(directory, directory);
+  if (imported) {
+    runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  }
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const absolute = process.platform === 'win32'
+    ? undefined
+    : vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: directory });
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(await readNewTaskWorkspaceKind(directory)).toBe('project');
+    expect(await projectForUserTask(directory)).toEqual({ workspaceKind: 'project', projectDir: directory });
+    expect(await readNewTaskWorkspaceKind('C:/école')).toBe('project');
+    expect(await projectForUserTask('C:/école')).toEqual({ workspaceKind: 'project', projectDir: 'C:/école' });
+    expect(await readNewTaskWorkspaceKind('C:/Ecole')).toBe('dialogue');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    existing.mockRestore();
+    absolute?.mockRestore();
+  }
+});
+
+it('keeps a worktree under a visible unregistered Windows UNC share root', async () => {
+  const projectDir = '//server/share';
+  const workingDir = `${projectDir}/.worktrees/feature`;
+  h.sqlite!.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(projectDir, projectDir);
+
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const { normalize, dirname, relative, join } = path;
+  const pathMocks = process.platform === 'win32' ? [] : [
+    vi.spyOn(path, 'normalize').mockImplementation(dir => dir.startsWith('//') ? path.win32.normalize(dir) : normalize(dir)),
+    vi.spyOn(path, 'dirname').mockImplementation(dir => dir.startsWith('\\\\') ? path.win32.dirname(dir) : dirname(dir)),
+    vi.spyOn(path, 'relative').mockImplementation((from, to) => from.startsWith('\\\\') ? path.win32.relative(from, to) : relative(from, to)),
+    vi.spyOn(path, 'join').mockImplementation((...parts) => parts[0]?.startsWith('//') ? path.win32.join(...parts) : join(...parts)),
+  ];
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: projectDir });
+  const probe = vi.mocked(realpath).mockResolvedValueOnce(path.win32.normalize(workingDir));
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(await projectForUserTask(workingDir)).toEqual({ workspaceKind: 'project', projectDir });
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    probe.mockReset();
+    existing.mockRestore();
+    for (const mock of pathMocks) mock.mockRestore();
+  }
+});
+
 it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {
   const db = h.sqlite!;
-  const workingDir = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = `${root}/imported-project`;
+  const registeredDir = `${root}/registered-project`;
+  await mkdir(workingDir);
+  await mkdir(registeredDir);
   db.prepare("UPDATE sessions SET working_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'").run(workingDir);
   runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
+    VALUES ('archived-import-parent', ?, ?, 'codex', 'project', 'side-chat', 'archived', 1, 1)
+  `).run(workingDir, workingDir);
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
   expect(await readNewTaskWorkspaceKind(workingDir + '/missing')).toBe('dialogue');
   const task = { workingDir, workspaceKind: 'project', agentKind: 'codex' };
   await expect(invokeCreate({ ...task, id: 'no-project', projectDir: null }))
     .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
-  db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(workingDir);
-  await expect(invokeCreate({ ...task, id: 'registered' }))
-    .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir });
-  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: workingDir }]);
+  db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(registeredDir);
+  await expect(invokeCreate({ workingDir: registeredDir, workspaceKind: 'project', agentKind: 'codex', id: 'registered' }))
+    .resolves.toMatchObject({ workspaceKind: 'project', projectDir: registeredDir });
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: registeredDir }]);
   db.prepare('DELETE FROM recent_workdirs').run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toEqual({ ok: true, projectDir: workingDir });
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toEqual({ ok: true, projectDir: registeredDir });
   db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'registered'").run();
   expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   db.prepare("UPDATE sessions SET hidden_at = NULL WHERE id = 'registered'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toEqual({ ok: true, projectDir: workingDir });
   db.prepare("UPDATE session_imports SET status = 'failed'").run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE session_imports SET status = 'ready'").run();
   db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'codex-local'").run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE sessions SET hidden_at = NULL, remote_host_id = 'remote' WHERE id = 'codex-local'").run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
@@ -3078,6 +4019,27 @@ it.each(['visible', 'hidden', 'missing', 'unregistered'])('checks the %s local p
     workingDir, worktreePath: workingDir, projectDir: state === 'visible' ? sourceDir : null,
     workspaceKind: state === 'visible' ? 'project' : 'dialogue',
   });
+});
+
+it('only persists a creating session supplied by the host and keeps it immutable through renderer edits', async () => {
+  const createdBySession = { kind: 'session', sessionId: 'bot-local', botId: 'fixture-bot' } as const;
+  const body = { agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', createdBySession } as const;
+  const read = h.sqlite!.prepare('SELECT title, created_by_session FROM sessions WHERE id = ?');
+  await invokeCreate({ id: 'renderer-task', ...body });
+  expect(read.get('renderer-task')).toMatchObject({ created_by_session: null });
+
+  await openSession({ id: 'host-task', body });
+  const get = h.handlers.get('local-db:sessions:get')!;
+  expect(await get({}, 'host-task')).toMatchObject({ createdBySession });
+
+  const forged = { kind: 'session', sessionId: 'cc-local' };
+  for (const [id, origin] of [['renderer-task', null], ['host-task', JSON.stringify(createdBySession)]] as const) {
+    await invokeUpdate(id, { title: 'Updated', createdBySession: forged });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+    await expect(invokePatchMeta(id, { title: 'Patched', createdBySession: forged }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS', message: expect.stringContaining('createdBySession') });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+  }
 });
 
 it('opens a normal renderer task through shared model admission', async () => {
@@ -3611,7 +4573,44 @@ describe('a budget-only change through updateSessionInDb and through persistSess
   });
 });
 
+it('reads the next automatic run of a task unless its last turn explicitly notified', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
+  const bind = h.sqlite!.prepare('INSERT INTO schedules VALUES (?, ?, ?, ?, ?)');
+  bind.run('soon', 'active', 0, 'codex-local', 5_000);
+  bind.run('in-flight', 'active', 0, 'codex-local', null);
+  bind.run('manual', 'active', 1, 'codex-local', 1_000);
+  bind.run('paused', 'paused', 0, 'codex-local', 1_000);
+  bind.run('elsewhere', 'active', 0, 'pi-local', 1_000);
+  expect((await readSessionInboxFacts('codex-local'))?.autoRuns).toEqual([{ nextFireAt: 5_000 }, { nextFireAt: null }]);
+  expect(await readSessionInboxFacts('cc-local')).not.toHaveProperty('autoRuns');
+  h.sqlite!.prepare("INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, read_at) VALUES ('bad', 'soon', 'codex-local', 1, 'failed', 2)").run();
+  expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
+  h.sqlite!.prepare("DELETE FROM schedule_runs").run();
+  h.sqlite!.prepare("UPDATE sessions SET last_turn_inbox_policy = 'notify' WHERE id = 'codex-local'").run();
+  expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
+});
+
+it('reads several tasks together with the same facts as one by one', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
+  h.sqlite!.exec("INSERT INTO schedules VALUES ('a', 'active', 0, 'codex-local', 5000), ('b', 'active', 0, 'pi-local', 6000)");
+  h.sqlite!.exec("UPDATE sessions SET last_turn_inbox_policy = 'notify' WHERE id = 'pi-local'");
+  h.sqlite!.exec("UPDATE sessions SET snoozed_until = 9000000000000000 WHERE id = 'cc-local'");
+  const ids = ['codex-local', 'cc-local', 'pi-local'];
+  const absent = Array.from({ length: 400 }, (_, index) => `absent-${index}`);
+  const together = await readSessionInboxFactsBatch([...absent, ...ids]);
+  expect([...together.keys()].sort()).toEqual([...ids].sort());
+  for (const id of ids) expect(together.get(id)).toEqual(await readSessionInboxFacts(id));
+  expect(together.get('codex-local')?.autoRuns).toEqual([{ nextFireAt: 5_000 }]);
+  expect(together.get('pi-local')).not.toHaveProperty('autoRuns');
+  expect(together.get('cc-local')?.snoozedUntil).toBeNull();
+  expect(await readSessionInboxFacts('absent-0')).toBeNull();
+});
+
 it('counts an unread teammate main conversation without counting its channel result', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
   const dir = '/cindy-test/owners/owner/bots/teammate/workspace';
   const insert = h.sqlite!.prepare(
     "INSERT INTO sessions (id, source, working_dir, created_at, updated_at) VALUES (?, 'bot', ?, 1, 1)",
@@ -3863,6 +4862,7 @@ describe('task snooze persistence', () => {
 
     const switchRow = await readAgentSwitchSessionRow(example.sessionId);
     expect(switchRow?.scheduledModelBaseline).toBe(remoteBaseline);
+    expect(switchRow?.fastMode).toBe(false);
 
     const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
     const updateScheduledPreference = createUpdateScheduledPreference({
@@ -3882,6 +4882,27 @@ describe('task snooze persistence', () => {
       JSON.stringify((lastBroadcast?.[1] as { patch: Record<string, unknown> }).patch),
     ) as Record<string, unknown>;
     expect(serializedPatch).toMatchObject(example.expectedPatch);
+  });
+
+  it('releases a removed account only when the user picks a model again', async () => {
+    const baseline = { scopeId: 'sched-removed', agentKind: 'claude-code', agentDeviceId: null, model: 'claude-opus-5-5',
+      providerId: 'anthropic', priorTaskAccounts: { anthropic: 'gone' }, effort: 'high', fastMode: false };
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, provider_id, scheduled_model_baseline, created_at, updated_at)
+       VALUES ('sched-removed', 'Removed account', 'active', 'cc', 'claude-opus-5-5', 'anthropic', ?, 1, 1)`,
+    ).run(JSON.stringify(baseline));
+    const releaseRemovedAccount = vi.fn((_previous: ScheduledModelBaseline, next: ScheduledModelBaseline) => ({ ...next, priorTaskAccounts: { anthropic: null } }));
+    const update = createUpdateScheduledPreference({
+      broadcastSessionRuntimeProjection: createSessionRuntimeProjection({ broadcastSessionPatched }).broadcastSessionRuntimeProjection,
+      releaseRemovedAccount,
+    });
+    const saved = () => JSON.parse((h.sqlite!.prepare('SELECT scheduled_model_baseline AS value FROM sessions WHERE id = ?')
+      .get('sched-removed') as { value: string }).value) as ScheduledModelBaseline;
+    await update('sched-removed', { model: 'claude-opus-5-5', effort: 'low' });
+    expect(releaseRemovedAccount).not.toHaveBeenCalled();
+    expect(saved()).toEqual({ ...baseline, effort: 'low' });
+    await update('sched-removed', { model: 'claude-sonnet-5-6', providerId: 'anthropic' }, undefined, true);
+    expect(saved()).toMatchObject({ model: 'claude-sonnet-5-6', priorTaskAccounts: { anthropic: null } });
   });
 
   it.each([
@@ -4237,4 +5258,70 @@ describe('busy archive guard', () => {
     expect(h.requestRecycle).not.toHaveBeenCalledWith('busy', expect.anything(), expect.anything());
     expect(h.runtimeCleanup).not.toHaveBeenCalledWith('busy');
   });
+});
+
+it('idle archive transaction guard rejects a task snoozed after the engine read', async () => {
+  h.sqlite!.exec(`
+    CREATE TABLE IF NOT EXISTS shared_task_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      shared_task_id TEXT NOT NULL, session_id TEXT NOT NULL, revision INTEGER NOT NULL,
+      kind TEXT NOT NULL, terminal INTEGER NOT NULL, snapshot TEXT, recorded_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS shared_task_events_revision_idx ON shared_task_events (shared_task_id, kind, revision);
+    CREATE TABLE IF NOT EXISTS schedules (target_session_id TEXT, status TEXT);
+    CREATE TABLE IF NOT EXISTS session_goals (session_id TEXT, status TEXT);
+    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+    CREATE TABLE IF NOT EXISTS im_bindings (target_session_id TEXT);
+  `);
+  h.sqlite!.prepare("UPDATE sessions SET status='active', last_activity_at=1, updated_at=1, snoozed_until=NULL, snoozed_at=NULL, user_send_at=50, source='desktop', pinned_at=NULL, hidden_at=NULL, worktree_path=NULL, remote_host_id=NULL, agent_device_id=NULL, orca_role=NULL, orca_remote_lead=NULL, active_turn_started_at=NULL, last_turn_ended_at=NULL WHERE id='codex-local'").run();
+  Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(h.sqlite!, { name, args }) });
+  const future = Date.now() + 60_000;
+  const readCandidate = (): ArchiveCandidateRow => ({
+    ...(h.sqlite!.prepare(
+      `SELECT id, status, updated_at AS updatedAt, last_activity_at AS lastActivityAt,
+        pinned_at AS pinnedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt,
+        user_send_at AS userSendAt, hidden_at AS hiddenAt, source, worktree_path AS worktreePath,
+        remote_host_id AS remoteHostId, agent_device_id AS agentDeviceId, orca_role AS orcaRole,
+        orca_remote_lead AS orcaRemoteLead, active_turn_started_at AS activeTurnStartedAt,
+        last_turn_ended_at AS lastTurnEndedAt
+       FROM sessions WHERE id = 'codex-local'`,
+    ).get() as Omit<ArchiveCandidateRow, 'automation' | 'goal' | 'shared' | 'queued' | 'attached'>),
+    automation: 0, goal: 0, shared: 0, queued: 0, attached: 0,
+  });
+  const warnings: unknown[] = [];
+  const engine = createTaskArchiveEngine({
+    scope: () => 'owner-a:1',
+    ownerId: () => 'owner-a',
+    settings: () => ({ enabled: true, days: 7 }),
+    restoredAt: () => ({}),
+    countActive: async () => 1,
+    list: async (afterId) => afterId ? [] : [readCandidate()],
+    read: async () => {
+      const captured = readCandidate();
+      await patchSessionMetaInDb('codex-local', { snoozedUntil: new Date(future).toISOString() });
+      return captured;
+    },
+    protection: () => ({ ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+    busy: () => false,
+    waiting: () => false,
+    pending: async () => false,
+    withLock: async (_id, run) => run(),
+    archive: async (id, cutoff, beforeWrite) => {
+      const updated = await patchSessionMetaInDb(id, { status: 'archived' }, {
+        routeLockHeld: true, beforeWrite, idleArchiveCutoff: cutoff,
+      });
+      return Date.parse(updated.updatedAt);
+    },
+    restore: async () => {},
+    notice: () => {},
+    now: () => Date.now(),
+    warn: error => warnings.push(error),
+    loadBotCreatedIds: async () => new Set(),
+    isUserTakenOver: async () => false,
+  });
+  await engine.check(true);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toMatchObject({ message: expect.stringContaining('Task is no longer idle') });
+  expect(h.sqlite!.prepare("SELECT status, snoozed_until AS until, snoozed_at AS at FROM sessions WHERE id = 'codex-local'").get())
+    .toEqual({ status: 'active', until: future, at: expect.any(Number) });
 });

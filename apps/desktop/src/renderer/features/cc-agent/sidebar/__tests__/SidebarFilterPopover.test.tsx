@@ -342,7 +342,7 @@ describe('sidebar display settings menu', () => {
     rerender(<Preview filter={{ ...filter, groupPlugin: false }} remote={false} />);
     expect(within(submenu).getAllByRole('menuitemcheckbox').map(row => [
       row.querySelector('span.truncate')?.textContent, row.getAttribute('aria-checked'),
-    ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
+    ])).toEqual([['项目', 'true'], ['worktree', 'false'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
   });
 
   it('lists plugin harnesses beside the built-in ones and keeps hiding apart from filtering', async () => {
@@ -444,10 +444,34 @@ describe('sidebar display settings menu', () => {
     render(<Preview filter={filter} remote={false} />);
     expect(within(screen.getByRole('menuitem', { name: /^分组/ })).getByLabelText('对话')).not.toBeNull();
     const group = await openSubmenu(/^分组/);
-    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化', '插件']);
+    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', 'worktree', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
     const sort = await openSubmenu(/^排序/);
     expect(within(sort).queryByRole('menuitem', { name: /^跟随任务/ })).toBeNull();
+  });
+  it('offers an explicit worktree grouping mode and switches between project, worktree and flat', async () => {
+    const setGroupBy = vi.fn();
+    const filter = makeFilter({ groupBy: 'flat', setGroupBy });
+    const { rerender } = render(<Preview filter={filter} />);
+    let group = await openSubmenu(/^分组/);
+    const worktree = within(group).getByRole('menuitemcheckbox', { name: /^worktree/ });
+    expect(worktree.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(worktree);
+    expect(setGroupBy).toHaveBeenLastCalledWith('worktree');
+
+    rerender(<Preview filter={{ ...filter, groupBy: 'worktree' }} />);
+    group = await openSubmenu(/^分组/);
+    expect(within(group).getByRole('menuitemcheckbox', { name: '项目' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('project');
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: '项目' }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('flat');
+
+    rerender(<Preview filter={{ ...filter, groupBy: 'project' }} />);
+    group = await openSubmenu(/^分组/);
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('worktree');
   });
 });
 
@@ -513,4 +537,24 @@ it('offers Hide empty projects in grouped tasks, flat tasks with pinned projects
   expect(inboxItem.getAttribute('aria-checked')).toBe('true');
   fireEvent.click(inboxItem);
   expect(setHideEmptyProjects).toHaveBeenLastCalledWith(false);
+});
+
+it('toggles Hide group chat tasks independently from Hide buddy tasks without marking filters active', async () => {
+  const setHideGroupChat = vi.fn();
+  const filter = makeFilter({ hideGroupChat: false, setHideGroupChat });
+  const { rerender } = render(<Preview filter={filter} />);
+  const hidden = await openSubmenu(/^隐藏/);
+  const item = within(hidden).getByRole('menuitemcheckbox', { name: '群聊产生的任务' });
+  expect(item.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(item);
+  expect(setHideGroupChat).toHaveBeenCalledWith(true);
+
+  rerender(<Preview filter={{ ...filter, hideGroupChat: true }} />);
+  expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="群聊产生的任务"]')).toBeTruthy();
+  const updatedHidden = await openSubmenu(/^隐藏/);
+  const checkedItem = within(updatedHidden).getByRole('menuitemcheckbox', { name: '群聊产生的任务' });
+  expect(checkedItem.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(checkedItem);
+  expect(setHideGroupChat).toHaveBeenLastCalledWith(false);
 });

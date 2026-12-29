@@ -20,12 +20,17 @@ function artifactHarness() {
     },
   };
   const wc = { session } as unknown as WebContents;
-  const emitDownload = (item: ReturnType<typeof downloadItem>) => {
+  const emitDownload = (
+    item: ReturnType<typeof downloadItem>,
+    event: { preventDefault?: () => void } = {},
+    target: WebContents = wc,
+  ) => {
     for (const listener of listeners.get('will-download') ?? []) {
-      listener({}, item, wc);
+      listener(event, item, target);
     }
   };
-  return { wc, emitDownload };
+  const anotherTab = (): WebContents => ({ session }) as unknown as WebContents;
+  return { wc, emitDownload, anotherTab };
 }
 
 function downloadItem(
@@ -64,8 +69,11 @@ function downloadItem(
 
 let root = '';
 
-function createArtifacts(downloadGraceMs = 0): RsbWebviewArtifacts {
-  return new RsbWebviewArtifacts(() => root, { warn: vi.fn() }, downloadGraceMs);
+function createArtifacts(
+  downloadGraceMs = 0,
+  isAgentTab: (wc: WebContents) => boolean = () => true,
+): RsbWebviewArtifacts {
+  return new RsbWebviewArtifacts(() => root, { warn: vi.fn() }, downloadGraceMs, isAgentTab);
 }
 
 beforeEach(() => {
@@ -96,18 +104,20 @@ describe('RsbWebviewArtifacts', () => {
   it('stores a completed download in an isolated directory with a safe name', async () => {
     const harness = artifactHarness();
     const item = downloadItem('completed');
+    const event = { preventDefault: vi.fn() };
     const artifacts = createArtifacts();
 
     const result = await artifacts.capture(
       harness.wc,
       { sessionId: 'session/one', timeoutMs: 1000 },
       async () => {
-        harness.emitDownload(item);
+        harness.emitDownload(item, event);
         setTimeout(() => item.finish(), 0);
         return 'clicked';
       },
     );
 
+    expect(event.preventDefault).not.toHaveBeenCalled();
     expect(result.value).toBe('clicked');
     expect(result.downloads).toEqual([
       expect.objectContaining({
@@ -139,15 +149,35 @@ describe('RsbWebviewArtifacts', () => {
     expect(fs.existsSync(item.savedPath())).toBe(false);
   });
 
-  it('does not intercept downloads outside an active agent action', async () => {
+  it('cancels downloads outside an active agent action instead of opening the system save dialog', async () => {
     const harness = artifactHarness();
     const artifacts = createArtifacts();
     await artifacts.capture(harness.wc, { sessionId: 'session-three' }, async () => undefined);
 
     const item = downloadItem('completed');
-    harness.emitDownload(item);
+    const event = { preventDefault: vi.fn() };
+    harness.emitDownload(item, event);
 
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(item.setSavePath).not.toHaveBeenCalled();
+  });
+
+  it('spares a manual download in a tab the agent does not own but still cancels it on the agent tab (#24615)', async () => {
+    const harness = artifactHarness();
+    const userTab = harness.anotherTab();
+    const artifacts = createArtifacts(0, (wc) => wc === harness.wc);
+    await artifacts.capture(harness.wc, { sessionId: 'agent-tab' }, async () => undefined);
+
+    const item = downloadItem('completed');
+    const event = { preventDefault: vi.fn() };
+    harness.emitDownload(item, event, userTab);
+
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(item.setSavePath).not.toHaveBeenCalled();
+    expect(item.cancel).not.toHaveBeenCalled();
+
+    harness.emitDownload(item, event);
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
   });
 
   it('captures a download that starts after the action returns', async () => {

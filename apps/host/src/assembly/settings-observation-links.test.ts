@@ -10,17 +10,23 @@ import { DeviceLinkRevocationError, shareHostRevocationTarget, type DeviceLinkRe
 import { DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import { controlFileVersion } from '../../../desktop/src/main/device-link/controlCommitCore.js';
 import { DEVICE_LINK_SETTINGS_FILE } from '../../../desktop/src/main/device-link/newProfileDefaults.js';
 import { createDesktopDeviceLinkSettingsStore, observeDesktopControlSettings } from '../../../desktop/src/main/device-link/settings-store.js';
 import { deviceLinkSettingsObservation, openSettingsObservation } from '../../../desktop/src/main/device-link/settingsObservationClientCore.js';
 import { createDesktopSettingsObservationSource } from '../../../desktop/src/main/device-link/settingsObservationSourceCore.js';
 import type { createHostDeviceLink } from '../device-link.js';
+import { createEventHub } from '../events.mjs';
 import { createHostDocumentRegistry } from '../ipc/document-lifetime.js';
 import { owner } from '../test-support/provider-group-fixture.js';
 import { SHARE_CATALOG, shareDirectoryFixture, until } from '../test-support/share-directory-fixture.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { hostOutbound } from '../outbound.mjs';
+import { createHostServerApi } from '../server-api.js';
 import { deviceLinkSettingsObservationFamily } from './device-link-settings-observation.js';
 import { settingsObservationRuntimeFor } from './device-link-settings-observation-runtime.js';
+import { createHostProviderShareBoundary, type HostShareBoundaryLink } from './provider-share-boundary.js';
+import { createHostShareLifecycle } from './provider-share-lifecycle.js';
 import {
   createHostSettingsObservationLinksFor, wireDeviceLinkSettingsObservation, type DeviceLinkSettingsObservationServices,
 } from './wiring/device-link-settings-observation.js';
@@ -42,8 +48,8 @@ function documentId() {
   return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15, 18)}-${random.slice(19, 23)}-${random.slice(24)}`;
 }
 
-async function linked(t: TestContext, options: { enabled?: boolean; authority?: 'desktop' | 'host'; runtime?: boolean; clientMode?: boolean } = {}) {
-  const enabled = options.enabled ?? true;
+async function linked(t: TestContext, options: { enabled?: boolean; authority?: 'desktop' | 'host'; runtime?: boolean; clientMode?: boolean; instance?: string } = {}) {
+  const enabled = options.enabled ?? true, instance = options.instance ?? HOST;
   const holds = new Set<() => void>();
   const state = {
     held: false, failNext: false, hooks: 0, starts: 0, probe: undefined as (() => Promise<unknown>) | undefined, probes: [] as Promise<unknown>[],
@@ -65,8 +71,8 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
           },
         },
       } as unknown as Parameters<typeof createHostSettingsObservationLinksFor>[0];
-      if (options.runtime) runtime = settingsObservationRuntimeFor(services, HOST);
-      links ??= runtime?.links ?? createHostSettingsObservationLinksFor<HostLink>(services, { instanceId: HOST, enabled });
+      if (options.runtime) runtime = settingsObservationRuntimeFor(services, instance);
+      links ??= runtime?.links ?? createHostSettingsObservationLinksFor<HostLink>(services, { instanceId: instance, enabled });
       return (runtime?.start ?? links.start)(hook => {
         state.starts++;
         const link = create('desktopSettings' in hook ? {
@@ -136,13 +142,13 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
     get settingsObservationLinks() { return links; },
   })));
   const route = () => (links?.enabled ? family : links?.bindings as Record<string, typeof family[typeof DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL]> | undefined)?.[DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL];
-  function openWindow(connectionGeneration = 1, options: { reply?(message: { operation?: string }, reply: unknown): unknown } = {}) {
+  function openWindow(connectionGeneration = 1, options: { role?: 'main' | 'secondary'; instance?: string; reply?(message: { operation?: string }, reply: unknown): unknown } = {}) {
     const stamp = getActiveDataOwnerPushStamp();
     const stream = new AbortController(), window = new AbortController();
     let dropped = false;
-    let binding: { windowRole: 'main'; connectionGeneration: number } | undefined = { windowRole: 'main', connectionGeneration };
+    let binding: { windowRole: 'main' | 'secondary'; connectionGeneration: number } | undefined = { windowRole: options.role ?? 'main', connectionGeneration };
     const scope = {
-      instance: HOST, owner: stamp, document: documentId(),
+      instance: options.instance ?? instance, owner: stamp, document: documentId(),
       stream: {
         id: randomUUID(), signal: stream.signal, windowSignal: window.signal, isTransportDisconnectOnly: () => dropped,
         takeWindowBinding() {
@@ -160,7 +166,7 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
     };
     function send(args: readonly unknown[]) {
       const ctx: HostIpcHandlerContext = {
-        caller: 'local', nativeHostInstance: HOST, callerDocument: scope.document, owner: stamp, signal: new AbortController().signal,
+        caller: 'local', nativeHostInstance: instance, callerDocument: scope.document, owner: stamp, signal: new AbortController().signal,
         assertCallerAuthorized() { if (!ownerIsCurrent()) throw new Error('[PERMISSION_DENIED] Window owner changed'); },
       };
       registry.bind(ctx, scope, ticket, ownerIsCurrent, false, [...args]);
@@ -201,7 +207,7 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
   }
   const reader = () => f.current()!.settingsRevocation!;
   return {
-    ...f, desk, state, subscriptions, desktopProfile, source, openWindow, reader, links: () => links!, runtime: () => runtime!,
+    ...f, desk, state, subscriptions, desktopProfile, source, openWindow, reader, links: () => links!, runtime: () => runtime!, services: () => services!,
     async stopLink() {
       const link = f.current();
       links!.stop(link);
@@ -701,4 +707,183 @@ test('a Desktop error stop closes without handing settings back, so Host stays r
   await hostWrites(f, link);
   assert.ok(f.desk.readDeviceLinkSettings().disabledControlDeviceIds.includes('share:a'));
   assert.equal(link.settingsRevocation, null);
+});
+
+function versionOf(f: Awaited<ReturnType<typeof linked>>) {
+  return controlFileVersion(path.join(f.profile, DEVICE_LINK_SETTINGS_FILE));
+}
+
+test('Desktop settings changes reach subscribers across links: a window by itself, an approval and every interruption as possibly missed, each commit by version', { timeout: 30_000 }, async t => {
+  const f = await linked(t, { runtime: true, instance: randomUUID() });
+  if (!f.trusted) return;
+  const seen: Array<string | undefined> = [];
+  const take = () => seen.splice(0);
+  const off = f.runtime().onDesktopSettingsCommitted(version => { seen.push(version); });
+  const offFailing = f.links().onDesktopSettingsCommitted(() => { throw new Error('synthetic subscriber failure'); });
+  assert.deepEqual(take(), []);
+  f.openWindow(1, { role: 'secondary' });
+  f.openWindow(1, { instance: 'another-host' });
+  assert.deepEqual(take(), []);
+  const win = f.openWindow();
+  assert.deepEqual(take(), [undefined]);
+  const observation = await win.observe();
+  assert.deepEqual(take(), [undefined]);
+  await f.desk.writeDeviceLinkSetting('agentNetOnlyEncrypted', true);
+  await observation.settled();
+  assert.deepEqual(take(), [versionOf(f)]);
+  await f.desk.setDeviceControlEnabled('unrelated-device', false);
+  await observation.settled();
+  assert.deepEqual(take(), [versionOf(f)]);
+  win.drop();
+  assert.deepEqual(take(), [undefined]);
+
+  const again = f.openWindow(2);
+  assert.deepEqual(take(), [undefined]);
+  const renewed = await again.observe();
+  assert.deepEqual(take(), [undefined]);
+  f.holdBoundary();
+  assert.deepEqual(take(), [undefined]);
+  await assert.rejects((async () => {
+    await f.desk.setDeviceControlEnabled('unrelated-device', true);
+    await renewed.settled();
+  })(), /PRECONDITION_FAILED/);
+  assert.deepEqual(take(), []);
+
+  await f.stopLink();
+  await f.relink();
+  take();
+  const next = await f.openWindow(3).observe();
+  assert.deepEqual(take(), [undefined, undefined]);
+  await f.desk.setDeviceControlEnabled('unrelated-device', false);
+  await next.settled();
+  assert.deepEqual(take(), [versionOf(f)]);
+  await f.stopLink();
+  assert.deepEqual(take(), [undefined]);
+  await f.relink();
+  const last = await f.openWindow(4).observe();
+  assert.deepEqual(take(), [undefined, undefined]);
+
+  off();
+  offFailing();
+  await f.desk.setDeviceControlEnabled('unrelated-device', true);
+  await last.settled();
+  f.openWindow(5);
+  assert.deepEqual(take(), []);
+  const late = f.links().onDesktopSettingsCommitted(version => { seen.push(version); });
+  assert.deepEqual(take(), [undefined]);
+  late();
+  f.links().onDesktopSettingsCommitted(version => { seen.push(version); });
+  take();
+  let disposing = 0;
+  f.links().onDesktopSettingsCommitted(() => {
+    if (disposing++ === 0) f.links().dispose();
+  });
+  assert.deepEqual(take(), [undefined]);
+  assert.equal(disposing, 2);
+  f.openWindow(6);
+  await f.desk.setDeviceControlEnabled('unrelated-device', false);
+  assert.deepEqual([take(), disposing], [[], 2]);
+  assert.throws(() => f.links().onDesktopSettingsCommitted(() => {}), /PRECONDITION_FAILED/);
+});
+
+test('a real link and the real Desktop observation feed the share boundary: missed or confirmed encryption round trips end the earlier generation, unrelated writes do not', { timeout: 60_000 }, async t => {
+  const f = await linked(t, { runtime: true, instance: randomUUID() });
+  if (!f.trusted) return;
+  t.mock.method(hostOutbound, 'outboundFetch', async (_url: string, _request: RequestInit, dispatch?: () => void) => {
+    dispatch?.();
+    return Response.json({ shares: [] });
+  });
+  const link: HostShareBoundaryLink = f.current()!;
+  let ports = 0;
+  const counted = (off: () => unknown) => {
+    ports++;
+    return () => { ports--; off(); };
+  };
+  const watched: HostShareBoundaryLink = {
+    relay: link.relay,
+    settings: { ...link.settings, onDeviceLinkSettingChanged: listener => counted(link.settings.onDeviceLinkSettingChanged(listener)) },
+  };
+  const supply = createHostProviderShareBoundary({
+    services: {
+      profileDir: f.profile, account: { authenticated: true, realm: 'global' }, currentDeviceId: 'this-mac', eventHub: createEventHub(),
+      profileHolds: f.services().profileHolds, profileWritableListeners: new Set(),
+      inputQueue: { isHeldForDesktop: () => f.state.held, profileHoldGeneration: f.holdGeneration },
+    },
+    deviceLink: () => watched,
+    onDeviceLinkReplaced: () => () => {},
+    onDesktopSettingsCommitted: listener => counted(f.runtime().onDesktopSettingsCommitted(listener)),
+  });
+  t.after(() => supply.close());
+  const lifecycle = createHostShareLifecycle({
+    ...supply.lifecycle, userDataDir: f.profile, onMembershipChange: () => () => {},
+    effects: {
+      activeControllers: () => [], async forgetDirect() { return false; }, async abortControllers() {}, async purgeControllers() {},
+      async pruneReshares() {}, async reconcileLinked() {}, async withWriter(work) { await work(() => {}); },
+    },
+    lists: {
+      ...supply.lifecycle.lists,
+      serverApi: createHostServerApi({ token: () => 'synthetic-boundary-token', refresh: async () => false, invalidate: async () => {}, locale: () => 'en' }),
+    },
+    owned: { ...supply.lifecycle.owned, remoteControlEnabled: () => true, providerRemote: () => true },
+    directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
+  });
+  t.after(() => lifecycle.stop());
+  await lifecycle.start();
+  let announced = 0;
+  supply.lifecycle.onBoundary(() => { announced++; });
+  const generation = async () => {
+    await lifecycle.refresh();
+    const live = lifecycle.live();
+    assert.ok(live);
+    assert.equal(live.current(), true);
+    announced = 0;
+    return live;
+  };
+  const roundTrip = async () => {
+    await f.desk.writeDeviceLinkSetting('agentNetOnlyEncrypted', true);
+    await f.desk.writeDeviceLinkSetting('agentNetOnlyEncrypted', false);
+  };
+
+  let earlier = await generation();
+  await roundTrip();
+  await hostWrites(f, f.current()!);
+  assert.ok(announced > 0, 'the round trip before any window connected was announced');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  const win = f.openWindow();
+  assert.deepEqual([announced, earlier.current()], [0, true]);
+  await roundTrip();
+  await hostWrites(f, f.current()!);
+  assert.ok(announced > 0, 'the round trip hidden behind a Host write was announced');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  const observation = await win.observe();
+  await f.desk.setDeviceControlEnabled('unrelated-device', false);
+  await observation.settled();
+  assert.deepEqual([announced, earlier.current()], [0, true]);
+  await roundTrip();
+  await observation.settled();
+  assert.ok(announced > 0, 'the confirmed round trip was announced');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  win.drop();
+  assert.deepEqual([announced, earlier.current()], [0, true]);
+  await roundTrip();
+  assert.equal(announced, 0);
+  f.openWindow(2);
+  assert.ok(announced > 0, 'the round trip during the interruption was announced when the window came back');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  assert.equal(ports, 2);
+  supply.close();
+  assert.equal(ports, 0);
+  assert.equal(earlier.current(), false);
+  announced = 0;
+  await roundTrip();
+  f.openWindow(3);
+  assert.equal(announced, 0);
 });

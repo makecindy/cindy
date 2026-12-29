@@ -1,7 +1,7 @@
-import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
-import { duplicateSubscriptionProviders, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
+import { duplicateSubscriptionProviders, isLoopbackProviderUrl, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
@@ -24,9 +24,10 @@ import { CodexResetCredits } from '../status/CodexResetCredits';
 import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 
 import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { useTranslation } from 'react-i18next';
-import { useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
+import { isHostWeb, useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
 import {
   ArrowLeft,
   Copy,
@@ -74,11 +75,13 @@ import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnMo
 import { createLogger } from '@/lib/logger';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
-import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
+import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  isCompleteModelListing,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
 
 import {
@@ -92,7 +95,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { BILLING_CURRENCY, formatBillingAmount } from '@/features/billing/money';
+import { BILLING_CURRENCY, formatBillingAmount, formatOutstandingDebt } from '@/features/billing/money';
 import { canAccessBillingSettings } from './billingVisibility';
 import { resolveXdAssetModuleState } from './providerAssetModule';
 import { OpenSmartRoutingContext } from './RouteStrategyControl';
@@ -204,6 +207,7 @@ function providerHasModels(provider: ProviderView): boolean {
   return (
     provider.agents.some((a) => (provider.models[a]?.length ?? 0) > 0) ||
     (provider.source === 'organization' && !!provider.byokPluginEngine && Boolean(provider.byokPluginModels?.length)) ||
+    (provider.byokMediaModels?.some(model => !model.paused) ?? false) ||
     (provider.imageModels?.length ?? 0) > 0 ||
     (provider.videoModels?.length ?? 0) > 0 ||
     (provider.audioModels?.length ?? 0) > 0 ||
@@ -292,9 +296,10 @@ function RemoteProviderAccessRow({
         />
         <Switch data-setting-id={providersSettings.sharing.id}
           checked={enabled}
-          disabled={busy || !remoteControlEnabled || poolName !== undefined}
+          disabled={busy || !remoteControlEnabled || poolName !== undefined || (!supportsRemoteProviderInvocation(provider.id) && !enabled)}
           aria-label={t('settings.providers.detail.remoteAccess.ariaLabel')}
           onCheckedChange={(next) => {
+            if (next && !supportsRemoteProviderInvocation(provider.id)) return;
             const previous = enabled;
             setEnabled(next);
             setBusy(true);
@@ -580,7 +585,7 @@ function ManagedProviderHeader({
   const alive = useRef(true);
   const byok = can('byok');
   const [state, setState] = useState<'ready' | 'pending' | 'unavailable'>(
-    provider.agents.length ? 'ready' : 'pending',
+    provider.agents.length || provider.availableMediaModelIds?.length ? 'ready' : 'pending',
   );
   useEffect(() => {
     if (!byok) return;
@@ -932,6 +937,7 @@ function DetailHeader({
             defaultUsage={usageCard}
             dashboard={dashboard ?? undefined}
             expectAccounts={provider?.connected === true}
+            localHost={target.kind === 'local'}
             openAiAccounts={openAiGroup.accounts}
           />
         )}
@@ -1255,7 +1261,7 @@ function OpenAiHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const {
@@ -1377,7 +1383,7 @@ function OpenAiHeader({
           : t('settings.providers.openai.subtitle')
       }
       status={status}
-      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
+      primaryAction={(connected ? can('disconnect') : can('setup') || (target.kind === 'local' && isHostWeb() && !(reconnectRequired && credentialScope === 'system-shared'))) ? primaryAction : undefined}
       provider={provider}
       detail={recoveryDetail}
     />
@@ -1513,7 +1519,7 @@ function XaiHeader({
     <DetailHeader
       children={children}
       detail={
-        !connected && (!loggingIn || deviceLogin) ? (
+        can('setup') && !connected && (!loggingIn || deviceLogin) ? (
           deviceLogin ? (
             <OAuthDeviceCodeCard deviceCode={deviceCode} />
           ) : (
@@ -1671,7 +1677,8 @@ function GenericOAuthHeader({
           disabled: busy,
         };
   const detail =
-    loggingIn && (deviceFlow || xaiDeviceLogin) ? (
+    !can('setup') ? undefined
+    : loggingIn && (deviceFlow || xaiDeviceLogin) ? (
       <OAuthDeviceCodeCard deviceCode={deviceCode} />
     ) : loggingIn && browserUrl ? (
       <OAuthBrowserLink url={browserUrl} />
@@ -1870,7 +1877,7 @@ function XdGatewayHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can, DeviceCredit } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target, DeviceCredit } = useProvidersPageSource();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
@@ -1886,6 +1893,7 @@ function XdGatewayHeader({
     membershipKind: user?.membershipKind ?? null,
   });
   const credit = pageHooks.useModelAccessCreditUsageResult(cindyCredit && billingAccessible);
+  const debt = formatOutstandingDebt(credit.usage, i18n.resolvedLanguage ?? i18n.language);
   const quotaAccessible =
     (connected || hasSavedKey) &&
     (mode === 'local' || (mode === 'cloud' && user?.membershipKind === 'org'));
@@ -1994,7 +2002,7 @@ function XdGatewayHeader({
           {t('settings.providers.xd.sync.refresh')}
         </DropdownMenuItem>
       )}
-      {serverManaged && (
+      {serverManaged && !(target.kind === 'local' && isHostWeb()) && (
         <DropdownMenuItem disabled={rotating} onClick={() => void handleRotate()}>
           <KeyRound size={14} className="mr-2.5 text-[var(--text-tertiary)]" />
           {rotating
@@ -2132,7 +2140,7 @@ function XdGatewayHeader({
                 className="mt-1.5 text-20 font-medium leading-[1.3] tracking-[-0.02em] tabular-nums"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {formatBillingAmount(
+                {debt ?? formatBillingAmount(
                   assetState.available,
                   BILLING_CURRENCY,
                   i18n.resolvedLanguage ?? i18n.language,
@@ -2412,7 +2420,7 @@ function ListRow({
   sortable: boolean;
   stateNote?: boolean;
 }) {
-  const { hooks: pageHooks } = useProvidersPageSource();
+  const { hooks: pageHooks, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const management = useProviderManagement(provider);
   const { borrowed, borrowedCatalog } = pageHooks.useProviderBorrow(provider);
@@ -2459,7 +2467,7 @@ function ListRow({
       <Tip text={title} side="right" contentClassName="max-w-[360px] break-words">
         <ProviderListEntry data-settings-search-action="Select the provider whose details are displayed"
           title={title} icon={providerIcon(provider, 14)} selected={selected} onSelect={onSelect}
-          onDoubleClick={provider.id === 'xd' ? undefined : () => void management.rename()}
+          onDoubleClick={!can('rename') || provider.id === 'xd' ? undefined : () => void management.rename()}
           muted={provider.suspended}
           annotation={<>
           {reconnectRequired ? (
@@ -2530,9 +2538,10 @@ function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: str
   return map;
 }
 
-export function ProvidersSection({ routing = false, onRoutingChange }: {
+export function ProvidersSection({ routing = false, onRoutingChange, routingFallback }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
+  routingFallback?: ReactNode;
 } = {}) {
   const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
@@ -2871,6 +2880,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   const persistVisibleProviderOrder = useCallback(
     (reorderedVisibleIds: string[]): void => {
+      if (!can('order')) return;
       const currentIds = listProviders.map((provider) => provider.id);
       if (reorderedVisibleIds.every((id, index) => id === currentIds[index])) return;
       if (ownerGeneration === null) return;
@@ -2903,7 +2913,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           toast.error(t('settings.providers.order.saveFailed'));
         });
     },
-    [dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
+    [can, dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
   );
 
   const moveProviderWithKeyboard = useCallback(
@@ -2929,7 +2939,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [byId, listProviders, persistVisibleProviderOrder, t],
   );
 
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_MANAGE_PARAM);
     if (!target) return;
@@ -2938,8 +2948,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     setShareManageRemoteEngine(null);
     const next = new URLSearchParams(searchParams);
     next.delete(PROVIDER_SHARE_MANAGE_PARAM);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
   useEffect(() => {
     if (!searchParams.has('route')) return;
     const routeId = searchParams.get('route')?.trim() ?? '';
@@ -2950,19 +2960,19 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       next.delete('section');
       next.set('tab', 'model-groups');
     }
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, routing]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, routing]);
   useEffect(() => {
     const deviceId = searchParams.get('buddyDevice');
     if (!routing || !deviceId) return;
     setRoutingBuddyFocus({ deviceId });
     const next = new URLSearchParams(searchParams);
     next.delete('buddyDevice');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, routing]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, routing]);
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
   const smartRouting = can('smartRouting');
-  const [openOnRouting, setOpenOnRouting] = useState(() => smartRouting && !routing && Boolean(onRoutingChange)
+  const [openOnRouting, setOpenOnRouting] = useState(() => target.kind === 'local' && smartRouting && !routing && Boolean(onRoutingChange)
     && searchEntry?.tab !== 'providers'
     && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
   const {
@@ -3070,8 +3080,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     const next = new URLSearchParams(searchParams);
     next.delete(PROVIDER_SHARE_RECEIVED_PARAM);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, receivedSharesLoaded, receivedShares, selectShare, selectionKey]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, receivedSharesLoaded, receivedShares, selectShare, selectionKey]);
   const pluginEnginesSettled = pageHooks.usePluginEnginesSettled(can('pluginEngines')) || !can('pluginEngines');
   const pluginEngineWaitRef = useRef<string | null>(null);
   useEffect(() => {
@@ -3094,8 +3104,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     const next = new URLSearchParams(searchParams);
     next.delete(PLUGIN_ENGINE_SETTINGS_PARAM);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams, pluginEngines, pluginEnginesSettled, selectEngine, selectionKey]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams, pluginEngines, pluginEnginesSettled, selectEngine, selectionKey]);
   useEffect(() => {
     if (loading) return;
     const connect = searchParams.get('connect');
@@ -3138,8 +3148,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete('model');
     next.delete('agent');
     next.delete('import');
-    setSearchParams(next, { replace: true });
-  }, [loading, searchParams, setSearchParams, byId, listProviders, selectProvider]);
+    replaceSearchParams(next);
+  }, [loading, searchParams, replaceSearchParams, byId, listProviders, selectProvider]);
 
   const showCindySignin = !byId.has('xd');
   const cindySigninActive =
@@ -3182,7 +3192,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
-          description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
+          description: t(ownedShares.get(null)?.has(p.id)
+            ? 'settings.providers.custom.deleteConfirm.sharedDescription'
+            : 'settings.providers.custom.deleteConfirm.description', { name: p.name }),
           confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
@@ -3194,7 +3206,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, pageApi, t],
+    [confirm, confirmProviderChange, ownedShares, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
@@ -3202,7 +3214,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
-        description: t('settings.providers.local.deleteConfirmBody'),
+        description: t(ownedShares.get(null)?.has(MANAGED_OLLAMA_PROVIDER_ID)
+          ? 'settings.providers.local.deleteConfirmSharedBody'
+          : 'settings.providers.local.deleteConfirmBody'),
         confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
         cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
       });
@@ -3212,7 +3226,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, pageApi, t]);
+  }, [confirm, ownedShares, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
@@ -3226,7 +3240,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
-        let catalogsComplete = p.auth.method === 'apiKey';
+        const loopbackNoAuth = p.auth.method === 'none' && p.agents.length > 0 && p.agents.every((agent) => {
+          const routing = p.routing[agent];
+          return !!routing
+            && isLoopbackProviderUrl(routing.upstream)
+            && (routing.modelsUrl === undefined || isLoopbackProviderUrl(routing.modelsUrl));
+        });
+        let catalogsComplete = p.auth.method === 'apiKey' || loopbackNoAuth;
         let withdrawnSuspicious = false;
         const withdrawn = new Map<string, { id: string; name: string; agents: AgentKind[] }>();
         const absentByAgent = new Map<AgentKind, Set<string>>();
@@ -3249,6 +3269,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             savedProviderId: p.id,
             ...((isGlmApiBase(rt.baseUrl) || isGlmPresetRoute(rt.baseUrl, rt.catalogPresetId)) && { refreshBatch }),
           });
+          if (r.detail === MODEL_DISCOVERY_CONTEXT_CHANGED) {
+            toast.error(t('settings.providers.models.refreshFailed'));
+            refetch();
+            return;
+          }
           if (r.glmFlashProbe === 'unavailable' && rt.models.some(hasGlmFlashDiscovery)) {
             rt.models = rt.models.map(clearGlmFlashDiscovery);
             flashAccessRevoked = true;
@@ -3273,13 +3298,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           );
           rt.models = merged.models;
           added += merged.addedIds.length;
-          if (r.complete !== true) {
+          if (!isCompleteModelListing(r)) {
             catalogsComplete = false;
           } else {
-            const result = findWithdrawnCustomProviderModels(
-              r.glmFlashProbe === 'unknown' ? merged.models.filter(model => model.id !== GLM_REALTIME_FLASH) : merged.models,
-              r.models,
-            );
+            const result = findWithdrawnCustomProviderModels(merged.models, r.models);
             withdrawnSuspicious ||= result.suspicious;
             absentByAgent.set(agent, new Set(result.withdrawn.map((model) => model.id)));
             for (const model of result.withdrawn) {
@@ -3288,13 +3310,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               else withdrawn.set(model.id, { id: model.id, name: model.name || model.id, agents: [agent] });
             }
           }
-        }
-        for (const agent of Object.keys(config.runtimes) as AgentKind[]) {
-          const runtime = config.runtimes[agent];
-          if (!runtime) continue;
-          const absent = catalogsComplete ? absentByAgent.get(agent) : undefined;
-          runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) =>
-            absent?.has(model.id) ? { ...model, missingUpstream: true as const } : model);
         }
         if (!refreshedAgents.size) {
           if (flashAccessRevoked) {
@@ -3308,6 +3323,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               ? `providerError.${failureCode}`
               : 'settings.providers.models.refreshFailed'));
           return;
+        }
+        for (const agent of Object.keys(config.runtimes) as AgentKind[]) {
+          const runtime = config.runtimes[agent];
+          if (!runtime) continue;
+          const absent = catalogsComplete ? absentByAgent.get(agent) : undefined;
+          runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) =>
+            absent?.has(model.id) ? { ...model, missingUpstream: true as const } : model);
         }
         let speechReferenceAdded = false;
         const saved = await confirmProviderChange(async (options) => {
@@ -3970,6 +3992,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
             </div>
+            {(can('setup') || can('fileImport') || can('localAppImport')) && (
             <div id={providersSettings.addProvider.targetId}
               className="flex flex-col gap-2 border-t p-2"
               style={{ borderColor: 'var(--settings-theme-card-border)' }}
@@ -3992,7 +4015,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 onImported={setProviderImportId}
               />}
               {can('localAppImport') && <LocalProviderImportButton key={`local:${dataOwnerId}:${ownerGeneration}`} onImported={setProviderImportId} />}
-            </div>
+            </div>)}
           </div>
 
           </>}
@@ -4000,10 +4023,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           {routingVisited && (
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
-                <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  <ModelGroupsSection hideAccounts={hideAccounts} scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
-                    focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
-                </Suspense>
+                {routingFallback ?? (
+                  <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
+                    <ModelGroupsSection hideAccounts={hideAccounts} scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
+                      focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
+                  </Suspense>
+                )}
               </div>
             </Activity>
           )}
@@ -4252,8 +4277,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     ((!effectiveSelected.suspended &&
                     effectiveSelected.connected &&
                     effectiveSelected.agents.length > 0 &&
-                    effectiveSelected.remoteInvocationEnabled !== undefined) ||
-                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id))) && (
+                    effectiveSelected.remoteInvocationEnabled !== undefined &&
+                    (supportsRemoteProviderInvocation(effectiveSelected.id) || target.kind === 'remote')) ||
+                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id)) ||
+                    (!supportsRemoteProviderInvocation(effectiveSelected.id) &&
+                      (effectiveSelected.remoteInvocationEnabled === true ||
+                        ownedShares.get(null)?.has(effectiveSelected.id) ||
+                        (pendingShareCounts.get(effectiveSelected.id) ?? 0) > 0 ||
+                        Boolean(providerGroups.groups[effectiveSelected.id])))) && (
                       <RemoteProviderAccessRow
                         key={effectiveSelected.id}
                         provider={effectiveSelected}

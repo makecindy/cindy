@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import { actualSourceIdForModel, isCodexGatewayWireModel, type ProviderView } from '@cindy/model-providers';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -10,6 +10,8 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { useDocumentVisible } from '@/hooks/useWindowVisible';
+import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { localDeviceControl } from '@/features/device-link/localDeviceControl';
 import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
 import type { RemoteCodexAccountUsagePayload } from '@/hooks/useRemoteDeviceUsage';
@@ -99,9 +101,10 @@ export function sessionSubscriptionPoolProvider(
   remoteHostId?: string | null,
   provider?: ProviderView,
   probeImplicitCodex = false,
-  implicitRoute?: { modelId?: string | null; providers: ProviderView[]; catalogReady: boolean },
+  implicitRoute?: { modelId?: string | null; providers: ProviderView[]; catalogReady: boolean; probeLocalClaude?: boolean },
 ): SubscriptionProvider | null {
   if (remoteHostId) return null;
+  if (agent === 'cc' && providerId == null && implicitRoute?.probeLocalClaude) return 'anthropic';
   if (probeImplicitCodex && agent === 'codex' && providerId == null) {
     if (!implicitRoute?.catalogReady) return null;
     const model = implicitRoute.modelId?.trim() ?? '';
@@ -117,6 +120,8 @@ export function sessionSubscriptionPoolProvider(
   if (kind === 'anthropic') return agent === 'cc' ? kind : null;
   return kind === 'openai' ? kind : null;
 }
+
+const noControl = () => () => {};
 
 const lastKnown = new Map<string, { owner: DataOwnerGeneration; view: ReadResult }>();
 
@@ -146,6 +151,7 @@ export function SessionSubscriptionAccountProvider({
   sessionId,
   nativeSessionId,
   refreshKey,
+  viewVisible = true,
   children,
 }: {
   providerId: string | null | undefined;
@@ -154,21 +160,36 @@ export function SessionSubscriptionAccountProvider({
   sessionId: string | null | undefined;
   nativeSessionId: string | null | undefined;
   refreshKey?: unknown;
+  viewVisible?: boolean;
   children: ReactNode;
 }) {
   const pool =
     isSubscriptionProvider(providerId) && (sessionId || nativeSessionId) ? providerId : null;
   const remoteDeviceId = deviceId || null;
   const sharedTaskGuest = isSharedTaskPeer(remoteDeviceId);
-  const implicitCodex = pool === 'openai' && routeProviderId === null;
-  const route = implicitCodex ? null : routeProviderId || pool;
+  const bindingOnly = pool === 'anthropic' && routeProviderId === null && !remoteDeviceId;
+  const implicit = routeProviderId === null && (pool === 'openai' || bindingOnly);
+  const route = implicit ? null : routeProviderId || pool;
   const ownerGeneration = useOptionalDataOwnerGeneration();
   const foreground = useDocumentVisible(pool !== null);
+  const [windowHidden, setWindowHidden] = useState(isWindowHidden);
+  const readEnabled = !bindingOnly || (viewVisible && foreground && !windowHidden);
+  useEffect(() => {
+    if (!bindingOnly || !viewVisible) return;
+    const unsubscribe = window.electronAPI?.onWindowHiddenChange?.(setWindowHidden);
+    setWindowHidden(isWindowHidden());
+    return unsubscribe;
+  }, [bindingOnly, viewVisible]);
+  const control = pool && remoteDeviceId && !sharedTaskGuest ? localDeviceControl() : null;
+  const controlOff = useSyncExternalStore(
+    control?.subscribe ?? noControl,
+    () => !!remoteDeviceId && !!control?.disabled.has(remoteDeviceId),
+  );
   const reconnectEpoch = useDeviceLinkReconnectEpoch(
     pool && remoteDeviceId ? remoteDeviceId : undefined,
   );
   const key = pool
-    ? [remoteDeviceId ?? '', pool, implicitCodex ? '<implicit-codex>' : route, sessionId ?? '', nativeSessionId ?? ''].join('\n')
+    ? [remoteDeviceId ?? '', pool, implicit ? '<implicit>' : route, sessionId ?? '', nativeSessionId ?? ''].join('\n')
     : '';
   const [loaded, setLoaded] = useState<{
     key: string;
@@ -177,13 +198,14 @@ export function SessionSubscriptionAccountProvider({
   } | null>(null);
 
   useEffect(() => {
-    if (!pool) return;
+    if (!pool || controlOff || !readEnabled) return;
     let disposed = false;
     let latest = 0;
     const owner = getDataOwnerGeneration();
     const query: SubscriptionSessionAccountQuery = {
       action: 'session',
       providerId: pool,
+      ...(bindingOnly ? { bindingOnly: true } : {}),
       ...(route && route !== pool ? { routeProviderId: route } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(nativeSessionId ? { nativeSessionId } : {}),
@@ -193,8 +215,13 @@ export function SessionSubscriptionAccountProvider({
       setLoaded({ key, owner, view });
     };
     const refresh = async () => {
+      if (disposed || (bindingOnly && (document.hidden || isWindowHidden()))) return;
       const request = ++latest;
       let view: ReadResult | null = null;
+      let refused = false;
+      const controlEpoch = remoteDeviceId && control ? control.epoch(remoteDeviceId) : null;
+      const noteRefusal = (error: unknown) =>
+        !disposed && !!remoteDeviceId && !!control?.denied(remoteDeviceId, controlEpoch, error);
       const unsupportedKey = remoteDeviceId ? unsupportedQueryKey(remoteDeviceId, reconnectEpoch) : '';
       if (!sharedTaskGuest && (!remoteDeviceId || !sessionQueryKnownUnsupported(unsupportedKey))) {
         try {
@@ -206,15 +233,21 @@ export function SessionSubscriptionAccountProvider({
               )
             : await window.electronAPI.subscriptionAccounts?.sessionAccount?.(query);
           view = parseSubscriptionSessionAccountView(raw, pool);
-          if (implicitCodex ? view?.routeProviderId !== undefined : route !== pool && view?.routeProviderId !== route)
+          if (implicit ? view?.routeProviderId !== undefined : route !== pool && view?.routeProviderId !== route)
             view = null;
         } catch (error) {
+          refused = noteRefusal(error);
           if (remoteDeviceId && isUnsupportedSessionAccountQuery(error))
             rememberUnsupportedSessionQuery(unsupportedKey);
         }
       }
-      if (!view && !sharedTaskGuest && route === pool && remoteDeviceId && nativeSessionId)
-        view = await readOlderHostTaskUsage(remoteDeviceId, pool, nativeSessionId).catch(() => null);
+      if (disposed) return;
+      if (!view && !refused && !sharedTaskGuest && route === pool && remoteDeviceId && nativeSessionId
+        && !control?.disabled.has(remoteDeviceId))
+        view = await readOlderHostTaskUsage(remoteDeviceId, pool, nativeSessionId).catch((error) => {
+          noteRefusal(error);
+          return null;
+        });
       if (!view) {
         const previous = lastKnown.get(key);
         view =
@@ -249,7 +282,7 @@ export function SessionSubscriptionAccountProvider({
       offChanged?.();
       window.removeEventListener('focus', onFocus);
     };
-  }, [pool, route, key, remoteDeviceId, sharedTaskGuest, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicitCodex]);
+  }, [pool, route, key, remoteDeviceId, sharedTaskGuest, sessionId, nativeSessionId, foreground, refreshKey, reconnectEpoch, ownerGeneration, implicit, bindingOnly, readEnabled, control, controlOff]);
 
   const loading = useMemo<SessionSubscriptionAccountState | null>(
     () => (pool ? { providerId: pool, state: 'loading' } : null),
@@ -264,8 +297,8 @@ export function SessionSubscriptionAccountProvider({
         ? cached.view
         : loading;
   const value = useMemo<ContextValue | null>(
-    () => ((route || implicitCodex) && account ? { providerId: route, deviceId: remoteDeviceId, account } : null),
-    [route, remoteDeviceId, account, implicitCodex],
+    () => ((route || implicit) && account ? { providerId: route, deviceId: remoteDeviceId, account } : null),
+    [route, remoteDeviceId, account, implicit],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
@@ -273,10 +306,10 @@ export function SessionSubscriptionAccountProvider({
 export function useSessionSubscriptionAccount(
   providerId: string | null | undefined,
   remoteDeviceId: string | null,
-  allowImplicitCodex = false,
+  allowImplicit = false,
 ): SessionSubscriptionAccountState | null {
   const value = useContext(Context);
-  if (!value || (providerId == null && !allowImplicitCodex) || value.providerId !== (providerId ?? null))
+  if (!value || (providerId == null && !allowImplicit) || value.providerId !== (providerId ?? null))
     return null;
   return (remoteDeviceId || null) === value.deviceId ? value.account : null;
 }

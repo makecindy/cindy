@@ -63,6 +63,12 @@ export class ScheduledModelSelectionApplyError extends Error {
   }
 }
 
+export class ScheduledTaskAccountRemovedError extends Error {
+  constructor() {
+    super('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+  }
+}
+
 export function recordScheduledBoundByokModel(
   selection: ScheduledModelSelection,
   engines: readonly PluginEngineView[],
@@ -89,7 +95,14 @@ export interface ScheduledModelSelectionLease {
   selection: ScheduledModelSelection;
 }
 
+interface ScheduledBaselinePreSendOptions {
+  scheduled?: boolean;
+  hasImages?: boolean;
+  signal?: AbortSignal;
+}
+
 export function createScheduledModelScope(deps: {
+  recoverDisabledBaseline?(sessionId: string, expectedBaseline: string, options: ScheduledBaselinePreSendOptions): Promise<boolean>;
   read: (sessionId: string) => Promise<{
     profile: Omit<ScheduledModelSelection, 'effort'> & {
       effort: ScheduledModelSelection['effort'] | '';
@@ -106,12 +119,13 @@ export function createScheduledModelScope(deps: {
   ownerEpoch?: () => string;
   prepareBaseline?: (sessionId: string) => Promise<void>;
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
-  resolveRestoreProfile?: (baseline: ScheduledModelBaseline) => ScheduledModelSelection;
+  resolveRestoreProfile?: (baseline: ScheduledModelBaseline, sessionId: string) => ScheduledModelSelection;
   restorePriorTaskAccounts?: (
     sessionId: string,
     baseline: ScheduledModelBaseline,
     options?: { skipCurrentRowProvider?: boolean; restoredProfile?: ScheduledModelSelection },
   ) => Promise<void>;
+  removedAccount?: (sessionId: string, baseline: ScheduledModelBaseline) => 'account' | 'provider' | 'grouped' | undefined;
   onRestoreDeferred?: (sessionId: string, error: unknown) => void;
 }) {
   const assertOwner = (owner: string | undefined) => {
@@ -176,37 +190,53 @@ export function createScheduledModelScope(deps: {
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope creation');
       return scopeId;
     },
-    async restore(sessionId: string, expectedScopeId?: string): Promise<void> {
+    async restore(sessionId: string, expectedScopeId?: string, preSend?: ScheduledBaselinePreSendOptions): Promise<void> {
       if (deps.isBusy(sessionId)) return;
       const owner = deps.ownerEpoch?.();
       const row = await deps.read(sessionId);
       assertOwner(owner);
       const baseline = parseScheduledModelBaseline(row?.baseline);
-      if (!baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
+      if (!row || !baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
       if (baseline.pendingBotProfileVersion) return;
+      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (preSend && !choice && deps.recoverDisabledBaseline) {
+        const recovered = await deps.recoverDisabledBaseline(sessionId, row.baseline!, preSend);
+        assertOwner(owner);
+        if (recovered) return;
+        const current = await deps.read(sessionId);
+        assertOwner(owner);
+        if (!current || current.baseline !== row.baseline || current.pendingModelChoice !== row.pendingModelChoice) {
+          throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before restoration');
+        }
+      }
       if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
         const cleared = await deps.clearNoop(sessionId, row.baseline!, baseline);
         assertOwner(owner);
         if (!cleared) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
         return;
       }
-      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
       if (choice?.kind === 'route' || choice?.kind === 'manual') return;
-      const restoreProfile = deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
+      const removed = deps.removedAccount?.(sessionId, baseline);
+      if (removed === 'account') throw new ScheduledTaskAccountRemovedError();
+      const restoreProfile = removed === 'grouped' ? { ...baseline, accountId: null }
+        : deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline, sessionId) : baseline;
       let restoredProfile: void | ScheduledModelSelection;
       try {
         restoredProfile = await deps.apply(sessionId, restoreProfile);
       } catch (error) {
         assertOwner(owner);
-        if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
-          await deps.recoverUnavailableBaseline?.(sessionId, row!.baseline!)) {
-          assertOwner(owner);
-          await deps.restorePriorTaskAccounts?.(sessionId, baseline, { skipCurrentRowProvider: true });
-          return;
+        if (isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE') {
+          if (await deps.recoverUnavailableBaseline?.(sessionId, row!.baseline!)) {
+            assertOwner(owner);
+            await deps.restorePriorTaskAccounts?.(sessionId, baseline, { skipCurrentRowProvider: true });
+            return;
+          }
+          if (removed === 'provider') throw new ScheduledTaskAccountRemovedError();
         }
         throw error;
       }
       assertOwner(owner);
+      if (deps.removedAccount?.(sessionId, baseline) === 'account') throw new ScheduledTaskAccountRemovedError();
       const written = await deps.write(sessionId, null, row!.profileRevision, row!.baseline, restoredProfile || undefined);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
@@ -214,12 +244,13 @@ export function createScheduledModelScope(deps: {
         ...(restoredProfile ? { restoredProfile } : {}),
       });
     },
-    async restoreBeforeSend(sessionId: string): Promise<void> {
+    async restoreBeforeSend(sessionId: string, options: ScheduledBaselinePreSendOptions = {}): Promise<void> {
       const owner = deps.ownerEpoch?.();
       try {
-        await scope.restore(sessionId);
+        await scope.restore(sessionId, undefined, options);
       } catch (error) {
-        if (error instanceof ScheduledModelSelectionBusyError || owner !== deps.ownerEpoch?.()) throw error;
+        if (error instanceof ScheduledModelSelectionBusyError || error instanceof ScheduledTaskAccountRemovedError
+          || owner !== deps.ownerEpoch?.()) throw error;
         deps.onRestoreDeferred?.(sessionId, error);
       }
     },
@@ -429,7 +460,7 @@ export function createScheduledModelSelectionResolver(deps: {
       if (!deps.resolvePluginEngineSelection) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are not available here');
       }
-      return deps.resolvePluginEngineSelection({ ...selection, agentDeviceId, fastMode: false });
+      return deps.resolvePluginEngineSelection({ ...selection, agentDeviceId });
     }
     const builtinSelection: BuiltinScheduledModelSelection = { ...selection, agentKind: selection.agentKind };
     if (target?.remoteHostId && builtinSelection.agentKind === 'codex') {
@@ -447,6 +478,24 @@ export function createScheduledModelSelectionResolver(deps: {
   };
 }
 
+function copySelectionDiagnostics(from: ScheduledModelSelection, to: ScheduledModelSelection): ScheduledModelSelection {
+  if (catalogConfirmedSelections.has(from)) catalogConfirmedSelections.add(to);
+  if (runtimeConfirmedSources.has(from)) runtimeConfirmedSources.add(to);
+  return to;
+}
+
+function selectionWhereTaskLanded(
+  requested: ScheduledModelSelection,
+  landed: ScheduledModelTarget | null,
+): ScheduledModelSelection {
+  if (!landed || landed.agentKind !== requested.agentKind) return requested;
+  const agentDeviceId = landed.agentDeviceId ?? null;
+  if (agentDeviceId === (requested.agentDeviceId ?? null)) return requested;
+  return copySelectionDiagnostics(requested, {
+    ...requested, agentDeviceId, providerId: landed.providerId ?? null, accountId: undefined,
+  });
+}
+
 export async function applyScheduledModelSelection(
   selection: ScheduledModelSelection,
   deps: {
@@ -455,6 +504,8 @@ export async function applyScheduledModelSelection(
     resolveSelection: (selection: ScheduledModelSelection, target?: ScheduledModelTarget | null) => Promise<ScheduledModelSelection>;
     switchHarness: (selection: ScheduledModelSelection) => Promise<{ engineReady: boolean; retryPending?: boolean; bootstrapError?: string }>;
     applyModel: (selection: ScheduledModelSelection) => Promise<void>;
+    assertAccount?: (selection: ScheduledModelSelection) => void;
+    recordAccount?: (selection: ScheduledModelSelection) => Promise<void>;
   },
 ): Promise<ScheduledModelSelection> {
   const target = await deps.getTarget();
@@ -464,15 +515,14 @@ export async function applyScheduledModelSelection(
   if (deps.isBusy()) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
   assertScheduledHarnessSupported(target, selection.agentKind, selection.agentDeviceId, selection.providerId);
   const rawResolved = await deps.resolveSelection({ ...selection,
-    ...(selection.agentKind === 'acp' ? { fastMode: false } : {}),
     ...(selection.agentDeviceId === undefined && target.agentDeviceId !== undefined
       ? { agentDeviceId: target.agentDeviceId } : {}),
   }, target);
-  const resolved: ScheduledModelSelection = rawResolved.agentDeviceId
-    ? { ...rawResolved, accountId: undefined }
+  let resolved: ScheduledModelSelection = rawResolved.agentDeviceId
+    ? copySelectionDiagnostics(rawResolved, { ...rawResolved, accountId: undefined })
     : rawResolved;
-  if (resolved !== rawResolved && catalogConfirmedSelections.has(rawResolved)) catalogConfirmedSelections.add(resolved);
-  if (resolved !== rawResolved && runtimeConfirmedSources.has(rawResolved)) runtimeConfirmedSources.add(resolved);
+  deps.assertAccount?.(resolved);
+  await deps.recordAccount?.(resolved);
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
@@ -487,17 +537,20 @@ export async function applyScheduledModelSelection(
     || changesAccount;
   if (needsSwitch) {
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
-    const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);
+    const keepDevice = changesDevice || (resolved.agentKind === 'acp' && !!resolved.agentDeviceId);
+    const result = await deps.switchHarness(keepDevice ? resolved : harnessSelection);
     if (!result.engineReady || result.retryPending) {
       const bootstrapError = !result.retryPending && typeof result.bootstrapError === 'string'
         ? result.bootstrapError.trim() : '';
       if (bootstrapError) throw new Error(bootstrapError);
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Scheduled Harness switch did not become ready');
     }
+    resolved = selectionWhereTaskLanded(resolved, await deps.getTarget());
   }
   if (!needsSwitch || resolved.agentKind !== 'acp') {
     await deps.applyModel(resolved);
   }
+  deps.assertAccount?.(resolved);
   return resolved;
 }
 

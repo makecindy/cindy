@@ -4,6 +4,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { queueMessageToComposerEditDraft } from '@/lib/queueComposerEdit';
+import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
+import {
+  cleanupStagedAttachments,
+  stagePinnedAttachment,
+} from '../../main/cindy-media/stagedAttachmentCore';
 import { buildMakerUserMessage, sanitizeQueuedMessageForPersistence, updateQueuedMessageContent } from '../../shared/agentInputQueue';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -90,8 +95,10 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import {
   createRecoveredRemoteOptimisticFailureHandler,
   makerChatStore,
+  remoteErrorMessageForBanner,
   type QueuedMessage,
 } from '@/lib/makerChatStore';
+import i18n from '@/i18n';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   hydrateDesktopRemoteOutbox,
@@ -134,7 +141,7 @@ const cacheMediaForSession = vi.fn(async () => ({
   size: 10,
 }));
 const cleanupCachedImages = vi.fn(async () => undefined);
-const cleanupStagedChatAttachments = vi.fn(async () => undefined);
+const cleanupStagedChatAttachments = vi.fn(async (_filePaths: readonly string[]): Promise<void> => undefined);
 
 const input = {
   getProjection: vi.fn(async (sessionId: string) => projection(sessionId)),
@@ -383,6 +390,184 @@ describe('renderer input queue facade', () => {
     expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
     expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
     expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it.each(['queue', 'steer'] as const)('keeps offline backoff when another %s persists during dispatch', async (mode) => {
+    const sid = `outbox-inflight-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let rejectFirst!: (error: Error) => void;
+    const channel = mode === 'steer' ? 'maker:input:steer' : 'maker:input:enqueue';
+    const response = new Promise<never>((_, reject) => { rejectFirst = reject; });
+    remoteInvoke.mockImplementation(async (_, name) => name === channel ? response : undefined);
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    expect(await send(sid, 'first message', MODEL, EFFORT, PERM, WD)).toBe(true);
+    await vi.waitFor(() => expect(remoteInvoke.mock.calls.some((call) => call[1] === channel)).toBe(true));
+    vi.useFakeTimers();
+    try {
+      expect(await send(sid, 'second message', MODEL, EFFORT, PERM, WD)).toBe(true);
+      rejectFirst(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(remoteInvoke.mock.calls.filter((call) => call[1] === channel)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it.each(['queue', 'steer'] as const)('preserves offline backoff when a prepended %s fails to persist', async (mode) => {
+    const sid = `outbox-prepend-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn(async (record: { queued?: { content?: string } }) => {
+      if (record.queued?.content === 'prepended') throw new Error('ENOSPC');
+    });
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation(async (_, channel, args) => {
+      if (channel === 'maker:input:steer' || channel === 'maker:input:enqueue') {
+        dispatched.push(args[1].text);
+        throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      }
+    });
+    vi.useFakeTimers();
+    try {
+      expect(await makerChatStore.steerMessage(sid, 'existing', MODEL, EFFORT, PERM, WD)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatched).toEqual(['existing']);
+      const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+      const opts: Parameters<typeof makerChatStore.sendMessage>[8] = {
+        firstMessageIdentity: { clientId: 'prepended', createdAt: new Date().toISOString() },
+      };
+      expect(await send(sid, 'prepended', MODEL, EFFORT, PERM, WD, undefined, undefined, opts)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(dispatched).toEqual(['existing']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dispatched).toEqual(['existing', 'existing']);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it.each(['queue', 'steer'] as const)('preserves successor backoff when a %s write fails during acceptance', async (mode) => {
+    const sid = `outbox-accept-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let accept!: (accepted: boolean) => void;
+    let rejectWrite!: (error: Error) => void;
+    const response = new Promise<boolean>((resolve) => { accept = resolve; });
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn((record: { queued?: { content?: string } }) =>
+      record.queued?.content === 'middle'
+        ? new Promise<void>((_, reject) => { rejectWrite = reject; })
+        : Promise.resolve());
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation((_, channel, args) => {
+      if (channel === 'maker:input:steer' || channel === 'maker:input:enqueue') {
+        dispatched.push(args[1].text);
+        if (args[1].text === 'first') return response;
+        return Promise.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+      }
+      return Promise.resolve(undefined);
+    });
+    await makerChatStore.steerMessage(sid, 'first', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(dispatched).toEqual(['first']));
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const middle = send(sid, 'middle', MODEL, EFFORT, PERM, WD);
+    await makerChatStore.sendMessage(sid, 'last', MODEL, EFFORT, PERM, WD);
+    vi.useFakeTimers();
+    try {
+      rejectWrite(new Error('ENOSPC'));
+      accept(true);
+      expect(await middle).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(dispatched).toEqual(['first', 'last']);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it.each([
+    ['queue', 'queue', 'successor persisted earlier'],
+    ['queue', 'queue', 'same turn'],
+    ['steer', 'queue', 'successor persisted earlier'],
+    ['steer', 'queue', 'same turn'],
+    ['queue', 'steer', 'successor persisted earlier'],
+    ['queue', 'steer', 'same turn'],
+    ['steer', 'steer', 'successor persisted earlier'],
+    ['steer', 'steer', 'same turn'],
+  ] as const)('after an earlier %s fails local outbox persistence, dispatches the waiting %s (%s)', async (firstMode, secondMode, timing) => {
+    setDataOwnerGeneration(`outbox-fail-unblocks-next-${firstMode}-${secondMode}-${timing}`);
+    resetDesktopRemoteOutboxForTest();
+    const sid = `outbox-fail-unblocks-next-${firstMode}-${secondMode}-${timing}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let rejectFirst!: (error: Error) => void;
+    let resolveSecond!: () => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    const upsert = vi.fn((record: { kind?: string; state?: string; queued?: { content?: string } }) => {
+      if (record.kind === 'message' && record.state === 'queued' && record.queued?.content === 'first message') {
+        return new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      if (record.kind === 'message' && record.state === 'queued' && record.queued?.content === 'second message') {
+        return new Promise<void>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    bridge.remoteOutbox = {
+      list: vi.fn(async () => []),
+      upsert,
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+    const sendFirst = firstMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sendSecond = secondMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const firstSending = sendFirst(sid, 'first message', MODEL, EFFORT, PERM, WD);
+    const secondSending = sendSecond(sid, 'second message', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(upsert).toHaveBeenCalledTimes(2));
+
+    if (timing === 'same turn') {
+      rejectFirst(new Error('ENOSPC'));
+      resolveSecond();
+      expect(await secondSending).toBe(true);
+    } else {
+      resolveSecond();
+      expect(await secondSending).toBe(true);
+      expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
+      if (secondMode === 'queue') {
+        expect(makerChatStore.getSnapshot(sid).pendingQueue).toMatchObject([
+          { text: 'second message', remoteDelivery: { state: 'waiting' } },
+        ]);
+      }
+
+      rejectFirst(new Error('ENOSPC'));
+    }
+    expect(await firstSending).toBe(false);
+
+    const expectedChannel = secondMode === 'steer' ? 'maker:input:steer' : 'maker:input:enqueue';
+    await vi.waitFor(() => {
+      expect(
+        remoteInvoke.mock.calls.some(
+          (call) =>
+            call[1] === expectedChannel &&
+            (call[2]?.[1] as { text?: string } | undefined)?.text === 'second message',
+        ),
+      ).toBe(true);
+    });
+    if (secondMode === 'queue') {
+      expect(makerChatStore.getSnapshot(sid).pendingQueue).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ remoteDelivery: { state: 'waiting' } })]),
+      );
+    }
     resetDesktopRemoteOutboxForTest();
   });
 
@@ -2654,5 +2839,590 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       resetDesktopRemoteOutboxForTest();
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps rewound shared staged .bin and xdt-image:// attachments intact when edited and removed from the pending queue, while deleting unshared queued .bin files', async () => {
+    const tmpProfile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-queue-shared-')));
+    const ownerCacheDir = path.join(tmpProfile, 'chat-attachment-cache', 'owner-queue');
+    try {
+      const sharedStagedPath = await stagePinnedAttachment(tmpProfile, ownerCacheDir, 'deploy.sh', {
+        expectedSize: BigInt(Buffer.byteLength('#!/bin/sh\necho shared\n')),
+        copyTo: async (handle) => {
+          await handle.writeFile('#!/bin/sh\necho shared\n');
+        },
+      });
+      const ownedStagedPath = await stagePinnedAttachment(tmpProfile, ownerCacheDir, 'temp.sh', {
+        expectedSize: BigInt(Buffer.byteLength('#!/bin/sh\necho owned\n')),
+        copyTo: async (handle) => {
+          await handle.writeFile('#!/bin/sh\necho owned\n');
+        },
+      });
+      cleanupStagedChatAttachments.mockImplementation(async (filePaths: readonly string[]) => {
+        await cleanupStagedAttachments(tmpProfile, ownerCacheDir, filePaths, () => true);
+      });
+
+      const sid = `queue-rewind-shared-${Math.random().toString(36).slice(2, 8)}`;
+      const rewoundAttachments = buildRewindDraftAttachments({
+        files: [{ name: 'deploy.sh', path: sharedStagedPath }],
+        images: [
+          {
+            url: 'xdt-image://source-session/shared-queued.png',
+            mimeType: 'image/png',
+            originalName: 'shared-queued.png',
+          },
+        ],
+      });
+      const ownedAttachment: AttachedFile = {
+        id: 'owned-bin',
+        name: 'temp.sh',
+        path: ownedStagedPath,
+        ext: '.sh',
+        size: 20,
+        category: 'text',
+        mimeType: 'application/x-sh',
+      };
+
+      makerChatStore.initGlobalListeners();
+      const sent = await makerChatStore.sendMessage(
+        sid,
+        'queued rewound message',
+        MODEL,
+        EFFORT,
+        PERM,
+        WD,
+        [...rewoundAttachments, ownedAttachment],
+      );
+      expect(sent).toBe(true);
+      await flushPromises();
+
+      expect(input.enqueue).toHaveBeenCalledTimes(1);
+      const [, rawEnqueued] = input.enqueue.mock.calls[0]!;
+      const enqueued = sanitizeQueuedMessageForPersistence(rawEnqueued);
+      projectionHandler?.(projection(sid, { pendingQueue: [enqueued] }));
+      expect(enqueued.files?.find((f) => f.path === sharedStagedPath)?.stagedPathShared).toBe(true);
+      expect(
+        enqueued.files?.find((f) => f.url === 'xdt-image://source-session/shared-queued.png')
+          ?.cacheUrlShared,
+      ).toBe(true);
+      expect(enqueued.files?.find((f) => f.path === ownedStagedPath)?.stagedPathShared).toBeUndefined();
+
+      let currentQueued = enqueued;
+      const handleUpdateContent = async (
+        sessionId: string,
+        _clientId: string,
+        next: AgentInputQueuedMessage,
+      ) => {
+        currentQueued = sanitizeQueuedMessageForPersistence(
+          updateQueuedMessageContent(currentQueued, next),
+        );
+        const nextProjection = projection(sessionId, { pendingQueue: [currentQueued] });
+        projectionHandler?.(nextProjection);
+        return nextProjection;
+      };
+      input.updateContent
+        .mockImplementationOnce(handleUpdateContent)
+        .mockImplementationOnce(handleUpdateContent);
+
+      const editDraft1 = queueMessageToComposerEditDraft(sid, enqueued);
+      const edit1Saved = await makerChatStore.updateQueueItemContent(sid, enqueued.clientId, {
+        content: {
+          text: 'queued rewound message edit 1',
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: editDraft1.draft.attachments,
+      });
+      expect(edit1Saved).toBe(true);
+      await flushPromises();
+
+      expect(currentQueued.files?.find((f) => f.path === sharedStagedPath)?.stagedPathShared).toBe(true);
+      expect(
+        currentQueued.files?.find((f) => f.url === 'xdt-image://source-session/shared-queued.png')
+          ?.cacheUrlShared,
+      ).toBe(true);
+
+      const edit2Saved = await makerChatStore.updateQueueItemContent(sid, enqueued.clientId, {
+        content: {
+          text: 'queued rewound message edit 2 without attachments',
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: [],
+      });
+      expect(edit2Saved).toBe(true);
+      await flushPromises();
+      await Promise.all(cleanupStagedChatAttachments.mock.results.map((r) => r.value));
+
+      await expect(fs.stat(sharedStagedPath)).resolves.toBeDefined();
+      await expect(fs.stat(ownedStagedPath)).rejects.toThrow();
+      expect(cleanupStagedChatAttachments).toHaveBeenCalledTimes(1);
+      expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([ownedStagedPath]);
+      expect(cleanupCachedImages).not.toHaveBeenCalled();
+    } finally {
+      cleanupStagedChatAttachments.mockImplementation(async () => undefined);
+      await fs.rm(tmpProfile, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back remote optimistic sends on AnnotationBurnInError with localized error and keeps later queued messages moving', async () => {
+    setDataOwnerGeneration('owner-crop-abort');
+    resetDesktopRemoteOutboxForTest();
+    const sid = 'remote-crop-abort';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        dispatched.push(item.text);
+        return projection(sid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+    const croppedFile = {
+      id: 'crop-1',
+      name: 'secret.png',
+      path: '/tmp/secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'4'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    const onRemoteOptimisticFailure = vi.fn();
+    const onRemoteInputRejected = vi.fn();
+    let rejectMaterialize!: (error: Error) => void;
+    const pendingMaterialize = new Promise<AttachedFile[] | undefined>((_resolve, reject) => {
+      rejectMaterialize = reject;
+    });
+    annotationBurnInMocks.materialize.mockClear();
+    annotationBurnInMocks.materialize.mockImplementationOnce(() => pendingMaterialize);
+
+    const firstAccepted = await makerChatStore.sendMessage(
+      sid,
+      'cropped message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+      undefined,
+      { annotationBurnFailure: 'abort', onRemoteOptimisticFailure, onRemoteInputRejected },
+    );
+    expect(firstAccepted).toBe(true);
+    const secondAccepted = await makerChatStore.sendMessage(
+      sid,
+      'follow-up plain message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(secondAccepted).toBe(true);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dispatched).toEqual([]);
+
+    rejectMaterialize(new AnnotationBurnInError('secret.png', new Error('decode failed')));
+
+    await vi.waitFor(() => {
+      expect(dispatched).toEqual(['follow-up plain message']);
+    });
+    expect(annotationBurnInMocks.materialize).toHaveBeenCalledWith(
+      [croppedFile],
+      sid,
+      expect.objectContaining({ burnFailure: 'abort', stripAnnotationMeta: true }),
+    );
+    expect(onRemoteOptimisticFailure).toHaveBeenCalledTimes(1);
+    expect(onRemoteInputRejected).toHaveBeenCalledTimes(1);
+    expect(remoteErrorMessageForBanner(new AnnotationBurnInError('secret.png'))).toBe(
+      i18n.t('chat.media.annotateBurnFailedNotSent'),
+    );
+    expect(
+      makerChatStore.getSnapshot(sid).messages.some((m) => m.content === 'cropped message'),
+    ).toBe(false);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('restores remote draft when burn-in fails without an explicit onRemoteOptimisticFailure callback', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-crop-restore');
+    const sid = 'remote-crop-abort-default-restore';
+    const deviceId = 'remote-dev-crop-restore';
+    remoteProjectsStore.pinSessionOrigin(deviceId, sid);
+    composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+    const croppedFile = {
+      id: 'crop-default-restore',
+      name: 'secret-first.png',
+      path: '/tmp/secret-first.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'6'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('secret-first.png', new Error('decode failed')),
+    );
+
+    const accepted = await makerChatStore.sendMessage(
+      sid,
+      'remote first message without callback',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+    );
+    expect(accepted).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+        sid,
+        expect.objectContaining({
+          attachments: [croppedFile],
+        }),
+      );
+    });
+    expect(
+      makerChatStore
+        .getSnapshot(sid)
+        .messages.some((m) => m.content === 'remote first message without callback'),
+    ).toBe(false);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('preserves explicit annotationBurnFailure abort policy across remote outbox replay', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-crop-replay');
+    const sid = 'remote-outbox-burn-abort-replay';
+    const deviceId = 'remote-dev-outbox-burn-abort';
+    remoteProjectsStore.pinSessionOrigin(deviceId, sid);
+    const persisted: DesktopRemoteOutboxMessageRecord[] = [];
+    const prevOutbox = window.electronAPI?.remoteOutbox;
+    (window.electronAPI as unknown as Record<string, unknown>).remoteOutbox = {
+      ...prevOutbox,
+      list: vi.fn(async () => ({ items: [...persisted] })),
+      upsert: vi.fn(async (record: DesktopRemoteOutboxMessageRecord) => {
+        persisted.push(record);
+        return { ok: true };
+      }),
+      remove: vi.fn(async () => ({ ok: true })),
+      removeSession: vi.fn(async () => ({ ok: true })),
+    };
+    try {
+      const annotatedFile = {
+        id: 'annot-outbox-1',
+        name: 'note.png',
+        path: '/tmp/note.png',
+        ext: '.png',
+        size: 100,
+        category: 'image' as const,
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'7'.repeat(64)}.png`,
+        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.5, y: 0.5 }] }],
+      };
+      annotationBurnInMocks.materialize.mockClear();
+      annotationBurnInMocks.materialize.mockImplementationOnce(() => new Promise(() => {}));
+      await makerChatStore.sendMessage(
+        sid,
+        'abort on burn fail',
+        MODEL,
+        EFFORT,
+        PERM,
+        WD,
+        [annotatedFile],
+        undefined,
+        { annotationBurnFailure: 'abort' },
+      );
+      expect(persisted[0]?.queued.annotationBurnFailure).toBe('abort');
+
+      const replayRecord: DesktopRemoteOutboxMessageRecord = {
+        ...persisted[0]!,
+        sessionId: `${sid}-replayed`,
+      };
+      annotationBurnInMocks.materialize.mockClear();
+      annotationBurnInMocks.materialize.mockRejectedValueOnce(
+        new AnnotationBurnInError('note.png', new Error('decode failed')),
+      );
+      composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+
+      makerChatStore.rehydratePersistedRemoteOptimisticSend(replayRecord);
+
+      await vi.waitFor(() => {
+        expect(annotationBurnInMocks.materialize).toHaveBeenCalledWith(
+          expect.arrayContaining([expect.objectContaining({ id: 'annot-outbox-1' })]),
+          `${sid}-replayed`,
+          expect.objectContaining({ burnFailure: 'abort', stripAnnotationMeta: true }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+          `${sid}-replayed`,
+          expect.objectContaining({
+            attachments: expect.arrayContaining([expect.objectContaining({ id: 'annot-outbox-1' })]),
+          }),
+        );
+      });
+    } finally {
+      (window.electronAPI as unknown as Record<string, unknown>).remoteOutbox = prevOutbox;
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it('aborts local sendMessage without dispatching when AnnotationBurnInError is thrown in default mode', async () => {
+    const sid = 'local-crop-abort';
+    const croppedFile = {
+      id: 'crop-local-1',
+      name: 'local-secret.png',
+      path: '/tmp/local-secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'5'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    const toastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const onLocalInputRejected = vi.fn();
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('local-secret.png', new Error('encode failed')),
+    );
+    try {
+      const accepted = await makerChatStore.sendMessage(
+        sid,
+        'local cropped message',
+        MODEL,
+        EFFORT,
+        PERM,
+        WD,
+        [croppedFile],
+        undefined,
+        { onLocalInputRejected },
+      );
+      expect(accepted).toBe(false);
+      expect(onLocalInputRejected).toHaveBeenCalledTimes(1);
+      expect(toastSpy).toHaveBeenCalledWith(i18n.t('chat.media.annotateBurnFailedNotSent'));
+      expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    } finally {
+      toastSpy.mockRestore();
+    }
+  });
+
+  it('releases persisted deferred team leadMessageClientId requirement when replayed remote outbox burn-in fails', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-replay-team-release');
+    const sid = 'remote-outbox-team-burn-fail';
+    const deviceId = 'remote-dev-team-burn-fail';
+    remoteProjectsStore.pinSessionOrigin(deviceId, sid);
+    const values = new Map<string, string>();
+    vi.stubGlobal('window', {
+      ...window,
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    });
+    try {
+      const clientId = 'lead-first-crop-client';
+      rememberDeferredUiAssignment(sid, {
+        workerSessionId: 'worker-replay-1',
+        initialTask: 'Review after lead first message',
+        snapshotBeforeMs: 1_000,
+        leadMessageClientId: clientId,
+        deviceId,
+      });
+      const replayRecord: DesktopRemoteOutboxMessageRecord = {
+        kind: 'message',
+        id: `message:${clientId}`,
+        sessionId: sid,
+        clientId,
+        deviceId,
+        deliveryMode: 'queue',
+        state: 'queued',
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        localSeq: 1,
+        expectedClearBoundaryMs: null,
+        needsDeliveryProof: false,
+        queued: {
+          clientId,
+          content: 'first cropped team message',
+          createdAt: '2026-12-23T00:00:00.000Z',
+          model: MODEL,
+          effort: EFFORT,
+          permissionModeAtSend: PERM,
+          workingDir: WD,
+          annotationBurnFailure: 'abort',
+          attachments: [
+            {
+              id: 'crop-replay-team-1',
+              name: 'secret-team.png',
+              path: '/tmp/secret-team.png',
+              ext: '.png',
+              size: 120,
+              category: 'image',
+              mimeType: 'image/png',
+              url: `cindy-media://blobs/${'8'.repeat(64)}.png`,
+              annotationStrokes: [
+                { kind: 'rect', points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+                { kind: 'crop', points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+              ],
+            },
+          ],
+        },
+      };
+      annotationBurnInMocks.materialize.mockRejectedValueOnce(
+        new AnnotationBurnInError('secret-team.png', new Error('decode failed')),
+      );
+      composerDraftMocks.restoreRemoteOptimisticDraft.mockClear();
+
+      makerChatStore.rehydratePersistedRemoteOptimisticSend(replayRecord);
+
+      await vi.waitFor(() => {
+        expect(composerDraftMocks.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
+          sid,
+          expect.objectContaining({ clientId }),
+        );
+      });
+      const recovered = getRecoverableDeferredUiAssignment({
+        leadSessionId: sid,
+        deviceId,
+        messages: [
+          {
+            clientId: 'manual-resend-new-client',
+            role: 'user',
+            createdAt: new Date(2_000).toISOString(),
+          },
+        ],
+        remoteRouteUnavailable: false,
+      });
+      expect(recovered).toEqual({
+        workerSessionId: 'worker-replay-1',
+        initialTask: 'Review after lead first message',
+        snapshotBeforeMs: 1_000,
+        deviceId,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it('invokes onRemoteInputRejected when a remote first message with failure recovery is definitively refused by maintenance retry', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-maint-reject');
+    const sid = 'remote-maint-team-reject';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const onRemoteOptimisticFailure = vi.fn();
+    const onRemoteInputRejected = vi.fn();
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:input:enqueue') {
+        throw new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: remote host upgrading');
+      }
+      return undefined;
+    });
+
+    const accepted = await makerChatStore.sendMessage(
+      sid,
+      'first remote team message',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      undefined,
+      undefined,
+      { onRemoteOptimisticFailure, onRemoteInputRejected },
+    );
+    expect(accepted).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(onRemoteOptimisticFailure).toHaveBeenCalledTimes(1);
+    });
+    expect(onRemoteInputRejected).toHaveBeenCalledTimes(1);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('preserves Plan mode when remote cropped annotation burn-in aborts and clears it once burn-in succeeds', async () => {
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-plan-mode-crop');
+    const sid = 'remote-plan-mode-crop-abort';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:input:enqueue') {
+        const item = args[1] as AgentInputQueuedMessage;
+        return projection(sid, { pendingQueue: [item] });
+      }
+      return undefined;
+    });
+    makerChatStore.setSessionRuntime(sid, { planModeEnabled: true });
+    const croppedFile = {
+      id: 'crop-plan-1',
+      name: 'plan-secret.png',
+      path: '/tmp/plan-secret.png',
+      ext: '.png',
+      size: 120,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      url: `cindy-media://blobs/${'9'.repeat(64)}.png`,
+      annotationStrokes: [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ],
+    };
+    annotationBurnInMocks.materialize.mockRejectedValueOnce(
+      new AnnotationBurnInError('plan-secret.png', new Error('decode failed')),
+    );
+
+    const aborted = await makerChatStore.sendMessage(
+      sid,
+      'plan with cropped image',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+    );
+    expect(aborted).toBe(true);
+    await vi.waitFor(() => {
+      expect(makerChatStore.getSnapshot(sid).error).toBe(i18n.t('chat.media.annotateBurnFailedNotSent'));
+    });
+    expect(makerChatStore.getSnapshot(sid).planModeEnabled).toBe(true);
+
+    annotationBurnInMocks.materialize.mockResolvedValueOnce([
+      { ...croppedFile, annotated: true, annotationStrokes: undefined },
+    ]);
+    const resent = await makerChatStore.sendMessage(
+      sid,
+      'plan with cropped image',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+      [croppedFile],
+    );
+    expect(resent).toBe(true);
+    await vi.waitFor(() => {
+      expect(makerChatStore.getSnapshot(sid).planModeEnabled).toBe(false);
+    });
+    resetDesktopRemoteOutboxForTest();
   });
 });

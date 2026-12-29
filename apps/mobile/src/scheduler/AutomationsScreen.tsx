@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   StyleSheet,
@@ -85,6 +85,8 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -180,6 +182,12 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
     () => data.items.find((item) => item.key === selectedKey) ?? null,
     [data.items, selectedKey],
   );
+
+  const editGeneration = useRef(0);
+  const selectedAutomationKey = rawSelectedItem?.key;
+  useLayoutEffect(() => () => {
+    editGeneration.current += 1;
+  }, [focused, selectedAutomationKey]);
 
   const selectedDetailState = rawSelectedItem ? data.detailByKey[rawSelectedItem.key] : undefined;
 
@@ -418,11 +426,14 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
 
   const handleOpenEdit = useCallback(
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
+      const generation = ++editGeneration.current;
       let resolved = target;
       if (target.schedule.summaryOnly) {
         let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (generation !== editGeneration.current) return;
         if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
           hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+          if (generation !== editGeneration.current) return;
         }
         if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));
@@ -523,9 +534,12 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const handleSelectedDeleteRun = useCallback(
     (runId: string) => {
       if (!activeModalItem) return;
-      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId);
+      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId).catch((err) => {
+        if (!focusedRef.current) return;
+        Alert.alert(t('automations.title'), humanizeRemoteError(err));
+      });
     },
-    [activeModalItem, deleteRun],
+    [activeModalItem, deleteRun, t],
   );
   const handleSelectedLoadMoreRuns = useCallback(() => {
     if (!activeModalItem) return;
@@ -556,12 +570,13 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   );
 
   const handleOpenCreate = useCallback(() => {
+    editGeneration.current += 1;
     setFormState({ mode: 'create' });
   }, []);
 
   const handleOpenConnectComputer = useCallback(() => {
-    router.push('/devices/manage');
-  }, [router]);
+    guardedPush('/devices/manage');
+  }, [guardedPush]);
 
   const handleOpenComputerPicker = useCallback(() => {
     setDevicePickerSnap('half');

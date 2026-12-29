@@ -11,6 +11,7 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { isFocusedAppContentWindow, markAppContentWindow } from '../../../desktop/src/main/windowFocusClassifier.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
+import type { PluginMarketItem } from '../../../desktop/src/shared/pluginMarket.js';
 import { installedGhostStoragePart, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { createForgeInstallAutoConsentStore } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
@@ -32,7 +33,7 @@ import type { MarketInstallAccess } from '../plugins/market-install.js';
 import { createHostPluginRuntime } from '../plugins/runtime.js';
 import { createHostPluginLifecycle } from './plugin-lifecycle-stage5.js';
 import { startHostEventStream, type HostMarketInstallProgressFrame } from '@cindy/maker-shared/host-event-stream';
-import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, HOST_IPC_MANIFEST_PATH, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import {
   getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
@@ -222,7 +223,13 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
       });
     }
     if (hop.path === mine) return Response.json(hop.method === 'PUT' ? reviews.created : reviews.unrated);
-    if (hop.path.endsWith('/reviews')) return Response.json(reviews.page);
+    if (hop.path.endsWith('/reviews')) {
+      const written = reviews.page.items.filter((review: { text: string }) => review.text);
+      const mode = dest.searchParams.get('textOnly');
+      const items = (mode === 'true' ? written : reviews.page.items).map((item: object, index: number) =>
+        index ? item : { ...item, isMine: true });
+      return Response.json({ ...reviews.page, items, ...(mode === null ? {} : { textCount: written.length }) });
+    }
     if (hop.path.endsWith('/resolve')) {
       const targets = (hop.body as { targets: { key: string }[] }).targets;
       return Response.json({ schemaVersion: 2, results: targets.map(({ key }) => ({ key, status: 'available', plugin, matchesQuery: true })) });
@@ -472,7 +479,13 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 18);
+  assert.equal(entries.length, 26);
+  for (const channel of ['plugin-market:feedback', 'plugin-market:feedback-write', 'plugin-market:reviews:v4']) {
+    assert.equal(typeof bindings[channel], 'function');
+  }
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:organization-previews')?.access, 'read');
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:pending-updates')?.access, 'read');
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:public-share-preview')?.access, 'read');
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -773,13 +786,14 @@ test('the account catalog, installation and reviews round trip across native doc
   const before = f.snapshot();
   assert.equal(
     entries.filter(item => item.access === 'write').map(item => item.channel).join(),
-    'plugin-market:consume-removal-notice,plugin-market:install,plugin-market:install-local-share,plugin-market:prepare-local-share,plugin-market:prepare-share,plugin-market:put-my-review,plugin-market:release-local-share',
+    'plugin-market:consume-removal-notice,plugin-market:feedback-write,plugin-market:install,plugin-market:install-local-share,plugin-market:prepare-local-share,plugin-market:prepare-share,plugin-market:put-my-review,plugin-market:release-local-share',
   );
   for (const [name, args] of [['snapshot', []], ['query', [{ counts: false }]], ['lookup', [[ghostId]]]] as const) {
     const page = await result(first, name, [...args]);
     assert.ok(page.items.some((item: { pluginId: string }) => item.pluginId === id), name);
   }
   assert.equal((await result(first, 'recommendations'))[0].pluginId, id);
+  assert.deepEqual(await result(first, 'organization-previews', [[id]]), []);
   assert.equal((await result(second, 'recommendations', [[id]]))[0].pluginId, id);
   const detail = await result(first, 'detail', [id]);
   assert.equal(detail.manifest.id, ghostId);
@@ -788,6 +802,13 @@ test('the account catalog, installation and reviews round trip across native doc
   const target = await result(first, 'review-target', [{ pluginId: id }]);
   assert.equal(target.installedVersion, version);
   assert.deepEqual(await result(second, 'reviews', [target, null]), reviews.page);
+  const written = reviews.page.items.filter((review: { text: string }) => review.text);
+  assert.deepEqual(await result(second, 'reviews:v2', [target, null, true]), { ...reviews.page, items: written, textCount: written.length });
+  assert.deepEqual(await result(second, 'reviews:v2', [target, null, false]), { ...reviews.page, textCount: written.length });
+  const marked = await result(second, 'reviews:v3', [target, null, false]);
+  assert.deepEqual(marked.items[0], { ...reviews.page.items[0], isMine: true });
+  assert.equal(marked.textCount, written.length);
+  assert.deepEqual(await result(second, 'reviews:v3', [target, null, true]), { ...reviews.page, items: [], textCount: 0 });
   assert.deepEqual(await result(second, 'my-review', [target]), reviews.unrated);
   await denied(await second.call('my-review', [target], first.ticket));
   await denied(await second.call('my-review', [{ ...target, ownerKey: 'other' }]));
@@ -807,6 +828,32 @@ test('the account catalog, installation and reviews round trip across native doc
   assert.ok(puts[0]!.authorization);
   assert.deepEqual(puts[0]!.body, { ...draft, installedVersion: version, installedReleaseId: releaseId });
   assert.deepEqual(f.snapshot(), before);
+});
+
+test('a connected author without a local install can read and reply only in the original market account', async t => {
+  const f = await fixture(t, { install: false });
+  const page = await f.openWindow();
+  const { hooks, sent } = f.prepared!;
+  const ref = { pluginId: id, id: 'review-1', revision: '46f902da-c5da-484d-ab21-fe56442969a5' };
+  const notice = { ...ref, name: ghostId, kind: 'review' };
+  const row = { ...notice, updatedAt: '2026-12-24T00:00:00.000Z', stars: 4, version, text: 'How do I select a folder?' };
+  const target = await result(page, 'review-target', [{ pluginId: id }]);
+  const path = '/api/plugins/' + id + '/reviews/feedback';
+  hooks.after = hop => {
+    if (hop.path === '/api/plugins/review-feedback') return Response.json([notice]);
+    if (hop.path === path) return Response.json(hop.method === 'GET' ? [row] : { applied: true });
+  };
+  assert.deepEqual(await result(page, 'feedback', [null, []]), [notice]);
+  assert.deepEqual(await result(page, 'feedback', [target, [ref.id]]), [row]);
+  assert.deepEqual(await result(page, 'feedback', [target, [ref.id], { recent: true }]), [row]);
+  const read = { pluginId: ref.pluginId, action: 'read', kind: 'review' };
+  const reply = { ...ref, action: 'message', messageId: '11111111-1111-4111-8111-111111111111', expectedHead: ref.revision, text: 'Use the folder picker.' };
+  assert.equal(await result(page, 'feedback-write', [null, read]), true);
+  assert.equal(await result(page, 'feedback-write', [target, reply]), true);
+  await denied(await page.call('feedback-write', [{ ...target, ownerKey: 'other' }, reply]));
+  const writes = sent.filter(hop => hop.path === path && hop.method === 'PUT');
+  assert.deepEqual(writes.map(hop => hop.body), [read, reply]);
+  assert.ok(writes.every(hop => hop.authorization));
 });
 
 test('a hold during dispatch sends no review and a lost reply does not replay the committed PUT', async t => {
@@ -899,8 +946,10 @@ test('a Device Link execution cannot borrow a registered native window', async t
   const prior = f.prepared!.sent.length;
   for (const [suffix, args] of Object.entries({
     'list-sources': [], snapshot: [], query: [{}], lookup: [[ghostId]], recommendations: [], detail: [id],
-    'review-target': [{ pluginId: id }], reviews: [target], 'my-review': [target],
+    'organization-previews': [[id]],
+    'review-target': [{ pluginId: id }], reviews: [target], 'reviews:v2': [target, null, true], 'reviews:v3': [target, null, true], 'my-review': [target],
     'put-my-review': [target, draft], 'local-icons': [[]], 'local-share-detail': [snapshotId],
+    'public-share-preview': ['https://share.invalid/s/' + 'p'.repeat(32)],
     'prepare-share': [id, { includeAttribution: false }],
     'prepare-local-share': [f.prepared!.localShareTarget.instanceId, shareOperationId, { includeAttribution: false }, f.prepared!.localShareTarget.expected, false],
     'release-local-share': [shareOperationId],
@@ -1535,6 +1584,13 @@ test('Host sole-writer recovers default install, automatic upgrade and org remov
   assert.equal(downloadCalls, 2);
 });
 
+function replyAction(tool: string) {
+  return {
+    ui: { resources: [], tools: { [tool]: { visibility: ['app', 'model'] } } },
+    host: { contributions: [{ id: 'notes', title: 'Notes', position: 'message.actions', tool, messageAccess: 'append' }] },
+  };
+}
+
 test('wave4-market routes plugin-market:install over HTTP/SSE with original-window defer, per-document progress isolation, #21412 boundary, hold zero side effects, and post-reply deferred failure', async t => {
   const cleanupSteps: string[] = [];
   const f = await fixture(t, {
@@ -1563,6 +1619,7 @@ test('wave4-market routes plugin-market:install over HTTP/SSE with original-wind
       kind: 'chip',
       version: ver,
       entry: 'main.js',
+      mcpApps: replyAction('ping'),
       tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
     };
     const pkgPath = await writeTestCindyPackage(
@@ -1708,6 +1765,8 @@ test('wave4-market routes plugin-market:install over HTTP/SSE with original-wind
   const v1Body = await v1Res.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string }; approval: unknown }; deferred?: true } };
   assert.equal(v1Body.result.ghost.manifest.id, marketGhostId);
   assert.equal(v1Body.result.ghost.manifest.version, '1.0.0');
+  assert.equal('approvedMessageActions' in v1Body.result.ghost, false);
+  assert.ok(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.approvedMessageActions);
   assert.equal(v1Body.result.deferred, undefined);
   assert.equal(activeAuto.has(storagePart, sourceDir), false);
   assert.equal(activeAuto.has(marketGhostId, sourceDir), false);
@@ -1816,6 +1875,7 @@ test('wave4-market routes plugin-market:install-local-share over HTTP/SSE reject
     kind: 'chip',
     version: '1.0.0',
     entry: 'main.js',
+    mcpApps: replyAction('echo'),
     tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
   };
   const sharePkgPath = await writeTestCindyPackage(
@@ -1971,6 +2031,8 @@ test('wave4-market routes plugin-market:install-local-share over HTTP/SSE reject
   const shareBody = await shareRes.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string } } } };
   assert.equal(shareBody.result.ghost.manifest.id, shareGhostId);
   assert.equal(shareBody.result.ghost.manifest.version, '1.0.0');
+  assert.equal('approvedMessageActions' in shareBody.result.ghost, false);
+  assert.ok(prepared.manager.listReadOnly().find(g => g.manifest.id === shareGhostId)?.approvedMessageActions);
   assert.equal(activeAuto.has(shareStorage, sourceDir), false);
   assert.equal(siblingAuto.has(shareStorage, sourceDir), true);
 
@@ -2345,7 +2407,7 @@ test('wave4-market aborts in-flight market install with zero side effects on acc
   assert.equal(siblingAuto.has(storagePart, sourceDir), true);
 });
 
-test('wave4-market combines idle-deferred resident auto-update with original-window install consent, retired-window rejection, and removal notice consumption', async t => {
+test('wave4-market shares a prepared update with the live window, rejects retired windows and consumes removals', async t => {
   const orgId = 'org-idle-combined';
   const orgSlug = 'org-idle';
   const cleanupSteps: string[] = [];
@@ -2457,9 +2519,53 @@ test('wave4-market combines idle-deferred resident auto-update with original-win
   const retiredWin = await f.openWindow(false, 'secondary');
   const liveWin = await f.openWindow(false, 'main');
 
+  let running = true;
+  const untrack = trackPluginEngineSession(installedGhostStoragePart(installedV1.ghost), { isTurnRunning: () => running });
+  t.after(untrack);
   const syncRes = await f.owners.reconcileMarketRemovals({ legacyCatalog: true, trigger: 'periodic' });
   assert.equal(syncRes.outcome, 'completed');
-  assert.equal(v2Downloads, 0);
+  assert.equal(v2Downloads, 1);
+  assert.equal('pendingUpdateVersion' in await result(liveWin, 'detail', [residentPluginId]), false);
+  running = false;
+  assert.equal((await result(liveWin, 'detail', [residentPluginId])).updateScheduled, true);
+  assert.deepEqual(await result(liveWin, 'pending-updates'), []);
+  running = true;
+  assert.deepEqual(await result(liveWin, 'pending-updates'), [
+    { pluginId: residentPluginId, releaseId: relV2, version: '2.0.0' },
+  ]);
+  const owner = getActiveDataOwnerPushStamp();
+  const pendingChannel = 'plugin-market:pending-updates';
+  const detail = entries.find(item => item.channel === 'plugin-market:detail')!;
+  for (const mode of ['legacy', 'current', 'unavailable'] as const) {
+    const abort = new AbortController();
+    const stream = { id: liveWin.connection, instance: f.instanceId, signal: abort.signal,
+      owner: { dataOwnerId: owner.dataOwnerId!, ownerGeneration: owner.ownerGeneration } };
+    let reads = 0;
+    const proxy = createHostIpcProxy({
+      baseUrl: f.url, token: f.token, instanceId: f.instanceId, modelConnection: () => stream,
+      readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }), applyAuthState() {},
+      async fetch(input, init) {
+        const path = new URL(String(input)).pathname;
+        if (path === hostIpcPath(pendingChannel)) {
+          reads++;
+          if (mode === 'unavailable') return Response.json({ error: 'INTERNAL' }, { status: 500 });
+        }
+        const response = await fetch(input, init);
+        if (path !== HOST_IPC_MANIFEST_PATH || mode !== 'legacy') return response;
+        const manifest = await response.json();
+        return Response.json({ ...manifest, entries: manifest.entries.filter((e: { channel: string }) => e.channel !== pendingChannel) });
+      },
+    });
+    try {
+      const item = await proxy.invoke(detail, [residentPluginId], { id: documentIdV7(), signal: abort.signal }) as PluginMarketItem;
+      assert.equal(item.pluginId, residentPluginId);
+      assert.equal(item.pendingUpdateVersion, mode === 'current' ? '2.0.0' : undefined);
+      assert.equal(reads, mode === 'legacy' ? 0 : 1);
+    } finally {
+      abort.abort();
+      proxy.invalidate();
+    }
+  }
   assert.equal(f.owners.pendingMarketIdleUpgradeCount(), 1);
   assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === residentGhostId)?.manifest.version, '1.0.0');
   assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === removedGhostId), false);
@@ -2467,6 +2573,7 @@ test('wave4-market combines idle-deferred resident auto-update with original-win
   await retiredWin.retire();
   const retiredConsume = await retiredWin.call('consume-removal-notice');
   assert.ok(retiredConsume.status >= 400);
+  assert.ok((await retiredWin.call('pending-updates')).status >= 400);
   const retiredInstall = await retiredWin.call('install', [residentPluginId, {
     expectedReleaseId: relV2,
     expectedInstalledApproval: ghostInstallApprovalToken(installedV1.ghost.approval),
@@ -2488,7 +2595,13 @@ test('wave4-market combines idle-deferred resident auto-update with original-win
   }]);
   const installRes = await installCall;
   assert.equal(installRes.status, 200);
+  assert.equal((await installRes.json() as { result: { deferred?: true } }).result.deferred, true);
   assert.equal(v2Downloads, 1);
+  assert.equal(f.owners.pendingMarketIdleUpgradeCount(), 1);
+  running = false;
+  await f.owners.runMarketIdleUpgradeCheck();
+  assert.equal((await result(liveWin, 'detail', [residentPluginId])).pendingUpdateVersion, undefined);
+  assert.deepEqual(await result(liveWin, 'pending-updates'), []);
   assert.equal(f.owners.pendingMarketIdleUpgradeCount(), 0);
   assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === residentGhostId)?.manifest.version, '2.0.0');
 

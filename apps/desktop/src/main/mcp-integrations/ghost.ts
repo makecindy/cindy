@@ -1,5 +1,7 @@
+import { pendingUpdateForGhost } from '../plugin-market/pendingUpdateCore.js';
 import { EvaluationError } from '../cindy-evaluate/errors.js';
-import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { feedbackId, getPluginToolUi, parseFeedbackWrite, threadCursor } from '@cindy/plugin-protocol';
+import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../plugin-contributions/apiCore.js';
 
 import { pluginToolVisible, compareCindyVersions, PLUGIN_UI_MIN_CINDY_VERSION } from '@cindy/plugin-protocol';
 
@@ -12,10 +14,12 @@ import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 import type { PrepareAgentPluginUninstall } from '../cindy-brain/agentPluginUninstall.js';
 import type { PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
-import type { ContributionReleaseView, MyPluginFilter } from '../../shared/pluginContributions.js';
+import { delistRequest, type DelistRequest } from '../../shared/pluginContributionContract.js';
+import type { ContributionReleaseView, MyPluginFilter, MyPluginDetailView } from '../../shared/pluginContributions.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { uiText } from '../uiText.js';
 import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
 
 import fs from 'node:fs';
@@ -25,7 +29,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 
-import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
+import { buildGhostRosterPrompt, formatGhostRosterWithMeta, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
 import { installedGhostMatchingMarketPlugin } from '../plugin-market/marketRemovalCore.js';
 
 import type {
@@ -128,6 +132,21 @@ import { GhostInstallTargetRequiredError } from '../cindy-brain/ghostInstallTarg
 import { getGhostSetupCoordinator as desktopSetupCoordinator } from '../cindy-brain/ghostSetupCoordinator.js';
 
 import { createGhostVisibility } from '../cindy-brain/ghostVisibility.js';
+import {
+  buildRemoteGhostToolApprovalSnapshot,
+  isRemoteSetupRequiredErrorCode,
+  REMOTE_GHOST_MODEL_IMAGE_BUDGET_BYTES,
+  RemoteGhostCallTracker,
+  sanitizeRemoteGhostCallResult,
+  validateRemoteGhostCallInput,
+  type RemoteGhostApprovalSnapshot,
+} from '../cindy-brain/remoteGhostCallBase.js';
+import type { RemotePluginCatalogEntry } from '../device-link/remotePluginCallCore.js';
+import type {
+  RemotePluginCallerGuard,
+  RemotePluginCallService,
+} from '../device-link/remotePluginCallService.js';
+import type { CindyGhostCallErrorCode, CindyRemoteGhostSummary } from 'cindy-tools';
 import { registerStartupGhostToolTarget, STARTUP_GHOST_TOOLS_OWNER_KEY, startupGhostToolName } from '../cindy-brain/startupGhostTool.js';
 
 import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-brain/ghostManualLookup.js';
@@ -217,7 +236,11 @@ export interface ContributionSessionSource {
     listMyPlugins(input: { query: string; filter: MyPluginFilter; cursor?: string }): Promise<unknown>;
     myPluginDetail(pluginId: string, cursor?: string): Promise<unknown>;
     myPluginSubmission(pluginId: string, submissionId: string): Promise<unknown>;
+    readReviews(query: ReviewReadQuery): Promise<Record<string, unknown>>;
+    markReviewRead(input: ReviewMarkReadInput): Promise<boolean>;
+    replyToReview(input: AuthorReply, approve: AuthorReplyApproval): Promise<boolean>;
     myPluginReviewTarget(pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
+    delistPlugin(input: DelistRequest): Promise<unknown>;
     cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string }, confirmed: ContributionConfirmation): Promise<unknown>;
   };
   mapContributionError(error: unknown): never;
@@ -249,6 +272,7 @@ export interface GhostGatewayPorts {
   prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
+  onManualRead?(instanceId: string): void;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   getGhostSetupAssessment: typeof import('../cindy-brain/index.js').getGhostSetupAssessment;
   ghostForgeForbiddenRootDirs: typeof import('../cindy-brain/index.js').ghostForgeForbiddenRootDirs;
@@ -284,9 +308,55 @@ type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEval
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
+  getRemoteGhostCallTracker?: () => RemoteGhostCallTracker;
+  getRemotePluginCallService?: () => RemotePluginCallService | null;
+  captureRemotePluginCaller?: RemotePluginCallerGuard;
   setupFollowsToolCancellation?: boolean;
   isSessionGoalActive?: (sessionId: string) => Promise<boolean>;
 };
+
+export interface RemoteGhostCallRequest {
+  externalCallId: string;
+  callerDeviceId: string;
+  ghostId: string;
+  namespace?: string | null;
+  tool: string;
+  args?: Record<string, unknown>;
+  attachments?: readonly unknown[];
+  dir?: unknown;
+  saveDir?: unknown;
+  grantOnly?: unknown;
+  setupPlan?: unknown;
+  hop?: number;
+  expectedApprovalToken?: string;
+  signal?: AbortSignal;
+  isCurrent?: () => boolean;
+}
+
+export type RemoteGhostCallResponse =
+  | {
+    ok: true;
+    result: unknown;
+    images?: Array<{ data: string; mimeType: string }>;
+    imagesOmitted?: number;
+  }
+  | {
+    ok: false;
+    errorCode: string;
+    message: string;
+    candidates?: Array<{ ghostId: string; namespace?: string | null }>;
+  };
+
+export interface RemoteGhostManualRequest {
+  ghostId: string;
+  namespace?: string | null;
+  path?: string;
+  query?: string;
+  section?: string;
+  toc?: boolean;
+  offset?: number;
+  limit?: number;
+}
 
 export function publishTargetsFromPort(
   port: (() => Array<'organization' | 'public'> | null) | undefined,
@@ -307,6 +377,24 @@ const { classifyGhostVisibility, classifyInstalledGhostVisibility, preferLatestL
 const { publishPluginAppResult, pluginModelResult, getBotAuthorizationService, isBotAuthorizationSession, getSessionFsSnapshot, getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, isGhostAvailableForActiveSession, getGhostHandoffStore, blobStore, commitMessageMediaRefs, resolveGhostAttachmentUrl, t } = ports;
 const getGhostGrantConfirmBridge = ports.getGhostGrantConfirmBridge ?? desktopGrantBridge;
 const getGhostSetupCoordinator = ports.getGhostSetupCoordinator ?? desktopSetupCoordinator;
+const defaultRemoteGhostCallTracker = new RemoteGhostCallTracker();
+const getRemoteGhostCallTracker = () => ports.getRemoteGhostCallTracker?.() ?? defaultRemoteGhostCallTracker;
+const getRemotePluginCallService = () => ports.getRemotePluginCallService?.() ?? null;
+
+function toRemoteGhostSummary(entry: RemotePluginCatalogEntry): CindyRemoteGhostSummary {
+  const label = entry.deviceName ?? entry.deviceId;
+  return {
+    device: entry.deviceId,
+    ...(entry.deviceName ? { device_name: entry.deviceName } : {}),
+    ghost_id: entry.ghostId,
+    ...(entry.namespace !== undefined ? { namespace: entry.namespace } : {}),
+    name: entry.name,
+    ...(entry.whenToUse ? { when_to_use: entry.whenToUse } : {}),
+    ...(entry.description ? { description: entry.description } : {}),
+    ...(entry.accountHint ? { account_hint: entry.accountHint } : {}),
+    execution_note: `运行在「${label}」，可访问该电脑环境，不可访问本机工作区；跨设备仅支持纯工具调用。`,
+  };
+}
 function requireService<K extends PlatformService>(key: K): GhostGatewayPorts[K] {
   const service = ports[key];
   if (!service) throwIpcError('UNSUPPORTED_CAPABILITY', 'The execution Host has not connected this service: ' + key);
@@ -683,7 +771,9 @@ function dirGrantMemoryKey(
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
+  remoteDeviceId?: string,
 ): Promise<GhostSessionContextInjected> {
+  if (remoteDeviceId) return deriveGhostSessionContext(sessionId, null, null, remoteDeviceId);
   const [snapshot, goalActive] = await Promise.all([
     sessionId ? getSessionFsSnapshot(sessionId) : Promise.resolve(null),
     sessionId && sessionGoalActiveProvider
@@ -783,6 +873,9 @@ const GRANT_CONFIRM_TIMEOUT_MESSAGE =
 const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
   `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
+const SSH_LOCAL_DIR_REQUIRED_MESSAGE =
+  'SSH 任务的工作目录在远程主机上，插件只能使用运行 Cindy 的电脑上已有的目录或文件（绝对路径）。请先用已授权的远端文件工具把文件取回本机，再传本机路径；保存结果请传本机已有的目录。';
+
 type GrantConfirmFailure = { ok: false; errorCode?: string; message: string };
 
 async function requestGrantConfirm(params: {
@@ -835,7 +928,7 @@ async function requestGrantConfirm(params: {
           files: params.items.map(({ absPath, size, mimeType, isDirectory }) => ({ absPath, size, mimeType, isDirectory })),
         }, live.remoteHostId ? 'These are files on the controller, NOT the remote task filesystem.' : undefined));
         if (expired()) return denied;
-        if (decision.verdict === 'allow') {
+        if (decision.verdict === 'allow' && !live.remoteHostId) {
           log.info('ghost grant: AI approved outside-workdir handoff', { ghostId: params.ghostId, lane: params.lane, grantSource: 'auto-review' });
           return { ok: true, approvalSource: 'auto-review', isCurrent };
         }
@@ -1743,19 +1836,25 @@ function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
   };
 }
 
-function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
-  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
-  const manager = getGhostManager();
-  const ghosts = visibleChipGhosts(workingDir, manager.list());
-  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
-  const items = ghosts.map(ghost => ghostRosterItem(ghost,
+function ghostSystemRosterItem(ghost: InstalledGhost) {
+  return ghostRosterItem(
+    ghost,
     ghost.namespace === 'local'
       ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
       : typeof ghost.namespace === 'string'
         ? `${ghost.manifest.name} (${ghost.namespace})`
         : ghost.publishingSource?.kind === 'public-market'
-          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
-  ));
+          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})`
+          : ghost.manifest.name,
+  );
+}
+
+function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
+  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
+  const manager = getGhostManager();
+  const ghosts = visibleChipGhosts(workingDir, manager.list());
+  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
+  const items = ghosts.map(ghostSystemRosterItem);
   return { prompt: buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined), visibleCount: scanComplete ? items.length : null };
 }
 
@@ -1803,6 +1902,22 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
   };
 }
 
+
+async function readPluginManual(target: InstalledGhost, request: Parameters<typeof lookupManual>[1], workdir: string | null) {
+  const owner = activeOwnerScopeKey();
+  const approval = ghostInstallApprovalToken(target.approval);
+  const manual = await lookupManual(target, request);
+  if (ports.onManualRead && manual.ok && manual.content && !request.offset) {
+    try {
+      if (!isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()) {
+        const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+        if (current.ok && approval && ghostInstallApprovalToken(current.ghost.approval) === approval)
+          ports.onManualRead(installedGhostStoragePart(current.ghost));
+      }
+    } catch { }
+  }
+  return manual;
+}
 
 function getCindyGhostsMcpDeps(
   sessionCtx?: LiziMcpSessionContext,
@@ -2110,11 +2225,90 @@ function getCindyGhostsMcpDeps(
     };
     return { context: context!, current, assert: () => assert(), assertAccepted: () => assert(true) };
   };
+  const captureRemoteCaller = (): {
+    allowed: boolean;
+    sessionId?: string;
+    sessionInstanceId?: string;
+    assertCurrent: () => void;
+  } => {
+    const deny = (reason = '当前会话不允许访问同账号其他电脑上的插件。') => ({
+      allowed: false,
+      assertCurrent: () => {
+        throwIpcError('PERMISSION_DENIED', reason);
+      },
+    });
+    if (pageCall) return deny();
+    const ctx = resolveSessionContext();
+    if (!ctx?.sessionId || !ctx.sessionInstanceId || ctx.remoteHostId || ctx.hostCaller) return deny();
+    if (!ports.captureRemotePluginCaller) return deny();
+    const guard = ports.captureRemotePluginCaller({
+      sessionId: ctx.sessionId,
+      sessionInstanceId: ctx.sessionInstanceId,
+    });
+    if (!guard.allowed) return deny();
+    return {
+      allowed: true,
+      sessionId: ctx.sessionId,
+      sessionInstanceId: ctx.sessionInstanceId,
+      assertCurrent: () => {
+        const liveCtx = resolveSessionContext();
+        if (pageCall || !liveCtx?.sessionId || liveCtx.remoteHostId || liveCtx.hostCaller
+          || liveCtx.sessionId !== ctx.sessionId
+          || liveCtx.sessionInstanceId !== ctx.sessionInstanceId) {
+          throwIpcError('PERMISSION_DENIED', '当前会话已变更，禁止访问同账号其他电脑上的插件。');
+        }
+        guard.assertCurrent();
+      },
+    };
+  };
+  const isCallerStillAllowed = (caller: { allowed: boolean; assertCurrent: () => void }): boolean => {
+    if (!caller.allowed) return false;
+    try {
+      caller.assertCurrent();
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const mcpDeps = {
     ...(marketTools ? {
-      searchMarket: (query: string, device?: string, signal?: AbortSignal) =>
-        !device || device === 'local' ? marketTools.search(query)
-          : runDeviceOperation(device, false, signal, remote => remote ? remote.search(query) : marketTools.search(query)),
+      searchMarket: async (query: string, device?: string, signal?: AbortSignal) => {
+        if (device && device !== 'local') {
+          return runDeviceOperation(device, false, signal, remote => remote ? remote.search(query) : marketTools.search(query));
+        }
+        const remoteService = getRemotePluginCallService();
+        const caller = captureRemoteCaller();
+        const remoteAllowedBefore = Boolean(remoteService && caller.allowed);
+        const [marketSettled, remoteSettled] = await Promise.allSettled([
+          marketTools.search(query),
+          remoteAllowedBefore ? remoteService!.searchRemotePlugins(query) : Promise.resolve({ entries: [], partial: false }),
+        ]);
+        const remoteAllowedAfter = Boolean(remoteService && isCallerStillAllowed(caller));
+        const remotePlugins = remoteAllowedAfter && remoteSettled.status === 'fulfilled'
+          ? remoteSettled.value.entries.map(toRemoteGhostSummary)
+          : [];
+        const remotePartial = remoteAllowedAfter
+          && (remoteSettled.status === 'rejected' || remoteSettled.value.partial);
+        if (marketSettled.status === 'fulfilled') {
+          return {
+            ...marketSettled.value,
+            ...(remotePlugins.length > 0 ? { remote_plugins: remotePlugins } : {}),
+            ...(remotePartial ? { remote_partial: true } : {}),
+          };
+        }
+        if (remotePlugins.length > 0) {
+          return {
+            ok: true,
+            items: [],
+            has_more: false,
+            complete: false,
+            unavailable_sources: ['market'],
+            remote_plugins: remotePlugins,
+            ...(remotePartial ? { remote_partial: true } : {}),
+          };
+        }
+        throw marketSettled.reason;
+      },
       installMarket: async (request: Parameters<NonNullable<CindyGhostsMcpDeps['installMarket']>>[0], signal?: AbortSignal) => {
         const sessionId = resolveSessionContext()?.sessionId;
         if (sessionId && isUnattendedTurn(sessionId)) {
@@ -2156,18 +2350,161 @@ function getCindyGhostsMcpDeps(
     },
     async communityContribution(input) {
       try {
-        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));
+        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review', 'delist', 'reply-to-review', 'mark-review-read'].includes(input.action));
         const sourced = ports.contributionSource?.open({
           sessionId: authority.context.sessionId!, sessionInstanceId: authority.context.sessionInstanceId!,
           current: authority.current, assert: authority.assert, assertAccepted: authority.assertAccepted,
         });
         let result: unknown;
-        if (input.action === 'prepare') {
+        if (input.action === 'read-reviews') {
+          let query: ReviewReadQuery;
+          try {
+            const raw = input.query;
+            if (raw.action === 'inbox') {
+              if (raw.watch !== undefined && (typeof raw.watch !== 'string' || !raw.watch || raw.watch.length > 64)) {
+                return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              }
+              query = raw.watch ? { action: 'inbox', watch: raw.watch } : { action: 'inbox' };
+            } else if (raw.action === 'mine') {
+              query = { action: 'mine', pluginId: feedbackId(raw.pluginId) };
+            } else if (raw.action === 'thread') {
+              if (raw.before && raw.after) return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              query = {
+                action: 'thread',
+                pluginId: feedbackId(raw.pluginId),
+                reviewId: feedbackId(raw.reviewId),
+                ...(raw.before ? { before: threadCursor(raw.before) } : {}),
+                ...(raw.after ? { after: threadCursor(raw.after) } : {}),
+                ...(raw.recent !== undefined ? { recent: raw.recent } : {}),
+              };
+            } else {
+              if (raw.limit !== undefined && (!Number.isInteger(raw.limit) || raw.limit < 1 || raw.limit > 50)) {
+                return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              }
+              query = {
+                action: 'list',
+                pluginId: feedbackId(raw.pluginId),
+                ...(raw.cursor ? { cursor: raw.cursor } : {}),
+                ...(raw.textOnly !== undefined ? { textOnly: raw.textOnly } : {}),
+                ...(raw.unreplied !== undefined ? { unreplied: raw.unreplied } : {}),
+                ...(raw.sort ? { sort: raw.sort } : {}),
+                ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+                ...(raw.includeThreads !== undefined ? { includeThreads: raw.includeThreads } : {}),
+              };
+            }
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          result = sourced
+            ? await sourced.readReviews(query)
+            : await requireService('community').readReviews(query, authority.assert);
+        } else if (input.action === 'mark-review-read') {
+          let readInput: ReviewMarkReadInput;
+          try {
+            if (input.kind !== 'review' && input.kind !== 'reply') return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+            readInput = { pluginId: feedbackId(input.pluginId), kind: input.kind };
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          const applied = sourced
+            ? await sourced.markReviewRead(readInput)
+            : await requireService('community').markReviewRead(readInput, authority.assert);
+          result = { read: applied };
+        } else if (input.action === 'reply-to-review') {
+          const [pluginId, id, revision, extra] = input.reviewRef.split('.');
+          let reply: AuthorReply;
+          try {
+            const parsed = parseFeedbackWrite({
+              action: 'message',
+              pluginId,
+              id,
+              revision,
+              messageId: randomUUID(),
+              text: input.text,
+              ...(input.anonymous !== undefined ? { anonymous: input.anonymous } : {}),
+            });
+            if (extra !== undefined || parsed.action !== 'message') return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+            reply = {
+              pluginId: parsed.pluginId,
+              id: parsed.id,
+              revision: parsed.revision,
+              text: parsed.text,
+              ...(parsed.anonymous !== undefined ? { anonymous: parsed.anonymous } : {}),
+            };
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          const { sessionId, sessionInstanceId } = authority.context;
+          const toolName = 'ghost_reply_to_review';
+          const approve: AuthorReplyApproval = async (review, pluginName, role, anonymous) => {
+            await authority.assert();
+            const live = hostDeps.getLiveSessionGrantState?.(sessionId!, sessionInstanceId!);
+            if (!live?.isCurrent?.()) throwIpcError('PERMISSION_DENIED', 'Current task required');
+            if (live.permissionMode === 'bypassPermissions') return true;
+            const facts = {
+              plugin_id: pluginId,
+              ...(pluginName ? { plugin_name: pluginName } : {}),
+              review_id: id,
+              role,
+              ...(anonymous !== undefined ? { anonymous } : {}),
+              review,
+              text: reply.text,
+              public: true,
+            };
+            if (live.permissionMode === 'auto' && live.reviewAction) {
+              const decision = await live.reviewAction(toolAutoReviewAction(toolName, facts));
+              await authority.assert();
+              if (decision.verdict === 'block') throwIpcError('PERMISSION_DENIED', 'Review reply denied');
+              if (decision.verdict === 'allow') return true;
+            }
+            if (!hostDeps.requestHostPermission) throwIpcError('PRECONDITION_FAILED', 'Reply confirmation unavailable');
+            const titleKey = role === 'author'
+              ? 'settings.ghosts.reviews.authorReply'
+              : role === 'reviewer'
+                ? 'settings.ghosts.reviews.reviewerFollowUp'
+                : 'settings.ghosts.reviews.reply';
+            const identityNote = role === 'user'
+              ? (anonymous === false ? t('issueAgent.confirm.publicNameLabel') : t('settings.ghosts.reviews.anonymousAuthor'))
+              : undefined;
+            const decision = await hostDeps.requestHostPermission(sessionId!, sessionInstanceId!, {
+              kind: 'permission', requestId: randomUUID(), toolName, input: facts,
+              title: [t(titleKey), pluginName].filter(Boolean).join(' · '),
+              description: [
+                `${t('settings.ghosts.reviews.tab')} · ${review}`,
+                `${t('settings.ghosts.reviews.reply')} · ${reply.text}`,
+                [identityNote, t('settings.ghosts.reviews.replyReview')].filter(Boolean).join(' · '),
+              ].join('\n\n'),
+              metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+            }, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS));
+            return decision?.kind === 'permission' && decision.behavior === 'allow';
+          };
+          const applied = sourced ? await sourced.replyToReview(reply, approve)
+            : await requireService('community').replyToReview(reply, approve, authority.assert);
+          if (!applied) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+          result = { status: 'pending' };
+        } else if (input.action === 'prepare') {
           const resolved = resolveInstalledGhost(getGhostManager().list(), input.ghostId, input.namespace);
           if (resolved.status !== 'unique') return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
           result = sourced
             ? await sourced.prepareContribution(installedGhostStoragePart(resolved.ghost))
             : await requireService('community').prepareContribution(installedGhostStoragePart(resolved.ghost), 'ai');
+        } else if (input.action === 'delist') {
+          const { action: _action, ...args } = input;
+          const parsed = delistRequest.safeParse({ ...args, idempotencyKey: randomUUID() });
+          if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid delisting request');
+          const request = parsed.data;
+          const detail = await (sourced ?? requireService('community')).myPluginDetail(request.pluginId) as MyPluginDetailView;
+          await authority.assert();
+          if (detail.plugin.pluginId !== request.pluginId || detail.plugin.listingRevision !== request.expectedListingRevision)
+            throwIpcError('CONTRIBUTION_REVISION_STALE', 'Refresh the marketplace listing');
+          const context = authority.context;
+          if (!hostDeps.requestHostPermission) throwIpcError('PRECONDITION_FAILED', 'Delisting confirmation is unavailable');
+          const prefix = 'settings.ghosts.contribution.delist';
+          const decision = await hostDeps.requestHostPermission(context.sessionId!, context.sessionInstanceId!, {
+            kind: 'permission', requestId: randomUUID(), toolName: 'ghost_delist_plugin',
+            input: { plugin_id: request.pluginId, reason: request.reason },
+            title: t(`${prefix}.action`),
+            description: [detail.plugin.market.name, request.pluginId, detail.plugin.market.version, t(`${prefix}.impact`),
+              request.reason].filter(Boolean).join('\n'),
+            metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+          }, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS));
+          await authority.assert();
+          if (decision?.kind !== 'permission' || decision.behavior !== 'allow') return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+          result = await (sourced ? sourced.delistPlugin(request) : requireService('community').delistPlugin(request, authority.assert));
         } else if (input.action === 'submit' || input.action === 'cancel-review') {
           const cancelTarget = input.action === 'cancel-review' ? await (sourced ?? requireService('community')).myPluginReviewTarget(input.pluginId, input.release.releaseId) : null;
           if (input.action === 'cancel-review' && (!cancelTarget || cancelTarget.release.sha256 !== input.release.sha256 || cancelTarget.release.revision !== input.release.revision)) throwIpcError('CONTRIBUTION_REVISION_STALE', 'Refresh this version before cancelling its review');
@@ -2488,11 +2825,27 @@ function getCindyGhostsMcpDeps(
     getRosterItems() {
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
+      const startupVisible = visibleAtStartup;
+      visibleAtStartup = undefined;
       if (!workdir || readAllowedBuiltinPluginIds(context?.vendorOptions)) return [];
       const visible = startupContext && context?.sessionId === startupContext.sessionId &&
         context.sessionInstanceId === startupContext.instance && workdir === startupContext.workdir
-        ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
-      visibleAtStartup = undefined;
+        ? startupVisible ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
+      const deliveredSystemRoster = context?.systemGhostRosterPrompt?.trim();
+      if (deliveredSystemRoster && visible.length > 0) {
+        const expectedSystem = formatGhostRosterWithMeta(visible.map(ghostSystemRosterItem));
+        if (
+          expectedSystem.text
+          && expectedSystem.shortCount === 0
+          && expectedSystem.omittedCount === 0
+          && (
+            deliveredSystemRoster === expectedSystem.text
+            || deliveredSystemRoster === appendPluginMarketDiscoveryPolicy(expectedSystem.text)
+          )
+        ) {
+          return [];
+        }
+      }
       return visible.map(ghost => ghostRosterItem(ghost));
     },
     ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
@@ -2502,16 +2855,89 @@ function getCindyGhostsMcpDeps(
       return visibleChipGhosts(workdir, await listInstalledGhostsAsync())
         .map(toCindyGhostInfo);
     },
-    async getAwakeGhost(ghostId, namespace) {
+    async listRemoteGhosts(device?: string) {
+      const remoteService = getRemotePluginCallService();
+      const caller = captureRemoteCaller();
+      if (!remoteService || !caller.allowed) {
+        return { plugins: [] };
+      }
+      const res = await remoteService.listRemotePlugins(device);
+      if (!isCallerStillAllowed(caller)) {
+        return { plugins: [] };
+      }
+      return {
+        plugins: res.entries.map(toRemoteGhostSummary),
+        ...(res.partial ? { partial: true } : {}),
+      };
+    },
+    async getAwakeGhost(ghostId, namespace, device) {
+      if (device && device !== 'local') {
+        const caller = captureRemoteCaller();
+        if (!caller.allowed) {
+          return {
+            ok: false,
+            errorCode: 'PERMISSION_DENIED',
+            message: uiText('remotePluginCall.sessionAccessDenied', '当前会话不允许访问同账号其他电脑上的插件。'),
+          };
+        }
+        const remoteService = getRemotePluginCallService();
+        if (!remoteService) {
+          return {
+            ok: false,
+            errorCode: 'REMOTE_UNSUPPORTED',
+            message: uiText('remotePluginCall.serviceNotEnabled', '当前环境暂未启用跨设备插件调用。'),
+          };
+        }
+        const res = await remoteService.getRemotePluginInfo(device, ghostId, namespace, {
+          preSend: () => caller.assertCurrent(),
+        });
+        if (!isCallerStillAllowed(caller)) {
+          return {
+            ok: false,
+            errorCode: 'PERMISSION_DENIED',
+            message: uiText('remotePluginCall.sessionAccessDenied', '当前任务不允许访问同账号其他电脑上的插件。'),
+          };
+        }
+        if (!res.ok) {
+          return {
+            ok: false,
+            errorCode: (res.errorCode as 'GHOST_NOT_FOUND' | 'GHOST_AMBIGUOUS' | 'REMOTE_UNSUPPORTED' | 'REMOTE_UNAVAILABLE' | 'PERMISSION_DENIED') ?? 'REMOTE_UNAVAILABLE',
+            message: res.message,
+            ...(res.candidates ? { candidates: res.candidates.map(c => ({ ghostId: c.ghostId, namespace: c.namespace ?? null })) } : {}),
+          };
+        }
+        return {
+          ok: true,
+          ghost: res.ghost,
+          device: res.deviceId,
+          ...(res.deviceName ? { deviceName: res.deviceName } : {}),
+        };
+      }
       const workdir = resolveSessionContext()?.workingDir ?? null;
       const installed = await listInstalledGhostsAsync();
       const visibility = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
-      if (!visibility.ok) return visibilityFailure(visibility, installed, ghostId, namespace);
+      if (!visibility.ok) {
+        const failure = await visibilityFailure(visibility, installed, ghostId, namespace);
+        const remoteService = getRemotePluginCallService();
+        const caller = captureRemoteCaller();
+        const remoteHints = remoteService && caller.allowed
+          ? remoteService.findMatchingRemotePlugins(ghostId, namespace).map(toRemoteGhostSummary)
+          : [];
+        return remoteHints.length > 0 ? { ...failure, remoteHints } : failure;
+      }
       const visible = visibleChipGhosts(workdir, installed, false).some(
         (ghost) => ghost === visibility.ghost || ghost.dir === visibility.ghost.dir,
       );
       if (visible) {
-        return { ok: true, ghost: toCindyGhostInfo(visibility.ghost) };
+        const pending = pendingUpdateForGhost(visibility.ghost);
+        return {
+          ok: true,
+          ghost: {
+            ...toCindyGhostInfo(visibility.ghost),
+            version: visibility.ghost.manifest.version,
+            ...(pending ? { pendingUpdate: { version: pending.version, reason: 'plugin-busy' as const } } : {}),
+          },
+        };
       }
       return {
         ok: false,
@@ -2520,6 +2946,53 @@ function getCindyGhostsMcpDeps(
       };
     },
     async readGhostManual(request) {
+      if (request.device && request.device !== 'local') {
+        const caller = captureRemoteCaller();
+        if (!caller.allowed) {
+          return {
+            ok: false,
+            manual: [],
+            content: '',
+            errorCode: 'PERMISSION_DENIED',
+            message: uiText('remotePluginCall.sessionManualDenied', '当前会话不允许读取同账号其他电脑上的插件手册。'),
+          };
+        }
+        const remoteService = getRemotePluginCallService();
+        if (!remoteService) {
+          return {
+            ok: false,
+            manual: [],
+            content: '',
+            errorCode: 'REMOTE_UNSUPPORTED',
+            message: uiText('remotePluginCall.serviceNotEnabled', '当前环境暂未启用跨设备插件调用。'),
+          };
+        }
+        if (!request.ghostId) {
+          return invalidManualArgument(uiText('remotePluginCall.manualGhostIdRequired', '读取远端电脑上的插件手册必须指定 ghost_id。'));
+        }
+        const res = await remoteService.readRemotePluginManual(request.device, {
+          ghostId: request.ghostId,
+          ...(request.namespace !== undefined ? { namespace: request.namespace } : {}),
+          ...(request.path !== undefined ? { path: request.path } : {}),
+          ...(request.query !== undefined ? { query: request.query } : {}),
+          ...(request.section !== undefined ? { section: request.section } : {}),
+          ...(request.toc !== undefined ? { toc: request.toc } : {}),
+          ...(request.offset !== undefined ? { offset: request.offset } : {}),
+          ...(request.limit !== undefined ? { limit: request.limit } : {}),
+        }, {
+          preSend: () => caller.assertCurrent(),
+        });
+        if (!isCallerStillAllowed(caller)) {
+          return {
+            ok: false,
+            manual: [],
+            content: '',
+            errorCode: 'PERMISSION_DENIED',
+            message: uiText('remotePluginCall.sessionManualDenied', '当前任务不允许读取同账号其他电脑上的插件手册。'),
+          };
+        }
+        return res;
+      }
       const { ghostId, namespace, path: manualPath, query, section, toc, offset, limit } = request;
       if ((offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
           (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) {
@@ -2584,9 +3057,10 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return lookupManual(visibleManual(visibility.ghost), request);
+      return readPluginManual(visibleManual(visibility.ghost), request, workdir);
     },
     async callGhostTool({
+      device,
       ghostId,
       namespace,
       tool,
@@ -2600,12 +3074,87 @@ function getCindyGhostsMcpDeps(
       setupPlan,
       signal,
     }, settingsCall?: LocalSettingsToolCall): ReturnType<CindyGhostsMcpDeps['callGhostTool']> {
+      if (device && device !== 'local') {
+        const caller = captureRemoteCaller();
+        if (!caller.allowed) {
+          return {
+            ok: false,
+            errorCode: 'PERMISSION_DENIED',
+            message: uiText('remotePluginCall.sessionCallDenied', '当前会话不允许调用同账号其他电脑上的插件。'),
+          };
+        }
+        const remoteService = getRemotePluginCallService();
+        if (!remoteService) {
+          return {
+            ok: false,
+            errorCode: 'REMOTE_UNSUPPORTED',
+            message: uiText('remotePluginCall.serviceNotEnabled', '当前环境暂未启用跨设备插件调用。'),
+          };
+        }
+        const upfront = validateRemoteGhostCallInput({
+          attachments,
+          dir,
+          saveDir,
+          grantOnly,
+          setupPlan,
+          args,
+        });
+        if (!upfront.ok) {
+          return {
+            ok: false,
+            errorCode: (upfront.errorCode as CindyGhostCallErrorCode) ?? 'REMOTE_LOCAL_RESOURCE_UNSUPPORTED',
+            message: upfront.message,
+          };
+        }
+        const liveGrant = caller.sessionId && caller.sessionInstanceId
+          ? hostDeps.getLiveSessionGrantState?.(caller.sessionId, caller.sessionInstanceId)
+          : null;
+        const bypassPermissions = liveGrant?.permissionMode === 'bypassPermissions'
+          && liveGrant.isCurrent?.() !== false;
+        const res = await remoteService.callRemotePluginTool(
+          device,
+          {
+            ghostId,
+            ...(namespace !== undefined ? { namespace } : {}),
+            tool,
+            args: upfront.sanitizedArgs,
+          },
+          signal,
+          {
+            preSend: () => caller.assertCurrent(),
+            ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+            ...(agentToolUseId ? { toolUseId: agentToolUseId } : {}),
+            ...(bypassPermissions ? { bypassPermissions: true } : {}),
+          },
+        );
+        if (!isCallerStillAllowed(caller)) {
+          return {
+            ok: false,
+            errorCode: 'PERMISSION_DENIED',
+            message: uiText('remotePluginCall.sessionCallDenied', '当前任务不允许调用同账号其他电脑上的插件。'),
+          };
+        }
+        if (!res.ok) {
+          return {
+            ok: false,
+            errorCode: (res.errorCode as CindyGhostCallErrorCode) ?? 'REMOTE_UNAVAILABLE',
+            message: res.message,
+          };
+        }
+        return {
+          ok: true,
+          result: res.result,
+          ...(res.images?.length ? { images: res.images } : {}),
+          ...(res.imagesOmitted ? { imagesOmitted: res.imagesOmitted } : {}),
+        };
+      }
       if (pageCall) await pageCall.assertCurrent();
       const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
       const sessionContext = settingsCall?.context ?? resolveSessionContext();
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
       const sessionWorkdir = sessionContext?.workingDir ?? null;
+      const handoffWorkdir = sessionContext?.remoteHostId ? null : sessionWorkdir;
       const startupTarget = startupToolName ? startupCatalog?.targets.get(startupToolName) : undefined;
       const startupDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: 'This startup plugin tool is no longer available. Use ghost_info to check the current plugin.' };
@@ -2761,7 +3310,7 @@ function getCindyGhostsMcpDeps(
           ghostId: instanceId,
           target: grantTarget,
           urls: attachments!,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -2812,7 +3361,7 @@ function getCindyGhostsMcpDeps(
       let attachmentUrls = [...new Set(attachments ?? [])];
       const handoffDeclared = toolDeclaresHandoff(target, tool);
       let handoffPrepared: Extract<Awaited<ReturnType<typeof prepareHandoffAttachments>>, { ok: true }> | null = null;
-      const handoffUrls = handoffDeclared ? attachmentUrls.filter((url) => isHandoffCandidate(url, sessionWorkdir)) : [];
+      const handoffUrls = handoffDeclared ? attachmentUrls.filter((url) => isHandoffCandidate(url, handoffWorkdir)) : [];
       if (handoffUrls.length > 0) {
         if (attachmentUrls.length > GHOST_HANDOFF_MAX_FILES) {
           return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: `附件过多(单次上限 ${GHOST_HANDOFF_MAX_FILES} 项)` };
@@ -2821,7 +3370,7 @@ function getCindyGhostsMcpDeps(
           urls: handoffUrls,
           ghostId: instanceId,
           target: grantTarget,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -2837,7 +3386,7 @@ function getCindyGhostsMcpDeps(
           ghostId: instanceId,
           target: grantTarget,
           urls: attachmentUrls,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -2866,7 +3415,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           lane: 'dir',
           dirAbs: dir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!dirConfirm.ok) {
@@ -2874,11 +3423,14 @@ function getCindyGhostsMcpDeps(
         }
         if (dirConfirm.isCurrent) handoffChecks.push(dirConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
+        if (sessionContext?.remoteHostId && !dirConfirm.userGranted) {
+          return { ok: false, errorCode: 'DIR_INVALID', message: SSH_LOCAL_DIR_REQUIRED_MESSAGE };
+        }
         const deposited = getDirDepositVault().deposit({
           callId,
           ghostId: installedGhostStoragePart(target),
           dirAbs: dirConfirm.userGranted ? dirConfirm.approvedRealPath : dir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           userGranted: dirConfirm.userGranted,
           ...(dirConfirm.userGranted ? { expectedRealPath: dirConfirm.approvedRealPath } : {}),
         });
@@ -2896,7 +3448,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           lane: 'save_dir',
           dirAbs: saveDir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!saveConfirm.ok) {
@@ -2904,10 +3456,13 @@ function getCindyGhostsMcpDeps(
         }
         if (saveConfirm.isCurrent) handoffChecks.push(saveConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
+        if (sessionContext?.remoteHostId && !saveConfirm.userGranted) {
+          return { ok: false, errorCode: 'DIR_INVALID', message: SSH_LOCAL_DIR_REQUIRED_MESSAGE };
+        }
         const saveDeposited = getSaveDepositVault().deposit({
           ghostId: installedGhostStoragePart(target),
           dirAbs: saveConfirm.userGranted ? saveConfirm.approvedRealPath : saveDir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           userGranted: saveConfirm.userGranted,
           onSaved: (target, size) => {
             if (savedFiles.length < 20 && size > 0) savedFiles.push(deliveryReference(target, size));
@@ -2956,7 +3511,7 @@ function getCindyGhostsMcpDeps(
         };
       }
       if (preDispatch.manifest.sessionContext === true) {
-        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir);
+        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir, sessionContext?.deviceId ?? pageCall?.deviceId);
         const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
         if (postCtxManifest?.sessionContext === true) {
           mergedArgs = { ...mergedArgs, session_context: ctx };
@@ -3046,6 +3601,7 @@ function getCindyGhostsMcpDeps(
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
+          ...(pageCall?.usageSource ? { usageSource: pageCall.usageSource } : pageCall ? { usagePurpose: 'unclassified' as const } : {}),
           tool,
           args: mergedArgs,
           callId,
@@ -3427,7 +3983,7 @@ function getCindyGhostsMcpDeps(
           ok: true,
           transferId: started.transferId,
           uploadId: started.uploadId,
-          note: '已开始发布并弹出确认屏。用 ghost_forge_publish_status 查询进度;用户取消或确认后才会继续传输。',
+          note: '已开始处理发布请求。默认沿用当前可见范围，首次发布、无法读取范围或要求调整时会显示确认屏。用 ghost_forge_publish_status 查询进度和审核状态。',
         };
       } catch (err) {
         releaseForgePackStaging(ticket.stagingPath);
@@ -3464,5 +4020,324 @@ function getCindyGhostsMcpDeps(
   } satisfies CindyGhostsMcpDeps;
   return mcpDeps;
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getGhostRosterSnapshot, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
+
+async function getRemoteGhostApprovalSnapshot(
+  ghostId: string,
+  namespace: string | null | undefined,
+  catalogVersion: string,
+): Promise<RemoteGhostApprovalSnapshot | null> {
+  const installed = await listInstalledGhostsAsync();
+  const visibility = classifyGhostVisibility(ghostId, null, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
+  if (!visibility.ok || visibility.ghost.approval.state !== 'approved') return null;
+  const instanceId = installedGhostStoragePart(visibility.ghost);
+  try {
+    if (getGhostSetupAssessment(instanceId).state !== 'ready') return null;
+  } catch {
+    return null;
+  }
+  return buildRemoteGhostToolApprovalSnapshot(visibility.ghost, catalogVersion);
+}
+
+async function readRemoteGhostManual(request: RemoteGhostManualRequest): ReturnType<CindyGhostsMcpDeps['readGhostManual']> {
+  const { ghostId, namespace, path: manualPath, query, section, toc, offset, limit } = request;
+  if (!ghostId || typeof ghostId !== 'string') {
+    return invalidManualArgument('远端手册查询必须指定 ghost_id。');
+  }
+  if ((offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
+      (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) {
+    return invalidManualArgument('offset 须为非负整数，limit 须为正整数。');
+  }
+  if ((query !== undefined && (section !== undefined || toc)) ||
+      (toc && (section !== undefined || offset !== undefined || limit !== undefined))) {
+    return invalidManualArgument('query、toc 和 section 不能混用。');
+  }
+  const installed = await listInstalledGhostsAsync();
+  const visibleManual = (ghost: InstalledGhost): InstalledGhost => {
+    const hidden = pageControlHidden(ghost)?.manual;
+    return hidden?.size && ghost.manifest.manual ? {
+      ...ghost,
+      manifest: {
+        ...ghost.manifest,
+        manual: { ...ghost.manifest.manual, items: ghost.manifest.manual.items.filter(item => !hidden.has(item.name)) },
+      },
+    } : ghost;
+  };
+  const visibility = classifyGhostVisibility(ghostId, null, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
+  if (!visibility.ok) {
+    return {
+      ok: false,
+      manual: [],
+      content: '',
+      errorCode: visibility.errorCode,
+      message: visibility.message,
+      ...('candidates' in visibility && visibility.candidates ? { candidates: visibility.candidates } : {}),
+    };
+  }
+  const target = visibleManual(visibility.ghost);
+  if (target.approval.state !== 'approved' || !isGhostDiscoverable(target) || !ghostHasManual(target)) {
+    return {
+      ok: false,
+      manual: [],
+      content: '',
+      errorCode: 'GHOST_NOT_FOUND',
+      message: '该插件未声明可供读取的手册;不要重试,改用其它方式完成。',
+    };
+  }
+  try {
+    const assessment = getGhostSetupAssessment(installedGhostStoragePart(visibility.ghost));
+    if (assessment.state !== 'ready') {
+      return {
+        ok: false,
+        manual: [],
+        content: '',
+        errorCode: 'REMOTE_SETUP_REQUIRED',
+        message: uiText(
+          'remotePluginCall.setupRequired',
+          '插件「{{plugin}}」在安装设备上未就绪或登录已过期，请到安装设备完成配置/登录后再试。',
+        ).replaceAll('{{plugin}}', target.manifest.name),
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      manual: [],
+      content: '',
+      errorCode: 'INTERNAL',
+      message: t('newChat.pluginSetup.assessmentReadFailed'),
+    };
+  }
+  const hiddenManual = pageControlHidden(visibility.ghost)?.manual;
+  if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
+    return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
+  }
+  if (query !== undefined) {
+    const result = await searchManuals([target], request);
+    const after = classifyInstalledGhostVisibility(target, null, ghostVisibilityDeps);
+    if (!after.ok || after.ghost.approval.state !== 'approved' ||
+        JSON.stringify(visibleManual(after.ghost).manifest.manual) !== JSON.stringify(target.manifest.manual)) {
+      return { ok: true, content: '', manual: [], hits: [], message: '插件可用手册已变化，请重新查询。' };
+    }
+    return result;
+  }
+  return readPluginManual(target, request, null);
+}
+
+async function executeRemoteGhostCall(request: RemoteGhostCallRequest): Promise<RemoteGhostCallResponse> {
+  const validated = validateRemoteGhostCallInput({
+    attachments: request.attachments,
+    dir: request.dir,
+    saveDir: request.saveDir,
+    grantOnly: request.grantOnly,
+    setupPlan: request.setupPlan,
+    args: request.args,
+    hop: request.hop,
+  });
+  if (!validated.ok) return validated;
+  if (request.isCurrent && !request.isCurrent()) {
+    return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+  }
+
+  const installed = await listInstalledGhostsAsync();
+  const initialVisibility = classifyGhostVisibility(
+    request.ghostId,
+    null,
+    { ...ghostVisibilityDeps, listGhosts: () => installed },
+    request.namespace,
+  );
+  if (!initialVisibility.ok) {
+    return {
+      ok: false,
+      errorCode: initialVisibility.errorCode,
+      message: initialVisibility.message,
+      ...('candidates' in initialVisibility && initialVisibility.candidates
+        ? { candidates: initialVisibility.candidates }
+        : {}),
+    };
+  }
+  const target = { ...initialVisibility.ghost };
+  if (target.approval.state !== 'approved') {
+    return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+  }
+  const instanceId = installedGhostStoragePart(target);
+  const approvalToken = ghostInstallApprovalToken(target.approval);
+  if (request.expectedApprovalToken && request.expectedApprovalToken !== approvalToken) {
+    return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+  }
+  if (pageControlHidden(target)?.tools.has(request.tool)) {
+    return { ok: false, errorCode: 'TOOL_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
+  }
+  if (!(target.manifest.tools ?? []).some(candidate =>
+    candidate.name === request.tool && pluginToolVisible(target.manifest, candidate.name, 'model'))) {
+    return {
+      ok: false,
+      errorCode: 'TOOL_NOT_FOUND',
+      message: toolNotFoundMessage(request.ghostId, request.tool, target.manifest, 'model'),
+    };
+  }
+
+  const checkReady = (): { ok: true } | { ok: false; errorCode: string; message: string } => {
+    try {
+      const assessment = getGhostSetupAssessment(instanceId);
+      if (assessment.state !== 'ready') {
+        return {
+          ok: false,
+          errorCode: 'REMOTE_SETUP_REQUIRED',
+          message: uiText(
+            'remotePluginCall.setupRequired',
+            '插件「{{plugin}}」在安装设备上未就绪或登录已过期，请到安装设备完成配置/登录后再试。',
+          ).replaceAll('{{plugin}}', target.manifest.name),
+        };
+      }
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        errorCode: 'INTERNAL',
+        message: t('newChat.pluginSetup.assessmentReadFailed'),
+      };
+    }
+  };
+  const preReady = checkReady();
+  if (!preReady.ok) return preReady;
+
+  const isCallCurrent = () => {
+    if (request.signal?.aborted) return false;
+    if (request.isCurrent && !request.isCurrent()) return false;
+    const visibility = classifyInstalledGhostVisibility(target, null, ghostVisibilityDeps);
+    return visibility.ok && ghostInstallApprovalToken(visibility.ghost.approval) === approvalToken;
+  };
+  if (request.signal?.aborted) {
+    return { ok: false, errorCode: 'CANCELLED', message: uiText('remotePluginCall.cancelled', '远程插件调用已取消。') };
+  }
+  if (!isCallCurrent()) {
+    return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+  }
+
+  const resultUi = getPluginToolUi(target.manifest) ?? (
+    getPluginToolUi(getGhostManager().readApprovedInstallReceipt(instanceId, target.approval.revision)?.manifest ?? target.manifest)
+  );
+  const hasViewOnlyResult = Boolean(resultUi?.tools[request.tool]);
+
+  const lease = getRemoteGhostCallTracker().begin({
+    ghostInstanceId: instanceId,
+    externalCallId: request.externalCallId,
+    callerDeviceId: request.callerDeviceId,
+    hop: validated.hop,
+  });
+
+  let rawResult: Awaited<ReturnType<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>>;
+  try {
+    rawResult = await getGhostPipeDispatcher().callGhostTool({
+      ghostId: instanceId,
+      agentCall: true,
+      tool: request.tool,
+      args: validated.sanitizedArgs,
+      callId: lease.localExecutionId,
+      signal: request.signal,
+      sessionId: undefined,
+      isCurrent: isCallCurrent,
+    });
+  } finally {
+    lease.release();
+    drainGhostCallMedia(instanceId, lease.localExecutionId);
+  }
+
+  if (!rawResult.ok) {
+    if (request.signal?.aborted && rawResult.errorCode === 'PERMISSION_DENIED') {
+      return {
+        ok: false,
+        errorCode: 'CANCELLED',
+        message: uiText('remotePluginCall.cancelledBeforeSend', '远程插件调用在发送前已取消。'),
+      };
+    }
+    if (rawResult.errorCode === 'TIMEOUT') {
+      return {
+        ok: false,
+        errorCode: 'REMOTE_RESULT_UNKNOWN',
+        message: uiText(
+          'remotePluginCall.resultUnknownTimeout',
+          '等待目标电脑回执超时，无法确认本次远程插件调用结果；如涉及写入操作请勿自动重试，先核对实际状态。',
+        ),
+      };
+    }
+    const postReady = checkReady();
+    if (!postReady.ok && postReady.errorCode === 'REMOTE_SETUP_REQUIRED') {
+      return postReady;
+    }
+    if (isRemoteSetupRequiredErrorCode(rawResult.errorCode)) {
+      return {
+        ok: false,
+        errorCode: 'REMOTE_SETUP_REQUIRED',
+        message: uiText(
+          'remotePluginCall.setupRequired',
+          '插件「{{plugin}}」在安装设备上未就绪或登录已过期，请到安装设备完成配置/登录后再试。',
+        ).replaceAll('{{plugin}}', target.manifest.name),
+      };
+    }
+    return {
+      ok: false,
+      errorCode: rawResult.errorCode ?? 'INTERNAL',
+      message: rawResult.message ?? '远程插件调用失败',
+    };
+  }
+
+  const modelValue = hasViewOnlyResult ? pluginModelResult(rawResult.result) : rawResult.result;
+  const sanitizedResult = sanitizeRemoteGhostCallResult(modelValue);
+  const requestedImages = rawResult.images;
+  const fitted = requestedImages?.length
+    ? await fitGhostModelImages(requestedImages, compressInlineImage, REMOTE_GHOST_MODEL_IMAGE_BUDGET_BYTES)
+    : null;
+  return {
+    ok: true,
+    result: sanitizedResult,
+    ...(fitted?.images.length ? { images: fitted.images } : {}),
+    ...(fitted?.omitted ? { imagesOmitted: fitted.omitted } : {}),
+  };
+}
+
+async function listLocalReadyPluginSnapshots(): Promise<Array<{
+  ghost: InstalledGhost;
+  info: CindyGhostInfo;
+  approvalSnapshot: RemoteGhostApprovalSnapshot;
+}>> {
+  const installed = await listInstalledGhostsAsync();
+  const visible = visibleChipGhosts(null, installed, false);
+  const out: Array<{
+    ghost: InstalledGhost;
+    info: CindyGhostInfo;
+    approvalSnapshot: RemoteGhostApprovalSnapshot;
+  }> = [];
+  for (const ghost of visible) {
+    if (!ghost.enabled || ghost.approval.state !== 'approved') continue;
+    const instanceId = installedGhostStoragePart(ghost);
+    try {
+      if (getGhostSetupAssessment(instanceId).state !== 'ready') continue;
+    } catch {
+      continue;
+    }
+    const approvalSnapshot = buildRemoteGhostToolApprovalSnapshot(ghost, '0');
+    if (!approvalSnapshot) continue;
+    out.push({
+      ghost,
+      info: toCindyGhostInfo(ghost),
+      approvalSnapshot,
+    });
+  }
+  return out;
+}
+
+return {
+  authorizeDesktopSessionPath,
+  setPageControlGhostProvider,
+  setSessionGoalActiveProvider,
+  getGhostRosterPrompt,
+  getGhostRosterSnapshot,
+  getCindyGhostsMcpDeps,
+  resolveAgentPluginTool,
+  isAgentPluginToolAvailableByInstance,
+  executeRemoteGhostCall,
+  readRemoteGhostManual,
+  getRemoteGhostApprovalSnapshot,
+  listLocalReadyPluginSnapshots,
+};
 }

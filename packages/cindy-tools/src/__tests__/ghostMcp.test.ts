@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 
 import {
@@ -340,8 +341,9 @@ describe("cindy_ghosts · ghost_list(总机接线簿,现查现报)", () => {
 });
 
 describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
-  it("命中时返回 ghost_list 单条的完整形态", async () => {
-    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST };
+  it("命中时返回当前版本与等待空闲的更新信息", async () => {
+    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST, version: "1.0.0",
+      pendingUpdate: { version: "1.1.0", reason: "plugin-busy" as const } };
     const result = await handleGhostInfo(
       fakeDeps({ getAwakeGhost: async () => ({ ok: true, ghost }) }),
       { ghost_id: "art" },
@@ -1376,6 +1378,29 @@ describe("cindy · media MCP 边界", () => {
       .toMatchObject({ ok: true, next_action: 'poll' });
     expect(callMedia).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'prepare', providerId: 'relay', modelId: 'video', capability: 'video.generate', sourceInvocationId: 'paid-source' }));
   });
+  it("accepts video.draft_to_video at the MCP boundary and still rejects unknown capabilities", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const callMedia = vi.fn(async () => ({ ok: true, models: [] }));
+    const server = createCindyGhostsMcpServer(fakeDeps({ callMedia }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const list = (capability: string) =>
+      client.callTool({ name: "media", arguments: { action: "list_models", capability } });
+    try {
+      expect((await list("video.draft_to_video")).isError).toBeFalsy();
+      expect(callMedia).toHaveBeenCalledExactlyOnceWith({ action: "list_models", capability: "video.draft_to_video" });
+      callMedia.mockClear();
+      expect((await list("video.unknown")).isError).toBe(true);
+      expect(callMedia).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("imports existing screenshots without requiring a model or plugin", async () => {
     const callMedia = vi.fn(async () => ({ ok: true, xdt_image_urls: ['cindy-media://blobs/image.png'] }));
     const deps = fakeDeps({ callMedia });
@@ -1449,6 +1474,26 @@ describe("cindy · media MCP 边界", () => {
 });
 
 describe("cindy_ghosts · server 构建", () => {
+  it("progressive discovery rejects padded tool names before dispatch", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const server = createCindyGhostsMcpServer(fakeDeps({ progressiveDisclosure: true }));
+    const client = new Client({ name: "progressive", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const listed = await client.listTools();
+      expect(listed.tools.some((tool) => tool.name === "call_tool")).toBe(true);
+      const rejected = await client.callTool({ name: "call_tool", arguments: { name: " ghost_info", args: {} } });
+      expect(rejected.isError).toBe(true);
+      expect(parsePayload(rejected as { content: Array<{ type: string; text?: string }> })).toMatchObject({ errorCode: "NOT_FOUND" });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("四件插件发现/读取/调用工具、锻造工具与 Core media 固定注册", () => {
     const server = createCindyGhostsMcpServer(fakeDeps()) as unknown as {
       _registeredTools: Record<string, { description?: string } | undefined>;
@@ -1461,6 +1506,7 @@ describe("cindy_ghosts · server 构建", () => {
       "ghost_contribution_status",
       "ghost_contribution_stop",
       "ghost_contribution_submit",
+      "ghost_delist_plugin",
       "ghost_forge_guide",
       "ghost_forge_install",
       "ghost_forge_pack",
@@ -1470,7 +1516,10 @@ describe("cindy_ghosts · server 构建", () => {
       "ghost_info",
       "ghost_list",
       "ghost_manual",
+      "ghost_mark_review_read",
       "ghost_my_plugins",
+      "ghost_plugin_reviews",
+      "ghost_reply_to_review",
       "media",
       "model_decisions",
       "model_rerank",
@@ -2010,13 +2059,20 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     });
     await handleForgePublish(deps, input);
     await handleForgePublish(deps, { token: "publish-token-4" });
+    for (const mode of ["all", "edit"]) {
+      await handleForgePublish(deps, ghostForgePublishInputSchema.parse({ token: "publish-token-5", audience_hint: { mode } }));
+    }
     expect(requests).toEqual([
       { token: "publish-token-3", audienceHint: { departments: ["技术部"], members: ["王一鸣"] } },
       { token: "publish-token-4" },
+      { token: "publish-token-5", audienceHint: { mode: "all" } },
+      { token: "publish-token-5", audienceHint: { mode: "edit" } },
     ]);
     for (const audience_hint of [
       { departments: ["技术部"], file: "/tmp/x.cindy" },
       { visibilityAudience: { type: "all" } },
+      { mode: "all", members: ["小明"] },
+      { mode: "skip" },
       { members: Array.from({ length: 21 }, (_, index) => `m${index}`) },
     ]) {
       expect(ghostForgePublishInputSchema.safeParse({ token: "t", audience_hint }).success).toBe(false);
@@ -2396,6 +2452,97 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
       expect(description).toContain("不保证另有确认卡");
     }
     expect(callDesc).toContain("不写人工永久授权");
+  });
+
+  it("formatGhostRosterWithMeta 返回可信全量/降级/省略计数，且空花名册回落保留发现规则、防绕行规则与实时列表", async () => {
+    const { formatGhostRoster, formatGhostRosterWithMeta } = await import("../ghost/mcpServer");
+    expect(formatGhostRosterWithMeta([])).toEqual({ text: "", fullCount: 0, shortCount: 0, omittedCount: 0 });
+
+    const readBrief = vi.fn(() => "压缩简介");
+    const ranking = new Map([["calendar", { score: 99, lastUsedAt: 2000 }], ["art", { score: 1, lastUsedAt: 1000 }]]);
+    const twoItems = [
+      { instanceKey: "art", id: "art", namespace: null, name: "画图", command: "画图", recall: "画图与改图。" },
+      { instanceKey: "calendar", id: "calendar", namespace: null, name: "日历", command: "calendar", recall: "查询日程。" },
+    ];
+    const fullMeta = formatGhostRosterWithMeta(twoItems);
+    expect(fullMeta.fullCount).toBe(2);
+    expect(fullMeta.shortCount).toBe(0);
+    expect(fullMeta.omittedCount).toBe(0);
+    expect(fullMeta.text).toBe(formatGhostRoster(twoItems, { now: 3000, ranking, readBrief }));
+    expect(readBrief).not.toHaveBeenCalled();
+
+    const makeOrgItems = (count: number, withSuffix: boolean, recallBody: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, "0");
+        return {
+          instanceKey: `org-${num}`,
+          id: `org-${num}`,
+          namespace: "acme-enterprise-corp",
+          name: withSuffix ? `Plugin ${num} (acme-enterprise-corp)` : `Plugin ${num}`,
+          command: `cmd-${num}`,
+          recall: `场景 ${num}：${recallBody}`,
+        };
+      });
+    const omittedSys = formatGhostRosterWithMeta(makeOrgItems(50, true, "用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。"));
+    const omittedMcp = formatGhostRosterWithMeta(makeOrgItems(50, false, "用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。"));
+    expect(omittedSys.omittedCount).toBeGreaterThan(0);
+    expect(omittedMcp.omittedCount).toBe(0);
+
+    const degradedSys = formatGhostRosterWithMeta(makeOrgItems(22, true, "处理企业业务流程与数据同步任务。".repeat(20)));
+    const degradedMcp = formatGhostRosterWithMeta(makeOrgItems(22, false, "处理企业业务流程与数据同步任务。".repeat(20)));
+    expect(degradedSys.omittedCount).toBe(0);
+    expect(degradedMcp.omittedCount).toBe(0);
+    expect(degradedSys.shortCount).toBeGreaterThan(degradedMcp.shortCount);
+    expect(degradedSys.fullCount).toBeLessThan(degradedMcp.fullCount);
+
+    let liveGhosts: CindyGhostInfo[] = [
+      {
+        id: "art",
+        namespace: null,
+        name: "画图",
+        command: "画图",
+        recall: "画图与改图。",
+        tools: [],
+      },
+    ];
+    const getRosterItems = vi.fn(() => []);
+    const server = createCindyGhostsMcpServer(
+      fakeDeps({
+        getRosterItems,
+        listAwakeGhosts: async () => liveGhosts,
+      }),
+    ) as unknown as {
+      _registeredTools: Record<
+        string,
+        {
+          description?: string;
+          handler: (input: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }> }>;
+        } | undefined
+      >;
+    };
+
+    const listTool = server._registeredTools.ghost_list!;
+    const listDesc = listTool.description ?? "";
+    expect(getRosterItems).toHaveBeenCalledTimes(1);
+    expect(listDesc).not.toContain("<ghost-roster>");
+    expect(listDesc).not.toContain('"id":"art"');
+    expect(listDesc).toContain("直接用 ghost_info 精准查询");
+    expect(listDesc).toContain("不要为省事改用本机命令行或其他直连方式另起一套（如插件管理的设备、浏览器会话或账号）");
+
+    liveGhosts = [
+      ...liveGhosts,
+      {
+        id: "calendar",
+        namespace: null,
+        name: "日历",
+        command: "calendar",
+        recall: "查询日程。",
+        tools: [],
+      },
+    ];
+    const result = await listTool.handler({});
+    const payload = JSON.parse(result.content[0]!.text) as { ghosts: Array<{ id: string }> };
+    expect(payload.ghosts.map((item) => item.id)).toEqual(["art", "calendar"]);
   });
 
   it("system 段 builder 与 ghost_list 共用行格式且空清单不注入", async () => {
@@ -2854,17 +3001,166 @@ describe("portable legacy plugin media", () => {
   });
 });
 
-describe('personal community author MCP transport', () => {
+describe('Cindy MCP transport', () => {
   async function connected(deps: CindyGhostsMcpDeps) {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const server = createCindyGhostsMcpServer(deps);
-    const client = new Client({ name: 'personal-author-test', version: '1' });
+    const client = new Client({ name: 'cindy-tools-test', version: '1' });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st);
     await client.connect(ct);
     return { client, close: async () => { await client.close(); await server.close(); } };
   }
+
+  function payload(response: unknown, error = false) {
+    const result = CallToolResultSchema.parse(response);
+    if (error) expect(result.isError).toBe(true);
+    else expect(result.isError).toBeFalsy();
+    return parsePayload(result);
+  }
+
+  it('keeps progressive tools/list small and discloses categories, matches and full tool definitions', async ({ onTestFinished }) => {
+    const startup = {
+      name: 'ghost_library_find_23cd', ghostId: 'library', namespace: 'local', tool: 'find', description: 'Find books',
+      inputSchema: prepareStartupGhostToolInputSchema({ type: 'object', properties: { query: { type: 'string' } } })!,
+    };
+    const deps = fakeDeps({ startupTools: [startup], searchMarket: async () => ({ ok: true, plugins: [] }) });
+    const flat = await connected(deps);
+    onTestFinished(flat.close);
+    const { client, close } = await connected({ ...deps, progressiveDisclosure: true });
+    onTestFinished(close);
+    const full = await flat.client.listTools();
+    const compact = await client.listTools();
+    expect(compact.tools.map(tool => tool.name).sort()).toEqual(['call_tool', startup.name, 'list_tools']);
+    expect(Buffer.byteLength(JSON.stringify(compact), 'utf8')).toBeLessThan(Buffer.byteLength(JSON.stringify(full), 'utf8') / 4);
+
+    const list = (args?: Record<string, string>) => client.callTool({ name: 'list_tools', arguments: args });
+    expect(payload(await list())).toMatchObject({ ok: true, categories: [
+      { name: 'plugins', tool_count: 4 },
+      { name: 'market', tool_count: 2 },
+      { name: 'media', tool_count: 4 },
+      { name: 'forge', tool_count: 6 },
+      { name: 'contribution', tool_count: 9 },
+    ] });
+    const forge = full.tools.filter(tool => tool.name.startsWith('ghost_forge_'));
+    expect(payload(await list({ category: 'forge' })).tools).toEqual(forge.map(({ name, description }) => ({ name, description })));
+    const matches = payload(await list({ query: 'ghost_info' })).tools;
+    expect(matches).toContainEqual(expect.objectContaining({ name: 'ghost_info', category: 'plugins' }));
+    expect(matches).toEqual(full.tools
+      .filter(tool => tool.name.includes('ghost_info') || tool.description?.includes('ghost_info'))
+      .map(({ name, description }) => ({ name, description, category: expect.any(String) })));
+    const ghostCall = full.tools.find(tool => tool.name === 'ghost_call')!;
+    expect(payload(await list({ name: 'ghost_call' })).tool).toEqual({
+      name: 'ghost_call', category: 'plugins', description: ghostCall.description,
+      inputSchema: { ...ghostCall.inputSchema, $schema: expect.any(String) },
+    });
+    expect(payload(await list({ name: 'nonexistent' }), true)).toMatchObject({ errorCode: 'NOT_FOUND' });
+  });
+
+  it('discloses all 33 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
+    const deliverFiles = vi.fn(async (files: { path: string; title?: string }[]) => ({ ok: true, delivered: files }));
+    const fullDeps = fakeDeps({
+      searchMarket: async () => ({ ok: true, plugins: [] }),
+      installMarket: async () => ({ ok: true }),
+      updateMarket: async () => ({ ok: true }),
+      uninstallPlugin: async () => ({ ok: true }),
+      pluginSettings: async () => ({ ok: true }),
+      pluginOperationReceipt: async () => ({ ok: true }),
+      pluginAutomationHost: async () => ({ ok: true }),
+      connectAccount: async () => ({ ok: true }),
+      forgeSimulate: async () => ({ ok: true }),
+      deliverFiles,
+    });
+    const flat = await connected(fullDeps);
+    onTestFinished(flat.close);
+    const progressive = await connected({ ...fullDeps, progressiveDisclosure: true });
+    onTestFinished(progressive.close);
+
+    const flatList = await flat.client.listTools();
+    const progressiveList = await progressive.client.listTools();
+    expect(flatList.tools).toHaveLength(33);
+    expect(progressiveList.tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
+    expect(progressiveList.tools.find(tool => tool.name === 'list_tools')?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+
+    const flatBytes = Buffer.byteLength(JSON.stringify(flatList), 'utf8');
+    const progressiveBytes = Buffer.byteLength(JSON.stringify(progressiveList), 'utf8');
+    expect(progressiveBytes).toBeLessThan(flatBytes / 4);
+
+    for (const flatTool of flatList.tools) {
+      const disclosed = payload(await progressive.client.callTool({
+        name: 'list_tools',
+        arguments: { name: flatTool.name },
+      }));
+      expect(disclosed).toEqual({
+        ok: true,
+        tool: {
+          name: flatTool.name,
+          category: expect.any(String),
+          description: flatTool.description,
+          inputSchema: { ...flatTool.inputSchema, $schema: expect.any(String) },
+        },
+      });
+    }
+
+    const delivered = payload(await progressive.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'deliver_files', args: { files: [{ path: 'a.txt' }] } },
+    }));
+    expect(delivered).toEqual({ ok: true, delivered: [{ path: 'a.txt' }] });
+    expect(deliverFiles).toHaveBeenCalledExactlyOnceWith([{ path: 'a.txt' }]);
+  });
+
+  it('dispatches progressive calls with request metadata and cancellation and rejects invalid or recursive calls', async ({ onTestFinished }) => {
+    const deps = fakeDeps({ progressiveDisclosure: true });
+    const callGhostTool = vi.spyOn(deps, 'callGhostTool');
+    const { client, close } = await connected(deps);
+    onTestFinished(close);
+    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
+    const call = (name: string, args?: Record<string, unknown>) => client.callTool({
+      name: 'call_tool', arguments: args === undefined ? { name } : { name, args },
+    });
+    expect(payload(await call('ghost_list'))).toMatchObject({ ok: true, ghosts: [ART_GHOST] });
+    const target = { ghost_id: 'art', tool: 'gen_image' };
+    for (const args of [{ ...target, arguments: {} }, { ghost_id: 'art' }]) {
+      expect(payload(await call('ghost_call', args), true)).toMatchObject({
+        errorCode: 'INVALID_ARGS', inputSchema: { type: 'object', required: ['ghost_id', 'tool'], additionalProperties: false },
+      });
+    }
+    for (const name of ['nonexistent', 'call_tool', 'list_tools']) {
+      expect(payload(await call(name), true)).toMatchObject({ errorCode: 'NOT_FOUND' });
+    }
+    expect(callGhostTool).not.toHaveBeenCalled();
+
+    const args = { prompt: 'sunrise' };
+    const request = {
+      name: 'call_tool', arguments: { name: 'ghost_call', args: { ...target, args } },
+      _meta: { 'claudecode/toolUseId': 'toolu_progressive' },
+    };
+    expect(payload(await client.callTool(request))).toMatchObject({ ok: true, result: { done: true } });
+    expect(callGhostTool).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ghostId: 'art', tool: 'gen_image', args, agentToolUseId: 'toolu_progressive', signal: expect.any(AbortSignal),
+    }));
+
+    const started = Promise.withResolvers<AbortSignal>();
+    callGhostTool.mockImplementationOnce(async ({ signal }) => {
+      if (!signal) throw new Error('Missing MCP cancellation signal');
+      started.resolve(signal);
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      return { ok: false, errorCode: 'INTERNAL', message: 'cancelled' };
+    });
+    const controller = new AbortController();
+    const pending = client.callTool(request, undefined, { signal: controller.signal });
+    const hostSignal = await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toBeDefined();
+    expect(hostSignal.aborted).toBe(true);
+  });
 
   it('rejects misplaced ghost_call arguments before invoking the plugin', async () => {
     const callGhostTool = vi.fn<CindyGhostsMcpDeps['callGhostTool']>(async ({ args }) => ({ ok: true, result: args }));
@@ -2952,9 +3248,16 @@ describe('personal community author MCP transport', () => {
         ['ghost_contribution_status', { local_id: 'original-operation' }],
         ['ghost_contribution_stop', { local_id: 'original-operation' }],
         ['ghost_cancel_plugin_review', { plugin_id: 'plugin-1', release_id: 'release-1', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z' }],
+        ['ghost_delist_plugin', { plugin_id: 'plugin-1', listing_revision: 'a'.repeat(64), reason: '发现安全隐患' }],
         ['ghost_my_plugins', { query: 'hello', filter: 'needs_action', cursor: 'list-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', cursor: 'history-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', submission_id: 'submission-1' }],
+        ['ghost_plugin_reviews', { action: 'inbox', watch: 'watch-1' }],
+        ['ghost_plugin_reviews', { action: 'list', plugin_id: 'plugin-1', unreplied: true, sort: 'activity', limit: 10, text_only: true, include_threads: false }],
+        ['ghost_plugin_reviews', { action: 'mine', plugin_id: 'plugin-1' }],
+        ['ghost_plugin_reviews', { action: 'thread', plugin_id: 'plugin-1', review_id: 'row', before: '42' }],
+        ['ghost_reply_to_review', { review_ref: 'plugin-1.row.89d37db6-56b0-40b3-84d7-d05c6868384a', text: 'A reply', anonymous: false }],
+        ['ghost_mark_review_read', { plugin_id: 'plugin-1', kind: 'review' }],
       ] as const) {
         expect((await transport.client.callTool({ name, arguments: args })).isError).not.toBe(true);
       }
@@ -2964,9 +3267,16 @@ describe('personal community author MCP transport', () => {
         { action: 'status', id: 'original-operation' },
         { action: 'cancel', id: 'original-operation' },
         { action: 'cancel-review', pluginId: 'plugin-1', release: { releaseId: 'release-1', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z' } },
+        { action: 'delist', pluginId: 'plugin-1', expectedListingRevision: 'a'.repeat(64), reason: '发现安全隐患' },
         { action: 'list', query: 'hello', filter: 'needs_action', cursor: 'list-cursor' },
         { action: 'detail', pluginId: 'plugin-1', cursor: 'history-cursor' },
         { action: 'submission', pluginId: 'plugin-1', submissionId: 'submission-1' },
+        { action: 'read-reviews', query: { action: 'inbox', watch: 'watch-1' } },
+        { action: 'read-reviews', query: { action: 'list', pluginId: 'plugin-1', unreplied: true, sort: 'activity', limit: 10, textOnly: true, includeThreads: false } },
+        { action: 'read-reviews', query: { action: 'mine', pluginId: 'plugin-1' } },
+        { action: 'read-reviews', query: { action: 'thread', pluginId: 'plugin-1', reviewId: 'row', before: '42' } },
+        { action: 'reply-to-review', reviewRef: 'plugin-1.row.89d37db6-56b0-40b3-84d7-d05c6868384a', text: 'A reply', anonymous: false },
+        { action: 'mark-review-read', pluginId: 'plugin-1', kind: 'review' },
       ]);
       expect(forgePublish).not.toHaveBeenCalled();
     } finally { await transport.close(); }
@@ -2987,6 +3297,12 @@ describe('personal community author MCP transport', () => {
         ['ghost_cancel_plugin_review', { plugin_id: 'plugin-1', release_id: 'r', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z', token: 'override' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', scope: 'organization' }],
         ['ghost_my_plugins', { submission_id: 'submission-without-plugin' }],
+        ['ghost_reply_to_review', { review_ref: 'fake', text: 'A reply', token: 'forged' }],
+        ['ghost_reply_to_review', { review_ref: 'fake', text: '   ' }],
+        ['ghost_reply_to_review', { review_ref: 'fake', text: 'ok', anonymous: 'yes' }],
+        ['ghost_plugin_reviews', { action: 'list' }],
+        ['ghost_plugin_reviews', { action: 'thread', plugin_id: 'plugin-1', review_id: 'row', before: '1', after: '2' }],
+        ['ghost_mark_review_read', { plugin_id: 'plugin-1', kind: 'public' }],
       ] as const) {
         expect((await transport.client.callTool({ name, arguments: args })).isError).toBe(true);
       }
@@ -3036,4 +3352,34 @@ it('routes model_decisions and model_rerank through MCP and returns their struct
     await client.callTool({ name: 'model_decisions', arguments: { action: 'request', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' } });
     expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'decisions', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
+});
+
+it('ghost_list reports remote_partial and sync-in-progress hint when online peers are still handshaking', async () => {
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts: async () => ({ plugins: [], partial: true }),
+    }),
+  );
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_partial).toBe(true);
+  expect(body.hint).toContain('仍在同步中');
+});
+
+it('ghost_list with explicit device="local" skips remote listing', async () => {
+  const listRemoteGhosts = vi.fn(async () => ({
+    plugins: [{ device: 'dev-b', ghost_id: 'feishu', namespace: null, name: '飞书', execution_note: 'remote' }],
+  }));
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts,
+    }),
+    { device: 'local' },
+  );
+  expect(listRemoteGhosts).not.toHaveBeenCalled();
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_ghosts).toBeUndefined();
 });
