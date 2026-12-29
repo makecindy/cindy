@@ -10353,6 +10353,68 @@ describe('codex proxy host', () => {
     expect(seededHistory.hasConversationSeed('conversation:conv-injected', 'PRODUCT_PROMPT')).toBe(true);
   });
 
+  it('gates JSON seed confirmation on accepted Responses results with their own top-level id', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+    const seededHistory = mockState.capturedSeededHistory!;
+    const startJsonSink = (reqId: number, threadId: string, conversationId = 'conv-json') => {
+      const sink = observer({
+        reqId, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test', status: 200,
+        requestHeaders: { 'thread-id': threadId },
+        responseHeaders: { 'content-type': 'application/json' },
+        requestBody: Buffer.from(JSON.stringify({
+          model: 'gpt-6.2',
+          conversation: { id: conversationId },
+          input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] }],
+        })),
+      });
+      seededHistory.stage(reqId, 'PRODUCT_PROMPT', `conversation:${conversationId}`);
+      return sink;
+    };
+
+    const sinkErrorEnvelope = startJsonSink(71, 'thread-json-error');
+    sinkErrorEnvelope?.onData?.(Buffer.from('{"error":{"type":"gateway_hiccup","message":"upstream reset"}}'));
+    sinkErrorEnvelope?.onEnd?.();
+    expect(seededHistory.hasConversationSeed('conversation:conv-json', 'PRODUCT_PROMPT')).toBe(false);
+
+    const sinkTypedError = startJsonSink(72, 'thread-json-typed');
+    sinkTypedError?.onData?.(Buffer.from('{"type":"error","error":{"message":"boom"}}'));
+    sinkTypedError?.onEnd?.();
+    expect(seededHistory.hasConversationSeed('conversation:conv-json', 'PRODUCT_PROMPT')).toBe(false);
+
+    const sinkNullErrorField = startJsonSink(73, 'thread-json-null');
+    sinkNullErrorField?.onData?.(Buffer.from('{"id":"resp_json_ok","object":"response","error":null,"status":"completed"}'));
+    sinkNullErrorField?.onEnd?.();
+    expect(seededHistory.hasResponseSeed('resp_json_ok', 'PRODUCT_PROMPT')).toBe(true);
+
+    const oversizedPad = '"' + 'x'.repeat(2 * 1024 * 1024) + '"';
+    const sinkMetadataId = startJsonSink(74, 'thread-json-meta');
+    sinkMetadataId?.onData?.(Buffer.from(
+      `{"object":"response","metadata":{"id":"resp_parent"},"id":"resp_child","status":"completed","output":${oversizedPad}}`,
+    ));
+    sinkMetadataId?.onEnd?.();
+    expect(seededHistory.hasResponseSeed('resp_child', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasResponseSeed('resp_parent', 'PRODUCT_PROMPT')).toBe(false);
+
+    const sinkOversizedError = startJsonSink(75, 'thread-json-oversized-error', 'conv-json-err');
+    sinkOversizedError?.onData?.(Buffer.from(
+      `{"object":"response","error":{"type":"gateway_hiccup"},"detail":${oversizedPad}}`,
+    ));
+    sinkOversizedError?.onEnd?.();
+    expect(seededHistory.hasConversationSeed('conversation:conv-json-err', 'PRODUCT_PROMPT')).toBe(false);
+
+    const sinkTruncatedId = startJsonSink(76, 'thread-json-truncated');
+    sinkTruncatedId?.onData?.(Buffer.from(`{"object":"response","note":"${'x'.repeat(16340)}","id":"resp_trunc`));
+    sinkTruncatedId?.onData?.(Buffer.from(`ated_id","output":"${'x'.repeat(2 * 1024 * 1024)}"}`));
+    sinkTruncatedId?.onEnd?.();
+    expect(seededHistory.hasResponseSeed('resp_truncated_id', 'PRODUCT_PROMPT')).toBe(false);
+  });
+
   it('clears registered prompts and disposes proxy handle on dispose', async () => {
     const dispose = vi.fn(async () => undefined);
     const host = await freshCodexProxyHost();

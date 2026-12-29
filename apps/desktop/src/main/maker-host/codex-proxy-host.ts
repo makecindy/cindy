@@ -3113,10 +3113,71 @@ function readSseSeedSignal(head: string): { terminalEvent: string | null; respon
   return { terminalEvent, responseId };
 }
 
-function readJsonHeadResponseId(head: string): string | null {
-  const ownId = /^\s*\{\s*"id"\s*:\s*"([^"]+)"/.exec(head)?.[1] ?? null;
-  if (ownId) return ownId;
-  return /"id"\s*:\s*"(resp_[^"]*)"/.exec(head)?.[1] ?? null;
+type JsonHeadSeedSignal = { responseId: string | null; errorEnvelopeSeen: boolean };
+
+function findClosingJsonQuote(head: string, openingQuoteIndex: number): number {
+  let escaped = false;
+  for (let index = openingQuoteIndex + 1; index < head.length; index += 1) {
+    const char = head[index];
+    if (escaped) {
+      escaped = false;
+    } else if (char === '\\') {
+      escaped = true;
+    } else if (char === '"') {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function skipJsonWhitespace(head: string, index: number): number {
+  while (index < head.length) {
+    const char = head[index];
+    if (char !== ' ' && char !== '\t' && char !== '\n' && char !== '\r') return index;
+    index += 1;
+  }
+  return index;
+}
+
+function readJsonHeadSeedSignal(head: string): JsonHeadSeedSignal {
+  let depth = 0;
+  let responseId: string | null = null;
+  let errorEnvelopeSeen = false;
+  let index = 0;
+  while (index < head.length) {
+    const char = head[index];
+    if (char === '{' || char === '[') {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (char === '}' || char === ']') {
+      depth -= 1;
+      index += 1;
+      continue;
+    }
+    if (char !== '"') {
+      index += 1;
+      continue;
+    }
+    const closingQuote = findClosingJsonQuote(head, index);
+    if (closingQuote < 0) break;
+    const token = head.slice(index + 1, closingQuote);
+    index = skipJsonWhitespace(head, closingQuote + 1);
+    if (depth !== 1 || head[index] !== ':') continue;
+    index = skipJsonWhitespace(head, index + 1);
+    if (token === 'id' && responseId === null && head[index] === '"') {
+      const valueEnd = findClosingJsonQuote(head, index);
+      if (valueEnd < 0) return { responseId: null, errorEnvelopeSeen };
+      responseId = head.slice(index + 1, valueEnd);
+      index = valueEnd + 1;
+      continue;
+    }
+    if (token === 'error' && !head.startsWith('null', index) && !head.startsWith('false', index)) {
+      errorEnvelopeSeen = true;
+    }
+  }
+  return { responseId, errorEnvelopeSeen };
 }
 
 function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
@@ -3392,12 +3453,15 @@ function createCodexResponseObserver(seededHistory: InstructionsSeededHistory): 
           return;
         }
         if (oversizedJson) {
-          acceptSeed(readJsonHeadResponseId(jsonHead));
+          const headSignal = readJsonHeadSeedSignal(jsonHead);
+          if (headSignal.responseId && !headSignal.errorEnvelopeSeen) acceptSeed(headSignal.responseId);
           return;
         }
         const body = parseJsonObject(text + utf8Decoder.end());
         if (!body) return;
-        acceptSeed(readProviderResponseMeta(body).responseId ?? null);
+        const jsonErrorEnvelope = Boolean(body.error) || body.type === 'error';
+        const jsonSeedResponseId = readProviderResponseMeta(body).responseId;
+        if (jsonSeedResponseId && !jsonErrorEnvelope) acceptSeed(jsonSeedResponseId);
         done = logProviderServiceTier(ctx, body);
       },
       onError: (err) => {
