@@ -25,13 +25,14 @@ import { captureSessionCreationCancellation, cleanupSessionRuntimeForTerminalSta
 import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
 import { withWorktreeMutation } from './createUserSession.js';
 import { readSessionWorktreeResources } from './sessionWorkingDirMove.js';
-import { physicalWorktreeKey } from '../../worktree/resourceLock.js';
+import { physicalWorktreeKey, withRetainedWorktreeLock } from '../../worktree/resourceLock.js';
 import { notifyWorktreeRecycleOpportunity } from '../../worktree/recycleEvents.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { createLogger } from '../../logger.js';
 
 const log = createLogger('sessions');
 type Check = () => void;
+type RetainedWorktree = Parameters<AccountRecordPorts['patch']>[2]['retainedWorktree'];
 type Lock = AccountRecordPorts['withSessionLock'];
 type Status = 'archived' | 'active' | 'deleted' | undefined;
 type Updated = ReturnType<typeof sessionToCamel>;
@@ -79,11 +80,14 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
     deleteTarget?: SessionDeleteTarget,
     resumingLinkedClose = false,
     delivery?: Check,
+    retainedWorktree?: RetainedWorktree,
   ): Promise<T> {
     const write = async () => {
       const resources = status === undefined ? [] : await readSessionWorktreeResources(db, sessionId);
       if (requireNoWorktree && resources.length > 0) throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
-      const physicalResources = await Promise.all(resources.map(physicalWorktreeKey));
+      if (retainedWorktree && (resources.some(value => value !== retainedWorktree.path) || (status !== 'archived' && status !== 'deleted')))
+        throwIpcError('PRECONDITION_FAILED', 'Worktree registration changed');
+      const physicalResources = retainedWorktree ? [] : await Promise.all(resources.map(physicalWorktreeKey));
       const mutate = async () => {
         beforeWrite?.();
         if (status === 'deleted') await assertDeleteTargetInDb(db, sessionId, deleteTarget);
@@ -130,6 +134,10 @@ export function createStatusWriteLock(requestWorktreeRecycle: Recycle, withSessi
         for (const resource of physicalResources) notifyWorktreeRecycleOpportunity(resource);
         return result;
       };
+      if (retainedWorktree) return withRetainedWorktreeLock(retainedWorktree.path, async () => {
+        await retainedWorktree.verify();
+        return mutate();
+      });
       return withWorktreeMutation(resources, mutate);
     };
     if (status === undefined || alreadyLocked) return write();
@@ -441,6 +449,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       projectGuard?: ProjectArchiveGuard;
       markHandledSilent?: boolean;
       preserveFiles?: boolean;
+      retainedWorktree?: RetainedWorktree;
       linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> };
     } = {},
   ): Promise<ReturnType<typeof sessionToCamel>> {
@@ -634,7 +643,7 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
           await effects.closeShared(sessionId, dbClient, options.beforeWrite);
         }
         return sessionToCamel(row);
-      }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive), options.delivery);
+      }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive), options.delivery, options.retainedWorktree);
       options.delivery?.();
       if (pinOnly && !pinChanged) return updated;
       const linkedClosed = options.linkedArchive && await options.linkedArchive.finish() !== false;

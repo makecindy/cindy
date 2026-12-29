@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
+import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { withWorktreeGitAdmission } from '../../../../desktop/src/main/worktree/gitExec.js';
@@ -33,6 +34,15 @@ export interface RecordRecycleSources {
 
 function refused(message: string): never {
   return throwIpcError('PRECONDITION_FAILED', message);
+}
+
+function initialDirectoryId(directory: string) {
+  try {
+    return directoryId(directory) ?? (directoryId(path.parse(directory).root) ? null : undefined);
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'EBUSY', 'EIO', 'ENODEV', 'ENXIO', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+    throw error;
+  }
 }
 
 function directoryId(directory: string) {
@@ -75,23 +85,32 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
   };
   write();
 
-  function bind(sessionId: string, meta: WorktreeMeta, guard: Check) {
+  function bind(sessionId: string, meta: WorktreeMeta, guard: Check, recheck: boolean) {
     const { generation: originalGeneration, path: directory, baseRepo } = meta;
     if (!originalGeneration || meta.sessionId !== sessionId || meta.ownerStamp?.dataOwnerId !== ownerId ||
       !path.isAbsolute(directory) || !path.isAbsolute(baseRepo)) refused('Unproven worktree registration');
     const parent = path.dirname(directory);
-    const repoId = directoryId(baseRepo);
-    const parentId = directoryId(parent);
-    const originalDirectory = directoryId(directory);
-    if (!repoId || !parentId) refused('Missing worktree parent');
-    function check() {
+    const [repoId, parentId, originalDirectory] = [baseRepo, parent, directory].map(initialDirectoryId);
+    function checkRegistration() {
       write();
       guard();
       if (sources.busy(sessionId)) refused('Session is busy');
       const row = getForRead(sessionId);
       if (row?.generation !== originalGeneration || row?.path !== directory || row.baseRepo !== baseRepo ||
-        row.ownerStamp?.dataOwnerId !== ownerId || row.pendingSessionTransfer ||
-        directoryId(baseRepo) !== repoId || directoryId(parent) !== parentId)
+        row.ownerStamp?.dataOwnerId !== ownerId || row.pendingSessionTransfer)
+        refused('Worktree registration changed');
+    }
+    if (!repoId || !parentId || originalDirectory === undefined || (!originalDirectory && !meta.pendingCommit)) {
+      checkRegistration();
+      if (readWorktreesForRead(profileDir).some(entry => entry.sessionId !== sessionId && path.resolve(entry.path) === directory))
+        refused('Worktree has another registration');
+      const unavailable = [repoId, parentId, originalDirectory].includes(undefined);
+      if (!recheck) createLogger('host-record-recycle').warn(unavailable ? 'WORKTREE_DIRECTORY_UNAVAILABLE' : 'WORKTREE_DIRECTORY_MISSING');
+      return null;
+    }
+    function check() {
+      checkRegistration();
+      if (directoryId(baseRepo) !== repoId || directoryId(parent) !== parentId)
         refused('Worktree registration changed');
       const actual = directoryId(directory);
       if (actual !== null && actual !== originalDirectory) refused('Worktree directory changed');
@@ -188,7 +207,7 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
   }
 
   return {
-    prepare(sessionId: string, resources: readonly string[], guard: Check) {
+    prepare(sessionId: string, resources: readonly string[], guard: Check, recheck = false) {
       write();
       guard();
       if (sources.busy(sessionId)) refused('Session is busy');
@@ -199,7 +218,7 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
       }
       if (resources.some(value => path.resolve(value) !== path.resolve(meta.path)))
         refused('Unexpected worktree resource');
-      return bind(sessionId, meta, guard);
+      return bind(sessionId, meta, guard, recheck);
     },
   };
 }

@@ -47,6 +47,7 @@ export interface AccountRecordPorts {
   patch(id: string, patch: RecordData, options: {
     routeLockHeld: boolean; beforeWrite: Check; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard;
     preserveFiles?: boolean;
+    retainedWorktree?: { path: string; verify(): Promise<void> };
   }): Promise<unknown>;
   projectMembers(request: ProjectArchiveRequest, remote: boolean): Promise<(ProjectArchiveMember & ProjectArchiveGuard)[]>;
   busy(id: string): boolean;
