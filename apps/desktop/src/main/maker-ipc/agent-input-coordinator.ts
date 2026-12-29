@@ -9559,6 +9559,23 @@ export class AgentInputCoordinator {
           } else {
             this.notifyRejectedUserTurn(sessionId, head);
           }
+        } else if (
+          !stopRequested &&
+          !latest.autoResumePending &&
+          !deliveryUncertain &&
+          !isTurnDispatchUnconfirmedError(err) &&
+          !head.orcaReportDelivery
+        ) {
+          const startupSignals = { reason: 'LAZY_CREATE_FAILED' };
+          const takeover = this.isResumableTurnErrorCandidate(sessionId, latest.error ?? undefined, startupSignals, head)
+            ? this.notifyResumableTurnError(sessionId, head, latest.error ?? undefined, startupSignals, false)
+            : null;
+          if (takeover) {
+            latest.autoResumePending = takeover;
+            latest.autoResumeAttemptToken = takeover.sessionTotal;
+          } else {
+            this.notifyRejectedUserTurn(sessionId, head);
+          }
         } else {
           this.notifyRejectedUserTurn(sessionId, head);
         }
@@ -9602,7 +9619,17 @@ export class AgentInputCoordinator {
         latest, sharedSessionReconnectUndispatched ? null : head, { persistedFailure: !rewound, undispatched: true },
       ) === 'dropped-scheduler';
       latest.activeTurn = null;
-      const recovering = !rewound && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, head, errorMessage(err), err);
+      const recovering = !rewound && (
+        this.recoverPersistedSchedulerPreparation(sessionId, latest, active, head, errorMessage(err), err)
+        || this.recoverPersistedUndispatchedStartupFailure(
+          sessionId,
+          latest,
+          head,
+          errorMessage(err),
+          err,
+          stopRequested || deliveryUncertain,
+        )
+      );
       for (const item of items) {
         this.notifyRejectedUserTurn(sessionId, item);
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', errorMessage(err));
@@ -10057,7 +10084,16 @@ export class AgentInputCoordinator {
     }) === 'dropped-scheduler';
     const recovering = !rewoundScheduler && !cancelledByUserBoundary
       && !startupActionRequired
-      && this.recoverPersistedSchedulerPreparation(sessionId, latest, active, item, message, result);
+      && (this.recoverPersistedSchedulerPreparation(sessionId, latest, active, item, message, result)
+        || this.recoverPersistedUndispatchedStartupFailure(
+          sessionId,
+          latest,
+          item,
+          message,
+          result,
+          stopRequested || noAutomaticReplay || cancelledBeforeDispatch,
+          result.kind === 'host-send' ? result.code : undefined,
+        ));
     if (!cancelledByUserBoundary) this.notifyRejectedUserTurn(sessionId, item);
     this.notifyUndispatchedUserTurn(
       sessionId,
@@ -11838,6 +11874,43 @@ export class AgentInputCoordinator {
       this.setActiveTurnRecovery(state, item, { persistedFailure: true });
       return false;
     }
+    state.error = null;
+    state.autoResumePending = takeover;
+    state.autoResumeAttemptToken = takeover.sessionTotal;
+    return true;
+  }
+
+  private recoverPersistedUndispatchedStartupFailure(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    message: string,
+    outcome: unknown,
+    blocked: boolean,
+    hostSendCode?: string,
+  ): boolean {
+    if (
+      blocked ||
+      state.queueAbortPending ||
+      state.autoResumePending ||
+      item.orcaReportDelivery ||
+      state.recovery?.kind !== 'active-turn' ||
+      isTurnDispatchUnconfirmedError(outcome)
+    ) {
+      return false;
+    }
+    const failure = outcome as { code?: unknown; reason?: unknown } | null;
+    if (
+      failure?.code === 'PRECONDITION_FAILED' ||
+      failure?.reason === 'cancelled-before-dispatch' ||
+      message.startsWith('[SEND_CANCELLED_BEFORE_DISPATCH]')
+    ) {
+      return false;
+    }
+    const signals = { reason: hostSendCode || 'LAZY_CREATE_FAILED' };
+    if (!this.isResumableTurnErrorCandidate(sessionId, message, signals, item)) return false;
+    const takeover = this.notifyResumableTurnError(sessionId, item, message, signals, false);
+    if (!takeover) return false;
     state.error = null;
     state.autoResumePending = takeover;
     state.autoResumeAttemptToken = takeover.sessionTotal;
