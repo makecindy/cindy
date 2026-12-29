@@ -846,8 +846,8 @@ export function computeCapacityEstimate(
   const totalPricedTokens = keptPricedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
   const totalWeighted = keptWeightedSamples.reduce((sum, sample) => sum + finitePositive(sample.weightedTokens), 0);
   const totalWeightedRawTokens = keptWeightedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
-  const totalLocalTokens = valid.reduce((sum, sample) => sum + sample.tokens, 0);
-  const totalLocalCacheRead = valid.reduce((sum, sample) => sum + sample.cacheReadTokens, 0);
+  const totalBasisTokens = basis.kept.reduce((sum, sample) => sum + sample.tokens, 0);
+  const totalBasisCacheRead = basis.kept.reduce((sum, sample) => sum + sample.cacheReadTokens, 0);
 
   const fullTokens =
     fullUsd !== null && totalPricedUsd > 0 && totalPricedTokens > 0
@@ -856,7 +856,7 @@ export function computeCapacityEstimate(
         ? Math.round(fullWeightedTokens * (totalWeightedRawTokens / totalWeighted))
         : null;
   const cacheReadRatio =
-    totalLocalTokens > 0 ? clamp(totalLocalCacheRead / totalLocalTokens, 0, 1) : null;
+    totalBasisTokens > 0 ? clamp(totalBasisCacheRead / totalBasisTokens, 0, 1) : null;
   const remainingUsd = liveRemaining !== null && fullUsd !== null ? fullUsd * (liveRemaining / 100) : null;
   const remainingTokens =
     liveRemaining !== null && fullTokens !== null

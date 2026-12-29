@@ -30,6 +30,7 @@ function fakeRegistry(rows: TabRecord[], wcMap: Map<string, WebContents>): FakeR
     listAll: () => rows.slice(),
     listBySession: (sid: string) => rows.filter((r) => r.sessionId === sid),
     getWebContentsByTabId: (tabId: string) => wcMap.get(tabId) ?? null,
+    findByWebContentsId: (webContentsId: number) => rows.find((r) => r.webContentsId === webContentsId) ?? null,
     listPinned: () => (activePinLeases.size > 0 ? ['t1'] : []),
     isPinned: () => activePinLeases.size > 0,
     pin: (tabId: string) => {
@@ -2139,7 +2140,7 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         sessionListeners.get(event)?.delete(listener);
       },
     };
-    const downloadURL = vi.fn((url: string) => {
+    const downloadURL = vi.fn((url: string, target: WebContents = wc) => {
       let doneListener: ((...args: unknown[]) => void) | undefined;
       const item = {
         getFilename: () => 'page-resource.bin',
@@ -2147,19 +2148,22 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         getMimeType: () => 'application/octet-stream',
         getTotalBytes: () => 4,
         getReceivedBytes: () => 4,
-        setSavePath: (filePath: string) => writeFileSync(filePath, 'data'),
+        setSavePath: vi.fn((filePath: string) => writeFileSync(filePath, 'data')),
         cancel: vi.fn(),
         on: vi.fn(),
         once: (event: string, listener: (...args: unknown[]) => void) => {
           if (event === 'done') doneListener = listener;
         },
       };
+      const event = { preventDefault: vi.fn() };
       for (const listener of sessionListeners.get('will-download') ?? []) {
-        listener({}, item, wc);
+        listener(event, item, target);
       }
       setTimeout(() => doneListener?.({}, 'completed'), 0);
+      return { event, item };
     });
     Object.assign(wc, {
+      id: 101,
       once: vi.fn(),
       session,
       downloadURL,
@@ -2685,6 +2689,26 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         result: { started: true },
         downloads: [{ state: 'completed' }],
       });
+      await env.backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels an uncaptured download only on a tab registered to the agent session (#24615)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-uncaptured-download-'));
+    try {
+      const env = buildPageEnv({ uploadRoot: root });
+      await env.backend.call({ action: 'act', targetId: 't1', request: { kind: 'evaluate', fn: '1' } } as never);
+      const userTab = { ...env.wc, id: 202 } as unknown as WebContents;
+
+      const fromUserTab = env.downloadURL('https://example.test/user-download', userTab);
+      const fromAgentTab = env.downloadURL('https://example.test/agent-download');
+
+      expect(fromUserTab.event.preventDefault).not.toHaveBeenCalled();
+      expect(fromUserTab.item.setSavePath).not.toHaveBeenCalled();
+      expect(fromUserTab.item.cancel).not.toHaveBeenCalled();
+      expect(fromAgentTab.event.preventDefault).toHaveBeenCalledTimes(1);
       await env.backend.dispose();
     } finally {
       await fs.rm(root, { recursive: true, force: true });
@@ -3242,5 +3266,826 @@ describe('RsbWebviewBackend — early console capture', () => {
     const con = await backend.call({ action: 'console', targetId: 't1' } as never);
     expect(con.ok).toBe(true);
     expect((con.data as { messages: unknown[] }).messages).toEqual([]);
+  });
+});
+
+describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
+  const withDestroyedLifecycle = (wc: ReturnType<typeof fakeWc>) => {
+    let attached = false;
+    return Object.assign(wc, {
+      on: vi.fn(),
+      once: vi.fn(),
+      removeListener: vi.fn(),
+      executeJavaScript: vi.fn(async () => ({ ok: true })),
+      debugger: {
+        isAttached: () => attached,
+        attach: () => {
+          attached = true;
+        },
+        detach: () => {
+          attached = false;
+        },
+        sendCommand: vi.fn(async () => ({})),
+        on: vi.fn(),
+        removeListener: vi.fn(),
+      },
+    });
+  };
+
+  it('activates control glow, switches targets cleanly, clears cursor on navigate, and clears on session end or dispose', async () => {
+    const wc1 = withDestroyedLifecycle(fakeWc({ url: 'https://one.test' }));
+    const wc2 = withDestroyedLifecycle(fakeWc({ url: 'https://two.test' }));
+    const wcById = new Map<number, WebContents>([
+      [101, wc1 as unknown as WebContents],
+      [102, wc2 as unknown as WebContents],
+    ]);
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => wcById.get(id) ?? null,
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+    realRegistry.report({ sessionId: 's1', tabId: 't2', webContentsId: 102 });
+
+    const events: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => events.push(event));
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    await backend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 42, y: 84 },
+    } as never);
+
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+    expect(events).toContainEqual({ kind: 'control-state', tabId: 't1', active: true });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't1',
+        cursor: expect.objectContaining({ x: 42, y: 84, action: 'click', pressed: true }),
+      }),
+    );
+
+    await backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      url: 'https://next.test',
+    } as never);
+    expect(events).toContainEqual({ kind: 'cursor-clear', tabId: 't1' });
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    await backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't2',
+      url: 'https://two-next.test',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+    expect(realRegistry.isAutomationControlled('t2')).toBe(true);
+
+    backend.clearSessionMarks('s1');
+    expect(realRegistry.isAutomationControlled('t2')).toBe(false);
+
+    await backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't2',
+      url: 'https://two-final.test',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t2')).toBe(true);
+
+    await backend.dispose();
+    expect(realRegistry.isAutomationControlled('t2')).toBe(false);
+  });
+
+  it('auto-clears control state after controlIdleMs when no session turn-end arrives', async () => {
+    vi.useFakeTimers();
+    try {
+      const wc = withDestroyedLifecycle(fakeWc({ url: 'https://idle.test' }));
+      const realRegistry = new TabRegistry({
+        lookupWebContents: (id) => (id === 101 ? (wc as unknown as WebContents) : null),
+        logger: logger(),
+      });
+      realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+
+      const backend = new RsbWebviewBackend({
+        registry: realRegistry,
+        getActiveSessionId: () => 's1',
+        bridge: { getHostWebContents: () => null, logger: logger() },
+        controlIdleMs: 500,
+        logger: logger(),
+      });
+
+      await backend.call({
+        action: 'navigate',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+        url: 'https://idle-next.test',
+      } as never);
+      expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+      vi.advanceTimersByTime(500);
+      expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+      await backend.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates lingering control releasers on dispose so replacement backend keeps glow and cursor events', async () => {
+    let releaseDelayedClick: (() => void) | null = null;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recovery.test' }));
+    let firstClickBlocked = false;
+    wc.executeJavaScript = vi.fn(async () => {
+      if (!firstClickBlocked) {
+        firstClickBlocked = true;
+        await new Promise<void>((resolve) => {
+          releaseDelayedClick = resolve;
+        });
+      }
+      return { ok: true };
+    });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 101 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 101 });
+
+    const firstBackend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      disposeGraceMs: 0,
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingCall = firstBackend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 50, y: 60 },
+    } as never);
+    await vi.waitFor(() => expect(releaseDelayedClick).not.toBeNull());
+
+    await firstBackend.dispose();
+    expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+
+    const replacementEvents: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => replacementEvents.push(event));
+
+    const replacementBackend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    await replacementBackend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      url: 'https://replacement.test',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    releaseDelayedClick!();
+    await pendingCall;
+
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    await replacementBackend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 80, y: 90 },
+    } as never);
+    expect(replacementEvents).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't1',
+        cursor: expect.objectContaining({ x: 80, y: 90, action: 'click', pressed: true }),
+      }),
+    );
+
+    await replacementBackend.dispose();
+  });
+
+  it('scales recipe mouse cursor coordinates by guestZoom / ownerZoom including native popup owners', async () => {
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recipe.test' }));
+    Object.assign(wc, {
+      id: 202,
+      getZoomFactor: () => 1.5,
+    });
+    (wc as unknown as { debugger: { sendCommand: ReturnType<typeof vi.fn> } }).debugger.sendCommand = vi.fn(
+      async (method: string) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+        }
+        return {};
+      },
+    );
+    const ownerWc = {
+      id: 1,
+      getZoomFactor: () => 1.25,
+      isDestroyed: () => false,
+    } as unknown as WebContents;
+
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 202 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-popup', webContentsId: 202 });
+
+    const events: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => events.push(event));
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      getNativePopupOwnerWebContents: (id) => (id === 202 ? ownerWc : null),
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const beginRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-popup',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as never);
+    expect(beginRes.ok).toBe(true);
+    const recipeSessionId = (beginRes.data as { sessionId: string }).sessionId;
+
+    const clickRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-popup',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 100, y: 200 },
+      },
+    } as never);
+    expect(clickRes.ok).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't-popup',
+        cursor: expect.objectContaining({ x: 120, y: 240, action: 'click', pressed: true }),
+      }),
+    );
+
+    await backend.dispose();
+  });
+
+  it('reacquires automation control lease after registry release and re-report', async () => {
+    const wc1 = withDestroyedLifecycle(fakeWc({ url: 'https://first.test' }));
+    const wc2 = withDestroyedLifecycle(fakeWc({ url: 'https://reattached.test' }));
+    Object.assign(wc1, { id: 301 });
+    Object.assign(wc2, { id: 302 });
+    const wcById = new Map<number, WebContents>([
+      [301, wc1 as unknown as WebContents],
+      [302, wc2 as unknown as WebContents],
+    ]);
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => wcById.get(id) ?? null,
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 301 });
+
+    const events: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => events.push(event));
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const firstShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+    } as never);
+    expect(firstShot.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    realRegistry.release('t1');
+    expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 302 });
+
+    const secondShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+    } as never);
+    expect(secondShot.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+
+    await backend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 32, y: 48 },
+    } as never);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't1',
+        cursor: expect.objectContaining({ x: 32, y: 48, action: 'click', pressed: true }),
+      }),
+    );
+
+    await backend.dispose();
+  });
+
+  it('preserves pressed drag feedback and clears pressed cursor on recipe mouse dispatch failure', async () => {
+    let failPress = false;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recipe-drag.test' }));
+    Object.assign(wc, { id: 303 });
+    (wc as unknown as { debugger: { sendCommand: ReturnType<typeof vi.fn> } }).debugger.sendCommand = vi.fn(
+      async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'Page.getLayoutMetrics') {
+          return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 } };
+        }
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mousePressed' && failPress) {
+          throw new Error('debugger detached during mousePressed');
+        }
+        return {};
+      },
+    );
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 303 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-drag', webContentsId: 303 });
+
+    const events: Array<{ kind: string; tabId: string; cursor?: Record<string, unknown> }> = [];
+    realRegistry.onAutomationFeedback((event) => {
+      events.push(event as { kind: string; tabId: string; cursor?: Record<string, unknown> });
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const beginRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as never);
+    expect(beginRes.ok).toBe(true);
+    const recipeSessionId = (beginRes.data as { sessionId: string }).sessionId;
+
+    await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 40, y: 50, button: 'left', clickCount: 1 },
+      },
+    } as never);
+    await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseMoved', x: 140, y: 150, button: 'left', buttons: 1 },
+      },
+    } as never);
+    await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseReleased', x: 140, y: 150, button: 'left', clickCount: 1 },
+      },
+    } as never);
+
+    const dragCursors = events
+      .filter((event) => event.kind === 'cursor')
+      .map((event) => ({
+        x: event.cursor?.x,
+        y: event.cursor?.y,
+        action: event.cursor?.action,
+        pressed: event.cursor?.pressed,
+      }));
+    expect(dragCursors).toEqual([
+      { x: 40, y: 50, action: 'click', pressed: true },
+      { x: 140, y: 150, action: 'drag', pressed: true },
+      { x: 140, y: 150, action: 'drag', pressed: false },
+    ]);
+
+    events.length = 0;
+    failPress = true;
+    const failedRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-drag',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 60, y: 70, button: 'left', clickCount: 1 },
+      },
+    } as never);
+    expect(failedRes.ok).toBe(false);
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't-drag',
+        cursor: expect.objectContaining({ x: 60, y: 70, action: 'click', pressed: true }),
+      }),
+      { kind: 'cursor-clear', tabId: 't-drag' },
+    ]);
+
+    await backend.dispose();
+  });
+
+  it('invalidates pending open and focus control claims when clearSessionMarks runs mid-flight', async () => {
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://pending-claim.test' }));
+    Object.assign(wc, { id: 304 });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 304 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-pending', webContentsId: 304 });
+
+    let resolveFocus!: (value: { reqId: string; ok: true; tabId: string }) => void;
+    dispatchTabOpSpy.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFocus = resolve; }),
+    );
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingFocus = backend.call({
+      action: 'focus',
+      __mcpSessionId: 's1',
+      targetId: 't-pending',
+    } as never);
+
+    backend.clearSessionMarks('s1');
+    resolveFocus({ reqId: 'req-1', ok: true, tabId: 't-pending' });
+
+    const focusRes = await pendingFocus;
+    expect(focusRes.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-pending')).toBe(false);
+
+    dispatchTabOpSpy.mockResolvedValueOnce({ reqId: 'req-2', ok: true, tabId: 't-pending' });
+    const nextFocus = await backend.call({
+      action: 'focus',
+      __mcpSessionId: 's1',
+      targetId: 't-pending',
+    } as never);
+    expect(nextFocus.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-pending')).toBe(true);
+
+    await backend.dispose();
+  });
+
+  it('retires already-claimed in-flight navigation control immediately on clearSessionMarks while preserving newer claims', async () => {
+    let markLoadStarted!: () => void;
+    const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+    let resolveLoad!: () => void;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://before.test' }));
+    Object.assign(wc, {
+      id: 305,
+      loadURL: vi.fn(() => {
+        markLoadStarted();
+        return new Promise<void>((resolve) => { resolveLoad = resolve; });
+      }),
+    });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 305 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-slow', webContentsId: 305 });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingNav = backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't-slow',
+      url: 'https://slow.test',
+    } as never);
+    await loadStarted;
+
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(true);
+
+    backend.clearSessionMarks('s1');
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(false);
+
+    const newTurnShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't-slow',
+    } as never);
+    expect(newTurnShot.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(true);
+
+    resolveLoad();
+    const navRes = await pendingNav;
+    expect(navRes.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-slow')).toBe(true);
+
+    await backend.dispose();
+  });
+
+  it('retains feedback claim across deferred dialog barrier so pressed release is delivered', async () => {
+    let attached = false;
+    const dbgListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://dialog-cursor.test' }));
+    Object.assign(wc, {
+      id: 306,
+      debugger: {
+        isAttached: () => attached,
+        attach: vi.fn(() => { attached = true; }),
+        detach: vi.fn(() => { attached = false; }),
+        sendCommand: vi.fn(async () => ({})),
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          const group = dbgListeners.get(event) ?? new Set();
+          group.add(listener);
+          dbgListeners.set(event, group);
+        },
+        removeListener: (event: string, listener: (...args: unknown[]) => void) => {
+          dbgListeners.get(event)?.delete(listener);
+        },
+      },
+    });
+    const emitDebuggerMessage = (method: string, params: Record<string, unknown>) => {
+      for (const listener of dbgListeners.get('message') ?? []) {
+        listener({}, method, params);
+      }
+    };
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 306 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-dialog', webContentsId: 306 });
+
+    const events: Array<{ kind: string; tabId: string; cursor?: Record<string, unknown> }> = [];
+    realRegistry.onAutomationFeedback((event) => {
+      events.push(event as { kind: string; tabId: string; cursor?: Record<string, unknown> });
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const automation = (backend as unknown as {
+      automation: {
+        act: (
+          tabId: string,
+          targetWc: WebContents,
+          request: Record<string, unknown>,
+          options?: { onCursor?: (signal: { x: number; y: number; action: string; pressed?: boolean }) => void },
+        ) => Promise<Record<string, unknown>>;
+      };
+    }).automation;
+
+    let markActStarted!: () => void;
+    const actStarted = new Promise<void>((resolve) => { markActStarted = resolve; });
+    let finishAct!: () => void;
+    vi.spyOn(automation, 'act').mockImplementation(
+      (_tabId, _wc, _req, options) => {
+        options?.onCursor?.({ x: 88, y: 99, action: 'click', pressed: true });
+        markActStarted();
+        return new Promise((resolve) => {
+          finishAct = () => {
+            options?.onCursor?.({ x: 88, y: 99, action: 'click', pressed: false });
+            resolve({ tabId: 't-dialog', kind: 'click' });
+          };
+        });
+      },
+    );
+
+    const pendingAct = backend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't-dialog',
+      request: { kind: 'click', ref: 'e1' },
+    } as never);
+    await actStarted;
+
+    emitDebuggerMessage('Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Proceed?',
+    });
+    const barrierRes = await pendingAct;
+    expect(barrierRes.ok).toBe(true);
+    expect(barrierRes.data).toMatchObject({
+      tabId: 't-dialog',
+      barrier: { kind: 'page-dialog', dialog: { type: 'confirm', message: 'Proceed?' } },
+    });
+
+    finishAct();
+    await Promise.resolve();
+
+    const cursors = events
+      .filter((event) => event.kind === 'cursor')
+      .map((event) => ({
+        x: event.cursor?.x,
+        y: event.cursor?.y,
+        action: event.cursor?.action,
+        pressed: event.cursor?.pressed,
+      }));
+    expect(cursors).toEqual([
+      { x: 88, y: 99, action: 'click', pressed: true },
+      { x: 88, y: 99, action: 'click', pressed: false },
+    ]);
+
+    await backend.dispose();
+  });
+
+  it('does not release another session tab control when a foreign session calls close', async () => {
+    let markLoadStarted!: () => void;
+    const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+    let resolveLoad!: () => void;
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://owner.test' }));
+    Object.assign(wc, {
+      id: 307,
+      loadURL: vi.fn(() => {
+        markLoadStarted();
+        return new Promise<void>((resolve) => { resolveLoad = resolve; });
+      }),
+    });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 307 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-owned', webContentsId: 307 });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingNav = backend.call({
+      action: 'navigate',
+      __mcpSessionId: 's1',
+      targetId: 't-owned',
+      url: 'https://owner-next.test',
+    } as never);
+    await loadStarted;
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(true);
+
+    dispatchTabOpSpy.mockResolvedValueOnce({ reqId: 'foreign-close', ok: true, tabId: 't-owned' });
+    await backend.call({
+      action: 'close',
+      __mcpSessionId: 's2',
+      targetId: 't-owned',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(true);
+
+    resolveLoad();
+    const navRes = await pendingNav;
+    expect(navRes.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(true);
+
+    dispatchTabOpSpy.mockResolvedValueOnce({ reqId: 'owner-close', ok: true, tabId: 't-owned' });
+    await backend.call({
+      action: 'close',
+      __mcpSessionId: 's1',
+      targetId: 't-owned',
+    } as never);
+    expect(realRegistry.isAutomationControlled('t-owned')).toBe(false);
+
+    await backend.dispose();
+  });
+
+  it('binds recipe feedback guards to each in-flight command when overlapping commands finish out of order', async () => {
+    let markDocStarted!: () => void;
+    const docStarted = new Promise<void>((resolve) => { markDocStarted = resolve; });
+    let markViewportStarted!: () => void;
+    const viewportStarted = new Promise<void>((resolve) => { markViewportStarted = resolve; });
+    let resolveViewport!: (value: { cssVisualViewport: { clientWidth: number; clientHeight: number } }) => void;
+    let resolveDoc!: (value: { root: { nodeId: number } }) => void;
+
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recipe-overlap.test' }));
+    Object.assign(wc, { id: 308 });
+    (wc as unknown as { debugger: { sendCommand: ReturnType<typeof vi.fn> } }).debugger.sendCommand = vi.fn(
+      async (method: string) => {
+        if (method === 'DOM.getDocument') {
+          markDocStarted();
+          return new Promise((resolve) => { resolveDoc = resolve; });
+        }
+        if (method === 'Page.getLayoutMetrics') {
+          markViewportStarted();
+          return new Promise((resolve) => { resolveViewport = resolve; });
+        }
+        return {};
+      },
+    );
+
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 308 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-overlap', webContentsId: 308 });
+
+    const events: Array<{ kind: string; tabId: string; cursor?: Record<string, unknown> }> = [];
+    realRegistry.onAutomationFeedback((event) => {
+      events.push(event as { kind: string; tabId: string; cursor?: Record<string, unknown> });
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const beginRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as never);
+    expect(beginRes.ok).toBe(true);
+    const recipeSessionId = (beginRes.data as { sessionId: string }).sessionId;
+
+    const pendingDoc = backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+      recipeCommand: { sessionId: recipeSessionId, method: 'DOM.getDocument' },
+    } as never);
+    const pendingPress = backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 75, y: 85, button: 'left', clickCount: 1 },
+      },
+    } as never);
+    await Promise.all([docStarted, viewportStarted]);
+
+    resolveDoc({ root: { nodeId: 1 } });
+    expect((await pendingDoc).ok).toBe(true);
+
+    backend.clearSessionMarks('s1');
+    expect(realRegistry.isAutomationControlled('t-overlap')).toBe(false);
+
+    const newTurnShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+    } as never);
+    expect(newTurnShot.ok).toBe(true);
+
+    events.length = 0;
+    resolveViewport({ cssVisualViewport: { clientWidth: 800, clientHeight: 600 } });
+    expect((await pendingPress).ok).toBe(true);
+
+    expect(events.filter((event) => event.kind === 'cursor')).toEqual([]);
+
+    await backend.dispose();
   });
 });

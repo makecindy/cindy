@@ -230,7 +230,28 @@ describe('search only matches text the user can see', () => {
     expect(visibleMatches('y', doc)).toHaveLength(1);
     expect(visibleMatches('c', doc)).toHaveLength(1);
     expect(visibleMatches('e', doc)).toHaveLength(1);
-    expect(visibleMatches('\\|', doc)).toHaveLength(1);
+    expect(visibleMatches('\\|', doc)).toEqual([]);
+    expect(visibleMatches('\\', doc)).toEqual([]);
+    expect(visibleMatches('|', doc)).toHaveLength(1);
+  });
+
+  it('highlights visible pipes and text after them without showing the table escapes', ({ onTestFinished }) => {
+    const source = '| left\\|right | Note |\n| --- | --- |\n| **X\\|Y** and `one\\|two` | path\\\\\\|end |';
+    const view = mountView(source);
+    onTestFinished(() => view.destroy());
+    const doc = view.state.doc;
+    const marks = () => Array.from(view.dom.querySelectorAll('.cm-md-table-widget .cm-doc-search-match'), node => node.textContent);
+    const cells = view.dom.querySelectorAll('td');
+    expect(view.dom.querySelector('th')?.textContent).toBe('left|right');
+    expect(cells[0].querySelector('strong')?.textContent).toBe('X|Y');
+    expect(cells[0].querySelector('code')?.textContent).toBe('one|two');
+    expect(cells[1].textContent).toBe('path\\\\|end');
+    expect(visibleMatches('\\', doc)).toHaveLength(2);
+    dispatchRanges(view, visibleMatches('|', doc));
+    expect(marks()).toEqual(['|', '|', '|', '|']);
+    dispatchRanges(view, visibleMatches('two', doc));
+    expect(marks()).toEqual(['two']);
+    expect(view.state.doc.toString()).toBe(source);
   });
 
   it('leaves non-mermaid fenced code alone', () => {
