@@ -2452,6 +2452,7 @@ it('keeps team details above the bottom draft so they do not shift the input on 
 });
 
 it('does not leak previous task draft or overwrite target draft on undo after switching sessions', async () => {
+  supplyRangeGeometry();
   const taskA = 'undo-isolation-task-a';
   const taskBEmpty = 'undo-isolation-task-b-empty';
   const taskBExisting = 'undo-isolation-task-b-existing';
@@ -2538,6 +2539,7 @@ it.each([
 ] as const)(
   'aborts voice stop-and-send when cancelled with Escape ($mode)',
   async ({ trigger, waitState, spokenText, pressEsc, expectSend, expectedText }) => {
+    supplyRangeGeometry();
     const onSend = vi.fn().mockResolvedValue(true);
     h.voiceState = 'listening';
     const view = renderComposer({ onSend });
@@ -2545,7 +2547,7 @@ it.each([
     try {
       await act(async () => {
         h.editor!.commands.setContent('<p>把测试目录整理一下。</p>');
-        h.editor!.commands.focus('end');
+        h.editor!.view.dom.focus();
       });
 
       let resolveStop!: () => void;
