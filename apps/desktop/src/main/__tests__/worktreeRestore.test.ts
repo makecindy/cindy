@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import fsSync from 'node:fs';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 
+import type { InstalledGhost } from '../../shared/ghost';
+import { GhostCardActionDispatcher } from '../cindy-brain/cardActionDispatch';
+import { CardActionPendingTracker } from '../cindy-brain/cardActionPending';
+import { GhostRuntime } from '../cindy-brain/runtime/GhostRuntime';
+import { createGhostProductionCallbacks } from '../cindy-brain/__tests__/ghostProductionCallbacksFixture';
 import { withWorktreeRestoreMutation } from '../worktree/restoreLock';
 import { recycleJournalRoot } from '../worktree/recycleJournal';
 import { physicalWorktreeKey, worktreeResourceId } from '../worktree/resourceLock';
@@ -1108,7 +1114,7 @@ describe('worktree restore', () => {
     expect(storeSetMock).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for the snapshot when another card sees the newly created worktree', async () => {
+  function pauseCardSnapshot() {
     const preview = path.join(wtPath, 'preview.txt');
     let releaseApply!: () => void;
     let signalApplyStarted!: () => void;
@@ -1136,12 +1142,17 @@ describe('worktree restore', () => {
       return { stdout: '', stderr: '' };
     });
 
+    const readPreview = () => fsSync.existsSync(preview) ? fsSync.readFileSync(preview, 'utf8') : 'missing';
+    return { preview, readPreview, applyStarted, releaseApply };
+  }
+
+  it('waits for the snapshot when another card sees the newly created worktree', async () => {
+    const { readPreview, applyStarted, releaseApply } = pauseCardSnapshot();
     const first = await mod.prepareMissingWorkspaceRestore('s1');
     expect(first).not.toBeNull();
     const restoring = first!();
     await applyStarted;
     const second = await mod.prepareMissingWorkspaceRestore('s1');
-    const readPreview = () => fsSync.existsSync(preview) ? fsSync.readFileSync(preview, 'utf8') : 'missing';
     const delivered = Promise.resolve(second?.()).then(readPreview);
     releaseApply();
     await expect(restoring).resolves.toBe(true);
@@ -1149,6 +1160,142 @@ describe('worktree restore', () => {
     await expect(mod.prepareMissingWorkspaceRestore('s1')).resolves.toBeNull();
     const calls = gitExecMock.mock.calls.map(argsOf);
     expect(calls.filter(args => args[0] === 'stash' && args[1] === 'apply')).toHaveLength(1);
+  });
+
+  const loadCardActions = createGhostProductionCallbacks<{
+    click(event: object, callId: string, actionId: string): Promise<{ ok: boolean }>;
+  }>({
+    functions: ['getGhostCardActionDispatcher'],
+    callbacks: { click: ['ipcMain.handle', 'ghosts:card:action'] },
+    initialize: 'let cardActionDispatcherSingleton = null;',
+  });
+
+  function previewCards(runtime: GhostRuntime, play: (callId: string) => void) {
+    const plugin: InstalledGhost = {
+      manifest: { schemaVersion: 3, id: 'preview', name: 'Preview', version: '1.0.0', kind: 'chip', entry: 'main.js', card: {} },
+      dir: path.join(tmpRoot, 'preview'), enabled: true, approval: { state: 'approved', revision: 'original' },
+    };
+    const send = vi.fn((id: string, event: { name: string; callId: string; actionId: string }) => {
+      if (id === 'preview' && event.name === 'card-action' && event.actionId === 'play') play(event.callId);
+      return true;
+    });
+    const pending = new CardActionPendingTracker({
+      now: () => Date.now(), newClickId: () => randomUUID().replaceAll('-', ''),
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      onChange: () => {},
+    });
+    const restores: Promise<boolean>[] = [];
+    const { click } = loadCardActions({
+      GhostCardActionDispatcher, assertTrustedAppRendererEvent: vi.fn(),
+      ghostOwnerScope: { capture: () => 'owner', isCurrent: () => true, isStable: () => true },
+      getGhostCardService: () => ({ callInfoOf: () => null, reopenForAction: vi.fn() }),
+      getGhostCard: async () => ({ ghostId: 'preview', sessionId: 's1',
+        html: '<button data-ghost-action="play" data-ghost-restore-workspace="">Play</button>' }),
+      findGhostForPhysicalStoragePart: () => plugin,
+      getGhostRuntime: () => runtime, sendToGhostLogic: send,
+      getCardActionPendingTracker: () => pending,
+      prepareMissingWorkspaceRestore: async (id: string) => {
+        const restore = await mod.prepareMissingWorkspaceRestore(id);
+        return restore && (() => {
+          const result = restore();
+          restores.push(result);
+          return result;
+        });
+      },
+      t: () => 'Restoring…', getGhostAgentSlot: () => ({ issueUserActionToken: () => null }),
+      getGhostSessionActivityTracker: () => ({ begin: vi.fn() }), recordAcceptedPluginUsage: vi.fn(),
+      prepareMailAttachmentUpload: vi.fn(), isPluginModelRouteAvailableNow: vi.fn(),
+    });
+    return { plugin, pending, send, restores, clickPlay: (callId: string) => click({}, callId, 'play') };
+  }
+
+  it.each(['running', 'stopped'])('opens both restored previews once when the plugin is %s', async state => {
+    const { preview, readPreview, applyStarted, releaseApply } = pauseCardSnapshot();
+    const loaded = Promise.withResolvers<void>();
+    const opened: string[] = [];
+    let onPlay: ((callId: string) => void) | undefined;
+    const runtime = new GhostRuntime({
+      adapter: { create: () => ({
+        async load() {
+          await loaded.promise;
+          onPlay = callId => opened.push(`${callId}:${readPreview()}`);
+        },
+        destroy() { onPlay = undefined; },
+        onGone() {}, crashForTest() {},
+      }) },
+    });
+    const { plugin, pending, send, restores, clickPlay } = previewCards(runtime, callId => onPlay?.(callId));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      if (state === 'running') {
+        loaded.resolve();
+        expect(await runtime.spawn(plugin)).toMatchObject({ ok: true, state: 'running' });
+      }
+      expect(await clickPlay('first')).toEqual({ ok: true });
+      await applyStarted;
+      fsSync.writeFileSync(preview, 'committed');
+      expect(await clickPlay('second')).toEqual({ ok: true });
+      expect(pending.view('first')?.label).toBe('Restoring…');
+      expect(pending.view('second')?.label).toBe('Restoring…');
+      expect(await clickPlay('first')).toEqual({ ok: false });
+      expect(send).not.toHaveBeenCalled();
+
+      releaseApply();
+      expect(await Promise.all(restores)).not.toContain(false);
+      if (state === 'stopped') {
+        await vi.advanceTimersByTimeAsync(0);
+        expect.soft(send).not.toHaveBeenCalled();
+        loaded.resolve();
+      }
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(opened.sort()).toEqual(['first:restored', 'second:restored']);
+    } finally {
+      releaseApply();
+      loaded.resolve();
+      await Promise.allSettled(restores);
+      pending.clear();
+      runtime.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('delivers a restored card click after a sandbox load slower than the tool startup timeout', async () => {
+    const { readPreview, applyStarted, releaseApply } = pauseCardSnapshot();
+    const loaded = Promise.withResolvers<void>();
+    const opened: string[] = [];
+    let onPlay: ((callId: string) => void) | undefined;
+    const runtime = new GhostRuntime({
+      adapter: { create: () => ({
+        async load() {
+          await loaded.promise;
+          onPlay = callId => opened.push(`${callId}:${readPreview()}`);
+        },
+        destroy() { onPlay = undefined; },
+        onGone() {}, crashForTest() {},
+      }) },
+    });
+    const { pending, send, restores, clickPlay } = previewCards(runtime, callId => onPlay?.(callId));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await clickPlay('first')).toEqual({ ok: true });
+      await applyStarted;
+      releaseApply();
+      expect(await Promise.all(restores)).not.toContain(false);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(pending.view('first')).toMatchObject({ phase: 'pending', label: 'Restoring…' });
+      expect(send).not.toHaveBeenCalled();
+      loaded.resolve();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      expect(opened).toEqual(['first:restored']);
+    } finally {
+      releaseApply();
+      loaded.resolve();
+      await Promise.allSettled(restores);
+      pending.clear();
+      runtime.destroyAll();
+      vi.useRealTimers();
+    }
   });
 
   it('concurrent send-time restores wait for snapshot apply before allowing either send', async () => {

@@ -476,7 +476,10 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
   const worker = { leadSessionId: sessionId, workerId: 'w' };
   const files = { sessionId, targets: [{ path: 'test.txt', source: 'unstaged', oldPath: null }] };
   const commands: [string, unknown[]][] = [
-    ['git-review:discard-all', [files]], ['git-review:discard-file', [files]],
+    ['git-review:discard-all', [files]],
+    ['git-review:discard-all:v2', [files]],
+    ['git-review:discard-file', [files]],
+    ['git-review:discard-file:v2', [files]],
     ['git-review:discard-hunk', [{ sessionId, diff: {}, hunkIndex: 1 }]], ['git-review:push', [{ sessionId }]],
     [generate, [{ description: 'forbidden', workingDir: f.workDir }]],
     [generateV2, [{ description: 'forbidden', workingDir: f.workDir, agentKind: 'pi' }]],
