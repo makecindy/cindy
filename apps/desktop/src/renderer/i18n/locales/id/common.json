@@ -17504,7 +17504,8 @@
       "you": "Kamu",
       "rootNotLoaded": "Pesan asli tidak ada di riwayat yang dimuat",
       "rootUnavailable": "Pesan asli sudah tidak ada di obrolan ini, jadi topik tidak bisa dibuka",
-      "openFailed": "Topik tidak terbuka. Coba lagi."
+      "openFailed": "Topik tidak terbuka. Coba lagi.",
+      "empty": "Belum ada topik"
     },
     "projects": {
       "title": "Proyek tertaut",
@@ -20781,7 +20782,8 @@
       "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian",
       "usageLimitReachedWithResetWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian. Diperkirakan reset pada {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian. Tunggu batas reset atau beralih ke model lain.",
-      "invalidEncryptedContentWithProvider": "{{provider}} tidak dapat membaca sebagian riwayat terenkripsi dari giliran sebelumnya. Kembali ke penyedia asal atau lanjutkan di tugas baru."
+      "invalidEncryptedContentWithProvider": "{{provider}} tidak dapat membaca sebagian riwayat terenkripsi dari giliran sebelumnya. Kembali ke penyedia asal atau lanjutkan di tugas baru.",
+      "acpPolicyRefusal": "Engine menolak giliran ini berdasarkan kebijakan aksesnya."
     },
     "backgroundActivity": {
       "status": "Subtugas latar belakang berjalan, penggunaan model masih terpakai…",
@@ -26877,7 +26879,8 @@
       "starting": "Membuat…",
       "cancel": "Batal",
       "failed": "Gagal membuat tujuan",
-      "busy": "Tujuan lain sedang dibuat. Coba lagi sebentar lagi."
+      "busy": "Tujuan lain sedang dibuat. Coba lagi sebentar lagi.",
+      "attachmentsNotIncluded": "Lampiran, gambar, dan komentar halaman di kotak input tidak disertakan dalam tujuan dan akan tetap berada di kotak input."
     },
     "usageLimitedUntil": "{{time}} dilanjutkan",
     "capacityRetryAt": "{{time}} mencoba lagi",

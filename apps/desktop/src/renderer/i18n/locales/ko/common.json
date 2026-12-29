@@ -17450,7 +17450,8 @@
       "you": "나",
       "rootNotLoaded": "원본 메시지가 불러온 기록에 없습니다",
       "rootUnavailable": "원본 메시지가 이 채팅에 없어 스레드를 시작할 수 없습니다",
-      "openFailed": "스레드를 열지 못했습니다. 다시 시도하세요."
+      "openFailed": "스레드를 열지 못했습니다. 다시 시도하세요.",
+      "empty": "아직 스레드가 없습니다"
     },
     "projects": {
       "title": "연결된 프로젝트",
@@ -20695,7 +20696,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다. {{resetAt}}경 초기화될 예정입니다.",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다. 한도가 초기화될 때까지 기다리거나 다른 모델로 전환하세요.",
-      "invalidEncryptedContentWithProvider": "{{provider}}에서 이전 대화의 암호화된 일부 기록을 읽을 수 없습니다. 원래 프로바이더로 돌아가거나 새 작업에서 계속하세요."
+      "invalidEncryptedContentWithProvider": "{{provider}}에서 이전 대화의 암호화된 일부 기록을 읽을 수 없습니다. 원래 프로바이더로 돌아가거나 새 작업에서 계속하세요.",
+      "acpPolicyRefusal": "엔진의 접근 정책에 따라 이번 요청이 거부되었습니다."
     },
     "backgroundActivity": {
       "status": "백그라운드 하위 작업 실행 중, 모델 사용량을 소비하고 있습니다…",
@@ -26774,7 +26776,8 @@
       "starting": "생성 중…",
       "cancel": "취소",
       "failed": "목표 생성 실패",
-      "busy": "생성이 진행 중입니다. 잠시 후 다시 시도해 주세요."
+      "busy": "생성이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
+      "attachmentsNotIncluded": "입력창의 첨부 파일, 이미지, 페이지 주석은 목표에 포함되지 않으며 생성 후에도 입력창에 그대로 남습니다."
     },
     "usageLimitedUntil": "{{time}} 재개",
     "capacityRetryAt": "{{time}}에 다시 시도",

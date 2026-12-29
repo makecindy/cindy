@@ -4,6 +4,7 @@ import {
   sanitizeAcpActionRequiredText,
   type AcpActionRequiredDetails,
 } from '@cindy/maker-shared/error-redaction';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
 
 export const ACP_PROTOCOL_VERSION = 1;
@@ -150,6 +151,20 @@ export interface AcpInitializeResult {
   steering: boolean;
   permissionGate: boolean;
   mcpHotReload: boolean;
+}
+
+export type AcpCindyActor = ExecutionActor;
+
+export interface AcpCindyRefusal {
+  readonly kind: 'policy';
+  readonly message?: string;
+}
+
+export function readAcpCindyRefusal(raw: unknown): AcpCindyRefusal | null {
+  const refusal = asRecord(asRecord(asRecord(asRecord(raw)._meta).cindy).refusal);
+  if (refusal.kind !== 'policy') return null;
+  const message = sanitizeAcpActionRequiredText(refusal.message);
+  return message ? { kind: 'policy', message } : { kind: 'policy' };
 }
 
 export interface AcpReferencePrice {

@@ -17739,7 +17739,8 @@
       "you": "Você",
       "rootNotLoaded": "A mensagem original não está no histórico carregado",
       "rootUnavailable": "A mensagem original não está mais nesta conversa, então não é possível iniciar uma conversa em tópico aqui",
-      "openFailed": "O tópico não abriu. Tente novamente."
+      "openFailed": "O tópico não abriu. Tente novamente.",
+      "empty": "Ainda não há tópicos"
     },
     "projects": {
       "title": "Projetos vinculados",
@@ -21031,7 +21032,8 @@
       "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso",
       "usageLimitReachedWithResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Previsão de redefinição em {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Sua conta {{provider}} atingiu o limite de uso. Aguarde a redefinição ou troque para outro modelo.",
-      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa."
+      "invalidEncryptedContentWithProvider": "{{provider}} não consegue ler parte do histórico criptografado. Volte ao provedor original ou continue em uma nova tarefa.",
+      "acpPolicyRefusal": "O mecanismo recusou esta solicitação conforme sua política de acesso."
     },
     "backgroundActivity": {
       "status": "Subtarefas em segundo plano em execução, ainda consumindo uso do modelo…",
@@ -27294,7 +27296,8 @@
       "starting": "Iniciando…",
       "cancel": "Cancelar",
       "failed": "Falha ao criar meta",
-      "busy": "Outra criação já está em andamento. Tente novamente em instantes."
+      "busy": "Outra criação já está em andamento. Tente novamente em instantes.",
+      "attachmentsNotIncluded": "Anexos, imagens e comentários de página na caixa de entrada não são incluídos na meta e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",

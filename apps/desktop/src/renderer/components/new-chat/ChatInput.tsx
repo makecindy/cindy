@@ -775,7 +775,7 @@ interface ChatInputProps {
   writableGrantScope?: string;
   onWritableDirsChange?: (next: string[]) => void | Promise<void>;
   onWritableDirRemove?: (path: string) => void | Promise<void>;
-  onNewGoal?: (initialObjective: string) => void;
+  onNewGoal?: (initialObjective: string, context?: { hasExcludedAttachments?: boolean }) => void;
   rememberedEffortByModel?: Record<string, Effort>;
   onRememberedEffortChange?: (modelId: string, effort: Effort) => void;
   compactToolbar?: boolean;
@@ -1426,7 +1426,6 @@ export function ChatInput({
     consumePendingFileMentions,
     removeFile,
     updateFile,
-    discardFiles,
     restoreFiles,
     clearFiles,
   } = attachmentState;
@@ -3811,7 +3810,7 @@ export function ChatInput({
           if (editor.isDestroyed) return;
           isRestoringRef.current = true;
           try {
-            editor.commands.setContent(normalizeRestoredComposerDraft(draftDocument));
+            restoreComposerDocument(editor, normalizeRestoredComposerDraft(draftDocument));
           } finally {
             isRestoringRef.current = false;
           }
@@ -4691,8 +4690,14 @@ export function ChatInput({
       openSessionGoalDialog(draftText);
       return;
     }
-    onNewGoal?.(draftText);
-  }, [inSessionGoalEnabled, onNewGoal, openSessionGoalDialog]);
+    onNewGoal?.(draftText, {
+      hasExcludedAttachments:
+        latestAttachmentsRef.current.length > 0 ||
+        hasPendingFiles ||
+        folderTransfers.hasPending ||
+        browserCommentsRef.current.length > 0,
+    });
+  }, [folderTransfers.hasPending, hasPendingFiles, inSessionGoalEnabled, onNewGoal, openSessionGoalDialog]);
 
   const composerSuggestionActions = useMemo<ComposerSuggestionAction[]>(() => {
     const actions: ComposerSuggestionAction[] = [];
@@ -6988,7 +6993,20 @@ export function ChatInput({
       const hasVerifiedUsage = trustedContextTokens !== undefined;
       const acceptedWindow = stagingSameAgentSelection && hasVerifiedTargetWindow && hasVerifiedUsage
         ? targetContextWindow! : true;
+      const showUnverifiedWindowReason = () => {
+        toast.error(
+          t(
+            !hasVerifiedTargetWindow
+              ? 'ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+              : !hasVerifiedWindows
+                ? 'ipcError.MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN'
+                : 'ipcError.MODEL_CONTEXT_USAGE_UNKNOWN',
+          ),
+          { duration: 5000 },
+        );
+      };
       if (requireDestructiveConfirmation && (!hasVerifiedTargetWindow || !hasVerifiedUsage)) {
+        showUnverifiedWindowReason();
         return false;
       }
       if (
@@ -7003,7 +7021,10 @@ export function ChatInput({
       ) {
         return false;
       }
-      if (remoteHostId && agentStatus.isRunning) return false;
+      if (remoteHostId && agentStatus.isRunning) {
+        toast.error(t('ipcError.MODEL_SWITCH_TASK_RUNNING'), { duration: 5000 });
+        return false;
+      }
       if (
         !requireDestructiveConfirmation &&
         hasVerifiedWindows &&
@@ -7011,7 +7032,10 @@ export function ChatInput({
       ) {
         return acceptedWindow;
       }
-      if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;
+      if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) {
+        showUnverifiedWindowReason();
+        return false;
+      }
       if (!requireDestructiveConfirmation && (!trustedContextTokens || trustedContextTokens <= 0)) {
         return acceptedWindow;
       }
@@ -9660,21 +9684,48 @@ export function ChatInput({
                 }}
                 sessionId={sessionId}
                 initialObjective={activeGoalDialog.initialObjective}
+                hasExcludedDraftAttachments={hasPreparedOrPendingAttachments || browserComments.length > 0}
                 onCreated={() => {
                   if (goalDialogCommit.current?.active !== activeGoalDialog
                     || !isDataOwnerGenerationCurrent(activeGoalDialog.scope.owner)) return;
                   const ed = editorRef.current;
                   if (!ed || ed.isDestroyed) return;
+                  draftSaveSchedulerRef.current?.cancel();
                   isRestoringRef.current = true;
                   try {
                     ed.commands.clearContent(true);
                   } finally {
                     isRestoringRef.current = false;
                   }
-                  discardFiles();
-                  clearBrowserComments();
                   draftRef.current = null;
-                  if (storageKey) clearComposerDraft(storageKey);
+                  if (storageKey) {
+                    clearComposerVoiceDictation(storageKey);
+                    const existing = getComposerDraft(storageKey);
+                    const preservedAttachments = [...latestAttachmentsRef.current];
+                    const preservedComments = [...browserCommentsRef.current];
+                    if (
+                      preservedAttachments.length > 0 ||
+                      preservedComments.length > 0 ||
+                      hasPendingFiles ||
+                      folderTransfers.hasPending ||
+                      hasPendingDraftAttachments(storageKey)
+                    ) {
+                      saveComposerDraft(
+                        storageKey,
+                        {
+                          text: null,
+                          attachments: preservedAttachments,
+                          quotes: [],
+                          browserComments: preservedComments,
+                          ...(existing?.pendingGhostId ? { pendingGhostId: existing.pendingGhostId } : {}),
+                          ...(existing?.focusAtEnd ? { focusAtEnd: true } : {}),
+                        },
+                        { silent: true },
+                      );
+                    } else {
+                      clearComposerDraft(storageKey);
+                    }
+                  }
                 }}
               />
             )}

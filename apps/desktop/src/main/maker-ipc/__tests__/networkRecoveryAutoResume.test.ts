@@ -253,6 +253,13 @@ describe('classifyNetworkRecoveryReason', () => {
     ).toBeNull();
     expect(
       classifyNetworkRecoveryReason({
+        reason: 'acp-policy-refusal',
+        message: '[REMOTE_AGENT_UNREACHABLE] Request timed out: ECONNREFUSED overloaded policy refusal',
+        isOffline: true,
+      }),
+    ).toBeNull();
+    expect(
+      classifyNetworkRecoveryReason({
         message: 'No available OAuth accounts',
       }),
     ).toBeNull();

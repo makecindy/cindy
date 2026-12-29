@@ -17739,7 +17739,8 @@
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",
       "rootUnavailable": "Le message d'origine ne figure plus dans cette conversation, il est donc impossible de démarrer un fil ici",
-      "openFailed": "Le fil ne s'est pas ouvert. Réessayez."
+      "openFailed": "Le fil ne s'est pas ouvert. Réessayez.",
+      "empty": "Aucun fil pour le moment"
     },
     "projects": {
       "title": "Projets liés",
@@ -21031,7 +21032,8 @@
       "usageLimitReachedWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation",
       "usageLimitReachedWithResetWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation. Réinitialisation prévue le {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation. Attendez la réinitialisation ou changez de modèle.",
-      "invalidEncryptedContentWithProvider": "{{provider}} ne peut pas lire une partie de l’historique chiffré. Revenez au fournisseur d’origine ou continuez dans une nouvelle tâche."
+      "invalidEncryptedContentWithProvider": "{{provider}} ne peut pas lire une partie de l’historique chiffré. Revenez au fournisseur d’origine ou continuez dans une nouvelle tâche.",
+      "acpPolicyRefusal": "Le moteur a refusé ce tour selon sa politique d’accès."
     },
     "backgroundActivity": {
       "status": "Sous-tâches en arrière-plan en cours d'exécution, consommation du modèle toujours en cours…",
@@ -27294,7 +27296,8 @@
       "starting": "Démarrage…",
       "cancel": "Annuler",
       "failed": "Échec de la création de l'objectif",
-      "busy": "Une autre création est déjà en cours. Veuillez réessayer dans un instant."
+      "busy": "Une autre création est déjà en cours. Veuillez réessayer dans un instant.",
+      "attachmentsNotIncluded": "Les pièces jointes, images et commentaires de page dans la zone de saisie ne sont pas inclus dans l’objectif et resteront dans la zone de saisie."
     },
     "usageLimitedUntil": "reprise {{time}}",
     "capacityRetryAt": "Nouvel essai à {{time}}",
