@@ -1,5 +1,10 @@
 import { bindHistoryRoot, digestHistoryBytes } from './workspaceHistoryWriteCore.js';
 import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore.js';
+import {
+  probeCwdRelativeToGitRoot,
+  rebaseGitDiffBlockToSubdirectory,
+  resolveGitApplyCeilingDirectories,
+} from './codexTurnDiffRebaseCore.js';
 import { createId } from '@paralleldrive/cuid2';
 import { applyPatch, createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -81,6 +86,7 @@ interface TurnChangeIndexV3 {
   version: 3;
   entries: TurnChangeSetSummary[];
   detailBytes: Record<string, number>;
+  cwdPathBaseIds?: string[];
 }
 
 interface TurnChangeActionStateV1 {
@@ -212,14 +218,28 @@ function summarizeDiffs(diffs: FileDiff[]): TurnChangeFileSummary[] {
   }));
 }
 
+function isSensitiveTurnDiffPath(relativePath: string, cwdRelativeToGitRoot: string | null): boolean {
+  if (detectSensitivePath(relativePath, { allowEnvTemplates: true })) return true;
+  return cwdRelativeToGitRoot !== null
+    && Boolean(detectSensitivePath(`${cwdRelativeToGitRoot}/${relativePath}`, { allowEnvTemplates: true }));
+}
+
 function filterSensitiveDiffBlocks(
   pending: PendingTurnChangeSet,
   unifiedDiff: string,
+  cwdRelativeToGitRoot: string | null = null,
 ): string {
   const blocks = unifiedDiff.split(/(?=^diff --git )/m).filter(Boolean);
   if (blocks.length === 0) return unifiedDiff;
   const safeBlocks: string[] = [];
-  for (const block of blocks) {
+  for (const rawBlock of blocks) {
+    const block = cwdRelativeToGitRoot === null
+      ? rawBlock
+      : rebaseGitDiffBlockToSubdirectory(rawBlock, cwdRelativeToGitRoot);
+    if (block === null) {
+      addIncompleteReason(pending, 'outside-workspace');
+      continue;
+    }
     const files = parseDiffs(pending.id, block);
     if (
       files.length !== 1
@@ -233,8 +253,8 @@ function filterSensitiveDiffBlocks(
       continue;
     }
     const isSensitive = files.some((file) =>
-      detectSensitivePath(file.path, { allowEnvTemplates: true })
-      || (file.oldPath && detectSensitivePath(file.oldPath, { allowEnvTemplates: true })),
+      isSensitiveTurnDiffPath(file.path, cwdRelativeToGitRoot)
+      || (file.oldPath !== null && isSensitiveTurnDiffPath(file.oldPath, cwdRelativeToGitRoot)),
     );
     if (isSensitive) {
       addIncompleteReason(pending, 'sensitive-file');
@@ -245,12 +265,27 @@ function filterSensitiveDiffBlocks(
   return safeBlocks.join('');
 }
 
+const UNSAFE_GIT_CEILING_MESSAGE =
+  'Cannot safely isolate Git repository discovery for this workspace path.';
+
+function isLegacyCodexSubdirectoryRecord(provider: TurnChangeProvider, cwd: string): boolean {
+  if (provider !== 'codex') return false;
+  const probe = probeCwdRelativeToGitRoot(cwd);
+  return probe.relative !== null || probe.failed;
+}
+
 function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
   if (
     value.reversibleFormat !== 'exact-text-v1'
     || value.unifiedDiff.length === 0
     || value.files.length === 0
   ) {
+    return false;
+  }
+  if (!resolveGitApplyCeilingDirectories(value.cwd).ok) {
+    return false;
+  }
+  if (value.pathBase !== 'cwd' && isLegacyCodexSubdirectoryRecord(value.provider, value.cwd)) {
     return false;
   }
   if (value.incompleteReasons.includes('concurrent-workspace')) return false;
@@ -364,6 +399,7 @@ function parsePersisted(raw: string): PersistedTurnChangeSetV1 | null {
       || !isFiniteNonNegative(value.completedAt)
       || typeof value.unifiedDiff !== 'string'
       || (value.reversibleFormat !== undefined && value.reversibleFormat !== 'exact-text-v1')
+      || (value.pathBase !== undefined && value.pathBase !== 'cwd')
       || !Array.isArray(value.files)
       || !value.files.every(isFileSummary)
     ) return null;
@@ -483,24 +519,45 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
       if (stat?.isFile()) detailBytes[entry.id] = stat.size;
     }
 
-    if (sourceVersion < 3) {
-      entries = await Promise.all(entries.map(async (entry) => {
-        const needsCapabilityUpgrade = sourceVersion === 1 || entry.state === 'partial';
-        if (!needsCapabilityUpgrade) return entry;
-        const currentDetailPath = detailPath(sessionId, entry.id);
-        let isReversible = legacyReversibleCapabilityByDetailPath.get(currentDetailPath);
-        if (isReversible === undefined) {
-          const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
-          const detail = rawDetail === null ? null : parsePersisted(rawDetail);
-          isReversible = detail ? isReversiblePatch(detail) : false;
-          if (rawDetail !== null) {
-            legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
-          }
+    const cwdPathBaseIds = new Set(
+      Array.isArray(parsed.cwdPathBaseIds)
+        ? parsed.cwdPathBaseIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    );
+
+    entries = await Promise.all(entries.map(async (entry) => {
+      if (entry.isReversible && !resolveGitApplyCeilingDirectories(entry.cwd).ok) {
+        return { ...entry, isReversible: false };
+      }
+      const needsLegacySubdirCheck = entry.isReversible
+        && !cwdPathBaseIds.has(entry.id)
+        && isLegacyCodexSubdirectoryRecord(entry.provider, entry.cwd);
+      const needsCapabilityUpgrade = sourceVersion === 1
+        || (sourceVersion < 3 && entry.state === 'partial')
+        || needsLegacySubdirCheck;
+      if (!needsCapabilityUpgrade) return entry;
+      const currentDetailPath = detailPath(sessionId, entry.id);
+      let isReversible = legacyReversibleCapabilityByDetailPath.get(currentDetailPath);
+      if (isReversible === undefined) {
+        const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
+        const detail = rawDetail === null ? null : parsePersisted(rawDetail);
+        if (detail?.pathBase === 'cwd') cwdPathBaseIds.add(entry.id);
+        isReversible = detail ? isReversiblePatch(detail) : false;
+        if (rawDetail !== null) {
+          legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
         }
-        return { ...entry, isReversible };
-      }));
-    }
-    return { version: 3, entries, detailBytes };
+      }
+      return { ...entry, isReversible };
+    }));
+    const retainedCwdPathBaseIds = entries
+      .map((entry) => entry.id)
+      .filter((id) => cwdPathBaseIds.has(id));
+    return {
+      version: 3,
+      entries,
+      detailBytes,
+      ...(retainedCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: retainedCwdPathBaseIds } : {}),
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       log.warn('turn change-set index read failed', { sessionId, error });
@@ -722,9 +779,20 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
       const nextDetailBytes = Object.fromEntries(
         next.map((entry) => [entry.id, detailBytes[entry.id] ?? 0]),
       );
+      const cwdPathBaseSet = new Set(previous.cwdPathBaseIds ?? []);
+      if (value.pathBase === 'cwd') cwdPathBaseSet.add(value.id);
+      else cwdPathBaseSet.delete(value.id);
+      const nextCwdPathBaseIds = next
+        .map((entry) => entry.id)
+        .filter((id) => cwdPathBaseSet.has(id));
       records.publishText(
         path.relative(base, path.join(dir, INDEX_FILE)),
-        `${JSON.stringify({ version: 3, entries: next, detailBytes: nextDetailBytes } satisfies TurnChangeIndexV3)}\n`,
+        `${JSON.stringify({
+          version: 3,
+          entries: next,
+          detailBytes: nextDetailBytes,
+          ...(nextCwdPathBaseIds.length > 0 ? { cwdPathBaseIds: nextCwdPathBaseIds } : {}),
+        } satisfies TurnChangeIndexV3)}\n`,
         () => {},
       );
       indexPublished = true;
@@ -1035,8 +1103,29 @@ export function noteTurnDiffEvent(sessionId: string, event: AgentEvent, remote =
   else pending.incompleteReasons.delete('provider-diff-conflict');
   pending.incompleteReasons.delete('sensitive-file');
   pending.incompleteReasons.delete('diff-too-large');
-  const safeDiff = filterSensitiveDiffBlocks(pending, data.diff);
-  if (data.omitted === 'oversized' || byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
+  pending.incompleteReasons.delete('outside-workspace');
+  pending.incompleteReasons.delete('read-failed');
+  if (data.omitted === 'oversized') {
+    pending.nativeDiff = null;
+    pending.nativeFiles = [];
+    addIncompleteReason(pending, 'diff-too-large');
+    return;
+  }
+  const gitRootProbe = data.diff.length > 0
+    ? probeCwdRelativeToGitRoot(pending.cwd)
+    : { relative: null, failed: false };
+  if (gitRootProbe.failed) {
+    pending.nativeDiff = null;
+    pending.nativeFiles = [];
+    addIncompleteReason(pending, 'read-failed');
+    return;
+  }
+  const safeDiff = filterSensitiveDiffBlocks(
+    pending,
+    data.diff,
+    gitRootProbe.relative,
+  );
+  if (byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
     pending.nativeDiff = null;
     pending.nativeFiles = [];
     addIncompleteReason(pending, 'diff-too-large');
@@ -1132,6 +1221,7 @@ async function persistPending(
     dataOwnerId: broadcastTap.isDataOwnerBroadcastScopeCurrent(pending.ownerScope)
       ? pending.ownerScope.ownerStamp?.dataOwnerId ?? undefined : undefined,
     reversibleFormat: 'exact-text-v1',
+    pathBase: 'cwd',
     id: pending.id,
     sessionId,
     anchorClientId,
@@ -1298,16 +1388,26 @@ function directionalPatch(
   };
 }
 
+function gitApplyExtraEnv(cwd: string): Record<string, string> | undefined {
+  const ceiling = resolveGitApplyCeilingDirectories(cwd);
+  if (!ceiling.ok) {
+    throw new TurnChangeSetActionError('unsupported', UNSAFE_GIT_CEILING_MESSAGE);
+  }
+  return ceiling.value ? { GIT_CEILING_DIRECTORIES: ceiling.value } : undefined;
+}
+
 async function canApplyRecordedPatch(
   value: PersistedTurnChangeSetV1,
   revert: boolean,
 ): Promise<boolean> {
   const directed = directionalPatch(value, revert);
+  const extraEnv = gitApplyExtraEnv(value.cwd);
   try {
     await runGit(patchApplyArgs(directed.useReverseFlag, true), {
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      extraEnv,
       settleAfterExit: true,
     });
     return true;
@@ -1333,11 +1433,13 @@ async function applyRecordedPatch(
   revert: boolean,
 ): Promise<void> {
   const directed = directionalPatch(value, revert);
+  const extraEnv = gitApplyExtraEnv(value.cwd);
   try {
     await runGit(patchApplyArgs(directed.useReverseFlag, false), {
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      extraEnv,
       settleAfterExit: true,
     });
   } catch (error) {
@@ -1404,7 +1506,9 @@ export function applyTurnChangeSetAction(
           if (!isReversiblePatch(value)) {
             throw new TurnChangeSetActionError(
               'unsupported',
-              'This turn was not captured as a reversible text patch.',
+              resolveGitApplyCeilingDirectories(value.cwd).ok
+                ? 'This turn was not captured as a reversible text patch.'
+                : UNSAFE_GIT_CEILING_MESSAGE,
             );
           }
           assertTurnChangeSetWorkspace(value, workingDir);
