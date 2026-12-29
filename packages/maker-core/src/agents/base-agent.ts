@@ -779,6 +779,7 @@ export interface AgentDeps {
   resolveModelContextLimit?: (
     providerId: string | null | undefined,
     modelId: string,
+    options?: { hostedGuest: true },
   ) => number | null;
 
   resolveModelMaxOutputTokens?: (
