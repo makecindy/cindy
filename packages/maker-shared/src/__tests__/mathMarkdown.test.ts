@@ -917,6 +917,24 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(Date.now() - startedAt).toBeLessThan(500);
   });
 
+  it.each([
+    ['textcolor 包住分式后跟幂保留整体括号', '\\textcolor{red}{\\frac{a}{b}}^2', '(a/b)²'],
+    ['textcolor 包住分式后跟乘法因子保留整体括号', '\\textcolor{red}{\\frac{a}{b}}x', '(a/b)x'],
+    ['textcolor 包住分式后跟关系符不额外加括号', '\\textcolor{red}{\\frac{a}{b}}\\to 1', 'a/b→ 1'],
+    ['textcolor 包住根式后跟幂保留整体括号', '\\textcolor{red}{\\sqrt{x}}^2', '(√x)²'],
+    ['textcolor 包住普通变量后跟幂不额外加括号', '\\textcolor{red}{x}^2', 'x²'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it('行内根式也跨过无定界符环境判断整体幂分组', () => {
+    expect(inline('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');
+    expect(latexToUnicodeApproximation('\\begin{matrix}\\sqrt{x}\\end{matrix}^2')).toBe('(√x)²');
+    expect(inline('\\sqrt{x}^2')).toBe('(√x)²');
+    expect(latexToUnicodeApproximation('\\sqrt{x}^2')).toBe('(√x)²');
+  });
+
   it('畸形输入不会把分享预览卡住', () => {
     const malformed = `${'\\boxed'.repeat(24)}{x}`;
     expect(latexToUnicodeApproximation(malformed)).toContain('x');

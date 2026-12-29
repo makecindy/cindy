@@ -748,6 +748,62 @@ function isLatexRelationFollower(source: string, at: number): boolean {
   return match != null && LATEX_RELATION_COMMANDS.has(match[1]);
 }
 
+function isSingleFractionOrSqrtLatex(source: string): boolean {
+  const text = source.trim();
+  if (!text.startsWith('\\')) return false;
+  let end = 1;
+  while (end < text.length && /[a-zA-Z]/.test(text[end])) end += 1;
+  const name = text.slice(1, end);
+  const fraction = name === 'frac' || name === 'dfrac' || name === 'tfrac';
+  if (!fraction && name !== 'sqrt') return false;
+  let pos = end;
+  const skipWs = () => {
+    while (pos < text.length && /\s/.test(text[pos])) pos += 1;
+  };
+  const readOneArg = (): boolean => {
+    skipWs();
+    if (pos >= text.length) return false;
+    if (text[pos] === '{') {
+      let depth = 0;
+      for (let i = pos; i < text.length; i += 1) {
+        if (text[i] === '\\') { i += 1; continue; }
+        if (text[i] === '{') depth += 1;
+        else if (text[i] === '}') {
+          depth -= 1;
+          if (depth === 0) { pos = i + 1; return true; }
+        }
+      }
+      return false;
+    }
+    if (text[pos] === '\\') {
+      pos += 1;
+      while (pos < text.length && /[a-zA-Z]/.test(text[pos])) pos += 1;
+      return true;
+    }
+    pos += 1;
+    return true;
+  };
+  if (name === 'sqrt') {
+    skipWs();
+    if (text[pos] === '[') {
+      const close = text.indexOf(']', pos + 1);
+      if (close < 0) return false;
+      pos = close + 1;
+    }
+    if (!readOneArg()) return false;
+    skipWs();
+    return pos === text.length;
+  }
+  if (!readOneArg()) return false;
+  if (!readOneArg()) return false;
+  skipWs();
+  return pos === text.length;
+}
+
+function needsOuterGrouping(source: string, next: { char: string; index: number }): boolean {
+  return /[a-zA-Z0-9\\(^_]/.test(next.char) && !isLatexRelationFollower(source, next.index);
+}
+
 function escapeLatexBraces(text: string): string {
   return text.replace(/[{}]/g, (ch) => `\\${ch}`);
 }
@@ -928,16 +984,21 @@ function replaceLatexStructures(source: string, depth: number): string {
     if (nesting >= 32) return remember(raw);
     if (renderer) {
       const args: string[] = [];
+      const argTexts: string[] = [];
       let cursor = end;
       for (let index = 0; index < renderer.arity; index += 1) {
         const arg = readArg(cursor, nesting);
         if (!arg) break;
+        argTexts.push(arg.text.trim());
         if (!scanOnly) args.push(flattenLatex(replaceLatexStructures(arg.text.trim(), nesting + 1), true, false));
         cursor = arg.end;
       }
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
       const rendered = args.length > 0 || renderer.arity === 0 ? renderer.render(args.slice(renderer.skip)) : '';
-      return remember({ text: `{${rendered}}`, end: cursor });
+      const passthrough = renderer.arity === 2 && renderer.skip === 1 && rendered === args[1] && args[1] != null;
+      const group = passthrough && isSingleFractionOrSqrtLatex(argTexts[1] ?? '')
+        && needsOuterGrouping(source, peekAfterTransparent(cursor));
+      return remember({ text: `{${group ? `(${rendered})` : rendered}}`, end: cursor });
     }
     if (name === 'begin' || name === 'end') {
       const envArg = readArg(end, nesting);
@@ -991,8 +1052,9 @@ function replaceLatexStructures(source: string, depth: number): string {
     }
     const nextInfo = peekAfterTransparent(resultEnd);
     if (
-      (fraction && /[a-zA-Z0-9\\(^_]/.test(nextInfo.char) && !isLatexRelationFollower(source, nextInfo.index)) ||
-      (name === 'sqrt' && /[\^_]/.test(nextInfo.char))
+      (fraction && needsOuterGrouping(source, nextInfo)) ||
+      (name === 'sqrt' && /[\^_]/.test(nextInfo.char)) ||
+      (styleWrapper && needsOuterGrouping(source, nextInfo) && isSingleFractionOrSqrtLatex(first.text))
     ) text = `(${text})`;
     return { text, end: resultEnd };
   };
@@ -1283,15 +1345,20 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       const renderer = getOwnRecordValue(LATEX_COMMAND_RENDERERS, name);
       if (renderer) {
         const args: string[] = [];
+        const rawArgs: string[] = [];
         let cursor = end;
         for (let index = 0; index < renderer.arity; index += 1) {
           const arg = readArg(cursor, depth);
           if (!arg) break;
+          rawArgs.push(arg.text.trim());
           args.push(flattenedArgText(tokenizeInlineMathRange(arg.text.trim(), upright, depth + 1)));
           cursor = arg.end;
         }
         if (args.length > 0 || renderer.arity === 0) {
-          const rendered = renderer.render(args.slice(renderer.skip));
+          let rendered = renderer.render(args.slice(renderer.skip));
+          const passthrough = renderer.arity === 2 && renderer.skip === 1 && rendered === args[1] && args[1] != null;
+          if (passthrough && isSingleFractionOrSqrtLatex(rawArgs[1] ?? '')
+            && needsOuterGrouping(source, peekAfterTransparent(cursor))) rendered = `(${rendered})`;
           if (rendered) pushCoalesced(out, { kind: 'text', text: rendered });
         }
         i = cursor;
@@ -1341,9 +1408,12 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
           const resultEnd = second?.end ?? first.end;
           if (styleWrapper) {
             const innerUpright = LATEX_UPRIGHT_WRAPPERS.has(name) ? true : upright;
-            for (const seg of tokenizeInlineMathRange(first.text, innerUpright, depth + 1)) {
-              pushCoalesced(out, seg);
-            }
+            const innerSegs = tokenizeInlineMathRange(first.text, innerUpright, depth + 1);
+            const group = isSingleFractionOrSqrtLatex(first.text)
+              && needsOuterGrouping(source, peekAfterTransparent(resultEnd));
+            if (group) pushCoalesced(out, { kind: 'text', text: '(' });
+            for (const seg of innerSegs) pushCoalesced(out, seg);
+            if (group) pushCoalesced(out, { kind: 'text', text: ')' });
           } else if (second) {
             const num = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const den = wrapBody(tokenizeInlineMathRange(second.text, upright, depth + 1), true);
@@ -1360,7 +1430,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const root = rootIdx === undefined ? '√' : rootIdx === '3' ? '∛' : rootIdx === '4' ? '∜' : `√[${rootIdx}]`;
             const body = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const combined: InlineMathSegment[] = [{ kind: 'text', text: root }, ...body];
-            const nextChar = source[skipSpace(resultEnd)] ?? '';
+            const nextChar = peekAfterTransparent(resultEnd).char;
             const wrapped = /[\^_]/.test(nextChar)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
