@@ -20894,6 +20894,7 @@
       "inputItemLimit": "Die Anfrage enthält zu viele Eingabeelemente. Starte eine neue Aufgabe mit den Angaben, die du zum Fortfahren brauchst.",
       "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
       "piContextWindowEstimate": "Laut lokaler Schätzung könnte die Anfrage mit den Werkzeugergebnissen das Kontextlimit des Modells überschreiten. Sie wurde daher nicht an das Modell gesendet. Komprimiere den Kontext und versuche es erneut oder starte eine neue Aufgabe mit weniger Eingaben.",
+      "piContextWindowBudget": "Nach dem Kürzen der Werkzeugergebnisse schätzt die lokale Prüfung diese Anfrage auf {{estimatedInput, number}} Token. Für die Eingabe stehen {{availableInput, number}} Token zur Verfügung (insgesamt {{contextWindow, number}}, davon {{outputReserve, number}} für die Ausgabe reserviert). Die Anfrage wurde nicht an das Modell gesendet. Komprimiere den Kontext und versuche es erneut oder starte eine neue Aufgabe mit weniger Eingaben.",
       "attachmentAccessDeniedTitle": "Cindy kann den ursprünglichen Anhang nicht lesen. Die Nachricht wurde nicht gesendet.",
       "attachmentSourceUnavailableNamed": "Der Anhang „{{name}}“ ist nicht mehr verfügbar",
       "attachmentSourceUnavailable": "Ein Anhang ist nicht mehr verfügbar",
