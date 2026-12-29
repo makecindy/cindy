@@ -11,7 +11,7 @@ export { getCodexHome } from './codex-home-path.js';
 
 import { app, safeStorage } from 'electron';
 import { isCodexAccountProvider, codexAccountState, codexAccountHome, prepareCodexAccountHome, parseCodexAccountIdentity } from './codex-account-auth.desktop.js';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -54,6 +54,7 @@ import { haveSameStableFileIdentity } from './localCliCredentialShare.js';
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from './codex-auth-identity.js';
 
 export { resolveWindowsAclPrincipal } from './codex-auth-link.js';
+import { createCodexRecoveryVerifier } from './codexRecoveryVerificationCore.js';
 import {
   CODEX_USER_DISCONNECT_REASON,
   clearInvalidatedSystemCodexAuthMarker,
@@ -159,30 +160,6 @@ function codexAccountIdFromAuthJson(raw: string): string | null {
   } catch {
   }
   return null;
-}
-
-type CodexRecoveryVerificationProof = {
-  ownerScopeKey: string;
-  reason: string;
-  credentialScope: NonNullable<AuthState['credentialScope']>;
-  markerPersistence: 'persisted' | 'memory-only';
-  markerFingerprint: string;
-  credentialSha256: string;
-  accountId: string | null;
-};
-
-function readCodexRecoveryCredentialProof(
-  authPath: string,
-): Pick<CodexRecoveryVerificationProof, 'credentialSha256' | 'accountId'> | null {
-  try {
-    const raw = fs.readFileSync(authPath, 'utf-8');
-    return {
-      credentialSha256: createHash('sha256').update(raw).digest('hex'),
-      accountId: codexAccountIdFromAuthJson(raw),
-    };
-  } catch {
-    return null;
-  }
 }
 
 function readCodexOneShotCredsFromDisk(providerId?: string): { accessToken: string; accountId: string } | null {
@@ -1296,64 +1273,30 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     };
   }
 
-  private captureRecoveryVerificationProof(): CodexRecoveryVerificationProof | null {
-    this.ensureInvalidationMarkerLoaded();
-    if (
-      !this.oauthRecoveryRequiredReason ||
-      this.pendingLogin !== null ||
-      this.logoutOperation !== null ||
-      isAppSessionBoundaryPending()
-    ) {
-      return null;
-    }
-    const persistedMarker = readInvalidatedSystemCodexAuthMarker(this.codexHome);
-    const marker = persistedMarker ?? this.memoryOnlyInvalidatedSystemCredential;
-    const credential = readCodexRecoveryCredentialProof(path.join(this.codexHome, 'auth.json'));
-    if (!marker || !credential) return null;
-    const credentialScope =
-      this.oauthRecoveryCredentialScope ?? marker?.credentialScope ?? 'unknown';
-    return {
-      ownerScopeKey: activeOwnerScopeKey(),
-      reason: this.oauthRecoveryRequiredReason,
-      credentialScope,
-      markerPersistence: persistedMarker ? 'persisted' : 'memory-only',
-      markerFingerprint: JSON.stringify(marker),
-      ...credential,
-    };
-  }
-
-  private confirmRecoveryVerified(proof: CodexRecoveryVerificationProof): boolean {
-    const current = this.captureRecoveryVerificationProof();
-    if (!current || JSON.stringify(current) !== JSON.stringify(proof)) return false;
-
-    const credentialScope = proof.credentialScope;
-    if (proof.markerPersistence === 'memory-only') {
-      if (credentialScope !== 'system-shared') return false;
-      this.suppressSystemCodexReconcile = false;
-    } else if (credentialScope === 'system-shared') {
-      if (!clearInvalidatedSystemCodexAuthMarker(this.codexHome)) {
-        log.error('failed to clear verified Codex recovery marker');
-        return false;
-      }
-      this.suppressSystemCodexReconcile = false;
-    } else {
-      const persisted = writeInvalidatedSystemCodexAuthMarker(
-        this.codexHome,
-        getSystemCodexAuthPath(),
-        CODEX_USER_DISCONNECT_REASON,
-        undefined,
-        credentialScope,
-      );
-      if (!persisted) {
-        log.error('failed to persist verified Codex isolation boundary', { credentialScope });
-        return false;
-      }
-      this.suppressSystemCodexReconcile = true;
-    }
-    this.memoryOnlyInvalidatedSystemCredential = null;
-    this.oauthRecoveryRequiredReason = null;
-    this.oauthRecoveryCredentialScope = undefined;
-    return true;
+  private createRecoveryVerifier() {
+    return createCodexRecoveryVerifier({
+      codexHome: this.codexHome,
+      getSystemAuthPath: getSystemCodexAuthPath,
+      readPendingRecovery: () => {
+        this.ensureInvalidationMarkerLoaded();
+        if (!this.oauthRecoveryRequiredReason) return null;
+        return {
+          reason: this.oauthRecoveryRequiredReason,
+          credentialScope: this.oauthRecoveryCredentialScope,
+          memoryOnlyMarker: this.memoryOnlyInvalidatedSystemCredential,
+        };
+      },
+      isBlocked: () => this.pendingLogin !== null || this.logoutOperation !== null,
+      onConfirmed: (_scope, suppressSystemReconcile) => {
+        this.suppressSystemCodexReconcile = suppressSystemReconcile;
+        this.memoryOnlyInvalidatedSystemCredential = null;
+        this.oauthRecoveryRequiredReason = null;
+        this.oauthRecoveryCredentialScope = undefined;
+      },
+      onError: (message, details) => {
+        log.error(message, details);
+      },
+    });
   }
 
   captureCredentialGeneration(): string | null {
@@ -1375,17 +1318,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   async verifyRecoveryWithAccountRpc<T>(read: () => Promise<T>): Promise<T> {
-    const proof = this.captureRecoveryVerificationProof();
-    const result = await read();
-    if (!proof) return result;
-    try {
-      this.confirmRecoveryVerified(proof);
-    } catch (err) {
-      log.error('failed to confirm verified Codex recovery', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    return result;
+    return this.createRecoveryVerifier().verifyRecoveryWithAccountRpc(read);
   }
 
   private readCodexCredentialScope(): NonNullable<AuthState['credentialScope']> {

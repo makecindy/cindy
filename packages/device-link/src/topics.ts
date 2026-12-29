@@ -86,6 +86,7 @@ export interface SessionActivityPayload {
   interactionKind?: string;
   attention?: boolean;
   lastActivityAtMs?: number;
+  isTurnRunning?: boolean;
 }
 
 export const SESSION_ACTIVITY_CHANNEL = 'local-db:sessions:activity';

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
+import { PluginUsageBuckets } from '../../plugin-usage/buckets';
 import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 import { createDesktopPluginMarketApi } from '../api.desktop';
 import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
@@ -63,6 +64,50 @@ const bucketAck = { format: 'usage-buckets-v1', accepted: [acceptedBucket], dupl
 const usageFixture = JSON.parse(readFileSync(
   new URL('../../../../../../docs/fixtures/plugin-usage-v2.json', import.meta.url), 'utf8',
 ));
+
+it('sends one sealed V3 batch for all 1113 calls without content or owner identifiers', async () => {
+  const sent: { format: string; buckets: pluginProtocol.PluginUsageBucketV3[] }[] = [];
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: vi.fn() };
+  const fetcher = vi.fn().mockImplementation(async (path, options) => {
+    if (path === '/api/plugins/usage/capabilities') return {
+      schemaVersion: 1, bucketFormat: 'usage-buckets-v2', callBucketFormat: 'usage-buckets-v3',
+    };
+    options.beforeHop(context.serverRoot);
+    const body = options.bodyFactory();
+    sent.push(body);
+    return { format: body.format, accepted: body.buckets.map(({ eventId, count }: pluginProtocol.PluginUsageBucket) =>
+      ({ eventId, count })), duplicate: [], rejected: [] };
+  });
+  const api = new PluginMarketApi(fetcher);
+  const target = { serverRoot: context.serverRoot, ownerId: 'owner', pluginId: PLUGIN_A, scope: 'public' as const, organizationId: null };
+  const queue = new PluginUsageBuckets({
+    scope: () => 'test-scope',
+    resolveEncoding: async () => ({ format: (await api.usageCapabilities(context))!.callBucketFormat! }),
+    send: (market, rows, _signal, _check, format) => api.reportUsageBuckets(market.pluginId, rows, context, format),
+  });
+  const occurredAt = Date.now();
+  const add = (kind: pluginProtocol.PluginCallKind, source: pluginProtocol.PluginUsageSource,
+    failed?: 0 | 1, purpose?: pluginProtocol.PluginCallPurpose) => {
+    queue.add(queue.admit(), 'subject', target, '4d70260e-2b35-4689-b5aa-9ec15d23b0b5',
+      occurredAt, kind, source, failed, undefined, purpose);
+  };
+  for (let i = 0; i < 1000; i++) add('tool', 'user', 0);
+  for (let i = 0; i < 100; i++) add('execution', 'automatic', i === 0 ? 1 : 0);
+  add('tool', 'unspecified', undefined, 'unclassified');
+  add('engine-turn', 'automatic');
+  add('interaction', 'user');
+  for (let i = 0; i < 10; i++) add('control-point', 'automatic');
+  await queue.flush();
+  queue.stop();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.format).toBe('usage-buckets-v3');
+  expect(sent[0]!.buckets.map(row => row.count)).toEqual([1000, 100, 1, 1, 1, 10]);
+  expect(sent[0]!.buckets.map(row => row.failedCount)).toEqual([0, 1, undefined, undefined, undefined, undefined]);
+  expect(sent[0]!.buckets.filter(row => row.purpose === 'unclassified')).toHaveLength(1);
+  for (const row of sent[0]!.buckets) {
+    expect(Object.keys(row).every(key => ['eventId', 'releaseId', 'bucketStart', 'count', 'source', 'kind', 'purpose', 'failedCount'].includes(key))).toBe(true);
+  }
+});
 
 it('sends exact bucket v1 wire with per-hop guards and no implicit sends', async () => {
   const assertCurrent = vi.fn();
@@ -293,6 +338,26 @@ function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (
 }
 
 describe('PluginMarketApi 旧服务端兼容', () => {
+  it('drops unconfirmed weekly totals on initial fallback, cached legacy searches and subsequent pages', async () => {
+    const old = { usageCount: '999', usageCountLast7Days: '88', asOf: '2026-12-25T08:30:00.000Z' };
+    const fetcher = legacyServer([PLUGIN_A, PLUGIN_B].map((id, index) => ({
+      ...summary(id, index ? 'beta' : 'alpha'), usageStatistics: old, downloadStatistics: { requestCount: '42' },
+    })));
+    const api = new PluginMarketApi(fetcher, undefined, () => 'https://plugins.example.com', () => 0);
+    const search = await api.catalog({ query: 'alpha', limit: 1 });
+    const cached = await api.catalog({ sort: 'default', limit: 1 });
+    const rest = await api.catalog({ cursor: cached.nextCursor, limit: 1 });
+    const another = await api.catalog({ query: 'beta', limit: 1 });
+    for (const page of [search, cached, rest, another]) {
+      expect(page.plugins).toHaveLength(1);
+      expect(page.plugins[0]).not.toHaveProperty('usageStatistics');
+      expect(page.plugins[0]?.downloadStatistics).toMatchObject({ requestCount: '42' });
+    }
+    expect(rest.plugins[0]?.id).toBe(PLUGIN_B);
+    expect(fetcher.mock.calls.filter(([path]) => path.startsWith('/api/plugins/catalog?'))).toHaveLength(1);
+    expect(fetcher.mock.calls.filter(([path]) => path.startsWith('/api/plugins/defaults?'))).toHaveLength(1);
+  });
+
   it('reads the full catalog when defaults, resolve and catalog do not exist, and remembers it', async () => {
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha'), { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' }]);
     const api = new PluginMarketApi(fetcher, undefined, () => 'https://plugins.example.com', () => 0);
@@ -397,6 +462,7 @@ describe('PluginMarketApi', () => {
     expect(result.nextCursor).toBe('next-page');
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
+    expect(fetcher.mock.calls[0]![0]).toContain('usageMetric=calls-v3');
   });
 
   it('asks every catalog page for the plugins the organization added and reads their separate count', async () => {
@@ -428,6 +494,53 @@ describe('PluginMarketApi', () => {
     await expect(new PluginMarketApi(fetcher).catalog({ scope: 'public', ...(sort ? { sort } : {}) }))
       .rejects.toThrow(/filter/i);
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides old server totals when the requested call metric is not acknowledged', async () => {
+    const base = summary(PLUGIN_A, 'alpha');
+    const usageStatistics = { usageCountLast7Days: '88', asOf: '2026-12-25T08:30:00.000Z' };
+    const detail = { plugin: { ...base, usageStatistics, currentRelease: {
+      ...base.currentRelease, manifest: { schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0',
+        kind: 'chip', entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }] },
+    } } };
+    const catalog = { plugins: [{ ...base, sortValue: 88, usageStatistics }], nextCursor: null, counts: null,
+      sort: 'trending', sorts: [{ key: 'trending', label: '最近热门', metric: { kind: 'count', label: '调用量' } }] };
+    const api = new PluginMarketApi(pagedFetcher(catalog, detail, { ...detail, usageMetric: 'calls-v3' }));
+    const page = await api.catalog({ sort: 'trending' });
+    expect(page.plugins[0]).not.toHaveProperty('sortValue');
+    expect(page.plugins[0]).not.toHaveProperty('usageStatistics');
+    expect(await api.detail(PLUGIN_A, { usage: 'week' })).not.toHaveProperty('usageStatistics');
+    expect(await api.detail(PLUGIN_A, { usage: 'week' })).toMatchObject({ usageStatistics });
+  });
+
+  it.each([{}, { sort: 'default' }, { sort: 'updated' }, { query: 'alpha' }, { query: 'alpha', cursor: 'next' }])(
+    'omits weekly totals from catalog and search pages even when returned by the server %j', async options => {
+      const usageStatistics = { usageCountLast7Days: '1113', asOf: '2026-12-25T08:30:00.000Z' };
+      const fetcher = pagedFetcher({ usageMetric: 'calls-v3', plugins: [
+        { ...summary(PLUGIN_A, 'alpha'), usageStatistics },
+        { ...summary(PLUGIN_B, 'beta'), scope: 'personal', usageStatistics },
+        summary('c'.repeat(25), 'new'),
+      ], nextCursor: null, counts: null,
+      sort: 'updated', sorts: [{ key: 'updated', label: '最近更新', metric: { kind: 'date', label: '更新时间' } }] });
+      const result = await new PluginMarketApi(fetcher).catalog(options);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      const params = new URL(String(fetcher.mock.calls[0]![0]), 'https://plugin.invalid').searchParams;
+      expect(Object.fromEntries(params)).toMatchObject({ usage: 'none', usageMetric: 'calls-v3' });
+      expect(result.plugins.map(plugin => plugin.usageStatistics)).toEqual([undefined, undefined, undefined]);
+    },
+  );
+
+  it('uses weekly call sorting even when catalog counters are omitted and hides private activity', async () => {
+    const fetcher = pagedFetcher({ usageMetric: 'calls-v3', plugins: [
+      { ...summary(PLUGIN_A, 'alpha'), sortValue: 1113 },
+      { ...summary(PLUGIN_B, 'beta'), scope: 'personal', sortValue: 99 },
+      { ...summary('c'.repeat(25), 'new'), sortValue: null },
+    ], nextCursor: null, counts: null, sort: 'trending',
+      sorts: [{ key: 'trending', label: '最近热门', metric: { kind: 'count', label: '近七天调用量' } }] });
+    const result = await new PluginMarketApi(fetcher).catalog({ sort: 'trending', counts: false });
+    const params = new URL(String(fetcher.mock.calls[0]![0]), 'https://plugin.invalid').searchParams;
+    expect(Object.fromEntries(params)).toMatchObject({ usage: 'none', usageMetric: 'calls-v3', sort: 'trending' });
+    expect(result.plugins.map(plugin => plugin.sortValue)).toEqual([1113, undefined, undefined]);
   });
 
   it('accepts server-defined sort keys and keeps labels as trimmed text', async () => {
@@ -598,7 +711,7 @@ describe('PluginMarketApi', () => {
     expect(await api.detail(PLUGIN_A, { includeUpdates: true })).toMatchObject({ updates: [] });
     expect(fetcher.mock.calls.map(([request]) => request)).toEqual([
       `/api/plugins/${PLUGIN_A}?usage=none`,
-      `/api/plugins/${PLUGIN_A}?usage=week&readmeLocale=zh-CN&includeUpdates=true`,
+      `/api/plugins/${PLUGIN_A}?usage=week&usageMetric=calls-v3&readmeLocale=zh-CN&includeUpdates=true`,
       `/api/plugins/${PLUGIN_A}?usage=none&includeUpdates=true`,
     ]);
   });

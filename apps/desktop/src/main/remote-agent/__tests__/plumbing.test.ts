@@ -61,6 +61,12 @@ it('roundtrips the project memory locator without requiring it from older sender
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
 });
 
+it('carries an Ultrafast plugin engine start to the engine computer', () => {
+  const options = { model: 'm', fastMode: 'ultrafast' } as Parameters<typeof encodeStartOptions>[0];
+  expect(decodeStartOptions(encodeStartOptions(options, 'acp')).fastMode).toBe('ultrafast');
+  expect(encodeStartOptions(options, 'codex')).not.toHaveProperty('fastMode');
+});
+
 it('only enables strict native resume for an explicit request with an original session', () => {
   const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
   const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };
@@ -1167,6 +1173,24 @@ describe('wire payloads', () => {
       { turnPolicy: { origin: { kind: 'im', channel: 'future-channel' } } },
       { cindy: { mainOwned: { origin: { kind: 'im', channel: 'future-channel' } } } },
     ]) await expect(decodeSendOptions(value, callbacks)).rejects.toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('roundtrips append-only executionActor and ignores malformed values from older or foreign peers', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const actor = { version: 1 as const, kind: 'guest' as const, surface: 'shared-task' };
+    const encoded = await encodeSendOptions({ executionActor: actor }, async () => Buffer.alloc(0));
+    expect(encoded.wire.cindy?.executionActor).toEqual(actor);
+    const decoded = await decodeSendOptions(JSON.parse(JSON.stringify(encoded.wire)), callbacks);
+    expect(decoded.executionActor).toEqual(actor);
+
+    for (const malformed of [
+      { cindy: { executionActor: { version: 2, kind: 'guest' } } },
+      { cindy: { executionActor: { version: 1, kind: 'bogus' } } },
+      { cindy: { executionActor: 'owner' } },
+    ]) {
+      const legacyDecoded = await decodeSendOptions(malformed, callbacks);
+      expect(legacyDecoded.executionActor).toBeUndefined();
+    }
   });
 
   it('carries Auto-review references in Main context and re-projects them on decode', async () => {

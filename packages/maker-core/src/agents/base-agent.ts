@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
@@ -287,6 +288,8 @@ export interface PiExtraSpawnConfigContext {
   workingDir: string;
   memoryScopeKey?: string;
   memoryEnabled?: boolean;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   botMcpPolicy?: BotRuntimeMcpPolicy;
   vendorOptions?: Record<string, unknown>;
   mcpCallerKind?: 'root' | 'descendant' | 'unknown';
@@ -1494,6 +1497,7 @@ export interface SendOptions {
   turnAttemptToken?: number;
   turnPermissionPolicy?: TurnPermissionPolicy;
   toolsDisabled?: boolean;
+  executionActor?: ExecutionActor;
 }
 
 export type TurnPermissionOrigin =

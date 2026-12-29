@@ -1,21 +1,16 @@
 import {
   GHOST_BADGE_MIN_INTERVAL_MS,
   GHOST_BADGE_SUMMARY_MAX_CHARS,
+  type GhostBadgePush,
   type GhostPipeBadgeResult,
+  type GhostUnreadEntry,
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { sanitizeGhostNoticeText } from './notifySlot.js';
 
-export interface GhostBadgePush {
-  ghostId: string;
-  unread: boolean;
-  summary?: string;
-  at?: number;
-}
-
 export interface BadgeSlotDeps {
   getGhost(id: string): InstalledGhost | null;
-  mark(ghostId: string, summary: string | undefined, at: number): boolean;
+  mark(entry: GhostUnreadEntry): boolean;
   clear(ghostId: string): boolean;
   broadcast(payload: GhostBadgePush): void;
   now?(): number;
@@ -31,7 +26,7 @@ export class GhostBadgeSlot {
   constructor(private readonly deps: BadgeSlotDeps) {}
 
   handleBadge(ghostId: string, payload: unknown): GhostPipeBadgeResult {
-    const p = payload as { unread?: unknown; summary?: unknown };
+    const p = payload as { unread?: unknown; summary?: unknown; needsAction?: unknown };
 
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost || !ghost.enabled) {
@@ -77,13 +72,19 @@ export class GhostBadgeSlot {
         message: `角标上报过于频繁(同一意识最小间隔 ${GHOST_BADGE_MIN_INTERVAL_MS} 毫秒),本条已丢弃`,
       };
     }
-    if (!this.deps.mark(ghostId, summary, now)) {
+    const entry: GhostUnreadEntry = {
+      ghostId,
+      ...(summary ? { summary } : {}),
+      ...(p.needsAction === true ? { needsAction: true } : {}),
+      at: now,
+    };
+    if (!this.deps.mark(entry)) {
       this.deps.log?.warn('ghost badge dropped: ledger write failed', { ghostId });
       return { ok: false, message: '未读角标写入失败(主机侧存储不可用),本条未生效' };
     }
     this.lastMarkedAt.set(ghostId, now);
 
-    this.deps.broadcast({ ghostId, unread: true, ...(summary ? { summary } : {}), at: now });
+    this.deps.broadcast({ ...entry, unread: true });
     this.deps.log?.info('ghost badge marked', { ghostId, hasSummary: summary !== undefined });
     return { ok: true };
   }

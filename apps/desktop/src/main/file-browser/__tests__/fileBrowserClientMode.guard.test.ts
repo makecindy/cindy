@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -30,6 +31,7 @@ const fake = vi.hoisted(() => {
 });
 
 const spies = vi.hoisted(() => ({
+  warn: vi.fn(),
   assertTrusted: vi.fn(),
   remoteInvoke: vi.fn(),
   invalidated: vi.fn(),
@@ -50,7 +52,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => fake.window, getAllWindows: () => [] },
 }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: spies.warn, error: vi.fn() }),
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: (event: unknown) => spies.assertTrusted(event),
@@ -100,6 +102,22 @@ vi.mock('../../appSessionState.js', () => ({
   onAppSessionInvalidated: (listener: () => void) => { spies.invalidated.mockImplementation(listener); },
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
   isAppSessionBoundaryPending: () => false,
+}));
+
+const versionCopies = vi.hoisted(() => ({ dir: '', files: new Map<string, string>() }));
+vi.mock('../../device-link/remoteFileVersionCache', () => ({
+  remoteFileVersionCache: (_device: string, url: string, metadata?: { version?: string }) => {
+    const key = `${url}:${metadata?.version}`;
+    return {
+      get: async () => versionCopies.files.get(key) ?? null,
+      put: async (source: Buffer) => {
+        const file = path.join(versionCopies.dir, `version-${metadata?.version?.[0]}`);
+        await fsWriteFile(file, source);
+        versionCopies.files.set(key, file);
+      },
+      invalidate: async () => { versionCopies.files.delete(key); },
+    };
+  },
 }));
 
 import { registerChatDisplayCacheIpc } from '../../maker-ipc/chatDisplayCacheIpc.js';
@@ -200,6 +218,31 @@ afterEach(async () => {
 });
 
 describe('file browser in host client mode', () => {
+  it('logs ACL command and output failures once per cause across repeated saves', async () => {
+    runClientBranch();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const exec = vi.spyOn(childProcess, 'execFile');
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      exec.mockImplementationOnce(((_bin: string, _args: string[], done: (err: Error) => void) => {
+        done(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      }) as never).mockImplementation(((_bin: string, _args: string[], done: (err: null, stdout: string) => void) => {
+        done(null, 'invalid');
+      }) as never);
+      const save = () => invoke(FILE_BROWSER_INVOKE.WRITE_FILE, { workdir, relPath: 'a.txt', content: 'edit' });
+      const failure = { ok: false, message: expect.stringContaining('FILE_ACCESS_ACL') };
+      await expect(save()).resolves.toMatchObject(failure);
+      expect(spies.warn.mock.calls).toEqual([['ACL helper failed', { command: 'getfacl', code: 'EACCES' }]]);
+      await expect(save()).resolves.toMatchObject(failure);
+      await expect(save()).resolves.toMatchObject(failure);
+      expect(spies.warn).toHaveBeenCalledTimes(2);
+      expect(spies.warn).toHaveBeenLastCalledWith('ACL helper failed', { command: 'getfacl', code: 'INVALID_OUTPUT' });
+    } finally {
+      exec.mockRestore();
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('registers the fourteen tree channels from the client branch, and local browsing and editing work', async () => {
     const consoleError = vi.fn();
     expect(runClientBranch(consoleError)).toBe(true);
@@ -542,5 +585,42 @@ describe.skipIf(process.platform === 'win32')('POSIX file tree selection with li
     await expect(invoke(FILE_BROWSER_INVOKE.DELETE_ENTRY, { workdir, relPath: entries[0]!.relPath })).resolves.toEqual({ ok: true });
     await expect(fsReadFile(path.join(workdir, name), 'utf8')).resolves.toBe('selected');
     await expect(fsReadFile(path.join(workdir, 'docs/report.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('device file outside the workdir', () => {
+  it('reopens with the current version instead of the copy read earlier', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'outside-reopen-'));
+    versionCopies.dir = root;
+    registerFileBrowserIpc();
+    let content = 'FAILED';
+    spies.remoteInvoke.mockReset().mockImplementation(async (_device, _channel, args) => {
+      const request = (args as Array<{ metadataOnly?: boolean }>)[0]!;
+      const version = (content === 'FAILED' ? '1' : '2').repeat(64);
+      const result = { ossKey: '', size: content.length, mimeType: 'text/plain', version };
+      return { ok: true, result: request.metadataOnly
+        ? { ...result, transferRequired: true }
+        : { ...result, inlineBase64: Buffer.from(content).toString('base64') } };
+    });
+    const seen: string[] = [];
+    spies.fetchRemoteFileToCache.mockImplementation(async (_identity, execute, progress, signal) => {
+      const dest = path.join(root, 'shown');
+      await execute(dest, progress, signal);
+      seen.push(await fsReadFile(dest, 'utf8'));
+      return dest;
+    });
+    const open = () => invoke(FILE_BROWSER_INVOKE.CHAT_FILE_FETCH, {
+      origin: { kind: 'device', deviceId: 'outside' }, workdir: '/w', absPath: '/other/status.txt',
+    });
+    try {
+      await open();
+      content = 'PASSED';
+      await open();
+      expect(seen).toEqual(['FAILED', 'PASSED']);
+    } finally {
+      spies.fetchRemoteFileToCache.mockResolvedValue('/cache/device-copy');
+      versionCopies.files.clear();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
