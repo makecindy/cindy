@@ -92,6 +92,7 @@
       ],
       "./plugins/with-android-release-optimization",
       "./plugins/with-android-text-bounds",
+      "./plugins/with-android-activity-display-metrics",
       [
         "expo-splash-screen",
         {
