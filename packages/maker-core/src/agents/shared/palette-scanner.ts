@@ -12,6 +12,12 @@ import type {
 import { parseFrontmatter } from './customization-scanner.js';
 import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
 import { WorkspaceDirectoryCache } from './workspace-directory-cache.js';
+import {
+  type DirectoryIgnoreScope,
+  evaluateDirectoryIgnoreScopes,
+  findPresentIgnoreFiles,
+  loadDirectoryIgnoreScope,
+} from './workspace-ignore.js';
 
 import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
 export {
@@ -29,16 +35,26 @@ const MAX_SCAN_ITEMS = 2_000;
 const PROJECT_AGENT_DESCRIPTION_MAX_LENGTH = 500;
 const IGNORE_DIRS = new Set([
   '.git',
+  '.svn',
+  '.hg',
   'node_modules',
+  '__pycache__',
   '.venv',
   'venv',
   'target',
   'build',
   'dist',
   'out',
+  'obj',
   '.next',
   '.turbo',
   '.vite',
+  'Library',
+  'Temp',
+  'Logs',
+  'UserSettings',
+  'AssetDepotOutput',
+  'ChuangXiangEditorCache',
 ]);
 
 function clampCap(cap: number | undefined): number {
@@ -293,14 +309,16 @@ export async function scanWorkspaceFileResources(
 
   const skipRelDirs = new Set(opts?.skipRelDirs ?? []);
   const items: AtResourceItem[] = [];
-  const queue: string[] = [workingDir];
+  const queue: Array<{ dir: string; scopes: readonly DirectoryIgnoreScope[] }> = [
+    { dir: workingDir, scopes: [] },
+  ];
   const reusedDirectories = new Map<string, string>();
   let truncated = false;
 
   while (queue.length > 0 && items.length < max) {
     signal?.throwIfAborted();
     opts?.current?.();
-    const cur = queue.shift()!;
+    const { dir: cur, scopes } = queue.shift()!;
     const relativeDirectory = cur === workingDir ? '.' : toPosixRel(workingDir, cur);
     const prefix = relativeDirectory === '.' ? '' : relativeDirectory + '/';
     let entries: import('node:fs').Dirent[];
@@ -323,6 +341,21 @@ export async function scanWorkspaceFileResources(
     signal?.throwIfAborted();
     opts?.current?.();
 
+    let activeScopes = scopes;
+    const presentIgnoreFiles = findPresentIgnoreFiles(entries);
+    if (presentIgnoreFiles.length > 0) {
+      const loaded = await loadDirectoryIgnoreScope(cur, prefix, presentIgnoreFiles, {
+        assertDirectory: opts?.assertDirectory,
+        signal,
+        current: opts?.current,
+      });
+      if (!loaded.ok) {
+        opts?.cached?.directories.invalidate(opts.cached.key, cur, true);
+        continue;
+      }
+      if (loaded.scope) activeScopes = [...scopes, loaded.scope];
+    }
+
     for (const ent of entries) {
       if (items.length >= max) {
         truncated = true;
@@ -332,13 +365,17 @@ export async function scanWorkspaceFileResources(
 
       const rel = prefix + ent.name;
       if (ent.isDirectory()) {
-        if (IGNORE_DIRS.has(ent.name) || skipRelDirs.has(rel)) continue;
+        if (skipRelDirs.has(rel)) continue;
+        const decision = evaluateDirectoryIgnoreScopes(activeScopes, rel, true);
+        if (decision === 'ignored') continue;
+        if (decision === 'none' && IGNORE_DIRS.has(ent.name)) continue;
         const abs = path.join(cur, ent.name);
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'dir', name: ent.name, relPath: rel });
         }
-        queue.push(abs);
+        queue.push({ dir: abs, scopes: activeScopes });
       } else if (ent.isFile()) {
+        if (evaluateDirectoryIgnoreScopes(activeScopes, rel, false) === 'ignored') continue;
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'file', name: ent.name, relPath: rel });
         }

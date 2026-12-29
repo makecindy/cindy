@@ -62,6 +62,7 @@
     "@cindy/maker-shared": "workspace:*",
     "@cindy/model-providers": "workspace:*",
     "diff": "^8.0.4",
+    "ignore": "^7.0.5",
     "js-yaml": "^4.3.3",
     "zod": "4.6.7"
   },
