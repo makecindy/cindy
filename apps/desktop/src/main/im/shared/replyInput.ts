@@ -9,14 +9,15 @@ import { captureImAccountGeneration, isImAccountGenerationCurrent, ImAccountScop
 type ReplyInputMeta = { imSource?: ImMessageSource; autoReviewUserText?: AgentRequestReceipt };
 const voiceTaskPrefix = 'voice-task:';
 
-async function readLegacyVoiceReplyInput(db: ReturnType<typeof getDbClient>, sessionId: string, clientId: string) {
+async function readLegacyVoiceReplyInput(
+  db: ReturnType<typeof getDbClient>, sessionId: string, clientId: string,
+): Promise<ReplyInputMeta | null> {
   const suffix = `:${clientId}`;
   const rows = await db.drizzle.select({
     clientId: messages.clientId, rewindAt: messages.rewindAt, agentMeta: messages.agentMeta,
   }).from(messages).where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
     sql`${messages.clientId} GLOB ${voiceTaskPrefix + '*'} AND instr(${messages.clientId}, ${suffix}) > 0`));
-  let handoffId: string | undefined;
-  let activeMeta: ReplyInputMeta | undefined;
+  const handoffs = new Map<string, ReplyInputMeta | null>();
   for (const row of rows) {
     let baseId = row.clientId;
     if (!baseId.endsWith(suffix)) {
@@ -35,13 +36,18 @@ async function readLegacyVoiceReplyInput(db: ReturnType<typeof getDbClient>, ses
     const source = receipt?.kind === 'agent-request' ? readForwardedRequestSource(receipt.request) : null;
     if (!meta || !source?.plainBody || source.sessionId !== sessionId || source.clientId !== clientId) continue;
 
-    if (handoffId !== undefined && handoffId !== baseId) return undefined;
-    handoffId = baseId;
+    // Keep rewound handoffs visible until a retry of that same handoff replaces them.
+    if (!handoffs.has(baseId)) handoffs.set(baseId, null);
     if (row.rewindAt !== null) continue;
-    if (activeMeta) return undefined;
-    activeMeta = meta;
+    if (handoffs.get(baseId)) return null;
+    handoffs.set(baseId, meta);
   }
-  return activeMeta;
+  if (handoffs.size <= 1) return handoffs.values().next().value ?? null;
+  // Transcript counters restart on each call. Only active, local-only handoffs are interchangeable.
+  for (const meta of handoffs.values()) {
+    if (!meta || meta.imSource != null) return null;
+  }
+  return {};
 }
 
 async function readReplyInputSource(

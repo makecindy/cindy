@@ -20,7 +20,7 @@ const meta = (imSource: ImMessageSource) => JSON.stringify({
   autoReviewUserText: { kind: 'agent-request', request: { ...request, plainBody: true } }, imSource,
 });
 
-function fixture(channel: 'feishu' | 'wecom') {
+function fixture(channel: 'feishu' | 'wecom', replyRequest = request) {
   const sqlite = new Database(':memory:');
   const columns = (table: typeof sessions | typeof botProfiles | typeof botSessionLinks) =>
     Object.values(getTableColumns(table)).map(column => `"${column.name}"`).join(', ');
@@ -64,7 +64,7 @@ function fixture(channel: 'feishu' | 'wecom') {
   const addMessage = (id: string, clientId: string, metadata: string, rewindAt: number | null = null) =>
     sqlite.prepare("INSERT INTO messages VALUES (?, ?, ?, 'user', ?, 1, ?)").run(id, session.id, clientId, metadata, rewindAt);
   const publish = (source: 'other-task' | 'scheduled-followup' = 'other-task') =>
-    publishChannelTurn(session, 'starting', source, request);
+    publishChannelTurn(session, 'starting', source, replyRequest);
   return { sqlite, attach, addMessage, publish, resolveReplyInput };
 }
 
@@ -91,6 +91,23 @@ it('restores an old reply to a retried handoff and rechecks the source before di
   expect(await recheck?.()).toBe(false);
 });
 
+it.each(['gusr_1', '1'])('accepts reused voice ID %s only while both calls are active and local', async clientId => {
+  const reply = { sessionId: session.id, clientId };
+  const { sqlite, addMessage, attach, publish, resolveReplyInput } = fixture('feishu', reply);
+  const local = JSON.stringify({
+    autoReviewUserText: { kind: 'agent-request', request: { ...reply, plainBody: true, delegatedText: 'Check status' } },
+  });
+  addMessage('first', `voice-task:call-a:${clientId}`, local);
+  addMessage('second', `voice-task:call-b:${clientId}`, local);
+  await publish();
+  sqlite.prepare("UPDATE messages SET rewind_at = 2 WHERE id = 'first'").run();
+  await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  addMessage('retry', `voice-task:call-a:${clientId}:retry:first`, local);
+  await publish();
+  expect(resolveReplyInput).not.toHaveBeenCalled();
+  expect(attach).not.toHaveBeenCalled();
+});
+
 it('rejects two calls sharing a transcript ID in the same task, even when only one call is active', async () => {
   const { sqlite, addMessage, attach, publish, resolveReplyInput } = fixture('feishu');
   const original = { im: 'feishu', feishuReply: { botContextId: 'im-bot', ownerId: 'feishu-owner', scopeKey: 'owner-topic' } } as const;
@@ -102,6 +119,8 @@ it('rejects two calls sharing a transcript ID in the same task, even when only o
   attach.mockClear();
   resolveReplyInput.mockClear();
   addMessage('rewound-other-call', `voice-task:call-b:${request.clientId}`, meta({ im: 'wecom' }), 2);
+  await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+  sqlite.prepare("UPDATE messages SET rewind_at = NULL WHERE id = 'rewound-other-call'").run();
   await expect(publish()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
   expect(resolveReplyInput).not.toHaveBeenCalled();
   expect(attach).not.toHaveBeenCalled();
