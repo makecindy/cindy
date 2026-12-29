@@ -233,6 +233,134 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  it.each([
+    ['single line', '你好，请问还在吗'],
+    ['multiline', '第一行\n第二行'],
+    ['consecutive spaces', '你好  请问还在吗'],
+  ])('sends xianyu chat message once and observes normalized postcondition (%s)', async (_kind, text) => {
+    const messages = ['旧消息'];
+    const sentPayloads: string[] = [];
+    const textarea = {
+      disabled: false,
+      value: '',
+      click: () => {},
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const proto = {};
+    Object.defineProperty(proto, 'value', {
+      configurable: true,
+      set(this: { value: string }, next: string) { this.value = next; },
+    });
+    const sendButton = {
+      textContent: '发送',
+      click: () => {
+        sentPayloads.push(textarea.value);
+        messages.push(textarea.value);
+      },
+    };
+    const messageRoot = {
+      querySelectorAll: (selector: string) => selector === '[class*="message-row"]'
+        ? messages.map(msg => ({
+          querySelector: (inner: string) => inner === '[class*="message-text"]' ? { textContent: msg } : null,
+        }))
+        : [],
+    };
+    const topbar = {
+      querySelector: (selector: string) => selector === '[class*="text1"]' ? { textContent: 'Fixture Buyer' } : null,
+    };
+    const document = {
+      title: '闲鱼消息',
+      body: { innerText: '' },
+      querySelector: (selector: string) => {
+        if (selector === 'textarea') return textarea;
+        if (selector === '#message-list-scrollable') return messageRoot;
+        if (selector === '[class*="message-topbar"]') return topbar;
+        return null;
+      },
+      querySelectorAll: (selector: string) => selector === 'button' ? [sendButton] : [],
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, {
+        document,
+        window: { HTMLTextAreaElement: { prototype: proto } },
+        Event,
+        setTimeout: (run: () => void) => run(),
+      }),
+    } as unknown as IPage;
+    const result = await executeAdapter('xianyu/chat', {
+      item_id: '1038951278192',
+      user_id: '3650092411',
+      text,
+    }, page);
+    expect(sentPayloads).toEqual([text]);
+    expect(result).toEqual([expect.objectContaining({
+      status: 'sent',
+      peer_name: 'Fixture Buyer',
+      message: text,
+      item_id: '1038951278192',
+      peer_user_id: '3650092411',
+    })]);
+  });
+
+  it('warns that xianyu chat message may already have been sent when postcondition times out', async () => {
+    const messages = ['旧消息'];
+    const sentPayloads: string[] = [];
+    const textarea = {
+      disabled: false,
+      value: '',
+      click: () => {},
+      focus: () => {},
+      dispatchEvent: () => true,
+    };
+    const proto = {};
+    Object.defineProperty(proto, 'value', {
+      configurable: true,
+      set(this: { value: string }, next: string) { this.value = next; },
+    });
+    const sendButton = {
+      textContent: '发送',
+      click: () => {
+        sentPayloads.push(textarea.value);
+      },
+    };
+    const messageRoot = {
+      querySelectorAll: (selector: string) => selector === '[class*="message-row"]'
+        ? messages.map(msg => ({
+          querySelector: (inner: string) => inner === '[class*="message-text"]' ? { textContent: msg } : null,
+        }))
+        : [],
+    };
+    const document = {
+      title: '闲鱼消息',
+      body: { innerText: '' },
+      querySelector: (selector: string) => {
+        if (selector === 'textarea') return textarea;
+        if (selector === '#message-list-scrollable') return messageRoot;
+        return null;
+      },
+      querySelectorAll: (selector: string) => selector === 'button' ? [sendButton] : [],
+    };
+    const page = {
+      goto: async () => {},
+      wait: async () => {},
+      evaluate: async (js: string) => runInNewContext(js, {
+        document,
+        window: { HTMLTextAreaElement: { prototype: proto } },
+        Event,
+        setTimeout: (run: () => void) => run(),
+      }),
+    } as unknown as IPage;
+    await expect(executeAdapter('xianyu/chat', {
+      item_id: '1038951278192',
+      user_id: '3650092411',
+      text: '第一行\n第二行',
+    }, page)).rejects.toThrow('消息可能已经发出，请先查看对话再决定是否重试');
+    expect(sentPayloads).toEqual(['第一行\n第二行']);
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');

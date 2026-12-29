@@ -303,6 +303,12 @@
     },
     "clis/twitter/reply-dm.js": {
       "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "clis/xianyu/im.js": {
+      "upstreamSha256": "a89bfef47855b65231aec3b71985e57fc91b240671a260d155b4bbac252a17c6"
+    },
+    "clis/xianyu/chat.js": {
+      "upstreamSha256": "8c3a80d9cf4d619d7f4722bb9a0a30b8cc4006f5f1282f8ef395481c79fbb4a2"
     }
   },
   "files": {
@@ -1466,8 +1472,8 @@
     "clis/wttr/forecast.js": "fec0bc45fb783458c04436c18e7633652a0455117f8e8e8b3d4732a6cef7cb5b",
     "clis/wttr/utils.js": "2c40e2e74c1513384483a024f0624c9eef7b3385ba1458eb11e106e9fd24089e",
     "clis/xianyu/auth.js": "2df5fac85218b4f5ce0b45d2519281f89993c0d48b3d6718041a6cc17400aca4",
-    "clis/xianyu/chat.js": "8c3a80d9cf4d619d7f4722bb9a0a30b8cc4006f5f1282f8ef395481c79fbb4a2",
-    "clis/xianyu/im.js": "a89bfef47855b65231aec3b71985e57fc91b240671a260d155b4bbac252a17c6",
+    "clis/xianyu/chat.js": "7ff984d78240842e69fc4fc3a29191eb7c4e92dddd93cacfaaed57b52eac083d",
+    "clis/xianyu/im.js": "d2e184e573d1e5f32f7608d945f5502f988b6fb9c11a510690df355c7f7b404b",
     "clis/xianyu/inbox.js": "43e5d6f9109898277333b3acd0fca5d2c9591ed0342f59784871adb7d68a8088",
     "clis/xianyu/item.js": "bff303f425ca3591133c46cc76086705dde675e0dbb6e41f50db13f04192bda8",
     "clis/xianyu/messages.js": "d1612d6099d388ce260e9f0920a970929511e54c31d0f707e10c674f48a57c27",

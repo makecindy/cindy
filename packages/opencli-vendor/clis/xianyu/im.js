@@ -312,7 +312,7 @@ export function buildSendMessageEvaluate(text) {
       for (let i = 0; i < 30; i++) {
         await new Promise(r => setTimeout(r, 100));
         const afterMessages = readMessages();
-        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === ${JSON.stringify(text)}) {
+        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === clean(${JSON.stringify(text)})) {
           return { ok: true };
         }
       }

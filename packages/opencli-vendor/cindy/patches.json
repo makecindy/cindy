@@ -4336,5 +4336,15 @@
     "file": "clis/twitter/reply-dm.js",
     "before": "'${conv.user}'",
     "after": "${JSON.stringify(conv.user)}"
+  },
+  {
+    "file": "clis/xianyu/im.js",
+    "before": "        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === ${JSON.stringify(text)}) {",
+    "after": "        if (afterMessages.length > beforeMessages.length && afterMessages.at(-1) === clean(${JSON.stringify(text)})) {"
+  },
+  {
+    "file": "clis/xianyu/chat.js",
+    "before": "        if (!sent?.ok) {\n            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${sent?.reason || 'unknown-reason'}`);\n        }",
+    "after": "        if (!sent?.ok) {\n            const reason = sent?.reason || 'unknown-reason';\n            if (reason === 'send-postcondition-timeout') {\n                throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}（消息可能已经发出，请先查看对话再决定是否重试）`);\n            }\n            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}`);\n        }"
   }
 ]
