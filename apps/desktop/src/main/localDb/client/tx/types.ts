@@ -214,6 +214,7 @@ export interface EmbeddingCommitArgs {
 }
 
 export interface EmbeddingRecordFailuresArgs {
+  offline?: boolean;
   jobs: Array<{ rowid: number; attempts: number }>;
   errMsg: string;
   now: number;
@@ -425,6 +426,7 @@ export interface MessageUpdateContentArgs {
   sessionId: string;
   clientId: string;
   content: string;
+  unlessRewound?: boolean;
 }
 
 export interface MessageLeaseMutateArgs {
@@ -1362,6 +1364,12 @@ export type SkillUsageApplyMutationArgs =
       }>;
     }
   | { kind: 'deleteBefore'; analyzerVersion: string; recentSince: number }
+  | {
+      kind: 'carryForward';
+      fromVersion: string;
+      toVersion: string;
+      rawFilePaths: readonly string[];
+    }
   | { kind: 'promote'; analyzerVersion: string };
 
 export interface MediaSpendArgs {
@@ -1638,6 +1646,7 @@ export type SessionImportTransactionArgs =
         mode: 'native' | 'handoff';
         originalCwd: string | null;
         requestId: string | null;
+        replaceInterrupted?: boolean;
       };
     }
   | {
@@ -1663,6 +1672,7 @@ export type SessionImportTransactionArgs =
       mode?: 'native' | 'handoff';
       issue: string | null;
       unhide: boolean;
+      source?: string;
       sessionPatch?: {
         sdkSessionId?: string | null;
         workingDir?: string;

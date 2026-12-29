@@ -140,7 +140,6 @@ async function setup(context: TestContext) {
       verifyCode: async () => nextOutcome,
       buildAuthorizeUrl: () => 'http://127.0.0.1:1/authorize',
       exchangeAuthorizationCode: async () => { throw new Error('unused'); },
-      pollDesktopAuthorization: async () => { throw new Error('unused'); },
       signup: async () => { throw new Error('unused'); },
       exchangeAccountMembership: async () => {
         if (nextSelectOutcome.status !== 'ok') throw new Error('expected ok');

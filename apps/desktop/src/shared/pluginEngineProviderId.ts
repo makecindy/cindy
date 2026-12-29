@@ -44,3 +44,9 @@ export function parsePluginEngineProviderId(providerId: unknown): PluginEnginePr
 export function pluginEngineProviderId(engineKey: string, suffix: string | null = null): string {
   return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${engineKey}${suffix ? `~${suffix}` : ''}`;
 }
+
+export function isSamePluginEngine(left: unknown, right: unknown): boolean {
+  const a = parsePluginEngineProviderId(left);
+  const b = parsePluginEngineProviderId(right);
+  return !!a && !!b && a.engineKey === b.engineKey && a.hostProviderId === b.hostProviderId;
+}

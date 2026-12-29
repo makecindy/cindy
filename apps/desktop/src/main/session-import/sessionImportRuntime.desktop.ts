@@ -3,7 +3,7 @@ import path from 'node:path';
 import { dialogueWorkspaceRoots } from '../dialogue-workspace-settings.js';
 import { ensureDialogueWorkspaceDirAsync } from '../localDb/dialogueWorkspace.js';
 import { resolveDefaultScheduleRoute, resolveNewTaskDefaultModelRoute } from '../maker-host/model-route-guard-live.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../maker-ipc/pluginEnginesIpc.js';
 import * as codexSessions from '../maker-host/codex-local-sessions.js';
 import { codexImportedThreadModelProviderId } from '../maker-host/codex-credential-switch.js';
 import { getCodexProxyAuthInjectionState } from '../maker-host/codex-proxy-host.desktop.js';
@@ -16,7 +16,7 @@ import { createSessionImportRuntimeCore, readsHostImportHistory } from './sessio
 
 export const { resolveRoute, sendProgress, sessionCreated, codex, modelProvider, media, scanPaths, allocateDialogueWorkspace } =
   createSessionImportRuntimeCore({
-    listPluginEngineViews,
+    listPluginEngineViews: listPluginEngineViewsForAdmission,
     preferred: resolveDefaultScheduleRoute,
     fallback: resolveNewTaskDefaultModelRoute,
     codex: () => codexSessions,

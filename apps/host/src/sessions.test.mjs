@@ -96,6 +96,67 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
     () => [],
   );
   assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
+
+  const closedActivityMap = () => new Map([
+    ['live-1', { phase: 'completed', attention: false, currentActionSummary: '运行已正常结束' }],
+    ['prov-1', { phase: 'completed', attention: true, completionToken: 'tok-prov' }],
+    ['idle-unread', { phase: 'completed', attention: true, completionToken: 'tok-idle', currentActionSummary: '运行已正常结束', agentKind: 'pi' }],
+    ['closed-error', { phase: 'error', attention: true, lastActivityAtMs: 900, currentActionSummary: '运行出错' }],
+    ['held-running', { phase: 'running', attention: false, currentActionSummary: '正在运行' }],
+    ['awaiting-1', { phase: 'needs-interaction', attention: true, currentActionSummary: '等待用户回答', agentKind: 'codex' }],
+    ['read-done', { phase: 'completed', attention: false, currentActionSummary: '运行已正常结束' }],
+    ['expired-err', { phase: 'error', attention: false, currentActionSummary: '运行出错' }],
+  ]);
+  const publishableActivityMap = () => new Map([
+    ['live-1', { phase: 'running', attention: false, currentActionSummary: '正在运行' }],
+    ['prov-1', { phase: 'completed', attention: true, completionToken: 'tok-prov' }],
+    ['idle-unread', { phase: 'completed', attention: true, completionToken: 'tok-idle', currentActionSummary: '运行已正常结束', agentKind: 'pi' }],
+    ['closed-error', { phase: 'error', attention: true, lastActivityAtMs: 900, currentActionSummary: '运行出错' }],
+    ['held-running', { phase: 'running', attention: false, currentActionSummary: '正在运行' }],
+    ['awaiting-1', { phase: 'needs-interaction', attention: true, currentActionSummary: '等待用户回答', agentKind: 'codex' }],
+  ]);
+  const legacy = listRunningSessions(maker, { summary: true }, closedActivityMap, snapshots, publishableActivityMap);
+  assert.deepEqual(legacy.map((s) => s.sessionId), ['live-1', 'prov-1', 'fail-1']);
+  assert.equal(legacy[0].worktreeProvisioningStatus, 'provisioning');
+  const legacyWithoutProv = listRunningSessions(maker, { summary: true }, closedActivityMap, () => [], publishableActivityMap);
+  assert.equal(legacyWithoutProv[0].activityPhase, 'completed');
+
+  const completeWithoutProv = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, closedActivityMap, () => [], publishableActivityMap);
+  assert.equal(completeWithoutProv.sessions[0].activityPhase, 'running');
+
+  const complete = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, closedActivityMap, snapshots, publishableActivityMap);
+  assert.equal(complete.format, 'active-sessions-v2');
+  assert.deepEqual(
+    complete.sessions.map((s) => s.sessionId),
+    ['live-1', 'prov-1', 'fail-1', 'idle-unread', 'closed-error', 'held-running', 'awaiting-1'],
+  );
+  const byId = new Map(complete.sessions.map((s) => [s.sessionId, s]));
+  assert.equal(byId.get('prov-1')?.worktreeProvisioningStatus, 'provisioning');
+  assert.deepEqual(byId.get('idle-unread'), {
+    sessionId: 'idle-unread',
+    agentKind: 'pi',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'completed',
+    activityAttention: true,
+    activityCompletionToken: 'tok-idle',
+    activityCurrentActionSummary: '运行已正常结束',
+  });
+  assert.deepEqual(byId.get('closed-error'), {
+    sessionId: 'closed-error',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'error',
+    activityAttention: true,
+    activityLastActivityAtMs: 900,
+    activityCurrentActionSummary: '运行出错',
+  });
+  assert.equal('agentKind' in byId.get('closed-error'), false);
+  assert.equal(byId.get('held-running')?.activityPhase, 'running');
+  assert.equal(byId.get('awaiting-1')?.activityPhase, 'needs-interaction');
+  assert.equal(byId.get('awaiting-1')?.agentKind, 'codex');
 });
 
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
@@ -271,6 +332,84 @@ test('Host lists older pins without duplicating recent pins or exposing hidden t
   assert.deepEqual((await readHostSessionList(db, { limit: 1, status: 'active' })).map(row => row.id), ['recent']);
   assert.deepEqual((await readHostSessionList(db, { status: 'archived', options: { includePinned: true } })).map(row => row.id), ['archived-pin']);
   assert.deepEqual((await readHostSessionList(db)).map(row => row.id), ['recent', 'archived-pin', 'older-pin']);
+});
+
+test('Host yields to pending callbacks when formatting a large task list or mobile page', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview, list_preview_role, list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, 'assistant', 1)`);
+  for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**Summary ${i}**`);
+  for (const taskPage of [false, true]) {
+    if (taskPage) sqlite.exec("UPDATE sessions SET list_preview = '**Updated ' || updated_at || '**'");
+    let delivered = false;
+    setImmediate(() => { delivered = true; });
+    const result = await readHostSessionList(db, { limit: 200, status: 'active', options: { taskPage } });
+    const rows = taskPage ? result.sessions : result;
+    assert.equal(rows.length, 200);
+    assert.equal(rows[0].preview, taskPage ? 'Updated 199' : 'Summary 199');
+    assert.equal(delivered, true);
+  }
+});
+
+test('companion history also yields while projecting saved list previews', async t => {
+  const { readCompanionHistory } = await import('../../desktop/src/main/localDb/ipc/botHistoryCore.ts');
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview)
+    VALUES (?, 'bot', 'archived', 0, ?, ?)`);
+  for (let i = 0; i < 200; i++) insert.run(`bot-${i}`, i, `**History ${i}**`);
+  sqlite.exec(`INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+    SELECT 'bot', id, 'history', updated_at FROM sessions`);
+  let delivered = false;
+  setImmediate(() => { delivered = true; });
+  const rows = await readCompanionHistory({ client: { drizzle: db }, assertCurrent() {} }, 'bot');
+  assert.equal(rows.length, 200);
+  assert.equal(rows[0].preview, 'History 199');
+  assert.equal(delivered, true);
+});
+
+test('Host list and mobile page reflect writes during preview preparation', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview, list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, 1)`);
+  for (let i = 0; i < 200; i++) insert.run(`task-${i}`, i, `**Before ${i}**`);
+  for (const taskPage of [false, true]) {
+    const text = taskPage ? 'New page' : 'New list';
+    setImmediate(() => client.exec("UPDATE sessions SET list_preview = ? WHERE id = 'task-199'", [`**${text}**`]));
+    const result = await readHostSessionList(client.drizzle, { limit: 200, status: 'active', options: { taskPage } });
+    assert.equal((taskPage ? result.sessions : result)[0].preview, text);
+  }
+});
+
+test('companion history omits links removed while formatting previews', async t => {
+  const { readCompanionHistory } = await import('../../desktop/src/main/localDb/ipc/botHistoryCore.ts');
+  const { sqlite, db } = sessionListDb(t);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+  const insert = sqlite.prepare(`INSERT INTO sessions (id, source, status, created_at, updated_at, list_preview)
+    VALUES (?, 'bot', 'archived', 0, ?, ?)`);
+  for (let i = 0; i < 200; i++) insert.run(`bot-${i}`, i, `**History ${i}**`);
+  sqlite.exec(`INSERT INTO bot_session_links (bot_id, session_id, role, archived_at)
+    SELECT 'bot', id, 'history', updated_at FROM sessions`);
+  setImmediate(() => client.exec("DELETE FROM bot_session_links WHERE session_id = 'bot-199'"));
+  const rows = await readCompanionHistory({ client, assertCurrent() {} }, 'bot');
+  assert.equal(rows.length, 199);
+  assert.equal(rows[0].id, 'bot-198');
+});
+
+test('Host drops a list if the database is replaced while preparing previews', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id, source, status, created_at, updated_at, list_preview, list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, 1)`);
+  for (let i = 0; i < 200; i++) insert.run(`old-${i}`, i, `Old ${i}`);
+  const client = { drizzle: db };
+  setCurrentDbClient(client, 'old');
+  t.after(() => clearCurrentDbClient(client));
+  setImmediate(() => clearCurrentDbClient(client));
+  await assert.rejects(readHostSessionList(db), /PRECONDITION_FAILED/);
 });
 
 test('Host task pages continue older tasks with a cursor for mobile pagination', async (t) => {

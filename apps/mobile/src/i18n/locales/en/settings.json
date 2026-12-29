@@ -95,6 +95,11 @@
       "followAppHint": "Applies to the whole app while viewing this buddy. Currently following app wallpaper: {{name}}.",
       "companionHint": "Applies to the whole app while viewing this buddy. Choose Follow app to restore the app wallpaper."
     },
+    "workerReports": {
+      "title": "Worker reports",
+      "preview": "Preview",
+      "oneLine": "One line"
+    },
     "userBubble": {
       "title": "My message bubble color",
       "presets": "Color",
@@ -690,7 +695,9 @@
     "cameraNeeded": "Cindy needs the camera to scan",
     "grantCamera": "Allow camera",
     "openSettings": "Open Settings",
-    "wrongCode": "This isn't a Cindy sign-in code"
+    "wrongCode": "This isn't a Cindy sign-in code",
+    "switchMessage": "If you continue, this phone will switch to the account signed in on that computer. Cancel if you didn't start this on your own computer.",
+    "switchDevice": "Computer name in the link (not verified): {{name}}"
   },
   "voice": {
     "sectionTitle": "Voice",

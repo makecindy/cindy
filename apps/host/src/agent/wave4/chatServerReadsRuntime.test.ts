@@ -330,6 +330,34 @@ test('readers rejects a malformed server reply', async t => {
   await assert.rejects(h.ops().readers({ groupId: ROOM, messageId: M1 }), /CHAT_RESPONSE_INVALID/);
 });
 
+test('readers projects large-group relevant read and unread members without fetching /members when covered', async t => {
+  const h = await setup(t);
+  const readAt = '2026-12-28T06:00:00.000Z';
+  h.hooks['readers$'] = () => ({
+    status: 200,
+    messageId: M1,
+    eligibleCount: 180,
+    readCount: 37,
+    listed: false,
+    readers: [],
+    relevant: {
+      readers: [{ actorId: ANN, readAt }],
+      unread: [{ actorId: ME }],
+      truncated: true,
+    },
+  });
+  const value = await h.ops().readers({ groupId: ROOM, messageId: M1 });
+  assert.equal(value.readers.listed, false);
+  assert.equal(value.readers.readCount, 37);
+  assert.equal(value.readers.eligibleCount, 180);
+  assert.deepEqual(value.readers.relevant, {
+    readers: [{ actorId: ANN, name: 'Ann', readAt: Date.parse(readAt), formerMember: false }],
+    unread: [{ actorId: ME, name: 'Me', readAt: null, formerMember: false }],
+    truncated: true,
+  });
+  assert.equal(h.count('members'), 0);
+});
+
 test('thread excludes a disabled assistant from root and reply name conflicts', async t => {
   const h = await setup(t);
   h.room.assistant = false;

@@ -512,9 +512,17 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; verifyDirectReply?: () => Promise<boolean>; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+    opts?: { threadTs?: string; turn?: string; verifyDirectReply?: () => Promise<boolean>; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
+  }
+
+  beginOutboundTurn(userId: string, sourceMessageId?: string): string {
+    return outbound.beginRoundAnchor(userId, sourceMessageId);
+  }
+
+  endOutboundTurn(token: string): void {
+    outbound.endRoundAnchor(token);
   }
 
   resolveGroupTopicReplyAnchor(

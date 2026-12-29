@@ -10,6 +10,8 @@ import {
   sendText,
   claimPatchableOpener,
   advanceRoundAnchor,
+  claimRoundAnchor,
+  removedQuestionFallback,
   recallMessage,
   getAccountEpoch,
   rearmAnchorToTrigger,
@@ -17,7 +19,12 @@ import {
   type ReplyPin,
 } from './outbound.js';
 import { decodeLaneUserId } from './codec.js';
-import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import {
+  buildMarkdownCardV2,
+  buildReplyCardV2,
+  cardRequestBytes,
+  FEISHU_CARD_REQUEST_MAX_BYTES,
+} from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
   countMarkdownTables,
@@ -44,13 +51,9 @@ import {
 } from '../xdtRefs.js';
 import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
+export { FEISHU_CARD_REQUEST_MAX_BYTES };
+
 const PATCH_THROTTLE_MS = 1500;
-export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
-
-function cardRequestBytes(card: unknown): number {
-  return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
-}
-
 const EXTRA_IMAGES_PER_CARD = 50;
 
 function fitsOneCard(card: unknown, markdown: string): boolean {
@@ -586,6 +589,7 @@ function personalDeps(
   claimedOpener: boolean,
   resultOnly = false,
   pin: ReplyPin | null = null,
+  roundPin?: ReplyPin,
 ): FeishuStreamingDeps {
   const accountEpoch = getAccountEpoch();
   const ownerReply = !opts?.threadTs && !decodeLaneUserId(openId) && openId === firstAllowed();
@@ -604,10 +608,12 @@ function personalDeps(
   const guarded = check ? { ...opts, assertCurrent: check } : opts;
   const stay = { ...guarded, advanceRound: false };
   const answerAt = resultOnly && pin ? { ...stay, replyTo: pin } : stay;
+  const createAt = roundPin ? { ...guarded, replyTo: roundPin } : guarded;
+  const rebuildAt = roundPin ? { ...stay, replyTo: roundPin } : stay;
   return {
     resultOnly,
     isCurrent,
-    createCard: async (card) => (await withFeishuReplyAuthorization(check, () => sendCardRaw(openId, card, guarded))).messageId,
+    createCard: async (card) => (await withFeishuReplyAuthorization(check, () => sendCardRaw(openId, card, createAt))).messageId,
     updateCard: async (messageId, card) => {
       if (check) await check();
       return patchCardRaw(messageId, card);
@@ -639,7 +645,7 @@ function personalDeps(
           return messageId;
         } catch (err) {
           if (!isCurrent()) throw err;
-          if (!isPatchRejected(err)) {
+          if (!roundPin && !isPatchRejected(err)) {
             if (check) await check();
             await patchCardRaw(messageId, card);
             return messageId;
@@ -648,7 +654,14 @@ function personalDeps(
           if (displayed === 'confirmed') return messageId;
         }
       }
-      return (await sendCardRaw(openId, card, stay)).messageId;
+      try {
+        return (await sendCardRaw(openId, card, rebuildAt)).messageId;
+      } catch (err) {
+        if (!roundPin || !isCurrent()) throw err;
+        const fallback = removedQuestionFallback(openId, roundPin, err);
+        if (!fallback) throw err;
+        return (await sendCardRaw(openId, card, { ...stay, replyTo: fallback })).messageId;
+      }
     },
     async sendFinalPart(_index, card) {
       if (check) await check();
@@ -682,7 +695,7 @@ function personalDeps(
 export async function start(
   openId: string,
   initial: string = transportMessages.streaming.randomThinking(),
-  opts?: { threadTs?: string; verifyDirectReply?: () => Promise<boolean>; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+  opts?: { threadTs?: string; turn?: string; verifyDirectReply?: () => Promise<boolean>; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   delivery?: { resultOnly?: boolean },
 ): Promise<StreamingTextHandle> {
   const assertCurrent = opts?.verifyGroupTopic;
@@ -701,11 +714,12 @@ export async function start(
     const openerDeps = personalDeps(openId, target, true, resultOnly, { messageId: claimed, replyInThread: false });
     return new FeishuStreamingTextHandle(openerDeps, claimed, initial);
   }
+  const round = target?.threadTs?.startsWith('feishu-topic:') ? undefined : claimRoundAnchor(openId, opts?.turn);
   if (resultOnly) {
-    const pin = lane?.threadId || opts?.verifyDirectReply ? null : advanceRoundAnchor(openId);
+    const pin = lane?.threadId || opts?.verifyDirectReply ? null : round ?? advanceRoundAnchor(openId);
     return new FeishuStreamingTextHandle(personalDeps(openId, target, false, true, pin), null, '');
   }
-  const deps = personalDeps(openId, target, false);
+  const deps = personalDeps(openId, target, false, false, null, round);
   const guardedDirect = target?.verifyDirectReply && !target.threadTs && !decodeLaneUserId(openId) && openId === firstAllowed();
   try {
     const messageId = await deps.createCard(buildMarkdownCardV2(initial));

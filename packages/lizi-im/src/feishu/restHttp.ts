@@ -25,7 +25,17 @@ function safeCode(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
 }
 
-type FeishuFailureBody = { code?: unknown; data?: { message_id?: unknown }; error?: { permission_violations?: unknown } };
+type FeishuFailureBody = {
+  code?: unknown;
+  error?: { permission_violations?: unknown };
+  data?: { message_id?: unknown };
+};
+
+const redactedMessageReceipts = new WeakSet<Error>();
+
+export function hasRedactedMessageReceipt(error: unknown): boolean {
+  return error instanceof Error && redactedMessageReceipts.has(error);
+}
 
 export function missingFeishuPermissions(body?: FeishuFailureBody): string[] {
   const violations = body?.error?.permission_violations;
@@ -70,6 +80,7 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
         ? Object.assign(safeError, { code })
         : safeError;
     }
+    if (response.data?.data?.message_id) redactedMessageReceipts.add(safeError);
     throw Object.assign(safeError, {
       response: {
         status: safeCode(response?.status),

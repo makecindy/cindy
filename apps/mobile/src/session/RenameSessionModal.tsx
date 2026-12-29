@@ -19,6 +19,9 @@ export function RenameSessionModal({
   generating = false,
   saving,
   visible,
+  title,
+  placeholder,
+  saveLabel,
 }: {
   draft: string;
   onCancel(): void;
@@ -28,6 +31,9 @@ export function RenameSessionModal({
   generating?: boolean;
   saving: boolean;
   visible: boolean;
+  title?: string;
+  placeholder?: string;
+  saveLabel?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -69,11 +75,11 @@ export function RenameSessionModal({
   }, [editor, onChangeDraft]);
   const submit = useCallback((nativeTitle?: string) => {
     if (!editor || activeEditor.current !== editor || !latestState.current.visible) return;
-    const title = (nativeTitle ?? latestDraft.current).trim();
-    if (!title || latestState.current.saving || latestState.current.generating) return;
+    const nextTitle = (nativeTitle ?? latestDraft.current).trim();
+    if (!nextTitle || latestState.current.saving || latestState.current.generating) return;
     activeEditor.current = null;
     setEditor(null);
-    onConfirm(title);
+    onConfirm(nextTitle);
   }, [editor, onConfirm]);
   const cancel = useCallback(() => {
     if (!editor || activeEditor.current !== editor) return;
@@ -97,7 +103,7 @@ export function RenameSessionModal({
         <ModalContentArea>
         <View key={editor ? editor.id : 'closed'} style={styles.card} testID="home.renameSession.modal">
           <View style={styles.heading}>
-            <Text style={styles.title}>{t('devices.list.renameSession.title')}</Text>
+            <Text style={styles.title}>{title ?? t('devices.list.renameSession.title')}</Text>
             {onGenerate && <MainWindowActionButton action={{
               label: t('devices.list.renameSession.aiGenerate'),
               accessibilityLabel: t('devices.list.renameSession.aiGenerate'),
@@ -108,12 +114,12 @@ export function RenameSessionModal({
             }} />}
           </View>
           <TextInput
-            autoFocus
+            autoFocus={editor !== null}
             editable={!saving && !generating}
             maxLength={128}
             onChangeText={changeDraft}
             onSubmitEditing={({ nativeEvent }) => submit(nativeEvent.text)}
-            placeholder={t('devices.list.renameSession.placeholder')}
+            placeholder={placeholder ?? t('devices.list.renameSession.placeholder')}
             placeholderTextColor={colors.textPlaceholder}
             returnKeyType="done"
             selectTextOnFocus
@@ -130,7 +136,7 @@ export function RenameSessionModal({
               testID: 'home.renameSession.cancel',
             }}
             primaryActions={[{
-              accessibilityLabel: saving ? t('devices.list.renameSession.savingA11y') : t('devices.list.renameSession.saveA11y'),
+              accessibilityLabel: saving ? t('devices.list.renameSession.savingA11y') : saveLabel ?? t('devices.list.renameSession.saveA11y'),
               busy: saving,
               disabled: !canSave,
               label: t('devices.common.save'),

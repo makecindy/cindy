@@ -221,7 +221,7 @@ export function buildFeishuAdapterCore(
         isCompanion() ? 'destructive' : 'mutating',
       );
     },
-    turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
+    isCompanionBot: isCompanion,
     channelNoteSourceFor: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const toolsHint = ports.channelToolsHint?.(feishuIm.getService());

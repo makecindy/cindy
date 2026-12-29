@@ -107,6 +107,7 @@ try {
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
     protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
+    relocationSelections: true,
     entries: HOST_IPC_ROUTE_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
   for (const entry of HOST_IPC_NATIVE_INTERNAL_ENTRIES) {
@@ -154,6 +155,7 @@ try {
     ['ghosts:mail-preview', ['e2e-session', 'https://mail.example.test/draft', false]],
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
+    ['local-db:sessions:create:v2', [{ id: 'e2e-session', workspaceKind: 'dialogue', writableDirs: [profile] }]],
     ['local-db:sessions:discard-unused', ['e2e-session']],
     ['local-db:sessions:patch-meta', ['e2e-session', { title: 'e2e' }]],
     ['local-db:sessions:project-archive', [{ directory: '/e2e', operation: 'apply', action: 'archive' }]],

@@ -32,7 +32,7 @@ export function shareOutboundOwner(t: TestContext, controller: string) {
     beforeWrite: async (_request: OutboundOp) => {}, beforeReply: async (_request: OutboundOp) => {},
     writes: [] as OutboundOp[],
   };
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     async startHosted(input) {
       state.starts++;

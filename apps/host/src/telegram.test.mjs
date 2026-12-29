@@ -100,6 +100,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const hookCanary = 'synthetic_official_telegram_test_link'.padEnd(43, '_');
   const discordPlatform = await createDiscordPlatformFixture();
   const discordInputs = [];
+  const imRoute = [];
   const hookLink = 'https://t.me/cindy_fixture_bot?start=' + hookCanary;
   const hookUnbound = {
     provider: 'telegram', replyTo: null, state: 'none', attemptId: null, bindingId: null,
@@ -604,7 +605,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
           registerSwitchedSessionVendorOptionsResolver: () => () => {},
           readPendingAgentSwitchRoute: () => undefined,
         },
-        async applyPendingAgentSwitch() {},
+        async restoreScheduledModel(id) { imRoute.push(['restore', id]); },
+        async applyPendingAgentSwitch(id) { imRoute.push(['apply', id]); },
       },
       autoReview: { oneShot: {} },
       listProviders: async () => [{
@@ -1061,6 +1063,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.deepEqual(dmMessages.filter(row => row.role === 'user').map(row => row.content), [request]);
     const delivered = platform.terminal.filter(text => text.includes(request));
     assert.deepEqual([desktopInputs, discordInputs.length, delivered.length], [1, 1, 1]);
+    assert.deepEqual(imRoute.slice(0, 2).map(([step]) => step), ['restore', 'apply'], 'an IM message returns the task to its own model before anything else');
     assert.doesNotMatch(discordInputs[0], /cindy_discord/);
     const guildRequest = 'Discord allowed channel proof';
     platform.addHistoryMessage(platform.allowedChannelId, 'Discord history proof', [{
