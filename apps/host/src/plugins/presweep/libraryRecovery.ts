@@ -8,6 +8,7 @@ import { beginLibraryRecovery, discoverLibraryRecovery } from '../../../../deskt
 import { relocateOrAdoptLibraryMeta, startLegacyLibraryReattach, type GuardedReattachDeps } from '../../../../desktop/src/main/cindy-brain/libraryLegacyReattach.js';
 import { relocateLibraryStagingOwner } from '../../../../desktop/src/main/cindy-brain/libraryStaging.js';
 import { readLibraryUsageSnapshot } from '../../../../desktop/src/main/cindy-brain/libraryVault.js';
+import { libraryGrantRevocationsPath } from '../../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
 import { libraryDirectoryStamp } from '../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
 
 type Guard = () => void;
@@ -18,6 +19,7 @@ export function libraryPaths(profile: string, ownerId: string) {
   return {
     base, bindingFile: path.join(base, 'libraries-binding.json'),
     reattachFile: path.join(base, 'library-reattach.json'),
+    revocationsFile: libraryGrantRevocationsPath(base),
     defaultRoot: (id: string) => path.join(base, 'libraries', id),
     stagingRoot: (id: string) => path.join(base, 'library-staging', id),
     trashRoot: path.join(base, 'libraries-trash'),

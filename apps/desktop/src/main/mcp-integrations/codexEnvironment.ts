@@ -246,7 +246,7 @@ function closeCodexMcpSessionInstance(sessionInstanceId: string): void {
   for (const [threadId, entry] of descendantMcpProbes) {
     if (entry.sessionInstanceId === sessionInstanceId) descendantMcpProbes.delete(threadId);
   }
-  activeBridge?.closeSessionInstance(sessionInstanceId);
+  activeBridge?.closeSessionInstance(sessionInstanceId, 'task');
 }
 
 const TELEGRAM_BOT_MCP_SERVER_NAME = 'cindy_telegram_bot';
@@ -267,6 +267,8 @@ async function doStart(
         agentKind: active.agentKind,
         workingDir: active.workingDir,
         ...(active.memoryScopeKey ? { memoryScopeKey: active.memoryScopeKey } : {}),
+        ...(active.memoryProjectOnly ? { memoryProjectOnly: true } : {}),
+        ...(active.isMemoryAccessAllowed ? { isMemoryAccessAllowed: active.isMemoryAccessAllowed } : {}),
         ...(active.remoteHostId ? { remoteHostId: active.remoteHostId } : {}),
         vendorOptions: active.vendorOptions,
         sessionId: active.sessionId,
@@ -315,8 +317,14 @@ async function doStart(
     if (!toClaudeSdkConfig) continue;
 
     const createServer = (startup?: LiziMcpSessionContext): McpServer => {
+      const startupAgentKind = provider.name === 'cindy_orca'
+        && (startup?.agentKind === 'claude-code'
+          || startup?.agentKind === 'codex'
+          || startup?.agentKind === 'pi')
+        ? startup.agentKind
+        : ctx.agentKind;
       const cfg = toClaudeSdkConfig.call(provider, startup
-        ? { ...ctx, ...startup, agentKind: ctx.agentKind, getSessionContext: ctx.getSessionContext }
+        ? { ...ctx, ...startup, agentKind: startupAgentKind, getSessionContext: ctx.getSessionContext }
         : ctx) as
         | { type?: string; name?: string; instance?: unknown }
         | null;

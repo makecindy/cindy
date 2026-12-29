@@ -18,6 +18,21 @@ export interface RegionalMoney {
   estimateReasons?: MoneyEstimateReason[];
 }
 
+import type { ModelTimeOfUseSchedule } from './deepseekTimeOfUse.js';
+
+export interface ModelTimeOfUseTariff {
+  inputPerMtok: number;
+  outputPerMtok: number;
+  cacheReadPerMtok?: number;
+  cacheCreatePerMtok?: number;
+  cacheCreate1hPerMtok?: number;
+}
+
+export interface ModelPriceTimeOfUse {
+  schedule: ModelTimeOfUseSchedule;
+  offPeak: ModelTimeOfUseTariff;
+}
+
 export interface ModelPriceQuote {
   providerId: string;
   modelId: string;
@@ -50,6 +65,7 @@ export interface ModelPriceQuote {
     cacheCreatePerMtok?: number;
     cacheCreate1hPerMtok?: number;
   }>;
+  timeOfUse?: ModelPriceTimeOfUse;
   costDiscount?: number;
   currencyInferred?: boolean;
 }
@@ -108,8 +124,8 @@ export function usdMoney(
   };
 }
 
-export function legacyUsdMoney(amountUsd: number): RegionalMoney {
-  return usdMoney(amountUsd);
+export function legacyUsdMoney(amountUsd: number, isEstimate = false): RegionalMoney {
+  return { ...usdMoney(amountUsd), ...(isEstimate && { approximate: true, kind: 'value-estimate' }) };
 }
 
 export function aggregateDisplayCurrency(
@@ -223,7 +239,7 @@ export function addCompatibleRegionalMoney(
 }
 
 export function userRoundCostProjection(
-  prior: { money: RegionalMoney | null; hasEstimatedValue: boolean; amounts?: RegionalMoney[] },
+  prior: { money: RegionalMoney | null; hasEstimatedValue: boolean; amounts?: RegionalMoney[]; conversationAmounts?: RegionalMoney[] },
   current: RegionalMoney | null,
   details: unknown,
 ) {
@@ -239,6 +255,7 @@ export function userRoundCostProjection(
     money: { ...primary, amount: selected.amount, approximate: selected.approximate || primary.approximate },
     isEstimate: selected.kind === 'value-estimate',
     ...(amounts.length > 1 && { userTurnAmounts: amounts }),
+    ...(prior.conversationAmounts && { userTurnConversationAmounts: sumUsageAmounts([...prior.conversationAmounts, ...segment]) }),
   };
 }
 

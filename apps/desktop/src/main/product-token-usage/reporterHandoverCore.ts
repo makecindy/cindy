@@ -78,6 +78,9 @@ export interface ProductReporter {
   report: (() => Promise<void>) & { control?: {
     matches(source: ProductReporter): boolean;
     stop(): Promise<void>;
+    attach?(): void;
+    resume?(check: Check): void;
+    dispatch?(call: () => Promise<void>, check: Check): Promise<void>;
     profile(): string;
     identity(): string | null;
     matchesAccount(user: string | null, db: CurrentDbClientSnapshot | null): boolean;

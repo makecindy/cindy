@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, admissionDiagnosticCode, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
+import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { readReleaseFile } from './releaseHandoverCore.js';
 import { recoveryFailure } from './profileHandoverRecovery.js';
 import {
@@ -40,6 +41,9 @@ export interface ControlledHostStopOptions {
   readonly pollMs?: number;
   readonly requestTimeoutMs?: number;
   readonly upgrade?: boolean;
+  readonly uninstall?: boolean;
+  readonly whenIdle?: boolean;
+  readonly unlessBusy?: boolean;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly pidAlive?: (pid: number) => boolean;
@@ -77,6 +81,7 @@ export function readPackagedDesktopExpectedRelease(
   version: string,
   region: 'global' | 'cn',
   platform: NodeJS.Platform = process.platform,
+  diagnostic?: StartupDiagnostic,
 ): CutoverReleaseIdentity | null {
   let verifiedResources: VerifiedPhysicalPath;
   try {
@@ -84,7 +89,8 @@ export function readPackagedDesktopExpectedRelease(
       kind: 'directory',
       platform,
     });
-  } catch {
+  } catch (error) {
+    diagnostic?.('packaged-release', admissionDiagnosticCode(error));
     throw recoveryFailure('VERIFY');
   }
   const canonicalResources = verifiedResources.canonical;
@@ -186,12 +192,13 @@ export function readPackagedDesktopExpectedRelease(
     }
     return parsed;
   } catch (error) {
+    diagnostic?.('packaged-release', admissionDiagnosticCode(error));
     if (error instanceof AdmissionError) throw error;
     throw recoveryFailure('VERIFY');
   }
 }
 
-function physicalDirectoryScope(directory: string): string {
+export function physicalDirectoryScope(directory: string): string {
   const real = fs.realpathSync.native(directory);
   const stat = fs.lstatSync(real, { bigint: true });
   if (!stat.isDirectory() || !stat.ino) throw recoveryFailure('DIRECTORY');
@@ -240,7 +247,7 @@ export function isProfileLockFreeSync(profile: string): boolean {
   }
 }
 
-function readEndpointFileSafe(profile: string):
+export function readEndpointFileSafe(profile: string):
   | { readonly state: 'absent' }
   | { readonly state: 'invalid' }
   | { readonly state: 'present'; readonly endpoint: EndpointIdentity } {
@@ -343,15 +350,22 @@ export async function requestControlledHostStop(
       },
       body: JSON.stringify({
         instanceId: endpoint.instanceId,
-        upgrade: options.upgrade !== false,
-        reason: options.upgrade === false ? 'user' : 'upgrade',
+        ...(options.uninstall ? { upgrade: false, reason: 'uninstall' } : {
+          upgrade: options.upgrade !== false,
+          reason: options.upgrade === false ? 'user' : 'upgrade',
+        }),
+        ...(options.whenIdle ? { whenIdle: true } : {}),
+        ...(options.unlessBusy ? { unlessBusy: true } : {}),
       }),
       redirect: 'error',
       signal: AbortSignal.any(requestSignals),
     });
     statusCode = response.status;
     if (response.status === 409) {
-      return { status: 'unconfirmed', reason: 'instance_changed', statusCode };
+      const payload = await response.json().catch(() => null) as { error?: unknown } | null;
+      const reason = payload?.error === 'host_requests_active' ? 'requests_active'
+        : payload?.error === 'host_tasks_running' ? 'tasks_running' : 'instance_changed';
+      return { status: 'unconfirmed', reason, statusCode };
     }
     if (response.status === 401 || response.status === 403) {
       return { status: 'unconfirmed', reason: 'stop_unauthorized', statusCode };

@@ -73,7 +73,9 @@ async function resolveArtifacts(
       'build.rs',
       'src/capture.rs',
       'src/capture_protocol.rs',
+      'src/consent.rs',
       'src/cursor.rs',
+      'src/identity.rs',
       'src/gpu_capture.rs',
       'src/lib.rs',
       'src/main.rs',
@@ -86,16 +88,22 @@ async function resolveArtifacts(
     ].map((file) => path.join('windows-host', file));
     sourceFiles.push(
       'windows-cursor.rs',
+      'windows-gpu.rs',
       path.join('.cargo', 'config.toml'),
       ...[
         'Cargo.toml',
         'Cargo.lock',
+        'src/clipboard.rs',
         'src/desktop.rs',
+        'src/display_modes.rs',
         'src/editable.rs',
         'src/main.rs',
         'src/mute.rs',
         'src/privacy.rs',
+        'src/standby.rs',
+        'src/scroll.rs',
         'src/selection.rs',
+        'src/shortcuts.rs',
         'src/verify.rs',
       ].map((file) => path.join('windows-input', file)),
     );
@@ -232,18 +240,20 @@ const PROBE_ATTEMPTS = 2;
 const PROBE_RETRY_MS = 300;
 const PROBE_RETRY_WINDOW_MS = 1_000;
 let supportEpoch = 0;
+let registrationCache: { until: number; value: Promise<WindowsDesktopSupport> } | undefined;
 let supportReadyUntil = 0;
 let supportReading: Promise<WindowsDesktopSupport | undefined> | null = null;
 
 export function resetWindowsDesktopSupportCache(): void {
   supportEpoch += 1;
+  registrationCache = undefined;
   supportReadyUntil = 0;
   supportReading = null;
 }
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport | undefined> {
+async function registration(): Promise<WindowsDesktopSupport> {
   let stdout: string;
   try {
     const { binary } = await resolveArtifacts({ allowBuild: false });
@@ -253,19 +263,36 @@ async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport | und
       windowsHide: true,
     }));
   } catch (error) {
-    if (error instanceof WindowsDesktopArtifactsMissing) return 'missing';
+    if (error instanceof WindowsDesktopArtifactsMissing) return 'installRequired';
     log.warn(
       'status failed',
       readWindowsDesktopDetail((error as { stdout?: unknown })?.stdout) ?? error,
     );
     return 'unavailable';
   }
-  const status = stdout.trim().split(' ')[0];
-  if (status === 'missing') return 'missing';
+  const status = stdout.trim();
+  if (status === 'missing' || status === 'stopped' || status === 'mismatch') return status;
   if (status !== 'ready') {
-    log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? status);
+    log.warn('lock-screen setup unavailable:', readWindowsDesktopDetail(stdout) ?? 'unavailable');
     return 'unavailable';
   }
+  return status;
+}
+
+export function readWindowsDesktopRegistration(): Promise<WindowsDesktopSupport> {
+  const now = performance.now();
+  if (registrationCache && registrationCache.until > now) return registrationCache.value;
+  const value = registration().then((status) => {
+    if (status === 'unavailable' && registrationCache?.value === value) registrationCache = undefined;
+    return status;
+  });
+  registrationCache = { until: now + SUPPORT_READY_TTL_MS, value };
+  return value;
+}
+
+async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport> {
+  const status = await registration();
+  if (status !== 'ready') return status;
   const startedAt = performance.now();
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -278,7 +305,7 @@ async function probeWindowsDesktopSupport(): Promise<WindowsDesktopSupport | und
         performance.now() - startedAt >= PROBE_RETRY_WINDOW_MS
       ) {
         log.warn('service is running but refused a pipe probe', error);
-        return 'missing';
+        return 'refused';
       }
       await pause(PROBE_RETRY_MS);
     }
@@ -310,10 +337,15 @@ export async function configureWindowsDesktopSupport(enabled: boolean): Promise<
   try {
     const { binary } = await resolveArtifacts();
     const args = enabled
-      ? ['--elevate-install', String(process.pid), ...(app.isPackaged ? [] : ['--development'])]
+      ? ['--elevate-install', String(process.pid), app.isPackaged ? '--persistent' : '--development']
       : ['--elevate-uninstall'];
     await exec(binary, args, { timeout: 130_000, maxBuffer: 1024, windowsHide: true });
-    if (enabled) {
+    if (!enabled) {
+      const { stdout } = await exec(binary, ['--status'], {
+        timeout: REMOTE_DESKTOP_OFFER_BUDGET.platformStatusMs, maxBuffer: 1024, windowsHide: true,
+      });
+      if (stdout.trim() !== 'missing') throw new WindowsDesktopSetupError();
+    } else {
       resetWindowsDesktopSupportCache();
       const support = await readWindowsDesktopSupport();
       if (support !== 'ready') {

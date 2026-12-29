@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "Ulangi";
 "watch.dispatch.sent" = "Terkirim";
 "watch.dispatch.sentDetail" = "Anda bisa menurunkan tangan.";
+"watch.dispatch.unconfirmed" = "Pengiriman belum dikonfirmasi. Periksa tugas atau coba lagi.";
 "watch.dispatch.failed" = "Tidak terkirim. Coba lagi.";
 "watch.dispatch.messageFailed" = "Tugas dibuat, pesan tidak terkirim.";
 "watch.dispatch.needsPhone" = "Tidak terhubung. Dekati iPhone atau periksa jaringan.";

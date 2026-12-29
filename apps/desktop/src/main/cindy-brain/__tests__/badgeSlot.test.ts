@@ -47,13 +47,21 @@ describe('GhostBadgeSlot', () => {
     const { slot, mark, broadcast } = makeSlot(fakeGhost(), { now: () => 1_700_000_000_000 });
     const r = slot.handleBadge('inbox', { type: 'badge', unread: true, summary: '3 条新工单' });
     expect(r).toEqual({ ok: true });
-    expect(mark).toHaveBeenCalledWith('inbox', '3 条新工单', 1_700_000_000_000);
+    expect(mark).toHaveBeenCalledWith({ ghostId: 'inbox', summary: '3 条新工单', at: 1_700_000_000_000 });
     expect(broadcast).toHaveBeenCalledWith({
       ghostId: 'inbox',
       unread: true,
       summary: '3 条新工单',
       at: 1_700_000_000_000,
     });
+  });
+
+  it.each([true, false, 'true', 1])('only treats literal true as requiring action (%j)', (needsAction) => {
+    const { slot, mark, broadcast } = makeSlot(fakeGhost(), { now: () => 1 });
+    expect(slot.handleBadge('inbox', { unread: true, needsAction })).toEqual({ ok: true });
+    const entry = { ghostId: 'inbox', at: 1, ...(needsAction === true ? { needsAction: true } : {}) };
+    expect(mark).toHaveBeenCalledWith(entry);
+    expect(broadcast).toHaveBeenCalledWith({ ...entry, unread: true });
   });
 
   it('资格只看 badge 声明:没声明就拒(存量只有 notify 的老包不白捡这档能力)', () => {
@@ -67,7 +75,7 @@ describe('GhostBadgeSlot', () => {
   it('不要求 notify:只声明 panel + badge 的意识照样能点亮(两档权限并列)', () => {
     const { slot, mark } = makeSlot(fakeGhost({ notify: false }), { now: () => 1 });
     expect(slot.handleBadge('inbox', { unread: true, summary: '新内容' })).toEqual({ ok: true });
-    expect(mark).toHaveBeenCalledWith('inbox', '新内容', 1);
+    expect(mark).toHaveBeenCalledWith({ ghostId: 'inbox', summary: '新内容', at: 1 });
   });
 
   it('沉睡 / 不在装:拒,不落盘不广播', () => {
@@ -99,13 +107,13 @@ describe('GhostBadgeSlot', () => {
     expect(
       slot.handleBadge('inbox', { unread: true, summary: '第一行\n\n第二行\u0007' }),
     ).toEqual({ ok: true });
-    expect(mark).toHaveBeenCalledWith('inbox', '第一行 第二行', 1);
+    expect(mark).toHaveBeenCalledWith({ ghostId: 'inbox', summary: '第一行 第二行', at: 1 });
 
     const blank = makeSlot(fakeGhost(), { now: () => 1 });
     expect(blank.slot.handleBadge('inbox', { unread: true, summary: '  \u0000 ' })).toEqual({
       ok: true,
     });
-    expect(blank.mark).toHaveBeenCalledWith('inbox', undefined, 1);
+    expect(blank.mark).toHaveBeenCalledWith({ ghostId: 'inbox', at: 1 });
     expect(blank.broadcast).toHaveBeenCalledWith({ ghostId: 'inbox', unread: true, at: 1 });
     expect(broadcast).toHaveBeenCalled();
   });

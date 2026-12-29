@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "重新說";
 "watch.dispatch.sent" = "已派出";
 "watch.dispatch.sentDetail" = "可以放下手腕了。";
+"watch.dispatch.unconfirmed" = "尚未收到確認。可查看任務或重試。";
 "watch.dispatch.failed" = "沒有傳出，請重試。";
 "watch.dispatch.messageFailed" = "任務已建立，但這句話沒傳出去。";
 "watch.dispatch.needsPhone" = "尚未連線。請靠近 iPhone 或檢查網路。";

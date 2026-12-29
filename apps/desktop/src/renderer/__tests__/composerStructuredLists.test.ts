@@ -13,6 +13,7 @@ import {
   ComposerListItem,
   ComposerOrderedList,
   handleComposerListEnter,
+  handleComposerTextPaste,
   handleStructuredListBackspace,
   handleStructuredListBreak,
   isTopLevelBlockSelection,
@@ -22,6 +23,7 @@ import {
 import {
   serializeEditorContent,
   serializeEditorSlice,
+  transformComposerCopiedSlice,
 } from '@/components/new-chat/composerContentSerialization';
 import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
@@ -127,6 +129,213 @@ function selectDocumentEnd(editor: Editor): void {
 
 afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy();
+});
+
+describe('structured list clipboard', () => {
+  function numberedEditor(marker = '、') {
+    const editor = makeEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          attrs: { start: 1, marker, separator: marker === '、' ? '' : ' ' },
+          content: ['111222333', '444555666', '777888999'].map((text) => ({
+            type: 'listItem',
+            content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+          })),
+        },
+      ],
+    });
+    return withClipboard(editor);
+  }
+
+  function withClipboard(editor: Editor) {
+    editor.view.setProps({
+      transformCopied: transformComposerCopiedSlice,
+      clipboardTextSerializer: (slice) => serializeEditorSlice(editor, slice),
+    });
+    const starts: number[] = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText) starts.push(pos);
+    });
+    return { editor, starts };
+  }
+
+  function copy(editor: Editor, from: number, to: number) {
+    editor.commands.setTextSelection({ from, to });
+    const { dom, text } = editor.view.serializeForClipboard(editor.state.selection.content());
+    return { html: dom.innerHTML, text };
+  }
+
+  function paste(editor: Editor, { html, text }: { html?: string; text: string }) {
+    editor.view.setProps({
+      handlePaste: (view, _event, slice) => handleComposerTextPaste(view, text, html, slice),
+    });
+    const event = new Event('paste') as ClipboardEvent;
+    if (html) editor.view.pasteHTML(html, event);
+    else editor.view.pasteText(text, event);
+  }
+
+  it('pastes the selected suffix without the source ordinal into another row', () => {
+    const { editor, starts } = numberedEditor();
+    const clipboard = copy(editor, starts[0] + 6, starts[0] + 9);
+    expect(clipboard.text).toBe('333');
+    expect(clipboard.html).not.toContain('<ol');
+    editor.commands.setTextSelection(starts[1] + 9);
+    paste(editor, clipboard);
+    expect(serializeEditorContent(editor).text).toBe('1、111222333\n2、444555666333\n3、777888999');
+  });
+
+  it.each(['、', '.', ')'])('distinguishes a prefix from a whole row for %s', (marker) => {
+    const { editor, starts } = numberedEditor(marker);
+    expect(copy(editor, starts[1], starts[1] + 3).text).toBe('444');
+    expect(copy(editor, starts[1], starts[1] + 9).text).toBe(
+      `2${marker}${marker === '、' ? '' : ' '}444555666`,
+    );
+  });
+
+  it('round-trips multiple rows into a list selection without duplicating markers', () => {
+    const { editor, starts } = numberedEditor();
+    const clipboard = copy(editor, starts[1], starts[2] + 9);
+    expect(clipboard.text).toBe('2、444555666\n3、777888999');
+    paste(editor, clipboard);
+    expect(editor.state.doc.firstChild?.childCount).toBe(3);
+    expect(serializeEditorContent(editor).text).toBe('1、111222333\n2、444555666\n3、777888999');
+  });
+
+  it.each([
+    ['ul', 0, '- AfooB'],
+    ['ul', 1, '- Afoo\n- barB'],
+    ['ol', 1, '1. Afoo\n2. barB'],
+  ] as const)('merges copied bullets into a %s item through row %i', (tag, last, expected) => {
+    const source = makeEditor();
+    source.commands.setContent('<ul><li><p>foo</p></li><li><p>bar</p></li></ul>');
+    const { starts } = withClipboard(source);
+    const clipboard = copy(source, starts[0], source.state.doc.resolve(starts[last]).end());
+    expect(clipboard.text).toBe(last === 0 ? '- foo' : '- foo\n- bar');
+    const target = makeEditor();
+    target.commands.setContent(`<${tag}><li><p>AB</p></li></${tag}>`);
+    target.commands.setTextSelection(withClipboard(target).starts[0] + 1);
+    paste(target, clipboard);
+    target.state.doc.check();
+    expect(serializeEditorContent(target).text).toBe(expected);
+    expect(target.state.doc.firstChild?.childCount).toBe(last + 1);
+  });
+
+  it('preserves a copied bullet subtree in an empty composer', () => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ul data-marker="+"><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>',
+    );
+    const { starts } = withClipboard(source);
+    const target = makeEditor();
+    paste(target, copy(source, starts[0], source.state.doc.resolve(starts[1]).end()));
+    target.state.doc.check();
+    expect(target.getJSON()).toEqual(source.getJSON());
+  });
+
+  it('keeps every row when the slice contains the list items without their parent', () => {
+    const { editor, starts } = numberedEditor();
+    editor.commands.setTextSelection({ from: starts[1], to: starts[2] + 9 });
+    const slice = editor.state.doc.slice(starts[1], starts[2] + 9);
+    expect(serializeEditorSlice(editor, slice)).toBe('2、444555666\n3、777888999');
+  });
+
+  it('merges copied rows at the caret and continues the destination numbering', () => {
+    const { editor, starts } = numberedEditor();
+    const clipboard = copy(editor, starts[1], starts[2] + 9);
+    editor.commands.setTextSelection(starts[0] + 3);
+    paste(editor, clipboard);
+    expect(serializeEditorContent(editor).text).toBe(
+      '1、111444555666\n2、777888999222333\n3、444555666\n4、777888999',
+    );
+  });
+
+  it('keeps the copied row boundaries in an empty composer', () => {
+    const { editor, starts } = numberedEditor();
+    const target = makeEditor();
+    paste(target, copy(editor, starts[1], starts[2] + 9));
+    expect(target.view.dom.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(serializeEditorContent(target).text).toBe('2、444555666\n3、777888999');
+    expect(handleStructuredListBreak(target.view)).toBe(true);
+    expect(serializeEditorContent(target).text).toBe('2、444555666\n3、777888999\n4、');
+  });
+
+  it.each([
+    ['empty', 2, 2, '6) child'],
+    ['all', 2, 3, '6) child\n7) third'],
+    ['paragraph', 2, 4, '6) child\n7) third\n4. after'],
+    ['empty', 0, 3, '3. first\n   5) prior\n   6) child\n   7) third'],
+  ] as const)('pastes only selected list levels into %s (%i to %i)', (dest, start, end, expected) => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ol start="3"><li><p>first</p><ol start="5" data-marker=")">' +
+        '<li><p>prior</p></li><li><p>child</p></li><li><p>third</p></li>' +
+        '</ol></li><li><p>after</p></li></ol>',
+    );
+    const { starts } = withClipboard(source);
+    const target = dest === 'all' ? numberedEditor().editor : makeEditor();
+    if (dest === 'all') {
+      target.view.dispatch(target.state.tr.setSelection(new AllSelection(target.state.doc)));
+    } else if (dest === 'paragraph') {
+      target.commands.setContent('<p>replace</p>');
+      target.commands.setTextSelection({ from: 1, to: target.state.doc.content.size - 1 });
+    }
+    const clipboard = copy(source, starts[start], source.state.doc.resolve(starts[end]).end());
+    expect(clipboard.text).toBe(expected);
+    paste(target, clipboard);
+    target.state.doc.check();
+    expect(serializeEditorContent(target).text).toBe(expected);
+    expect(target.state.doc.firstChild?.attrs.start).toBe(start === 0 ? 3 : 6);
+  });
+
+  it('drops every unselected ancestor above a nested CJK list', () => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ul><li><p>outer</p><ol><li><p>parent</p><ol start="8" data-marker="、">' +
+        '<li><p>子项</p></li></ol></li></ol></li></ul>',
+    );
+    const { starts } = withClipboard(source);
+    const target = makeEditor();
+    paste(target, copy(source, starts[2], source.state.doc.resolve(starts[2]).end()));
+    target.state.doc.check();
+    expect(target.state.doc.firstChild?.type.name).toBe('orderedList');
+    expect(serializeEditorContent(target).text).toBe('8、子项');
+    expect(handleStructuredListBreak(target.view)).toBe(true);
+    expect(serializeEditorContent(target).text).toBe('8、子项\n9、');
+  });
+
+  it('keeps the original marker and all three rows when copying a whole list', () => {
+    const { editor } = numberedEditor();
+    editor.view.dispatch(editor.state.tr.setSelection(new AllSelection(editor.state.doc)));
+    const { dom, text } = editor.view.serializeForClipboard(editor.state.selection.content());
+    const target = makeEditor();
+    paste(target, { html: dom.innerHTML, text });
+    expect(text).toBe('1、111222333\n2、444555666\n3、777888999');
+    expect(target.getJSON()).toEqual(editor.getJSON());
+  });
+
+  it('replaces a whole document with structured rows and Windows line breaks', () => {
+    const { editor } = numberedEditor();
+    editor.view.dispatch(editor.state.tr.setSelection(new AllSelection(editor.state.doc)));
+    paste(editor, { text: '2. a\r\n3. b' });
+    expect(editor.view.dom.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(serializeEditorContent(editor).text).toBe('2. a\n3. b');
+  });
+
+  it.each([undefined, '<p>A</p><p></p><p>B</p>'])(
+    'preserves blank lines inside a row (HTML: %s)',
+    (html) => {
+      const { editor, starts } = numberedEditor();
+      editor.commands.setTextSelection(starts[1] + 3);
+      paste(editor, { text: 'A\r\n\r\nB', html });
+      expect(editor.view.dom.querySelectorAll('br:not(.ProseMirror-trailingBreak)')).toHaveLength(2);
+      expect(serializeEditorContent(editor).text).toBe(
+        '1、111222333\n2、444A\n  \n  B555666\n3、777888999',
+      );
+      expect(copy(editor, starts[1] + 3, starts[1] + 7).text).toBe('A\n\nB');
+    },
+  );
 });
 
 describe('composer structured list input rules', () => {
@@ -1578,7 +1787,7 @@ describe('composer structured list serialization', () => {
       editor.state.selection.to,
     );
 
-    expect(serializeEditorSlice(editor, slice)).toBe('2. eco');
+    expect(serializeEditorSlice(editor, slice)).toBe('eco');
   });
 
   it('keeps the visible ordinal when copying an empty ordered-list item', () => {
@@ -1676,6 +1885,11 @@ describe('composer structured list serialization', () => {
     const copied = serializeEditorSlice(editor, slice);
     expect(copied).toContain('6. nested-second');
     expect(copied).not.toContain('1. nested-second');
+    expect(serializeEditorSlice(editor, editor.state.selection.content())).toBe(
+      '6. nested-second\n2. outer-second',
+    );
+    editor.commands.setTextSelection({ from: nestedSecondPosition, to: nestedSecondPosition + 6 });
+    expect(serializeEditorSlice(editor, editor.state.selection.content())).toBe('nested');
   });
 
   it('preserves nested markers and projects atom ranges into wire offsets', () => {

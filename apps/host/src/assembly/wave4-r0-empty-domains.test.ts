@@ -20,6 +20,7 @@ import { wireWave4BotRecords } from './wiring/wave4-bot-records.js';
 import { wireWave4CloudWindows } from './wiring/wave4-cloud-windows.js';
 import { wireWave4Credentials } from './wiring/wave4-credentials.js';
 import { wireWave4DeviceOps } from './wiring/wave4-device-ops.js';
+import { wireWave4DeviceTraffic } from './wiring/wave4-device-traffic.js';
 import { wireWave4GroupRooms } from './wiring/wave4-group-rooms.js';
 import { wireWave4ImPairing } from './wiring/wave4-im-pairing.js';
 import { wireWave4ImRegional } from './wiring/wave4-im-regional.js';
@@ -44,6 +45,7 @@ const slots = {
   wave4CloudWindows: wireWave4CloudWindows,
   wave4Credentials: wireWave4Credentials,
   wave4DeviceOps: wireWave4DeviceOps,
+  wave4DeviceTraffic: wireWave4DeviceTraffic,
   wave4GroupRooms: wireWave4GroupRooms,
   wave4ImPairing: wireWave4ImPairing,
   wave4ImRegional: wireWave4ImRegional,
@@ -66,7 +68,7 @@ const parentSnapshot = process.env.CINDY_TEST_WAVE4_PARENT_SNAPSHOT ?? process.e
 test('M0-a and Wave 4 slots without contracts supply no handlers, sources or service reads', () => {
   const names = Object.keys(slots) as (keyof typeof slots)[];
   const wave4 = names.filter(name => name.startsWith('wave4'));
-  assert.equal(wave4.length, 19);
+  assert.equal(wave4.length, 20);
   for (const index of [contracts, domains]) {
     assert.deepEqual(Object.keys(index).filter(key => key.startsWith('wave4')).sort(), wave4);
   }

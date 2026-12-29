@@ -89,6 +89,7 @@ const RunningStatusBar = new Function(
 )(deps) as React.ComponentType<{
   visible: boolean;
   suppressContent?: boolean;
+  suppressDone?: boolean;
   viewVisible?: boolean;
   preparing?: boolean;
   queuedWaiting?: boolean;
@@ -109,6 +110,16 @@ const RunningStatusBar = new Function(
 }>;
 
 afterEach(cleanup);
+
+it('hides the lingering completion status on error and keeps success feedback after retry', () => {
+  const props = { status: 'Thinking', startedAt: 1, tokenUsage: 0, outputTokens: 0, generationDurationMs: 0 };
+  const { rerender } = render(<RunningStatusBar {...props} visible />);
+  rerender(<RunningStatusBar {...props} visible={false} status="Done" suppressDone />);
+  expect(screen.queryByText('Done')).toBeNull();
+  rerender(<RunningStatusBar {...props} visible />);
+  rerender(<RunningStatusBar {...props} visible={false} status="Done" />);
+  expect(screen.getByText('Done')).toBeTruthy();
+});
 
 it('keeps the running icon still while the session view is not visible', () => {
   deps.useReducedMotion.mockReturnValue(false);

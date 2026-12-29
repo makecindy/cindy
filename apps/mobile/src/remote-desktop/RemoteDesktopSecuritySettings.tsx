@@ -58,6 +58,7 @@ export interface RemoteDesktopSecuritySettingsProps {
   hostMuteAvailable?: boolean;
   onHostMute?(value: boolean): void;
   safetyNotice?: string | null;
+  disabled?: boolean;
 }
 
 export function RemoteDesktopSecuritySettings(
@@ -70,6 +71,9 @@ export function RemoteDesktopSecuritySettings(
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
   };
+  const windowsPrivacy = props.hostPlatform === "win32";
+  const privacyActiveHint = windowsPrivacy ? "windowsPrivacyActive" : "privacyActive";
+  const privacyScreenHint = windowsPrivacy ? "windowsPrivacyScreenHint" : "privacyScreenHint";
   const alertText = { ...hint, color: colors.errorText };
   const switchSlot = {
     width: 56,
@@ -341,7 +345,7 @@ export function RemoteDesktopSecuritySettings(
             value: props.privacy,
             available: props.privacyAvailable,
             change: props.onPrivacy,
-            hint: props.privacyActive ? "privacyActive" : "privacyScreenHint",
+            hint: props.privacyActive ? privacyActiveHint : privacyScreenHint,
           },
           {
             key: "hostMute",
@@ -384,7 +388,7 @@ export function RemoteDesktopSecuritySettings(
               accessibilityLabel={t(`remoteDesktop.${item.key}`)}
               testID={`remoteDesktop.${item.key}`}
               value={item.value === true}
-              disabled={!item.available && !item.value}
+              disabled={props.disabled || (!item.available && !item.value)}
               onValueChange={(value) => item.change?.(value)}
             />
           </View>

@@ -4,6 +4,7 @@ import { projectHandoffPreview } from '../maker-ipc/agentHandoff.js';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
+import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { readTaskMoveStateSafely } from '../task-migration/moveFence';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
@@ -60,6 +61,14 @@ import type { SessionSource } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 import {
+  isOrcaCommunicationObject,
+  isSerializedUserContentEnvelope,
+  isStructuredAssistantContentObject,
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+  isValidJsonString,
+} from '../../shared/messageContentShape.js';
+import {
   addRegionalMoney,
   addCompatibleRegionalMoney,
   mixedEstimateAmounts,
@@ -103,6 +112,7 @@ type ScheduleRunInsert = typeof scheduleRuns.$inferInsert;
 type SessionRuntimeFields = Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'model' | 'providerId' | 'effort' | 'fastMode'> & {
   scheduledModelBaseline?: string | null;
   pendingModelChoice?: string | null;
+  sdkSessionId?: string | null;
 };
 export type SessionRuntimeProjector = (session: SessionRuntimeFields) => Partial<Session>;
 let sessionRuntimeProjector: SessionRuntimeProjector | null = null;
@@ -116,6 +126,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
 }
 
 export type SessionRowWithCount = SessionRow & {
+  preparedPreview?: string | null;
   archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
@@ -130,7 +141,7 @@ export type SessionRowWithCount = SessionRow & {
 
 const PREVIEW_MAX_CHARS = 140;
 const PREVIEW_CONTENT_BOUND_CHARS = 4096;
-const PREVIEW_CACHE_ENTRIES = 1024;
+const PREVIEW_CACHE_ENTRIES = 4096;
 const plainPreviewCache = new Map<string, string | null>();
 
 export function finalizePlainPreview(
@@ -161,7 +172,7 @@ function computePlainPreview(text: string, role: string | null | undefined): str
   let next = text;
   if (isSyntheticTriggerText(next)) return null;
   if (role === 'assistant') next = stripInternalWebCitations(next);
-  const collapsed = markdownPreviewText(next);
+  const collapsed = markdownPreviewText(next, { maxChars: PREVIEW_MAX_CHARS });
   if (!collapsed) return null;
   return collapsed.length > PREVIEW_MAX_CHARS ? collapsed.slice(0, PREVIEW_MAX_CHARS) : collapsed;
 }
@@ -175,10 +186,17 @@ export function extractMessagePreview(
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === 'string') {
-      text = parsed;
-    } else if (role === 'user' && parsed !== null && typeof parsed === 'object') {
-      const t = (parsed as { text?: unknown }).text;
-      if (typeof t === 'string') text = t;
+      text = raw === raw.trim() ? parsed : raw;
+    } else if (role === 'user') {
+      if (isStructuredUserContentObject(parsed)) {
+        if (typeof parsed.text === 'string') text = parsed.text;
+      } else if (!isStructuredContentBlockArray(parsed) && !isOrcaCommunicationObject(parsed)) {
+        text = raw;
+      }
+    } else if (role === 'assistant') {
+      if (!isStructuredAssistantContentObject(parsed) && !isStructuredContentBlockArray(parsed)) {
+        text = raw;
+      }
     }
   } catch {
     text = raw;
@@ -194,14 +212,13 @@ export function boundSerializedMessageContent(
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === 'string') {
-      return JSON.stringify(parsed.slice(0, maxChars));
+      return raw === raw.trim() ? JSON.stringify(parsed.slice(0, maxChars)) : raw.slice(0, maxChars);
     }
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as { text?: unknown };
-      if (typeof record.text === 'string') {
+    if (isStructuredUserContentObject(parsed)) {
+      if (typeof parsed.text === 'string') {
         return JSON.stringify({
-          ...record,
-          text: record.text.length > maxChars ? record.text.slice(0, maxChars) : record.text,
+          ...parsed,
+          text: parsed.text.length > maxChars ? parsed.text.slice(0, maxChars) : parsed.text,
         });
       }
     }
@@ -294,11 +311,13 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     createdBySession: parseSessionCreatedBy(row.createdBySession ?? null),
     activeTurnStartedAt: row.activeTurnStartedAt ?? null,
     lastTurnEndedAt: row.lastTurnEndedAt ?? null,
+    lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     _count: { messages: row.messageCount },
-    preview:
-      row.listPreview
+    preview: row.preparedPreview !== undefined
+      ? row.preparedPreview
+      : row.listPreview
         ? finalizePlainPreview(row.listPreview, row.listPreviewRole)
         : row.latestMessageExtract != null
           ? finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole)
@@ -327,27 +346,81 @@ function importedReplyText(content: unknown): unknown {
   return texts.join('');
 }
 
-export function messageToCamel(row: MessageRow): Message {
-  let content: unknown = row.content;
+function parseRawAgentMeta(raw: string | null | undefined): AgentMeta | null {
+  if (raw === null || raw === undefined) return null;
   try {
-    content = JSON.parse(row.content);
+    return JSON.parse(raw) as AgentMeta;
   } catch {
-    content = row.content;
+    return null;
   }
-  if (row.role === 'assistant' && row.clientId?.startsWith('cloud-history:')) {
+}
+
+function parseJsonOrText(rawContent: string): unknown {
+  try {
+    return JSON.parse(rawContent);
+  } catch {
+    return rawContent;
+  }
+}
+
+export function parseStoredContent(role: string, rawContent: string): unknown {
+  let content: unknown;
+  try {
+    content = JSON.parse(rawContent);
+  } catch {
+    return rawContent;
+  }
+  if (role === 'tool_result') {
+    if (typeof content === 'object' && content !== null) return content;
+    return typeof content === 'string' && rawContent === rawContent.trim() ? content : rawContent;
+  }
+  if (role === 'assistant') {
+    if (typeof content === 'string') return rawContent === rawContent.trim() ? content : rawContent;
+    if (isStructuredAssistantContentObject(content) || isStructuredContentBlockArray(content)) {
+      return content;
+    }
+    return rawContent;
+  }
+  if (role === 'user') {
+    if (typeof content === 'string') return rawContent === rawContent.trim() ? content : rawContent;
+    if (
+      isStructuredUserContentObject(content) ||
+      isOrcaCommunicationObject(content) ||
+      isStructuredContentBlockArray(content)
+    ) {
+      return content;
+    }
+    return rawContent;
+  }
+  return content;
+}
+
+export function projectContentForRecoveryOverwriteCheck(row: MessageRow): unknown {
+  return projectStoredMessageContent(row.role, row.content, row.clientId, row.agentMeta, (_role, raw) => parseJsonOrText(raw));
+}
+
+export function projectStoredMessageContent(
+  role: string,
+  rawContent: string,
+  clientId?: string | null,
+  agentMeta?: AgentMeta | string | null,
+  parse = parseStoredContent,
+): unknown {
+  let content = parse(role, rawContent);
+  if (role === 'assistant' && clientId?.startsWith('cloud-history:')) {
     content = importedReplyText(content);
   }
-  if (row.role === 'assistant' && typeof content === 'string') {
+  if (role === 'assistant' && typeof content === 'string') {
     content = stripInternalWebCitations(content);
   }
-  let agentMeta: AgentMeta | null = null;
-  if (row.agentMeta !== null && row.agentMeta !== undefined) {
-    try {
-      agentMeta = JSON.parse(row.agentMeta) as AgentMeta;
-    } catch {
-      agentMeta = null;
-    }
-  }
+  const parsedMeta = typeof agentMeta === 'string' ? parseRawAgentMeta(agentMeta) : agentMeta ?? null;
+  return role === 'agent_switch'
+    ? projectHandoffPreview(content)
+    : projectMcpAppHistory(content, parsedMeta?.mcpApp === true);
+}
+
+export function messageToCamel(row: MessageRow): Message {
+  let agentMeta = parseRawAgentMeta(row.agentMeta);
   const rebuild = (agentMeta as (AgentMeta & { contextRebuild?: unknown }) | null)?.contextRebuild;
   if (rebuild) {
     const contextRebuild = projectHandoffPreview(rebuild);
@@ -358,9 +431,7 @@ export function messageToCamel(row: MessageRow): Message {
     clientId: row.clientId,
     sessionId: row.sessionId,
     role: row.role as MessageRole,
-    content: row.role === 'agent_switch'
-      ? projectHandoffPreview(content)
-      : projectMcpAppHistory(content, agentMeta?.mcpApp === true),
+    content: projectStoredMessageContent(row.role, row.content, row.clientId, agentMeta),
     toolUseId: row.toolUseId,
     agentMeta,
     agentKind: (row.agentKind as 'cc' | 'codex' | 'pi' | null) ?? null,
@@ -512,7 +583,11 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
-  if (patch.inboxHandled !== undefined) out.inboxHandledAt = patch.inboxHandled && typeof patch.inboxHandled === 'object' ? null : Date.now();
+  if (patch.inboxHandled !== undefined) {
+    const reopening = Boolean(patch.inboxHandled && typeof patch.inboxHandled === 'object');
+    out.inboxHandledAt = reopening ? null : Date.now();
+    if (reopening) out.lastTurnInboxPolicy = null;
+  }
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;
@@ -520,6 +595,7 @@ export function sessionPatchToRow(
     out.archivedAt = patch.status === 'archived'
       ? (opts?.archivedAt !== undefined ? opts.archivedAt : Date.now())
       : null;
+    if (patch.status === 'active') out.lastTurnInboxPolicy = null;
   }
   if (patch.orcaRole !== undefined) out.orcaRole = patch.orcaRole;
   if (patch.extraDirs !== undefined) out.extraDirs = safeStringify(patch.extraDirs);
@@ -571,7 +647,7 @@ export function messageCreateToRow(
     clientId: body.clientId,
     sessionId,
     role: body.role as MessageInsert['role'],
-    content: safeStringify(body.content),
+    content: serializeMessageContent(body.role, body.content),
     toolUseId: body.toolUseId ?? null,
     agentMeta: serializePersistedAgentMeta(body.agentMeta),
     agentKind: body.agentKind ?? null,
@@ -602,6 +678,26 @@ function isoToMs(iso: string | null): number | null {
   if (iso === null || iso === undefined) return null;
   const t = new Date(iso).getTime();
   return Number.isFinite(t) ? t : null;
+}
+
+export { isValidJsonString };
+
+export function serializeMessageContent(role: string | undefined, value: unknown): string {
+  if (typeof value !== 'string') return safeStringify(value);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (role === 'assistant') {
+    return JSON.stringify(value);
+  }
+  if (role === 'user') {
+    if (isSerializedUserContentEnvelope(parsed)) return value;
+    return JSON.stringify({ text: value });
+  }
+  return value;
 }
 
 export function safeStringify(value: unknown): string {

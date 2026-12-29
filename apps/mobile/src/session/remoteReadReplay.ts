@@ -56,6 +56,33 @@ function isRetryableReadError(error: unknown): boolean {
   return isTransientRemoteError(error) || isOfflineInboxTransientError(error);
 }
 
+const SCHEDULE_RUN_READ_REPLAY_CHUNK_SIZE = 8;
+
+type ScheduleRunReadChunkHooks = {
+  isValid: () => boolean;
+  send: (runId: string) => Promise<void>;
+  onFulfilled: (runId: string) => void;
+  onRejected: (runId: string, error: unknown) => boolean;
+};
+
+async function sendScheduleRunReadsInChunks(runIds: readonly string[], hooks: ScheduleRunReadChunkHooks): Promise<boolean> {
+  for (let start = 0; start < runIds.length; start += SCHEDULE_RUN_READ_REPLAY_CHUNK_SIZE) {
+    if (!hooks.isValid()) return false;
+    const chunk = runIds.slice(start, start + SCHEDULE_RUN_READ_REPLAY_CHUNK_SIZE);
+    const results = await Promise.allSettled(chunk.map((runId) => hooks.send(runId)));
+    if (!hooks.isValid()) return false;
+    for (let index = 0; index < chunk.length; index += 1) {
+      const result = results[index];
+      if (result.status === 'fulfilled') {
+        hooks.onFulfilled(chunk[index]);
+      } else if (hooks.onRejected(chunk[index], result.reason)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function isMobileRemoteAttentionReceiptCurrent(sessionId: string, incomingEpoch: number, receiptVersion?: number): boolean {
   return remoteSessionStore.isSessionAttentionReceiptCurrent?.(sessionId, incomingEpoch, receiptVersion)
     ?? (remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0) === incomingEpoch;
@@ -313,22 +340,24 @@ export function replayMobilePendingRemoteReadsForDevice(params: RemoteReadReplay
         }
       }
       if (runIdsToSend.size === 0) continue;
-      for (const runId of runIdsToSend) {
-        if (!valid()) return;
-        try {
-          await maker.schedule.markRunRead(runId);
-          if (!valid()) return;
+      const chunkCompleted = await sendScheduleRunReadsInChunks([...runIdsToSend], {
+        isValid: valid,
+        send: (runId) => maker.schedule.markRunRead(runId),
+        onFulfilled: (runId) => {
           remoteReadQueue.confirmScheduleRunRead(deviceId, runId);
           scheduleProgressed = true;
-        } catch (error) {
-          if (!valid() || (error instanceof Error && error.message === 'OWNER_CHANGED')) return;
+        },
+        onRejected: (runId, error) => {
+          if (error instanceof Error && error.message === 'OWNER_CHANGED') return true;
           if (isRetryableReadError(error)) {
             remoteReadQueue.markScheduleRunsRead(deviceId, entry.sessionId, [runId], { pendingReplay: true });
           } else {
             remoteReadQueue.revertScheduleRunRead(deviceId, runId);
           }
-        }
-      }
+          return false;
+        },
+      });
+      if (!chunkCompleted) return;
     }
 
     if (!activityReady) return;

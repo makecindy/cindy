@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:card:get-remote",
+  "row": "| `ghosts:card:get-remote` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

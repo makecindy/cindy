@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "file-peer:host:traffic",
+  "row": "| `file-peer:host:traffic` | invoke | contract | — | 0 | `device-link/filePeer.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

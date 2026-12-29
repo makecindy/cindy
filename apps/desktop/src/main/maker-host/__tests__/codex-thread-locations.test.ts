@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CodexThreadLocations } from '../codex-thread-locations';
+import { canLinkFile } from './codexAuthTestFs.js';
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -159,5 +160,73 @@ describe('native thread locations across accounts', () => {
     expect(
       await new CodexThreadLocations(path.join(root, 'other-owner')).read('thread-2'),
     ).toBeUndefined();
+  });
+
+  it('skips rewriting an unchanged location index while still updating changed or damaged entries', async () => {
+    const { root, locations } = await fixture();
+    const home = path.join(root, 'account-a');
+    const rollout = path.join(home, 'sessions', '2026', '12', '21', 'rollout.jsonl');
+    const archived = path.join(home, 'archived_sessions', 'rollout.jsonl');
+    const indexFile = path.join(root, 'owner', 'locations', 'thread-noop.json');
+    await locations.record('thread-noop', rollout, home);
+    const initialStat = await fs.lstat(indexFile, { bigint: true });
+
+    const writeSpy = vi.spyOn(fs, 'writeFile');
+    try {
+      await locations.record('thread-noop', rollout, home);
+      expect(writeSpy).not.toHaveBeenCalled();
+    } finally {
+      writeSpy.mockRestore();
+    }
+    const afterNoopStat = await fs.lstat(indexFile, { bigint: true });
+    expect(afterNoopStat.ino).toBe(initialStat.ino);
+    expect(afterNoopStat.mtimeNs).toBe(initialStat.mtimeNs);
+
+    await locations.record('thread-noop', archived, home);
+    expect(await locations.readStorage('thread-noop')).toEqual({ historyHome: home, sqliteHome: home, rolloutPath: archived });
+
+    await fs.writeFile(indexFile, '{corrupted');
+    await locations.record('thread-noop', archived, home);
+    expect(await locations.readStorage('thread-noop')).toEqual({ historyHome: home, sqliteHome: home, rolloutPath: archived });
+  });
+
+  it.skipIf(!canLinkFile)('replaces a symlinked location index even when its target has matching contents', async () => {
+    const { root, locations } = await fixture();
+    const home = path.join(root, 'account-a');
+    const archived = path.join(home, 'archived_sessions', 'rollout.jsonl');
+    const indexFile = path.join(root, 'owner', 'locations', 'thread-linked.json');
+    const externalTarget = path.join(root, 'external-location.json');
+    await locations.record('thread-linked', archived, home);
+    await fs.rename(indexFile, externalTarget);
+    await fs.symlink(externalTarget, indexFile, 'file');
+
+    await locations.record('thread-linked', archived, home);
+
+    const stat = await fs.lstat(indexFile);
+    expect(stat.isFile()).toBe(true);
+    expect(stat.isSymbolicLink()).toBe(false);
+  });
+
+  it('still runs recovery owner check when skipping an unchanged location record', async () => {
+    const { root } = await fixture();
+    const directory = path.join(root, 'locations');
+    const home = path.join(root, 'account-a');
+    const rollout = path.join(home, 'sessions', 'rollout.jsonl');
+    let ownerValid = true;
+    const check = vi.fn(() => {
+      if (!ownerValid) throw new Error('Codex history owner changed');
+    });
+    const locations = new CodexThreadLocations(directory, undefined, {
+      locate: async () => undefined,
+      check,
+      checkDirectory: () => {},
+    });
+    await locations.record('thread-owner', rollout, home);
+    check.mockClear();
+    await locations.record('thread-owner', rollout, home);
+    expect(check).toHaveBeenCalled();
+
+    ownerValid = false;
+    await expect(locations.record('thread-owner', rollout, home)).rejects.toThrow('owner changed');
   });
 });

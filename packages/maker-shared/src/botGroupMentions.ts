@@ -1,3 +1,4 @@
+import { findInlineCodeRanges } from './mathMarkdown.js';
 import type { BotGroupMention } from './botGroupChat.js';
 
 export function botGroupMentionAudience(mentions: BotGroupMention): 'humans' | 'bots' | 'everyone' | undefined {
@@ -391,6 +392,29 @@ export const BOT_GROUP_BOT_BROADCAST_LABELS = [
   'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚', 'bots',
 ] as const;
 
+export const BOT_GROUP_HUMAN_BROADCAST_LABELS = [
+  '所有人', 'Everyone', '全員', '모두', 'Todos', 'Tout le monde',
+  'Alle', 'Semua orang', '眾人', '众人', '诸人', '諸人', 'all',
+] as const;
+
+export function matchesBotGroupMentionLabel(text: string, labels: readonly string[]): boolean {
+  const name = text.slice(1).trim().toLowerCase();
+  return labels.some(label => label.trim().toLowerCase() === name);
+}
+
+export function botGroupMentionTone(
+  text: string,
+  mentions: BotGroupMention,
+  allLabels: readonly string[],
+  allBotsLabels: readonly string[],
+  memberId?: string,
+  selfMemberId?: string,
+): 'plain' | 'all' | 'self' {
+  if (mentions.all && matchesBotGroupMentionLabel(text, allLabels)) return 'all';
+  if (mentions.allBots && matchesBotGroupMentionLabel(text, allBotsLabels)) return 'plain';
+  return memberId && memberId === selfMemberId && mentions.botIds.includes(memberId) ? 'self' : 'plain';
+}
+
 export const BOT_GROUP_RENDERED_BROADCAST_LABELS = [
   ...BOT_GROUP_LOCALIZED_BROADCAST_LABELS, ...BOT_GROUP_BOT_BROADCAST_LABELS,
 ] as const;
@@ -546,9 +570,23 @@ export function formatBotGroupMentionPreview(text: string): string {
   const parts: string[] = [];
   let collected = 0;
   for (const raw of text.split(/\r?\n/)) {
-    const line = stripMentionMarkdownLinks(stripMentionMarkdownBlockPrefixes(raw))
+    const content = stripMentionMarkdownBlockPrefixes(raw).replaceAll('\0', ' ');
+    const ranges = findInlineCodeRanges(content);
+    let masked = '';
+    let cursor = 0;
+    for (const [index, [start, end]] of ranges.entries()) {
+      masked += content.slice(cursor, start) + `\0${index}\0`;
+      cursor = end;
+    }
+    masked += content.slice(cursor);
+    const line = stripMentionMarkdownLinks(masked)
       .replace(/(\*\*|__|~~|`)/g, '')
       .replace(/(^|[\s(（])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)）])/g, '$1$2')
+      .replace(/\0(\d+)\0/g, (_, index) => {
+        const [start, end] = ranges[Number(index)];
+        const width = content.slice(start, end).match(/^`+/)![0].length;
+        return content.slice(start + width, end - width);
+      })
       .replace(/\s+/g, ' ')
       .trim();
     if (!line) continue;

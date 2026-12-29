@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Alert, AppState, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import type { BotDmThreadSummary } from '@cindy/maker-shared';
+import { BOT_DM_THREAD_ANCHOR_PREFIX, type BotDmThreadSummary } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -96,7 +96,7 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
 export function CompanionThreadSummary({ message, topics }: { message: NormalizedRemoteMessage; topics: CompanionThreads }) {
   const thread = topics.threads.get(message.source.clientId || message.source.id);
   return thread ? <ChatThreadSummary avatars={topics.avatar ? [topics.avatar] : []} replyCount={thread.replyCount}
-    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} /> : null;
+    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} showEmpty={thread.rootClientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)} /> : null;
 }
 
 export function CompanionThreadRoot({ deviceId, rootSessionId, rootClientId, companionName, enabled }: {

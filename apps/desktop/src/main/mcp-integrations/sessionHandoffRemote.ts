@@ -33,7 +33,7 @@ export interface RemoteSessionHandoffRequest {
   create?: RemoteSessionCreation;
   message: string;
   delivery?: SessionHandoffDelivery;
-  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
+  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true; sessionRole?: 'group'; groupReplyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
   taskActionLease?: typeof TASK_ACTION_LEASE_VERSION;
@@ -90,6 +90,7 @@ export type RemoteSessionHandoffErrorCode =
   | 'WORKTREE_UNAVAILABLE'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'MODEL_CATALOG_UNCONFIRMED'
   | 'PERMISSION_DENIED'
   | 'TASK_MOVED'
   | 'TASK_MOVING';
@@ -106,6 +107,7 @@ const TARGET_REJECTIONS = new Set<string>([
   'WORKTREE_UNAVAILABLE',
   'BUDGET_MODEL_REQUIRES_API_MODE',
   'PROVIDER_ROUTE_UNAVAILABLE',
+  'MODEL_CATALOG_UNCONFIRMED',
   'PERMISSION_DENIED',
 ]);
 const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi', 'acp']);
@@ -216,7 +218,7 @@ export function createRemoteSessionHandoff(deps: {
     let replyAccess: ReplyAccessBlock | undefined;
     let supportsRemoteSteer = false;
     let mutationStarted = false;
-    let actionExpiredBeforeSend = false;
+    let preSendRejection: 'account' | 'action' | undefined;
     let requestWritten = false;
     let continuedAfterWrite = false;
     const assertActionSync = captureTaskActionSyncGuard();
@@ -270,7 +272,16 @@ export function createRemoteSessionHandoff(deps: {
       if (!lease && replyAccess)
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess };
       if (replyAccess && 'sessionId' in sender) sender = { ...sender, replyUnavailable: true };
-      assertCurrent();
+      if ('sessionId' in sender && (sender.sessionRole !== undefined || sender.groupReplyUnavailable === true)) {
+        const { sessionRole, groupReplyUnavailable, ...rest } = sender;
+        sender = { ...rest, ...(!creation && (sessionRole === 'group' || groupReplyUnavailable === true)
+          ? { groupReplyUnavailable: true as const } : {}) };
+      }
+      try {
+        assertCurrent();
+      } catch {
+        return notSent();
+      }
       const delivered = capability.plainRequestBody === 1 || !captured?.legacy ? captured : { ...captured, ...captured.legacy };
       const body = delivered?.message ?? request.message;
       const source = delivered?.autoReviewUserText.request;
@@ -305,11 +316,16 @@ export function createRemoteSessionHandoff(deps: {
         onRequestWritten: () => { requestWritten = true; },
         preSend: () => {
           if (requestWritten) continuedAfterWrite = true;
-          assertCurrent();
+          try {
+            assertCurrent();
+          } catch (error) {
+            preSendRejection = 'account';
+            throw error;
+          }
           try {
             assertActionSync?.();
           } catch (error) {
-            actionExpiredBeforeSend = true;
+            preSendRejection = 'action';
             throw error;
           }
         },
@@ -318,8 +334,9 @@ export function createRemoteSessionHandoff(deps: {
       if (mutationStarted && (requestWritten || (error instanceof DeviceLinkError && error.inFlight === true))) {
         return transportFailure('UNKNOWN', '');
       }
-      if (actionExpiredBeforeSend) {
+      if (preSendRejection) {
         releaseReceipt();
+        if (preSendRejection === 'account') return notSent();
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
       }
       if (checkingCapability || (creation && !mutationStarted)) {

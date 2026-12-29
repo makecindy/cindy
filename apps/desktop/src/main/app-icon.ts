@@ -31,3 +31,8 @@ export function applyDockIcon(
   } catch {
   }
 }
+
+export function restoreDockIconAfterShow(): void {
+  appliedIconPath = null;
+  applyDockIcon();
+}

@@ -20,6 +20,7 @@ export type GhostSetupChangeListener = (event: GhostSetupChangeEvent) => void;
 export class GhostSetupChangeBus {
   private readonly revisions = new Map<string, number>();
   private readonly listeners = new Map<string, Set<GhostSetupChangeListener>>();
+  private readonly anyListeners = new Set<GhostSetupChangeListener>();
 
   constructor(
     private readonly logger?: {
@@ -77,12 +78,31 @@ export class GhostSetupChangeBus {
     };
   }
 
+  subscribeAny(listener: GhostSetupChangeListener): () => void {
+    this.anyListeners.add(listener);
+    return () => {
+      this.anyListeners.delete(listener);
+    };
+  }
+
   private notify(event: GhostSetupChangeEvent): void {
     for (const listener of this.listeners.get(event.ghostId) ?? []) {
       try {
         listener(event);
       } catch (error) {
         this.logger?.warn('ghost setup change listener failed', {
+          ghostId: event.ghostId,
+          source: event.source,
+          revision: event.revision,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    for (const listener of this.anyListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.logger?.warn('ghost setup global change listener failed', {
           ghostId: event.ghostId,
           source: event.source,
           revision: event.revision,

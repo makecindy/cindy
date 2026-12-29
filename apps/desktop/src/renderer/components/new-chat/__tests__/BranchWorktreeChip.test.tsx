@@ -5,11 +5,15 @@ import {
   cleanup,
   fireEvent,
   render as rtlRender,
+  renderHook,
   screen,
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BranchWorktreeChip, WorktreeChipsRow, type CheckoutBranchView } from '../WorktreeChipsRow';
+import { useCheckout } from '@/hooks/useCheckout';
+import { WorkspaceCleanupEntryRow } from '../BranchWorkspaceSubpanes';
+import type { WorkspaceClutterSummary } from '../../../../shared/worktreeWorkspaceClutter';
 import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
@@ -131,8 +135,52 @@ const toggleWorktreeSwitch = async () => {
     fireEvent.click(screen.getByTestId('create-agent-worktree-chip'));
   });
 };
+const cleanupSummary = (overrides: Partial<WorkspaceClutterSummary> = {}): WorkspaceClutterSummary => ({
+  localBranchCount: 8,
+  cindyBranchCount: 4,
+  worktreeCount: 5,
+  idleWorktreeCount: 4,
+  activeWorktreeCount: 1,
+  failedCleanupCount: 0,
+  protectedWorktreePaths: [],
+  estimatedIdleBytes: 36 * 1024,
+  measuredCount: 3,
+  countsPartial: true,
+  tier: 'suggest',
+  ...overrides,
+});
 const refreshButton = () => screen.getByTestId('workspace-sync-header-btn');
 const syncButton = () => screen.getByRole('button', { name: 'newChat.workspaceCapsule.syncNow' });
+it('changes the global worktree default separately from the current project and can restore following it', async () => {
+  const defaults = { mode: 'main' as const, overridden: true, onChange: vi.fn(), onReset: vi.fn() };
+  const view = render(<BranchWorktreeChip {...props} perProjectScope worktreeDefaults={defaults} />);
+  await openPopover();
+  const select = screen.getByRole('combobox', { name: 'newChat.workspaceCapsule.globalDefault' });
+  fireEvent.keyDown(select, { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name: 'newChat.workspaceCapsule.isolateOnDemand' }));
+  expect(defaults.onChange).toHaveBeenCalledWith('on-demand');
+  expect(defaults.onReset).not.toHaveBeenCalled();
+  expect(screen.getByText('newChat.workspaceCapsule.projectOverride')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.workspaceCapsule.followDefault' }));
+  expect(defaults.onReset).toHaveBeenCalledOnce();
+  expect(props.onToggle).not.toHaveBeenCalled();
+  view.rerender(<BranchWorktreeChip {...props} perProjectScope worktreeDefaults={{ ...defaults, mode: 'on-demand', overridden: false }} />);
+  expect(screen.getByText('newChat.workspaceCapsule.followsDefault')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'newChat.workspaceCapsule.followDefault' })).toBeNull();
+});
+
+it('keeps the global worktree default out of one-off and remote choices', async () => {
+  const defaults = { mode: 'main' as const, overridden: false, onChange: vi.fn(), onReset: vi.fn() };
+  const view = render(<BranchWorktreeChip {...props} perProjectScope isOneOff worktreeDefaults={defaults} />);
+  await openPopover();
+  expect(screen.queryByLabelText('newChat.workspaceCapsule.globalDefault')).toBeNull();
+  await act(async () => {
+    view.rerender(<BranchWorktreeChip {...props} perProjectScope deviceId="other" worktreeDefaults={defaults} />);
+  });
+  expect(screen.queryByLabelText('newChat.workspaceCapsule.globalDefault')).toBeNull();
+  expect(screen.getByText('newChat.workspaceCapsule.perProjectScopeHint')).toBeTruthy();
+});
+
 it('continues waiting for the same remote fetch and shows its final result', async () => {
   const operationId = '8a7768e7-e652-4458-9c15-96af310bc9cb';
   const replies = [
@@ -220,6 +268,85 @@ it('shares counts with the selected row and keeps full remote refs distinct duri
   fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
   expect(props.onPick).toHaveBeenLastCalledWith('origin/main');
 });
+
+it('shows partial measurement progress once in the subtitle and a compact accessible count badge', () => {
+  const progressText = mocks.t('ccAgent.worktreeStorage.measurementProgress', { measured: 3, total: 4 });
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary()}
+      tier="suggest"
+      showRedDot={false}
+      onOpen={vi.fn()}
+    />,
+  );
+
+  const entry = screen.getByTestId('workspace-cleanup-entry');
+  const badge = entry.querySelector('span.rounded-full');
+  expect(entry.textContent?.split(progressText)).toHaveLength(2);
+  expect(badge?.textContent).toBe(mocks.t('newChat.workspaceCleanup.statCount', { count: 4 }));
+  expect(entry.textContent).not.toContain('3/4');
+  expect(badge?.getAttribute('aria-hidden')).toBe('true');
+  expect(
+    screen.getByRole('button', {
+      name: (name) => name.split(progressText).length - 1 === 1,
+    }),
+  ).toBe(entry);
+});
+
+it.each([
+  { measuredCount: 0, estimatedIdleBytes: 0 },
+  { measuredCount: undefined, estimatedIdleBytes: undefined },
+])('shows a zero-progress badge even when the registry omits measurements ($measuredCount)', (measurements) => {
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary(measurements)}
+      tier="suggest"
+      showRedDot={false}
+      onOpen={vi.fn()}
+    />,
+  );
+
+  const entry = screen.getByTestId('workspace-cleanup-entry');
+  const badge = entry.querySelector('span.rounded-full');
+  expect(entry.textContent).toContain(mocks.t('ccAgent.worktreeStorage.notChecked'));
+  expect(badge?.textContent).toBe('0/4');
+  expect(
+    screen.getByRole('button', { name: (name) => name.includes('notChecked') && name.includes('0/4') }),
+  ).toBe(entry);
+});
+
+it.each([0, 36864])('shows a fully measured partial registry once for %i bytes', (estimatedIdleBytes) => {
+  const progress = mocks.t('ccAgent.worktreeStorage.measurementProgress', { measured: 4, total: 4 });
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary({ measuredCount: 4, estimatedIdleBytes })}
+      tier="urgent"
+      showRedDot={true}
+      onOpen={vi.fn()}
+    />,
+  );
+  const button = screen.getByRole('button', { name: (name) => name.split(progress).length === 2 });
+  expect(button.textContent?.split(progress)).toHaveLength(2);
+  expect(button.querySelector('span.rounded-full')?.textContent)
+    .toBe(mocks.t('newChat.workspaceCleanup.statCount', { count: 4 }));
+});
+
+it('keeps the complete-count badge unchanged when all measurements are complete', () => {
+  render(
+    <WorkspaceCleanupEntryRow
+      summary={cleanupSummary({ countsPartial: false, measuredCount: 4 })}
+      tier="suggest"
+      showRedDot={false}
+      onOpen={vi.fn()}
+    />,
+  );
+
+  const entry = screen.getByTestId('workspace-cleanup-entry');
+  const badge = entry.querySelector('span.rounded-full');
+  expect(badge?.textContent).toContain('newChat.workspaceCleanup.entryCountBadgeWithSize');
+  expect(screen.getByRole('button', { name: /entryCountBadgeWithSize/ })).toBe(entry);
+});
+
 it.each([false, true])(
   'keeps the current branch visible without moving notices (below=%s)',
   async (below) => {
@@ -2286,6 +2413,34 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       expect(cleanupIdle).not.toHaveBeenCalled();
     });
 
+    it('marks partial sizes in the cleanup list and the selected total', async () => {
+      const listed = { ...empty, candidateCount: 1, measuredCount: 1, safeReclaimableBytes: 2048,
+        items: [{ ...item, category: 'safe', sizeBytes: 2048, sizeApproximate: true, sizeMeasuredAt: Date.now() }] };
+      await openCleanup(vi.fn().mockResolvedValue(listed));
+      await screen.findByText(item.name);
+      expect(screen.queryAllByText(/^≥ 2(\.0)? KB$/).length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('keeps known sizes on open and measures them again only after an explicit rescan', async () => {
+      const listed = { ...empty, candidateCount: 1, measuredCount: 1,
+        items: [{ ...item, category: 'safe', sizeBytes: 42, sizeMeasuredAt: Date.now() - 60_000 }] };
+      const read = vi.fn().mockResolvedValue(listed);
+      const measure = vi.fn(async () => ({ bytes: 2048, approximate: false, measuredAt: Date.now() }));
+      Object.assign(window.electronAPI, { worktreeCandidateSize: measure });
+      try {
+        await openCleanup(read);
+        await screen.findByText(item.name);
+        expect(measure).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText(rescan));
+        await waitFor(() => expect(measure).toHaveBeenCalledExactlyOnceWith({
+          viewId: read.mock.calls[0][0].viewId, path: item.path, refresh: true,
+        }));
+        await waitFor(() => expect(screen.getAllByText(/^2(\.0)? KB$/).length).toBeGreaterThan(0));
+      } finally {
+        Reflect.deleteProperty(window.electronAPI, 'worktreeCandidateSize');
+      }
+    });
+
     it('distinguishes a partial scan from a refused rescan and recovers without reopening', async () => {
       const read = vi.fn().mockResolvedValueOnce({
         ...empty, candidateCount: 2, retryLater: true,
@@ -2498,6 +2653,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     Object.assign(window.electronAPI, {
       worktreeListSparseProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
     });
+    const onEmptySparseProfileChange = vi.fn();
     render(
       <WorktreeChipsRow
         cwd="/repo"
@@ -2505,10 +2661,12 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
         onEnabledChange={vi.fn()}
         sourceBranch="main"
         onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEmptySparseProfileChange}
         variant="advancedOnly"
       />,
     );
     await waitFor(() => expect(branchName()).toBe('main'));
+    await waitFor(() => expect(onEmptySparseProfileChange).toHaveBeenLastCalledWith(null));
     expect(screen.queryByTestId('create-agent-worktree-sparse-badge')).toBeNull();
     await openPopover();
     expect(screen.queryByTestId('worktree-sparse-profile-picker')).toBeNull();
@@ -2664,5 +2822,222 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await waitFor(() => expect(onBaseRepoChange).toHaveBeenLastCalledWith('/repo'));
     expect(detect).toHaveBeenCalledTimes(3);
     expect(screen.queryByTestId('worktree-detect-error')).toBeNull();
+  });
+
+  it('does not steal focus to branch search when branches finish loading after interacting with the worktree switch', async () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <BranchWorktreeChip {...props} branches={[]} branchesLoading onToggle={onToggle} />,
+    );
+    fireEvent.click(branchButton());
+    const toggle = await screen.findByRole('switch', { name: 'newChat.worktree.toggleAria' });
+    fireEvent.pointerDown(toggle, { button: 0, pointerId: 1 });
+    act(() => toggle.focus());
+    rerender(<BranchWorktreeChip {...props} branchesLoading={false} onToggle={onToggle} />);
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(toggle);
+    expect(document.activeElement).not.toBe(searchInput);
+    fireEvent.pointerUp(toggle, { pointerId: 1 });
+    fireEvent.click(toggle, { detail: 1 });
+    expect(onToggle).toHaveBeenCalledWith(false);
+  });
+
+  it('restores branch search focus when returning from a secondary pane', async () => {
+    render(<BranchWorktreeChip {...props} />);
+    await openPopover();
+    const guideBtn = screen.getByTestId('workspace-guide-icon-btn');
+    fireEvent.pointerDown(guideBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(guideBtn);
+    const backBtn = await screen.findByRole('button', { name: 'newChat.workspaceCapsule.back' });
+    fireEvent.pointerDown(backBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(backBtn);
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(searchInput);
+  });
+
+  it('restores branch search focus when pressing Escape to leave a secondary pane', async () => {
+    render(<BranchWorktreeChip {...props} />);
+    await openPopover();
+    const guideBtn = screen.getByTestId('workspace-guide-icon-btn');
+    fireEvent.pointerDown(guideBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(guideBtn);
+    const backBtn = await screen.findByRole('button', { name: 'newChat.workspaceCapsule.back' });
+    act(() => backBtn.focus());
+    fireEvent.keyDown(backBtn, { key: 'Escape' });
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(searchInput);
+  });
+});
+
+describe('passive refresh while a checkout action is still reading status', () => {
+  const focusWindow = () =>
+    act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+  const chooseBranch = async (name: string) => {
+    await openPopover();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('option', { name }));
+    });
+  };
+  const holdPreflight = (checkout: ReturnType<typeof setupCheckout>) => {
+    const preflight = Promise.withResolvers<unknown>();
+    checkout.mockImplementation(async (req) => {
+      if (req.action === 'status' && req.branch === 'feature') return preflight.promise;
+      if (req.action === 'switch') return { status: { ...checkoutStatus, current: req.branch } };
+      return { status: checkoutStatus };
+    });
+    return preflight;
+  };
+  const switches = (checkout: ReturnType<typeof setupCheckout>) =>
+    checkout.mock.calls.filter(([req]) => req.action === 'switch');
+
+  it('still switches a clean checkout after a window focus', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    await act(async () => preflight.resolve({ status: checkoutStatus }));
+
+    await waitFor(() => expect(branchName()).toBe('feature'));
+    expect(switches(checkout)).toHaveLength(1);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('still opens the dirty confirmation with the preflight facts after a window focus', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    await act(async () =>
+      preflight.resolve({ status: { ...checkoutStatus, files: ['changed.txt'] } }),
+    );
+
+    expect(await screen.findByRole('button', { name: 'newChat.checkout.carryConfirm' })).toBeTruthy();
+    expect(screen.getByText(/dirtyDescription.*"count":1/)).toBeTruthy();
+    expect(switches(checkout)).toHaveLength(0);
+  });
+
+  it('still reports a failed preflight after a window focus', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    await act(async () => preflight.reject(new Error('offline')));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('newChat.checkout.errors.git'));
+    expect(switches(checkout)).toHaveLength(0);
+    expect(branchName()).toBe('main');
+  });
+
+  it.each(['directory change', 'unmount'])('drops the preflight after a %s', async (kind) => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    const view = render(<CheckoutRow />);
+    await waitFor(() => expect(branchName()).toBe('main'));
+    await chooseBranch('feature');
+    await focusWindow();
+    if (kind === 'unmount') view.unmount();
+    else view.rerender(<CheckoutRow cwd="/other" />);
+    await act(async () => preflight.resolve({ status: checkoutStatus }));
+
+    expect(switches(checkout)).toHaveLength(0);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('drops a preflight once a newer checkout write has started', async () => {
+    const checkout = setupCheckout();
+    const preflight = holdPreflight(checkout);
+    const view = renderHook(() => useCheckout('/repo', undefined, true));
+    await waitFor(() => expect(view.result.current.status).toBeTruthy());
+    let picked!: Promise<void>;
+    act(() => {
+      picked = view.result.current.pick('feature');
+    });
+    await act(() => view.result.current.performSwitch('other', checkoutStatus, 'carry'));
+    await act(async () => {
+      preflight.resolve({ status: checkoutStatus });
+      await picked;
+    });
+
+    expect(switches(checkout).map(([req]) => req.branch)).toEqual(['other']);
+  });
+
+  it.each(['window focus', 'session activity'])(
+    'still restores saved changes after a %s during the status read',
+    async (trigger) => {
+      const sessions = [{ id: 's1', name: 'Task', running: false }];
+      const saved = { ...checkoutStatus, sessions, stashes: [{ id: 'saved', branch: 'main' }] };
+      const gone = { ...checkoutStatus, sessions };
+      const checkout = setupCheckout(true, saved);
+      render(<CheckoutRow />);
+      await waitFor(() => expect(mocks.info).toHaveBeenCalledOnce());
+      const { action } = mocks.info.mock.calls[0][1];
+      checkout.mockResolvedValue({ status: gone });
+      await focusWindow();
+      await waitFor(() => expect(mocks.dismiss).toHaveBeenCalledWith('checkout-info-toast'));
+
+      const preflight = Promise.withResolvers<unknown>();
+      checkout.mockReturnValueOnce(preflight.promise);
+      await act(async () => action.onClick());
+      const before = checkout.mock.calls.length;
+      if (trigger === 'window focus') await focusWindow();
+      else {
+        mocks.running.set('s1', { isRunning: true });
+        act(() => mocks.activityListeners.forEach((listener) => listener()));
+      }
+      await waitFor(() => expect(checkout.mock.calls.length).toBe(before + 1));
+      await act(async () => preflight.resolve({ status: saved }));
+
+      await waitFor(() =>
+        expect(mocks.success).toHaveBeenCalledWith('newChat.checkout.restored'),
+      );
+      expect(checkout.mock.calls.filter(([req]) => req.action === 'restore')).toHaveLength(1);
+    },
+  );
+
+  it('still explains an unavailable undo after a window focus', async () => {
+    const checkout = setupCheckout();
+    let sequence = 0;
+    checkout.mockImplementation(async (req) => ({
+      status: { ...checkoutStatus, current: req.branch ?? 'main' },
+      ...(req.action === 'switch'
+        ? {
+            receipt: {
+              id: `receipt-${++sequence}`,
+              from: 'main',
+              to: req.branch,
+              strategy: 'carry',
+              hadChanges: true,
+              sessions: [],
+            },
+          }
+        : {}),
+    }));
+    const view = renderHook(() => useCheckout('/repo', undefined, true));
+    await waitFor(() => expect(view.result.current.status).toBeTruthy());
+    await act(() => view.result.current.performSwitch('feature', checkoutStatus, 'carry'));
+    await act(() => view.result.current.performSwitch('other', checkoutStatus, 'carry'));
+
+    const preflight = Promise.withResolvers<unknown>();
+    checkout.mockReturnValueOnce(preflight.promise);
+    let undone!: Promise<void>;
+    act(() => {
+      undone = view.result.current.undo('receipt-1');
+    });
+    await focusWindow();
+    await act(async () => {
+      preflight.resolve({ status: checkoutStatus });
+      await undone;
+    });
+
+    expect(mocks.toast).toHaveBeenCalledWith('newChat.checkout.errors.undoUnavailable');
+    expect(checkout.mock.calls.filter(([req]) => req.action === 'undo')).toHaveLength(0);
   });
 });

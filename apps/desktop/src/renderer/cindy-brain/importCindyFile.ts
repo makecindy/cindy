@@ -62,7 +62,8 @@ export async function importCindyFile(file: string | PendingCindyFileInstall, de
   }
   if (!isDataOwnerGenerationCurrent(owner) || result.type === 'cancelled') return;
   if (result.type === 'plugin') {
-    await installGhostFromFile(filePath, { ...deps, alwaysConfirm: true }, owner);
+    await installGhostFromFile(result.selection?.filePath ?? filePath, { ...deps, alwaysConfirm: true },
+      owner, result.selection?.packageSha256);
   } else if (result.type === 'theme') {
     try {
       const refreshed = await refreshLocalThemes();

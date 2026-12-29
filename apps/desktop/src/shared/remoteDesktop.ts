@@ -79,6 +79,8 @@ export interface DesktopLocalState {
   enabled: boolean;
   permissionGuide?: boolean;
   windowsSupport?: WindowsDesktopSupport;
+  windowsRegistration?: WindowsDesktopSupport;
+  windowsPersistentApproval?: boolean;
   backgroundService?: boolean;
   daemonSession?: 'viewing' | 'controlling';
 }
@@ -94,10 +96,19 @@ export type DesktopHostReply =
         | 'DESKTOP_VIDEO_STOPPED';
     }
   | null;
-export type WindowsDesktopSupport = 'ready' | 'missing' | 'installRequired' | 'unavailable';
+export type WindowsDesktopSupport =
+  | 'ready'
+  | 'missing'
+  | 'stopped'
+  | 'mismatch'
+  | 'refused'
+  | 'installRequired'
+  | 'unavailable';
 export type LocalDesktopPermissions = RemoteDesktopPermissions & {
   appBundlePath?: string;
   permissionAppName?: string;
+  macSystemVersion?: string;
+  permissionAppIcon?: string;
   separateWindowRetries?: DesktopPermission[];
   accessibilityChosenAppsOnly?: true;
 };

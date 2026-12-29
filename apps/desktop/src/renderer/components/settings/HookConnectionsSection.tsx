@@ -1,3 +1,4 @@
+import { FeishuGroupSettingsPanel } from './FeishuGroupSettingsPanel';
 import { imBotSettings } from './ImBotSection.settings-search';
 import { isProviderCardVisible } from './imBotVisibility';
 
@@ -8,11 +9,13 @@ import { Select } from '@/components/ui/select';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Check, ChevronDown, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Plus, Trash2, X } from 'lucide-react';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -23,6 +26,7 @@ import {
   HOOK_BIND_REASON_ALREADY_BOUND,
   HOOK_BIND_REASON_APP_CHANGED,
   HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED,
+  HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED,
   HOOK_BIND_REASON_NOT_INSTALLED,
   HOOK_CHAT_WORKSPACE_ALIAS,
   slackHookInstallUrl,
@@ -33,8 +37,9 @@ import {
   type SlackHookView,
 } from '../../../shared/hookControlIpc';
 
-type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
+type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePrefsEditor';
+import { ImExistingTasksNote, useImExistingTasks } from './ImExistingTasksNote';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
 import { ImChannelSettingsCard } from './ImChannelSettingsCard';
 import { ImProjectModelLinkRow } from './ImBotPageParts';
@@ -44,11 +49,23 @@ import { ImReplyTargetField, type ImReplyTarget } from './ImReplyTargetField';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useSettingsTarget } from './settingsTarget';
+import { OrgImPluginRow } from './OrgImPluginRow';
+import {
+  clearOrgImConnectIntent,
+  hasOrgImConnectIntent,
+  nextOrgImConnectStep,
+  ORG_IM_CONNECT_PROVIDERS,
+  subscribeOrgImConnectIntent,
+  type OrgImConnectProvider,
+  type OrgImConnectStep,
+} from './orgImConnectIntent';
 import {
   TelegramBehaviorSettings,
 } from './TelegramBehaviorSettings';
 
-export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom';
+const REMOVE_PROJECT_PLACES_MAX = 3;
+
+export type CindyImCard = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 
 export type OfficialImSummary = Partial<Record<CindyImCard, {
   visible: boolean;
@@ -174,13 +191,13 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 } = {}) {
   const { t } = useTranslation();
   const imPlugins = useImEntrancePlugins();
-  const { api } = useSettingsTarget();
+  const { api, deviceId } = useSettingsTarget();
   const hookControl = api.hookControl;
   const bots = useBotProfiles();
   const { entry, activation } = useSettingsSearchNavigation();
   const personalAccount = useOptionalAuthUser()?.membershipKind === 'personal';
   const [hook, setHook] = useState<SlackHookView | null>(null);
-  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom'] as const).find(
+  const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const).find(
     (card) => entry?.targetId === 'cindy-im-' + card || entry?.fallbackTargetId === 'cindy-im-' + card,
   ) ?? null;
   const [expandedCard, setExpandedCard] = useState<CindyImCard | null>(companion ? 'x' : targetCard);
@@ -451,19 +468,69 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     })();
   }, [xConfirmedPrincipalId, confirm, t]);
 
-  const handleAddProject = async () => {
-    const res = await api.showOpenDirectoryDialog();
-    if (res.canceled || !res.path) return;
+  const projectPrefsState = useHookWorkspacePrefs();
+  const existingTasks = useImExistingTasks();
+  const [projectPending, setProjectPending] = useState(false);
+
+  const changeProjects = async (action: () => Promise<{ hook: SlackHookView }>, failureKey: string) => {
+    setProjectPending(true);
     try {
       const requestedAtRevision = ++viewRevisionRef.current;
-      const added = await hookControl.addProject(res.path as string);
-      if (viewRevisionRef.current === requestedAtRevision) applyView(added.hook);
+      const { hook: view } = await action();
+      if (viewRevisionRef.current === requestedAtRevision) applyView(view);
+      existingTasks.reload();
     } catch {
-      toast.error(t('settings.remoteControl.hook.toast.addProjectFailed'));
+      toast.error(t(failureKey));
+    } finally {
+      setProjectPending(false);
     }
   };
 
-  const projectPrefsState = useHookWorkspacePrefs();
+  const addProject = (directory: string) =>
+    changeProjects(() => hookControl.addProject(directory), 'settings.remoteControl.hook.toast.addProjectFailed');
+
+  const handleAddProject = async () => {
+    const res = await api.showOpenDirectoryDialog();
+    if (res.canceled || !res.path) return;
+    await addProject(res.path as string);
+  };
+
+  const handleRemoveProject = async (alias: string, directory: string, isDefault: boolean) => {
+    const removeProject = hookControl.removeProject;
+    if (!removeProject) return;
+    const owner = getDataOwnerGeneration();
+    const text = (key: string, options?: Record<string, unknown>) =>
+      t(`settings.remoteControl.hook.removeProject.${key}`, options);
+    const uses = existingTasks.projectUses.filter((use) => use.workspace === alias);
+    const officialTasks = existingTasks.tasks.filter((task) => !task.personal && task.workspace === alias).length;
+    const places = uses.slice(0, REMOVE_PROJECT_PLACES_MAX).map((use) => {
+      const app = t(`settings.imBot.apps.${use.channel}`);
+      if (use.scope === 'default') return text('ownBot', { app });
+      return `${app} · ${use.scope === 'dm' ? t('settings.imBot.chats.dm.name') : use.name ?? text('unnamedChat')}`;
+    }).join(t('bots.channels.handedOverSeparator'));
+    const effects = [
+      isDefault ? text('effectDefault', { chat: t('settings.tina.chat.title') }) : null,
+      uses.length > REMOVE_PROJECT_PLACES_MAX
+        ? text('effectChosenMore', { places, count: uses.length - REMOVE_PROJECT_PLACES_MAX })
+        : uses.length > 0 ? text('effectChosen', { places }) : null,
+      officialTasks > 0 ? text('effectTasks', { count: officialTasks }) : null,
+      text('effectChats'),
+    ].filter((line): line is string => line !== null);
+    const ok = await confirm({
+      title: text('title', { name: alias }),
+      description: text(isTeammateProjectPath(directory) ? 'descriptionBuddy' : 'description'),
+      content: (
+        <ul className="flex list-disc flex-col gap-1.5 pl-4 text-13 leading-[1.5] text-[var(--text-secondary)]">
+          {effects.map((line) => <li key={line} className="[overflow-wrap:anywhere]">{line}</li>)}
+        </ul>
+      ),
+      describeContent: true,
+      confirmText: text('confirm'),
+      cancelText: text('cancel'),
+    });
+    if (!ok || !isDataOwnerGenerationCurrent(owner)) return;
+    await changeProjects(() => removeProject(directory), 'settings.remoteControl.hook.toast.removeProjectFailed');
+  };
 
   const handleCopyLink = async () => {
     const url = hook?.binding?.authorizeUrl;
@@ -515,7 +582,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     }
   };
 
-  const handleCopyBindCode = async (provider: 'feishu' | 'discord' | 'wecom') => {
+  const handleCopyBindCode = async (provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk') => {
     const code = (hook?.[provider] as ProviderHookView | undefined)?.binding?.bindCode;
     if (!code) return;
     try {
@@ -525,6 +592,62 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       toast.error(t('settings.remoteControl.hook.toast.actionFailed'));
     }
   };
+
+  const [orgConnectProvider, setOrgConnectProvider] = useState<OrgImConnectProvider | null>(null);
+  const orgConnectStepRef = useRef<OrgImConnectStep | null>(null);
+  useEffect(() => {
+    if (deviceId !== null) return;
+    const sync = () => {
+      const provider = ORG_IM_CONNECT_PROVIDERS.find((candidate) => hasOrgImConnectIntent(candidate));
+      if (!provider) return;
+      setExpandedCard(provider);
+      setOrgConnectProvider(provider);
+    };
+    sync();
+    return subscribeOrgImConnectIntent(sync);
+  }, [deviceId]);
+  useEffect(() => {
+    if (orgConnectProvider === null || hook === null) return;
+    const provider = orgConnectProvider;
+    const finish = () => {
+      clearOrgImConnectIntent(provider);
+      orgConnectStepRef.current = null;
+      setOrgConnectProvider(null);
+    };
+    const view = hook[provider] as ProviderHookView | undefined;
+    if (!view || !hasOrgImConnectIntent(provider)) {
+      finish();
+      return;
+    }
+    const step = nextOrgImConnectStep(view);
+    if (step === 'done') {
+      finish();
+      return;
+    }
+    if (step === 'copy') {
+      const code = view.binding?.bindCode;
+      finish();
+      if (code) {
+        void navigator.clipboard.writeText(code)
+          .then(() => toast.success(t(`settings.remoteControl.hook.${provider}.bindCode.copied`)))
+          .catch(() => {});
+      }
+      return;
+    }
+    if (step === 'wait' || orgConnectStepRef.current === step) return;
+    orgConnectStepRef.current = step;
+    const requestedAtRevision = ++viewRevisionRef.current;
+    void (step === 'enable'
+      ? hookControl.setProviderEnabled(provider, true)
+      : hookControl.providerBindStart(provider))
+      .then((res) => {
+        if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
+      })
+      .catch((err: unknown) => {
+        finish();
+        toast.error(extractIpcError(err)?.message ?? t('settings.remoteControl.hook.toast.actionFailed'));
+      });
+  }, [orgConnectProvider, hook, hookControl, applyView, t]);
 
   const handleProviderUnlink = async (provider: NeutralCardProvider, selectedBindingId?: string) => {
     const targetBindingId = selectedBindingId ?? (
@@ -748,7 +871,12 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               ? t(personalAccount
                 ? 'settings.remoteControl.hook.wecom.status.personalAccount'
                 : 'settings.remoteControl.hook.wecom.status.botNotConfigured')
-              : t(`settings.remoteControl.hook.${provider}.status.${state}`)
+              : provider === 'dingtalk' && state === 'failed' &&
+                  binding?.reason === HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED
+                ? t(personalAccount
+                  ? 'settings.remoteControl.hook.dingtalk.status.personalAccount'
+                  : 'settings.remoteControl.hook.dingtalk.status.botNotConfigured')
+                : t(`settings.remoteControl.hook.${provider}.status.${state}`)
         : null;
     const errorText =
       view.lastError === 'not logged in'
@@ -775,15 +903,16 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
   const discordView = hook.discord as ProviderHookView | undefined;
   const wecomView = hook.wecom as ProviderHookView | undefined;
+  const dingtalkView = hook.dingtalk as ProviderHookView | undefined;
   const projectsDefaultApplies =
     hook.telegram.enabled || hook.feishu.enabled || discordView?.enabled === true || wecomView?.enabled === true ||
-    (hook.x.enabled && !hook.x.companionBotId);
+    dingtalkView?.enabled === true || (hook.x.enabled && !hook.x.companionBotId);
   const pluginsShareProjects = !companion && imPlugins.length > 0;
   const projectsSectionVisible = !companion && (hook.enabled || projectsDefaultApplies || pluginsShareProjects);
   const tablePicksDefault = projectsDefaultApplies && show !== 'projects';
   const sharedDefaultWorkspace =
     hook.feishu.defaultWorkspace ?? hook.telegram.defaultWorkspace ?? hook.x.defaultWorkspace ??
-    discordView?.defaultWorkspace ?? wecomView?.defaultWorkspace ?? null;
+    discordView?.defaultWorkspace ?? wecomView?.defaultWorkspace ?? dingtalkView?.defaultWorkspace ?? null;
   const setSharedDefaultWorkspace = (alias: string | null) =>
     void setProviderDefaultWorkspace('feishu', alias);
 
@@ -833,7 +962,10 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     </div>
   );
 
-  const renderProjectRow = (alias: string, title: string, hint: string, selected: boolean, onSelect: () => void) => (
+  const projectsRemovable = hook.removedProjects !== undefined && typeof hookControl.removeProject === 'function';
+  const removedProjects = Object.entries(hook.removedProjects ?? {});
+
+  const renderProjectRow = (alias: string, title: string, hint: string, selected: boolean, onSelect: () => void, onRemove?: () => void) => (
     <SettingsRow
       key={alias}
       wrap
@@ -847,7 +979,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         ) : undefined
       }
       title={
-        <span data-setting-id={imBotSettings.cindy.id} title={title}>
+        <span data-setting-id={imBotSettings.cindy.id} title={title} className={cn(onRemove && '[@container(max-width:711px)]:inline-block [@container(max-width:711px)]:pr-8')}>
           {title}
         </span>
       }
@@ -857,13 +989,31 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           : undefined
       }
       hint={
-        <span className="line-clamp-2 [overflow-wrap:anywhere]" title={hint}>
-          {hint}
-        </span>
+        <>
+          <span className={cn('line-clamp-2 [overflow-wrap:anywhere]', onRemove && '[@container(max-width:711px)]:pr-8')} title={hint}>
+            {hint}
+          </span>
+          <ImExistingTasksNote state={existingTasks} covers={(task) => task.workspace === alias} className="mt-1.5 block" />
+        </>
       }
       trailing={
-        <div className="min-w-0 max-w-[560px] flex-[2_1_440px]">
-          <WorkspacePrefsEditor alias={alias} state={projectPrefsState} />
+        <div className="flex min-w-0 max-w-[600px] flex-[2_1_440px] items-center gap-2 [@container(max-width:711px)]:max-w-none [@container(max-width:711px)]:basis-full">
+          <div className="min-w-0 flex-1">
+            <WorkspacePrefsEditor alias={alias} state={projectPrefsState} />
+          </div>
+          {onRemove ? (
+            <button
+              type="button"
+              data-settings-search-action="Remove this project from the IM project list"
+              title={t('settings.remoteControl.hook.removeProject.confirm')}
+              aria-label={t('settings.remoteControl.hook.removeProject.aria', { name: title })}
+              disabled={projectPending}
+              onClick={onRemove}
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] [@container(max-width:711px)]:absolute [@container(max-width:711px)]:right-2 [@container(max-width:711px)]:top-2.5 outline-none transition-colors duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-60"
+            >
+              <X size={14} aria-hidden />
+            </button>
+          ) : projectsRemovable ? <span aria-hidden className="size-8 shrink-0 [@container(max-width:711px)]:hidden" /> : null}
         </div>
       }
     />
@@ -911,6 +1061,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           </div>
         )}
         <SettingsCard
+          className="[container-type:inline-size]"
           {...(tablePicksDefault
             ? {
                 role: 'radiogroup',
@@ -929,6 +1080,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           {Object.entries(hook.workspaces).map(([name, dir]) =>
             renderProjectRow(name, name, dir, sharedDefaultWorkspace === name, () =>
               setSharedDefaultWorkspace(name),
+              projectsRemovable
+                ? () => void handleRemoveProject(name, dir, projectsDefaultApplies && sharedDefaultWorkspace === name)
+                : undefined,
             ),
           )}
         </SettingsCard>
@@ -950,12 +1104,16 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           size="sm"
           compact
           type="button"
+          disabled={projectPending}
           onClick={() => void handleAddProject()}
           className="w-fit"
         >
           <Plus size={12} />
           {t('settings.remoteControl.hook.form.addProject')}
         </Button>
+        {removedProjects.length > 0 ? (
+          <RemovedProjects projects={removedProjects} pending={projectPending} onRestore={(directory) => void addProject(directory)} />
+        ) : null}
       </section>
     );
   };
@@ -1009,6 +1167,20 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         disabled={!view.enabled || !view.available || view.status !== 'connected'}
         onClick={() => void handleProviderUnlink('feishu', account.bindingId!)}>{t('settings.remoteControl.hook.feishu.unlink')}</Button> : null}
     </div>} />;
+
+  const renderFeishuGroupSettings = (view: ProviderHookView, appId: string, searchTarget: boolean) =>
+    view.feishuGroupSettingsAvailable && hookControl.listFeishuGroups && hookControl.setFeishuGroupSettings ? (
+      <FeishuGroupSettingsPanel
+        key={appId}
+        appId={appId}
+        settings={view.feishuGroupSettings?.[appId]}
+        searchTarget={searchTarget}
+        activation={entry?.id === imBotSettings.cindyFeishuGroupSettings.id ? activation : undefined}
+        listGroups={hookControl.listFeishuGroups}
+        save={hookControl.setFeishuGroupSettings}
+        onSaved={applyPushedView}
+      />
+    ) : null;
 
   const renderFeishuApplications = (view: ProviderHookView) => {
     const busy = view.binding?.state === 'pending' || view.binding?.state === 'awaiting_confirmation';
@@ -1067,12 +1239,16 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
           </div>
           {accounts.map((account) => renderFeishuAccount(account, view, app.appType === 'store'))}
+          {accounts.length > 0 ? renderFeishuGroupSettings(view, app.appId,
+            view.applications?.find(candidate => view.bindings?.some(row => row.scopeId === candidate.appId))?.appId === app.appId) : null}
         </SettingsCard>;
       })}
     </div>;
   };
 
-  const renderBindCode = (provider: 'feishu' | 'discord' | 'wecom', binding: ProviderBindingView, actions: string[]) => (
+  const renderBindCode = (
+    provider: 'feishu' | 'discord' | 'wecom' | 'dingtalk', binding: ProviderBindingView, actions: string[],
+  ) => (
     <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--border-default)] p-2.5">
       <span className="text-11 text-[var(--text-tertiary)]">
         {t(`settings.remoteControl.hook.${provider}.bindCode.label`)}
@@ -1525,7 +1701,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         ? imBotSettings.cindyFeishu
         : provider === 'discord'
           ? imBotSettings.cindyDiscord
-          : provider === 'wecom' ? imBotSettings.cindyWecom : imBotSettings.cindyX;
+          : provider === 'wecom'
+            ? imBotSettings.cindyWecom
+            : provider === 'dingtalk' ? imBotSettings.cindyDingtalk : imBotSettings.cindyX;
     const view = hook[provider] as ProviderHookView | undefined;
     if (view === undefined) return null;
     const cs = providerCardState(provider, view);
@@ -1543,7 +1721,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
                 ? 'settings.tina.prefs.providerDiscord'
                 : provider === 'wecom'
                   ? 'settings.tina.prefs.providerWecom'
-                  : 'settings.tina.prefs.providerX',
+                  : provider === 'dingtalk'
+                    ? 'settings.tina.prefs.providerDingtalk'
+                    : 'settings.tina.prefs.providerX',
         )}
         description={t(`settings.remoteControl.hook.${provider}.description`)}
         routeSummary={companion ? null : cs.bindingLine}
@@ -1607,7 +1787,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 
           {provider === 'feishu' && cs.confirmed && !storeAccounts && view.binding ? workingDeviceHint(view.binding) : null}
 
-          {(provider === 'discord' || provider === 'wecom') && view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
+          {(provider === 'discord' || provider === 'wecom' || provider === 'dingtalk') &&
+            view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
             ? renderBindCode(provider, cs.binding, cs.actions)
             : null}
 
@@ -1728,6 +1909,10 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
             </>
           ) : null}
 
+          {provider === 'feishu' && view.feishuGroupSettingsAvailable && hookControl.listFeishuGroups
+            && hookControl.setFeishuGroupSettings && cs.binding?.state === 'confirmed' && cs.binding.scopeId
+            ? <SettingsCard>{renderFeishuGroupSettings(view, cs.binding.scopeId, true)}</SettingsCard> : null}
+
           {provider === 'feishu' && view.enabled && view.available && cs.inProgress && cs.binding?.bindCode
             ? renderBindCode('feishu', cs.binding, cs.actions)
             : null}
@@ -1759,6 +1944,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               />
             </OfficialMoreSettings>
           ) : null}
+          {(provider === 'wecom' || provider === 'dingtalk') && deviceId === null
+            ? <OrgImPluginRow provider={provider} />
+            : null}
           {view.enabled && !view.companionBotId && !show && !companion ? sharedSettingsPointer : null}
         </div>
       </ImChannelSettingsCard>
@@ -1794,7 +1982,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     slack: { visible: true, enabled: hook.enabled, linked: toggleChecked, tone: slackBadge.tone, label: slackBadge.label,
       companionBotId: hook.companionBotId ?? null },
   };
-  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'x'] as const) {
+  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const) {
     const view = hook[provider] as ProviderHookView | undefined;
     if (!view) continue;
     const cs = providerCardState(provider, view);
@@ -1811,7 +1999,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     const enabled = show === 'slack' ? hook.enabled : (hook[show] as ProviderHookView | undefined)?.enabled === true;
     const replyTarget = officialReplyTarget(show);
     const replySetting = {
-      slack: 'cindySlack', telegram: 'cindyTelegram', feishu: 'cindyFeishu', discord: 'cindyDiscord', wecom: 'cindyWecom', x: 'cindyX',
+      slack: 'cindySlack', telegram: 'cindyTelegram', feishu: 'cindyFeishu', discord: 'cindyDiscord', wecom: 'cindyWecom',
+      dingtalk: 'cindyDingtalk', x: 'cindyX',
     } as const;
     const showReply = enabled && replyTarget.supported;
     const showProject = enabled && show !== 'slack' && !replyTarget.companionBotId;
@@ -1851,6 +2040,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       {!companion ? renderProviderCard('feishu') : null}
       {!companion ? renderProviderCard('discord') : null}
       {!companion ? renderProviderCard('wecom') : null}
+      {!companion ? renderProviderCard('dingtalk') : null}
       {renderProviderCard('x')}
 
       {projectsSectionVisible ? renderProjectsSection() : null}
@@ -1864,6 +2054,58 @@ export function HookConnectionsDescription() {
     <p className="text-12 text-[var(--text-tertiary)]">
       {t('settings.remoteControl.hook.description')}
     </p>
+  );
+}
+
+function RemovedProjects({ projects, pending, onRestore }: {
+  projects: ReadonlyArray<readonly [name: string, directory: string]>;
+  pending: boolean;
+  onRestore: (directory: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-im-removed-projects="" className="flex flex-col">
+      <button
+        type="button"
+        data-settings-search-action="Show projects removed from the IM project list"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex min-h-8 w-fit items-center gap-1.5 rounded-[8px] text-left text-13 font-medium text-[var(--text-secondary)] outline-none transition-colors duration-[var(--motion-fast)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      >
+        <span>{t('settings.remoteControl.hook.removeProject.removedTitle')}</span>
+        <span className="font-normal tabular-nums text-[var(--text-tertiary)]">{projects.length}</span>
+        <ChevronDown size={14} aria-hidden
+          className={cn('shrink-0 transition-transform duration-[var(--motion-fast)]', open && 'rotate-180')} />
+      </button>
+      <Collapse open={open}>
+        {open ? (
+          <SettingsCard className="mt-2">
+            {projects.map(([name, directory]) => (
+              <SettingsRow
+                key={directory}
+                title={name}
+                hint={<span className="line-clamp-2 [overflow-wrap:anywhere]" title={directory}>{directory}</span>}
+                trailing={
+                  <Button
+                    data-settings-search-action="Add this project back to the IM project list"
+                    variant="secondary"
+                    size="sm"
+                    compact
+                    type="button"
+                    disabled={pending}
+                    aria-label={t('settings.remoteControl.hook.removeProject.restoreAria', { name })}
+                    onClick={() => onRestore(directory)}
+                  >
+                    {t('settings.remoteControl.hook.removeProject.restore')}
+                  </Button>
+                }
+              />
+            ))}
+          </SettingsCard>
+        ) : null}
+      </Collapse>
+    </div>
   );
 }
 

@@ -62,13 +62,13 @@ function linkFixture(): {
     cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
     daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
     closeOutboundLinkViaRemoteDaemon: vi.fn(),
-    broadcast: vi.fn(), DEVICE_LINK_PUSH,
+    refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
   };
   const api = new Function(...Object.keys(deps), closeCode +
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink, onClose: onRemoteLinkClosed };')(...Object.values(deps));
   return { ...api, closeLink, stopFilePeers };
 }
-function fixture(cindyLinks?: ConstructorParameters<typeof RemoteMcpAppViews>[0]['cindyLinks']) {
+function fixture(cindyLinks?: ConstructorParameters<typeof RemoteMcpAppViews>[0]['cindyLinks'], host?: true) {
   let owner: object | undefined = {};
   const link = linkFixture();
   const invoke = vi.fn<ConstructorParameters<typeof RemoteMcpAppViews>[0]['invoke']>(async (_device, _session, input, preSend) => {
@@ -79,7 +79,7 @@ function fixture(cindyLinks?: ConstructorParameters<typeof RemoteMcpAppViews>[0]
   });
   const openLink = vi.fn(async () => {});
   const released = vi.fn();
-  const views = new RemoteMcpAppViews({ released, owner: () => owner, closeEpoch: link.closeEpoch, invoke, openLink, cindyLinks });
+  const views = new RemoteMcpAppViews({ host, released, owner: () => owner, closeEpoch: link.closeEpoch, invoke, openLink, cindyLinks });
   const control = (input: Record<string, unknown>, caller = 'renderer:1', device = 'device-a', session = 'task') =>
     views.control(caller, device, session, input);
   const open = async () => await control({ op: 'open', clientId: 'card', openId: 'attempt', context: {} }) as McpAppSandboxView;
@@ -89,6 +89,90 @@ beforeEach(() => { state.mounts.clear(); state.next = 0; });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('Main-bound remote MCP App Views', () => {
+  it('streams granted remote plugin files by range through the remote View', async () => {
+    const f = fixture();
+    const block = 192 * 1024;
+    const bytes = Buffer.from(Array.from({ length: block + 10 }, (_, index) => index % 251));
+    const token = '00000000-0000-4000-8000-000000000001';
+    const link = { type: 'resource_link', uri: 'library:a.png', name: 'a', _meta: { 'cindy/file': {
+      url: `cindy-mcp-app://remote-view-view/__cindy/files/${token}`, mimeType: 'image/png', size: bytes.length } } };
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open') return { ...document, files: 1 };
+      if (input.op === 'poll') return [{ seq: 1, message: { jsonrpc: '2.0', id: 2, result: { content: [link] } } }];
+      if (input.op === 'file-read') {
+        const offset = input.offset as number;
+        return { offset, size: bytes.length, mimeType: 'image/png', data: bytes.subarray(offset, offset + block).toString('base64') };
+      }
+      return {};
+    });
+    const local = await f.open();
+    expect(f.invoke.mock.calls[0][2]).toMatchObject({ op: 'open', files: 1 });
+    const polled = await state.mounts.get(local.viewId)!.frame({ op: 'poll' });
+    expect(JSON.stringify(polled)).toContain(`cindy-mcp-app://${local.viewId}-view/__cindy/files/${token}`);
+    expect(JSON.stringify(polled)).not.toContain('remote-view-view');
+    const ranged = await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', { headers: { range: `bytes=${block - 8}-${block + 1}` } }));
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get('content-range')).toBe(`bytes ${block - 8}-${block + 1}/${bytes.length}`);
+    expect(Buffer.from(await ranged.arrayBuffer()).equals(bytes.subarray(block - 8, block + 2))).toBe(true);
+    const whole = await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/'));
+    expect(whole.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await whole.arrayBuffer()).equals(bytes)).toBe(true);
+    expect(f.invoke.mock.calls.filter(call => call[2].op === 'file-read').every(call => call[2].viewId === 'remote-view')).toBe(true);
+    expect((await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', { headers: { range: 'bytes=999999-' } }))).status).toBe(416);
+    expect((await f.views.readFile('local-unknown', token, new Request('https://cindy.invalid/'))).status).toBe(404);
+  });
+
+  it('preserves media type parameters for remote plugin files', async () => {
+    const f = fixture();
+    const body = Buffer.from('{"ok":true}');
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open') return { ...document, files: 1 };
+      if (input.op === 'file-read') {
+        return { offset: 0, size: body.length, mimeType: 'application/json; charset=utf-8', data: body.toString('base64') };
+      }
+      return {};
+    });
+    const local = await f.open();
+    const token = '00000000-0000-4000-8000-000000000001';
+    const response = await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/'));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(Buffer.from(await response.arrayBuffer()).equals(body)).toBe(true);
+  });
+
+  it('serves an empty remote file for GET and HEAD while rejecting byte ranges', async () => {
+    const f = fixture();
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open') return { ...document, files: 1 };
+      if (input.op === 'file-read') return { offset: 0, size: 0, mimeType: 'text/plain', data: '' };
+      return {};
+    });
+    const local = await f.open();
+    const token = '00000000-0000-4000-8000-000000000001';
+    const read = (init: RequestInit) => f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', init));
+    for (const method of ['GET', 'HEAD']) {
+      const response = await read({ method });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe('0');
+      expect(response.headers.get('content-type')).toBe('text/plain');
+      expect((await response.arrayBuffer()).byteLength).toBe(0);
+    }
+    const range = await read({ headers: { range: 'bytes=0-' } });
+    expect(range.status).toBe(416);
+    expect(range.headers.get('content-range')).toBe('bytes */0');
+  });
+
+  it('keeps file URLs out of views whose executor did not grant files', async () => {
+    const f = fixture();
+    const local = await f.open();
+    expect(f.views.hasFiles(local.viewId)).toBe(false);
+    expect((await f.views.readFile(local.viewId, '00000000-0000-4000-8000-000000000001', new Request('https://cindy.invalid/'))).status).toBe(404);
+    expect(f.invoke.mock.calls.some(call => call[2].op === 'file-read')).toBe(false);
+  });
+
   it.each(['device-a', sharedTaskHostPeer('sharedTask', 'host')])('binds in-app link support to viewer %s', async deviceId => {
     const url = 'cindy://session/target';
     const open = vi.fn();
@@ -513,6 +597,37 @@ it.each([undefined, { source: 'export class App {}' }, { source: 'sdk', addons: 
   f.invoke.mockResolvedValueOnce({ ...document, ...(sdk ? { sdk } : {}) });
   const local = await f.open();
   expect(state.mounts.get(local.viewId)!.document.sdk).toEqual(sdk);
+  await f.views.releaseCaller('renderer:1');
+});
+
+it('keeps the Host composer attachment module on first mount and cached reopen', async () => {
+  const f = fixture(undefined, true);
+  const sdk = { source: 'sdk', addons: {
+    'cindy/view-state': { source: 'core', reactSource: 'react' },
+    'cindy/composer-attachment': { source: 'composer' },
+  } };
+  f.invoke.mockResolvedValueOnce({ ...document, sdk });
+  const first = await f.open();
+  expect(state.mounts.get(first.viewId)!.document.sdk).toStrictEqual(sdk);
+  const sdkRef = createHash('sha256').update(JSON.stringify(['sdk', 'core', 'react', 'composer'])).digest('hex');
+  f.invoke.mockResolvedValueOnce({ ...document, viewId: 'reopened', sdkRef });
+  const second = await f.control({ op: 'open', clientId: 'another', context: {} }) as McpAppSandboxView;
+  expect(state.mounts.get(second.viewId)!.document.sdk).toStrictEqual(sdk);
+  await f.views.releaseCaller('renderer:1');
+});
+
+it.each([
+  { host: undefined, source: 'composer' },
+  { host: true as const, source: 1 },
+  { host: true as const, source: 'x'.repeat(16 * 1024 + 1) },
+])('keeps the view-state module without exposing an invalid or remote composer module ($#)', async ({ host, source }) => {
+  const f = fixture(undefined, host);
+  const viewState = { source: 'core', reactSource: 'react' };
+  f.invoke.mockResolvedValueOnce({ ...document, sdk: { source: 'sdk', addons: {
+    'cindy/view-state': viewState, 'cindy/composer-attachment': { source },
+  } } });
+  const local = await f.open();
+  expect(state.mounts.get(local.viewId)!.document.sdk).toEqual({ source: 'sdk', addons: { 'cindy/view-state': viewState } });
   await f.views.releaseCaller('renderer:1');
 });
 

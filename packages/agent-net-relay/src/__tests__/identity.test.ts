@@ -8,7 +8,7 @@ import { sharingAccountPayload, sharingIdentityPayload } from '@cindy/agent-net-
 import { AppError } from '@cindy/device-link-sharing/errors';
 import { createAgentNetSharingAuth } from '../sharingAuth.js';
 import { generateIdentity, createRequestProof, createJoinRequest, verifyJoinRequest, approveJoin, issueCertificate, publicBytes, verifyCertificate, createDelegation, verifyDelegation } from '../identity.js';
-import { encryptMedia, decryptMedia, AgentNetClient, AgentNetUplink, createTransportModeProof, verifyTransportModeProof } from '../client.js';
+import { encryptMedia, decryptMedia, AgentNetClient, AgentNetUplink, createDelegationApprover, createTransportModeProof, verifyTransportModeProof } from '../client.js';
 
 it('verifies scoped sharing identities without accepting access tokens, another root or changed request bytes', async () => {
   const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -323,4 +323,337 @@ it('immediately rejects expired, clock-rolled-back, wrong-root, or tampered dele
   }
 
   expect(verifyDelegation(root.signingKey, delegation, now + 7_000)).toBe(true);
+});
+
+it('converges createDelegationApprover across idempotent re-updates, clock-skewed renewals, 403/409/authorization rejections, and memberVersion bumps', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = new Date('2026-12-20T00:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    const root = generateIdentity('approver-root');
+    const host = generateIdentity('approver-host');
+    const guest = generateIdentity('approver-guest');
+    const hostCert = issueCertificate(root.signingPrivateKey, {
+      networkId: 'account:u1', subject: 'u1', identity: host, role: 'owner', now: baseNow, lifetimeMs: 7_200_000,
+    });
+    const makeReq = (id: string, overrides: Partial<{ expiresAt: number; memberVersion: number }> = {}) => ({
+      id,
+      kind: 'shared-task' as const,
+      networkId: 'account:u1',
+      hostDeviceId: host.deviceId,
+      resourceId: 'task-' + id,
+      guestDeviceId: guest.deviceId,
+      guestSigningKey: guest.signingKey,
+      guestTransportKey: guest.transportKey,
+      scope: { memberId: 'member-' + id, guestSubject: 'guest-sub', memberVersion: overrides.memberVersion ?? 1 },
+      requestedAt: Date.now(),
+      expiresAt: overrides.expiresAt ?? Date.now() + 30 * 60_000,
+    });
+
+    const postAttempts: string[] = [];
+    const getAttempts: string[] = [];
+    let mode: 'ok' | '403' | '409-once' = 'ok';
+    let conflictCount = 0;
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = String(url), method = init?.method ?? 'GET';
+      if (method === 'GET' && u.includes('/api/agent-net/grants/')) {
+        getAttempts.push(u);
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      }
+      if (method === 'POST' && u.endsWith('/api/agent-net/grants')) {
+        const body = JSON.parse(String(init?.body)) as { delegation: { id: string } };
+        postAttempts.push(body.delegation.id);
+        if (mode === '403') return Response.json({ error: { code: 'GRANT_INVALID' } }, { status: 403 });
+        if (mode === '409-once' && conflictCount++ === 0) {
+          return Response.json({ error: { code: 'GRANT_CHANGED' } }, { status: 409 });
+        }
+        return Response.json({ delegation: body.delegation, guestRelayId: 'guest:' + body.delegation.id }, { status: 201 });
+      }
+      return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    });
+    const client = new AgentNetClient('https://relay.example.test', host, hostCert, root.signingKey, undefined, { fetch: fetchMock as typeof fetch });
+    let allowAuth = true;
+    const errors: Array<{ code: string; id: string; phase: string }> = [];
+    const issued: Array<{ id: string; expiresAt: number }> = [];
+    const approver = createDelegationApprover(
+      client,
+      () => undefined,
+      async () => allowAuth,
+      (code, req, _err, phase) => { errors.push({ code, id: req.id, phase }); },
+      (req, del) => { issued.push({ id: req.id, expiresAt: del.expiresAt }); },
+    );
+
+    const reqSteady = '00000000-0000-4000-8000-000000000001';
+    const req403 = '00000000-0000-4000-8000-000000000002';
+    const reqDenied = '00000000-0000-4000-8000-000000000003';
+    const req409 = '00000000-0000-4000-8000-000000000004';
+    const r1 = makeReq(reqSteady, { expiresAt: baseNow + 20 * 60_000 });
+    approver.update([r1]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(postAttempts).toEqual([reqSteady]);
+    expect(getAttempts).toHaveLength(1);
+
+    approver.update([{ ...r1, requestedAt: Date.now() + 500 }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(postAttempts).toEqual([reqSteady]);
+
+    const renewed = makeReq(reqSteady, { expiresAt: Date.now() + 25 * 60_000 });
+    approver.update([renewed]);
+    await vi.advanceTimersByTimeAsync(1_950);
+    expect(postAttempts).toEqual([reqSteady]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(postAttempts).toEqual([reqSteady, reqSteady]);
+
+    const bumped = makeReq(reqSteady, { expiresAt: Date.now() + 25 * 60_000, memberVersion: 2 });
+    approver.update([bumped]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(postAttempts).toEqual([reqSteady, reqSteady, reqSteady]);
+
+    mode = '403';
+    postAttempts.length = 0;
+    errors.length = 0;
+    const r403 = makeReq(req403);
+    approver.update([r403]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(postAttempts).toEqual([req403]);
+    expect(errors).toEqual([{ code: 'GRANT_INVALID', id: req403, phase: 'issue' }]);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(postAttempts).toEqual([req403]);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(postAttempts).toEqual([req403, req403]);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(postAttempts).toEqual([req403, req403]);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(postAttempts).toEqual([req403, req403, req403]);
+
+    mode = 'ok';
+    allowAuth = false;
+    postAttempts.length = 0;
+    errors.length = 0;
+    const rDenied = makeReq(reqDenied);
+    approver.update([rDenied]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_050);
+    expect(errors).toEqual([{ code: 'SHARING_AUTHORIZATION_DENIED', id: reqDenied, phase: 'authorize' }]);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(errors).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(errors).toHaveLength(2);
+
+    allowAuth = true;
+    mode = '409-once';
+    postAttempts.length = 0;
+    errors.length = 0;
+    const r409 = makeReq(req409);
+    approver.update([r409]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(postAttempts).toEqual([req409]);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_050);
+    expect(postAttempts).toEqual([req409, req409]);
+    expect(errors).toEqual([]);
+
+    mode = 'ok';
+    postAttempts.length = 0;
+    const reqNear = '00000000-0000-4000-8000-000000000005';
+    const rNear = makeReq(reqNear, { expiresAt: Date.now() + 45_000 });
+    approver.update([rNear]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(postAttempts).toEqual([reqNear]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    approver.update([rNear]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(postAttempts).toEqual([reqNear]);
+
+    const shortCert = issueCertificate(root.signingPrivateKey, {
+      networkId: 'account:u1', subject: 'u1', identity: host, role: 'owner', now: Date.now(), lifetimeMs: 10 * 60_000,
+    });
+    const shortPosts: string[] = [];
+    const shortClient = new AgentNetClient('https://relay.example.test', host, shortCert, root.signingKey, undefined, {
+      fetch: (async (url: string | URL, init?: RequestInit) => {
+        const u = String(url), method = init?.method ?? 'GET';
+        if (method === 'GET' && u.includes('/api/agent-net/grants/')) {
+          return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+        }
+        if (method === 'POST' && u.endsWith('/api/agent-net/grants')) {
+          const body = JSON.parse(String(init?.body)) as { delegation: { id: string } };
+          shortPosts.push(body.delegation.id);
+          return Response.json({ delegation: body.delegation, guestRelayId: 'guest:' + body.delegation.id }, { status: 201 });
+        }
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      }) as typeof fetch,
+    });
+    const shortApprover = createDelegationApprover(shortClient, () => undefined, async () => true);
+    const reqCapped = '00000000-0000-4000-8000-000000000006';
+    const rCapped = makeReq(reqCapped, { expiresAt: Date.now() + 30 * 60_000 });
+    shortApprover.update([rCapped]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(shortPosts).toEqual([reqCapped]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    shortApprover.update([rCapped]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(shortPosts).toEqual([reqCapped]);
+
+    shortApprover.close();
+    approver.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('dispatches createDelegationApprover failure retries and min-reissue timers when only setTimeout is faked or wall clock rolls back', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const root = generateIdentity('clock-root');
+    const host = generateIdentity('clock-host');
+    const guest = generateIdentity('clock-guest');
+    const now = Date.now();
+    const hostCert = issueCertificate(root.signingPrivateKey, {
+      networkId: 'account:u1', subject: 'u1', identity: host, role: 'owner', now, lifetimeMs: 7_200_000,
+    });
+    const makeReq = (id: string, expiresAt = Date.now() + 20 * 60_000) => ({
+      id,
+      kind: 'shared-task' as const,
+      networkId: 'account:u1',
+      hostDeviceId: host.deviceId,
+      resourceId: 'task-' + id,
+      guestDeviceId: guest.deviceId,
+      guestSigningKey: guest.signingKey,
+      guestTransportKey: guest.transportKey,
+      scope: { memberId: 'member-' + id, guestSubject: 'guest-sub', memberVersion: 1 },
+      requestedAt: Date.now(),
+      expiresAt,
+    });
+    const posts: string[] = [];
+    const client = new AgentNetClient('https://relay.example.test', host, hostCert, root.signingKey, undefined, {
+      fetch: (async (url: string | URL, init?: RequestInit) => {
+        const u = String(url), method = init?.method ?? 'GET';
+        if (method === 'GET' && u.includes('/api/agent-net/grants/')) {
+          return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+        }
+        if (method === 'POST' && u.endsWith('/api/agent-net/grants')) {
+          const body = JSON.parse(String(init?.body)) as { delegation: { id: string } };
+          posts.push(body.delegation.id);
+          return Response.json({ delegation: body.delegation, guestRelayId: 'guest:' + body.delegation.id }, { status: 201 });
+        }
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      }) as typeof fetch,
+    });
+
+    const authCalls: string[] = [];
+    const deferred = () => {
+      let resolve!: (value: boolean) => void;
+      const promise = new Promise<boolean>((res) => { resolve = res; });
+      return { promise, resolve };
+    };
+    const blockers = new Map<string, ReturnType<typeof deferred>>();
+    let allowDeniedId = false;
+    const reqDenied = '00000000-0000-4000-8000-000000000011';
+    const reqRenew = '00000000-0000-4000-8000-000000000012';
+    const reqBlockA = '00000000-0000-4000-8000-000000000013';
+    const reqBlockB = '00000000-0000-4000-8000-000000000014';
+    const errors: string[] = [];
+    const approver = createDelegationApprover(
+      client,
+      () => undefined,
+      async (req) => {
+        authCalls.push(req.id);
+        const blocker = blockers.get(req.id);
+        if (blocker) return blocker.promise;
+        if (req.id === reqDenied) return allowDeniedId;
+        return true;
+      },
+      (code) => { errors.push(code); },
+    );
+
+    const deniedReq = makeReq(reqDenied);
+    approver.update([deniedReq]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(authCalls).toEqual([reqDenied]);
+    expect(errors).toEqual([]);
+
+    approver.update([deniedReq]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(authCalls).toEqual([reqDenied]);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(authCalls).toEqual([reqDenied, reqDenied]);
+    expect(errors).toEqual(['SHARING_AUTHORIZATION_DENIED']);
+
+    approver.update([deniedReq]);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(authCalls).toEqual([reqDenied, reqDenied]);
+
+    const gateA = deferred();
+    const gateB = deferred();
+    blockers.set(reqBlockA, gateA);
+    blockers.set(reqBlockB, gateB);
+    const blockAReq = makeReq(reqBlockA);
+    const blockBReq = makeReq(reqBlockB);
+    approver.update([blockAReq, blockBReq, deniedReq]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(authCalls).toEqual([reqDenied, reqDenied, reqBlockA, reqBlockB]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(authCalls).toEqual([reqDenied, reqDenied, reqBlockA, reqBlockB]);
+
+    approver.update([blockAReq, blockBReq, deniedReq]);
+    allowDeniedId = true;
+    gateA.resolve(false);
+    gateB.resolve(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(authCalls.filter(id => id === reqDenied)).toHaveLength(3);
+    expect(posts).toEqual([reqDenied]);
+
+    const renewFirst = makeReq(reqRenew, Date.now() + 15 * 60_000);
+    approver.update([renewFirst]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(posts).toEqual([reqDenied, reqRenew]);
+
+    const renewSecond = makeReq(reqRenew, Date.now() + 25 * 60_000);
+    approver.update([renewSecond]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(posts).toEqual([reqDenied, reqRenew]);
+    approver.update([renewSecond]);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(posts).toEqual([reqDenied, reqRenew]);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(posts).toEqual([reqDenied, reqRenew, reqRenew]);
+
+    const realNow = Date.now();
+    const rolledBack = vi.spyOn(Date, 'now').mockReturnValue(realNow - 60_000);
+    try {
+      const renewThird = makeReq(reqRenew, realNow + 28 * 60_000);
+      approver.update([renewThird]);
+      await vi.advanceTimersByTimeAsync(2_900);
+      expect(posts).toEqual([reqDenied, reqRenew, reqRenew]);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(posts).toEqual([reqDenied, reqRenew, reqRenew, reqRenew]);
+
+      const reqRollbackFail = '00000000-0000-4000-8000-000000000015';
+      const failGate = { allow: false };
+      const rollbackApprover = createDelegationApprover(
+        client,
+        () => undefined,
+        async () => failGate.allow,
+      );
+      rolledBack.mockReturnValue(realNow);
+      const rollbackReq = makeReq(reqRollbackFail, realNow + 20 * 60_000);
+      rollbackApprover.update([rollbackReq]);
+      await vi.advanceTimersByTimeAsync(10);
+      rolledBack.mockReturnValue(realNow - 60_000);
+      failGate.allow = true;
+      rollbackApprover.update([{ ...rollbackReq, requestedAt: realNow - 60_000 }]);
+      await vi.advanceTimersByTimeAsync(1_050);
+      expect(posts).toEqual([reqDenied, reqRenew, reqRenew, reqRenew, reqRollbackFail]);
+      rollbackApprover.close();
+    } finally {
+      rolledBack.mockRestore();
+    }
+
+    approver.close();
+  } finally {
+    vi.useRealTimers();
+  }
 });

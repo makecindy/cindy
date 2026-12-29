@@ -48,6 +48,8 @@ import {
   PrSummaryPopoverContent,
 } from './PrSummaryPopoverContent';
 
+const PR_CHIP_ROUNDING_TOLERANCE_PX = 0.01;
+
 type PrSummary = string | null;
 
 export function GitContextBadge({ session }: { session: Session }) {
@@ -60,7 +62,8 @@ function GitContextBadgeContent({ session }: { session: Session }) {
   const badgeRef = useRef<HTMLDivElement>(null);
   const { t } = useTranslation();
   const { head, branchSource, prRefs, prStatuses } = useSessionGitContext(session);
-  const fitToHeader = window.electronAPI?.platform === 'win32' && prRefs.length > 0;
+  const platform = window.electronAPI?.platform;
+  const fitToHeader = (platform === 'win32' || platform === 'linux') && prRefs.length > 0;
   const [visibleCount, setVisibleCount] = useState<number>(MAX_STATUS_QUERIES);
   const limit = fitToHeader ? visibleCount : MAX_STATUS_QUERIES;
   useEffect(() => {
@@ -95,7 +98,7 @@ function GitContextBadgeContent({ session }: { session: Session }) {
       const end = badge.getBoundingClientRect().right;
       const overflow = chips.findIndex((chip) => {
         const rect = chip.getBoundingClientRect();
-        return !rect.width || rect.right > end;
+        return !rect.width || rect.right - end > PR_CHIP_ROUNDING_TOLERANCE_PX;
       });
       setVisibleCount(overflow < 0 ? chips.length : overflow);
     };
@@ -109,7 +112,7 @@ function GitContextBadgeContent({ session }: { session: Session }) {
   return (
     <div
       ref={badgeRef}
-      data-windows-prs={fitToHeader || undefined}
+      data-titlebar-prs={fitToHeader || undefined}
       className={cn(
         'ml-1.5 flex min-w-0 shrink items-center gap-1',
         fitToHeader && 'min-w-[min(20%,5.5rem)] gap-0 overflow-clip max-[520px]:min-w-0 [&>div+div]:ml-1',

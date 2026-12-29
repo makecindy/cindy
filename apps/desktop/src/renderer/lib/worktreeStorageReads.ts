@@ -1,6 +1,6 @@
 import type { WorktreeStoragePageRequest } from '../../shared/worktreeWorkspaceClutter';
 
-async function withOlderHostFallback<T>(
+export async function withOlderHostFallback<T>(
   preferred: (() => Promise<T>) | undefined,
   fallback: () => Promise<T>,
 ): Promise<T> {

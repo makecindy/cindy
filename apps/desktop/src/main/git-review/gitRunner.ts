@@ -76,6 +76,8 @@ export interface GitRunOptions {
   signal?: AbortSignal;
   killProcessGroup?: boolean;
   readOnly?: boolean;
+  settleAfterExit?: boolean;
+  keepStdoutLimitAfterExit?: boolean;
 }
 
 export interface GitRunBufferOptions extends GitRunOptions {
@@ -105,6 +107,8 @@ export function checkGitReviewDispatch(cwd: string | undefined, args: readonly s
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const EXIT_PIPE_QUIET_MS = 100;
+const EXIT_PIPE_LIMIT_MS = 2_000;
 
 function stopChild(child: ChildProcess, group: boolean) {
   if (group && child.pid !== undefined) {
@@ -172,9 +176,11 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
     let stdoutBytes = 0;
     let settled = false;
     let stdoutTooLarge = false;
+    let exited = false;
     let timer: NodeJS.Timeout | null = null;
 
     let idleTimer: NodeJS.Timeout | undefined;
+    let quietTimer: NodeJS.Timeout | undefined;
     const collectStderr = () => {
       if (readProgress) {
         readProgress(null);
@@ -187,6 +193,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
       settled = true;
       if (timer) clearTimeout(timer);
       clearTimeout(idleTimer);
+      clearTimeout(quietTimer);
       opts.signal?.removeEventListener('abort', abort);
       fn();
     };
@@ -259,6 +266,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
       if (settled || readProgress) return;
       stdoutBytes += chunk.length;
       if (opts.maxStdoutBytes !== undefined && stdoutBytes > opts.maxStdoutBytes) {
+        if (exited && !opts.keepStdoutLimitAfterExit) return;
         stdoutTooLarge = true;
         child.kill();
         return;
@@ -289,7 +297,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
         );
       });
     });
-    child.on('close', (code, signal) => {
+    const complete = (code: number | null, signal: NodeJS.Signals | null) => {
       const verified = jobReceipt === code && (code === 0 || code === 1 || code === WINDOWS_CLONE_CANCELLED);
       const cloneCleanupUnconfirmed = Boolean(job) && !verified;
       if (stopping) {
@@ -324,10 +332,37 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions, oper
         }
         resolve({ stdout, stderr, exitCode });
       });
-    });
+    };
+    child.on('close', complete);
+    if (opts.settleAfterExit) {
+      child.on('exit', (code, signal) => {
+        if (settled) return;
+        exited = true;
+        let chunks = 0;
+        const waitForQuiet = () => {
+          clearTimeout(quietTimer);
+          quietTimer = setTimeout(() => {
+            const seen = chunks;
+            setImmediate(() => { if (seen === chunks) complete(code, signal); });
+          }, EXIT_PIPE_QUIET_MS);
+        };
+        const onOutput = () => {
+          if (settled) return;
+          chunks += 1;
+          waitForQuiet();
+        };
+        child.stdout.on('data', onOutput);
+        child.stderr.on('data', onOutput);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => setImmediate(() => complete(code, signal)), EXIT_PIPE_LIMIT_MS);
+        waitForQuiet();
+      });
+    }
 
-    if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
-    else if (!job) child.stdin.end();
+    if (opts.stdin !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.stdin);
+    } else if (!job) child.stdin.end();
   });
 }
 
@@ -459,8 +494,10 @@ async function runGitBufferOnce(args: readonly string[], opts: GitRunBufferOptio
       });
     });
 
-    if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
-    else child.stdin.end();
+    if (opts.stdin !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.stdin);
+    } else child.stdin.end();
   });
 }
 

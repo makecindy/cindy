@@ -61,7 +61,7 @@ export function createDesktopVault(root: string, codec: Codec, change: Change) {
     async withWriter(file, apply) {
       const state = context();
       const guard = () => check(state.scope, state.finalized);
-      const lock = path.join(physical, '.' + path.basename(file) + '.lock');
+      const lock = path.join(physical, '.safe-storage.lock');
       return withCrossProcessLock(lock, { label: 'desktop-credential', beforeAttempt: guard }, async status => {
         if (!status.held) throw new Error('Credential writer busy');
         guard();
@@ -148,6 +148,22 @@ export interface LoginPorts {
   deviceCode(scope: LoginOperation, code: GrokDeviceCode): void;
 }
 
+export async function runWindowProviderLogin(
+  service: Pick<ReturnType<typeof createGenericOAuthService>, 'runGenericOAuthLogin' | 'cancelGenericOAuthLogin'>,
+  provider: { id: string; name: string }, descriptor: OAuthProviderDescriptor,
+  window: NonNullable<NonNullable<Parameters<typeof service.runGenericOAuthLogin>[2]>['window']>, signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  window.check();
+  const cancel = () => service.cancelGenericOAuthLogin(provider.id);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    return await service.runGenericOAuthLogin(provider, descriptor, { window });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 export function createDesktopLogins(ports: LoginPorts) {
   return async function execute(scope: LoginOperation, family: 'provider' | NativeProvider,
     id: string, action: 'login' | 'logout', method?: LoginMethod) {
@@ -177,12 +193,9 @@ export function createDesktopLogins(ports: LoginPorts) {
       } });
       check();
       if (action === 'logout') return { ok: service.logoutGenericOAuth(id) };
-      const cancel = () => service.cancelGenericOAuthLogin(id);
-      scope.signal.addEventListener('abort', cancel, { once: true });
-      try {
-        const result = await service.runGenericOAuthLogin({ id, name: route.name }, route.descriptor, { onProgress: code });
-        return { ok: result.ok };
-      } finally { scope.signal.removeEventListener('abort', cancel); }
+      const result = await runWindowProviderLogin(service, { id, name: route.name }, route.descriptor,
+        { check, open, device: async input => code(input) }, scope.signal);
+      return { ok: result.ok };
     }
     const backend = family === 'xai' ? ports.xai(scope) : undefined;
     const grok = backend && createGrokOAuthService({

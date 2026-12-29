@@ -41,9 +41,14 @@ export function taskListScreenAnimation(params: unknown, preparing = false): 'no
   return preparing || taskListEntryParams(params).taskListEntry === 'sidebar' ? 'none' : 'default';
 }
 
-export function inheritTaskListEntry(destination: Href, sourceParams: unknown): Href {
+export function inheritSessionEntry(destination: Href, sourceParams: { sessionEntry?: unknown; taskListEntry?: unknown }): Href {
   if (typeof destination !== 'object') return destination;
-  return { ...destination, params: { ...destination.params, ...taskListEntryParams(sourceParams) } } as Href;
+  const { sessionEntry } = sourceParams;
+  return { ...destination, params: {
+    ...destination.params,
+    ...taskListEntryParams(sourceParams),
+    ...(sessionEntry === 'drillDown' || sessionEntry === 'taskList' ? { sessionEntry } : {}),
+  } } as Href;
 }
 
 export function drawerConversationTarget(href: Href): SessionDrawerRouteTarget | null {

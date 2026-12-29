@@ -185,6 +185,12 @@ describe('BotLifecycleSettings v1 actions', () => {
 });
 
 it('only deletes after confirmation and purges local project and worktrees by default', async () => {
+  vi.mocked(runBotLifecycleAction).mockResolvedValueOnce({
+    botId: 'bot-1',
+    action: 'delete',
+    status: 'deleted',
+    affected: { sessions: 0, routes: 0, automations: 0, delegations: 0, deliveries: 0, worktrees: 0 },
+  });
   const deleted = vi.fn();
   render(<MemoryRouter><BotLifecycleSettings bot={bot('active')} mode="actions" onDeleted={deleted} onOpenSession={vi.fn()} /></MemoryRouter>);
   expect(screen.queryByRole('textbox')).toBeNull();

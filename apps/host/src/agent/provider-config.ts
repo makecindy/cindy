@@ -14,12 +14,13 @@ import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js'
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createProviderService } from '../../../desktop/src/main/maker-host/provider-service.js';
 import { hasCustomProviderCredential } from '../../../desktop/src/main/maker-host/provider-connection-state.js';
+import { isInstalledByokProvider, readByokCredential } from '../../../desktop/src/main/model-access/byokCredentials.js';
 import { withoutProviderHeaderCredentials } from '../../../desktop/src/main/maker-host/provider-public-view.js';
-import { loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
-import { createGenericOAuthService, type GenericOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
-import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
-import { holdGrokLoginWrites } from './xai-held-login.js';
-import { holdClaudeStatusProbe, holdCredentialFetch, holdRecipeSecrets } from './held-credentials.js';
+import { isOrganizationManagedProvider, loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
+import type { GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createHeldGenericOAuth } from './held-generic-oauth.js';
+import { createHeldGrokLogins } from './xai-held-login.js';
+import { holdClaudeStatusProbe, holdRecipeSecrets } from './held-credentials.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/claude-native-cli.js';
 import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-login-status';
@@ -42,6 +43,9 @@ import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import type { ProviderSecretStore } from '../../../desktop/src/main/secrets/providerSecretStore.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
+import { bindHostCodexUsageHolds } from './codexAccountUsageCore.js';
+import { createHostClaudeAccounts } from '../assembly/claude-accounts.js';
+import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 export class ProviderConfigOwnerChangedError extends Error {
@@ -111,25 +115,28 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     try { return options.credentials.decrypt(encrypted); }
     catch { throw new Error('Provider credential cannot be decrypted'); }
   };
-  const oauthStorage: GenericOAuthStorage = {
+  const oauthStorage: GuardedOAuthStorage = {
     read: id => { check(); try { return readStrict(providerOAuthStorageKey(id)); } catch { return null; } },
     readStrict: id => readStrict(providerOAuthStorageKey(id)),
-    write: (id, value) => { options.credentials.write(key(providerOAuthStorageKey(id)), value); return true; },
-    remove: id => { options.credentials.remove(key(providerOAuthStorageKey(id))); return true; },
+    write: (id, value, guard) => { options.credentials.write(key(providerOAuthStorageKey(id)), value, guard); return true; },
+    remove: (id, guard) => { options.credentials.remove(key(providerOAuthStorageKey(id)), guard); return true; },
   };
   const builtinStore: Pick<ProviderSecretStore, 'get' | 'set' | 'remove'> = {
     get: id => { check(); return options.credentials.read(key(providerSecretStorageKey(id))); },
     set: (id, value) => { options.credentials.write(key(providerSecretStorageKey(id)), value); return true; },
     remove: id => { options.credentials.remove(key(providerSecretStorageKey(id))); return { success: true }; },
   };
-  const oauth = createGenericOAuthService({ fetchImpl: holdCredentialFetch(hostOutbound.outboundFetch,
-    () => options.isProfileHeld?.() === true, 'this provider sign-in is not renewed') });
-  oauth.configureGenericOAuth({ storage: oauthStorage, openExternal: options.openExternal });
-  const grok = holdGrokLoginWrites(createGrokOAuthService({ outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal,
-    genericOAuthSecretIo: oauthStorage, getProviderSecretStore: () => builtinStore }), {
-    isProfileHeld: () => options.isProfileHeld?.() === true,
-    readStoredLogin: id => (id === 'xai' ? builtinStore.get('xai') : oauthStorage.read(id)),
-  });
+  const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
+    outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
+  bindHostCodexUsageHolds(heldLogins);
+  const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage });
+  const grokStorage: GuardedOAuthStorage = {
+    read: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.read(id)),
+    readStrict: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.readStrict(id)),
+    write: (id, value, guard) => (id === 'xai' ? builtinStore.set(id, value) : oauthStorage.write(id, value, guard)),
+    remove: (id, guard) => (id === 'xai' ? builtinStore.remove(id).success : oauthStorage.remove(id, guard)),
+  };
+  const grok = createHeldGrokLogins({ ...heldLogins, storage: grokStorage });
   const claudeNative = createClaudeNativeCli({
     binaryPath: () => { check(); return options.getClaudeBinary?.() ?? null; },
     resolveOutboundProxy: resolveHostOutboundProxy,
@@ -139,6 +146,15 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const profileHeld = () => options.isProfileHeld?.() === true;
   const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
   const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
+  const claudeAccounts = createHostClaudeAccounts({
+    claude: claudeNative, held: profileHeld, holdGeneration,
+    assertWritable: () => { check(); refuseWhenHeld(); },
+    changed: () => {
+      if (!isCurrent()) return;
+      options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: 'anthropic' });
+      options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: 'anthropic' });
+    },
+  });
   const captureMigrationGuard = (): (() => void) => {
     const generationAtStart = holdGeneration();
     return () => {
@@ -189,7 +205,15 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       options.credentials.remove(key(customProviderHeaderStorageKey(id, agent))); return { success: true };
     },
   });
-  const readKey = (id: string, agent: string) => options.credentials.read(key(customProviderSecretStorageKey(storedCustomProviderId(id), agent)));
+  const readKey = (id: string, agent: string) => {
+    check();
+    const byok = readByokCredential(id, agent);
+    if (byok) return byok;
+    if (isInstalledByokProvider(id) || isOrganizationManagedProvider(getActiveCatalog().providers.find(p => p.id === id))) {
+      return null;
+    }
+    return options.credentials.read(key(customProviderSecretStorageKey(storedCustomProviderId(id), agent)));
+  };
   const log = createLogger('host-provider-config');
   let listGeneration = 0;
   const list = async (listOptions: { migrate?: boolean; assertWritable?: () => void } = {}) => {
@@ -239,6 +263,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return value === null ? null : parseCustomProviderHeaders(value);
   };
   const readClaudeConnection = async (readOnly: () => boolean): Promise<boolean> => {
+    if (readPool('anthropic')) return claudeAccounts.connected('anthropic') ?? hasClaudeNativeLoginReadOnly();
     if (readOnly()) return hasClaudeNativeLoginReadOnly();
     if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) return false;
     await claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null })
@@ -252,7 +277,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return hasClaudeNativeLogin();
   };
   const api = {
-    list, readKey, readHeaders, oauth, grok, builtinStore, mutationSecrets, customProviderHeaders: headers,
+    list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
         return builtinStore.get(id) !== null;
@@ -277,13 +302,14 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       };
     },
-    recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, cancelLogins,
+    recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, claudeAccounts, cancelLogins,
     async publicViewsReadOnly(gatewayConnected = false) {
       return api.publicViews(gatewayConnected, { readOnly: true });
     },
+    currentViews: () => api.publicViews(options.gatewayConnected?.() ?? false),
     async close() {
       closed = true;
-      await cancelLogins();
+      await Promise.all([claudeAccounts.close(), cancelLogins()]);
     },
     remoteBridgeToken() {
       const physical = key(REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY);
@@ -308,8 +334,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       });
       check();
-      setActiveCatalog(result.catalog, { authorityCatalog: result.authorityCatalog,
-        capabilityEvidence: result.capabilityEvidence, unverifiedXdMediaKinds: result.unverifiedXdMediaKinds });
+      setActiveCatalog(result.catalog, result);
       await list();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {
@@ -330,6 +355,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           log.warn(`provider connection read failed for ${label}`, { error: String(error) }); return fallback;
         }
       };
+      if (!readOnly()) await claudeAccounts.warm();
       const service = createProviderService({
         getCatalog: getActiveCatalog,
         getProviderConnectionIcons: readProviderConnectionIcons,
@@ -349,6 +375,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         customApiKeyConnected: provider => safeRead('custom provider', () => hasCustomProviderCredential(provider, readKey), false),
         genericOAuthConnected: id => safeRead('generic OAuth', () => oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
         codexAccountConnected: id => safeRead('Codex account', () => codexAccounts.codexAccountState(id).authenticated, false),
+        subscriptionPoolConnected: id => claudeAccounts.connected(id) ?? false,
+        subscriptionReadUnavailable: claudeAccounts.unreadable,
         subscriptionAccountConnected: id => safeRead('subscription account', () => getActiveCatalog().providers.find(p => p.id === id)?.auth.native === 'xai'
           && hasGrokLogin(id), false),
         builtinApiKeyConnected: id => safeRead('built-in key', () => isBuiltinApiKeyProviderId(id) && Boolean(builtinStore.get(id)?.trim()), false),
@@ -369,10 +397,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   setCustomProviderKeyReader(readKey);
   setCustomProviderHeaderReader(readHeaders);
-  setOAuthTokenReader(id => {
+  setOAuthTokenReader((id, captureTiming) => {
     check();
     const provider = getActiveCatalog().providers.find(p => p.id === id);
-    return oauth.readGenericOAuthAccessToken(provider?.source === 'user' ? storedCustomProviderId(id) : id, provider?.auth.oauth);
+    return oauth.readGenericOAuthAccessToken(provider?.source === 'user' ? storedCustomProviderId(id) : id, provider?.auth.oauth, captureTiming);
   });
   const readXaiToken = createXaiProviderTokenReader(grok);
   setProviderOAuthTokenReader(async (id, _agent, request) => {
@@ -380,6 +408,6 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     if (!isXaiSubscriptionProviderId(id)) return null;
     const value = await readXaiToken(request, id); check(); return value;
   });
-  setProviderViewsReader(() => api.publicViews(options.gatewayConnected?.() ?? false));
+  setProviderViewsReader(api.currentViews);
   return api;
 }

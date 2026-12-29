@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,14 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnPiSubagentRunner } from '../piSubagentRunnerHost.js';
 import { exitWhenEventLoopIdle } from '../utilityProcessIdleExit.js';
 
-vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
+vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 
 beforeEach(() => {
   vi.spyOn(process, 'kill').mockReturnValue(true);
-  vi.mocked(spawnSync).mockReset().mockReturnValue({
-    pid: 0, output: [], stdout: '', stderr: '', status: 1, signal: null,
+  vi.mocked(execFile).mockReset().mockImplementation((_file, _args, _options, callback) => {
+    if (typeof callback === 'function') callback(new Error('taskkill failed'), '', '');
+    return { unref: vi.fn() } as never;
   });
 });
 
@@ -128,19 +129,20 @@ describe('piSubagentRunnerHost', () => {
     expect(processHandle.kill('SIGTERM')).toBe(true);
     expect(process.kill).toHaveBeenCalledWith(child.pid, 'SIGTERM');
     if (platform === 'win32') {
-      expect(spawnSync).toHaveBeenCalledWith('taskkill', ['/PID', String(child.pid), '/T'], {
-        windowsHide: true, stdio: 'ignore', timeout: 5_000,
-      });
+      expect(execFile).toHaveBeenCalledWith('taskkill', ['/PID', String(child.pid), '/T'], {
+        windowsHide: true, timeout: 5_000,
+      }, expect.any(Function));
     } else {
-      expect(spawnSync).not.toHaveBeenCalled();
+      expect(execFile).not.toHaveBeenCalled();
     }
     expect(child.kill).not.toHaveBeenCalled();
   });
 
   it.each(['SIGTERM', 'SIGKILL'] as const)('uses successful Windows taskkill for %s with /F only for SIGKILL', (signal) => {
     Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
-    vi.mocked(spawnSync).mockReturnValue({
-      pid: 0, output: [], stdout: '', stderr: '', status: 0, signal: null,
+    vi.mocked(execFile).mockImplementation((_file, _args, _options, callback) => {
+      if (typeof callback === 'function') callback(null, '', '');
+      return { unref: vi.fn() } as never;
     });
     const child = new FakeUtilityProcess();
     const runId = '123e4567-e89b-42d3-a456-4266141740aa';
@@ -153,9 +155,9 @@ describe('piSubagentRunnerHost', () => {
     }, vi.fn(() => child) as never);
 
     expect(processHandle.kill(signal)).toBe(true);
-    expect(spawnSync).toHaveBeenCalledWith('taskkill',
+    expect(execFile).toHaveBeenCalledWith('taskkill',
       ['/PID', String(child.pid), '/T', ...(signal === 'SIGKILL' ? ['/F'] : [])],
-      { windowsHide: true, stdio: 'ignore', timeout: 5_000 });
+      { windowsHide: true, timeout: 5_000 }, expect.any(Function));
     expect(process.kill).not.toHaveBeenCalled();
     expect(child.kill).not.toHaveBeenCalled();
   });

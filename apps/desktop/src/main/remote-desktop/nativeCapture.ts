@@ -43,6 +43,14 @@ const CAPTURE_DRAIN_FORCE_KILL_MS = 2500;
 const CAPTURE_DRAIN_KILL_CONFIRM_MS = 1500;
 const WINDOW_PHOTO_TIMEOUT_MS = 5000;
 const WINDOW_PHOTO_TEXT_LIMIT = 4_200_000;
+const MAC_GPU_RETRY_COOLDOWN_MS = 10_000;
+const MAC_GPU_MAX_TRANSIENT_FAILURES = 3;
+const TRANSIENT_MAC_GPU_ERRORS = new Set([
+  'DESKTOP_GPU_FRAME_BACKLOG',
+  'DESKTOP_GPU_TRANSFER_TIMEOUT',
+  'DESKTOP_GPU_MISSING_FRAME',
+  'DESKTOP_GPU_CURSOR_UNAVAILABLE',
+]);
 
 interface DrainingMacScProcess {
   exited: Promise<void>;
@@ -52,7 +60,9 @@ interface DrainingMacScProcess {
 const exitedChildren = new WeakSet<ChildProcessWithoutNullStreams>();
 const childExitPromises = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
 const macScDraining = new Set<DrainingMacScProcess>();
-let activeMacScCapture: NativeDesktopCapture | null = null;
+const activeMacScCaptures = new Set<NativeDesktopCapture>();
+const firstActiveMacScCapture = (): NativeDesktopCapture | null =>
+  activeMacScCaptures.values().next().value ?? null;
 let macScQueue: Promise<void> = Promise.resolve();
 let nextWindowPhotoId = 1;
 
@@ -306,26 +316,27 @@ async function runMacWindowPhoto(
   windowId: number,
   allowRetry: boolean,
 ): Promise<Buffer | null> {
-  if (activeMacScCapture) {
-    const reused = await activeMacScCapture.captureWindowPhoto(windowId);
+  const existingActive = firstActiveMacScCapture();
+  if (existingActive) {
+    const reused = await existingActive.captureWindowPhoto(windowId);
     if (reused !== 'retry') return reused;
     if (!allowRetry) return null;
     return runMacWindowPhoto(displayId, windowId, false);
   }
   let fallbackToActive: NativeDesktopCapture | null = null;
   const result = await withMacScGate(async () => {
-    if (activeMacScCapture) {
-      fallbackToActive = activeMacScCapture;
+    if (firstActiveMacScCapture()) {
+      fallbackToActive = firstActiveMacScCapture();
       return null;
     }
     const executable = await binary();
-    if (activeMacScCapture) {
-      fallbackToActive = activeMacScCapture;
+    if (firstActiveMacScCapture()) {
+      fallbackToActive = firstActiveMacScCapture();
       return null;
     }
     if (!(await drainMacScProcesses())) return null;
-    if (activeMacScCapture) {
-      fallbackToActive = activeMacScCapture;
+    if (firstActiveMacScCapture()) {
+      fallbackToActive = firstActiveMacScCapture();
       return null;
     }
     return photographMacWindowStandalone(executable, displayId, windowId);
@@ -458,7 +469,9 @@ type VideoRequest = {
 };
 
 export class NativeDesktopCapture {
-  constructor(private readonly options: { encodeOnRequest?: boolean } = {}) {}
+  constructor(
+    private readonly options: { encodeOnRequest?: boolean; onUserStopped?: () => void } = {},
+  ) {}
 
   private lastJpeg: string | Uint8Array<ArrayBuffer> = '';
   private binarySupported = false;
@@ -532,6 +545,8 @@ export class NativeDesktopCapture {
   private windows: WindowsDesktopConnection | null = null;
   private macGpu: MacGpuCapture | null = null;
   private macGpuFailed = false;
+  private macGpuRetryAt = 0;
+  private macGpuTransientFailures = 0;
   private macGpuIdle?: ReturnType<typeof setTimeout>;
   private closeMacGpu(): void {
     clearTimeout(this.macGpuIdle);
@@ -545,6 +560,8 @@ export class NativeDesktopCapture {
   }
   private child: ChildProcessWithoutNullStreams | null = null;
   private childUsesMacSc = false;
+  private stoppedChildren = new WeakSet<ChildProcessWithoutNullStreams>();
+  private macGpuUserStopped = false;
   private preparing: symbol | null = null;
   private display = '';
   private config = '';
@@ -744,9 +761,14 @@ export class NativeDesktopCapture {
     if (this.display && this.display !== display) this.stop();
     if (this.macGpu && request && (!request.texture || request.texture.target !== this.macGpu.options.target))
       this.stop();
-    const texture = !this.onlyWindow && !this.macGpuFailed && request?.texture && macGpuCaptureEnabled()
+    const macGpuAvailable = !this.macGpuFailed && Date.now() >= this.macGpuRetryAt;
+    const texture = !this.onlyWindow && macGpuAvailable && request?.texture && macGpuCaptureEnabled()
       ? request.texture : undefined;
-    if (texture && this.child && !this.macGpu) this.stop();
+    if (texture && this.child && !this.macGpu) {
+      const transientFailures = this.macGpuTransientFailures;
+      this.stop();
+      this.macGpuTransientFailures = transientFailures;
+    }
     const restartDelay = this.child ? 0 : this.retryAt - Date.now();
     if (restartDelay > 0 && request && !request.keyframe) return null;
     this.busy = true;
@@ -763,10 +785,18 @@ export class NativeDesktopCapture {
             if (this.generation !== generation || !texture.current()) return null;
             this.display = display;
             this.config = config;
+            this.macGpuUserStopped = false;
+            const notifyGpuUserStopped = () => {
+              if (this.generation !== generation || this.macGpuUserStopped) return;
+              this.macGpuUserStopped = true;
+              this.closeMacGpu();
+              this.options.onUserStopped?.();
+            };
             this.macGpu = new MacGpuCapture({
               ...texture, display, fps, cursorHelper, edge: profile.physicalMaxEdge,
               adaptive: (settings?.quality ?? 'auto') === 'auto',
               excluded: this.excludedWindows ? this.excludedWindows.split(',').map(Number) : [],
+              onUserStopped: notifyGpuUserStopped,
             });
             this.macGpuIdle = setTimeout(() => this.closeMacGpu(), 5000);
             this.macGpuIdle.unref?.();
@@ -774,15 +804,45 @@ export class NativeDesktopCapture {
           this.macGpuIdle?.refresh();
           const frame = await this.macGpu.frame(request?.keyframe === true);
           if (generation !== this.generation || !texture.current()) return null;
-          if (frame && 'textureId' in frame) this.confirmedExclusion = this.excludedWindows;
+          if (frame && 'textureId' in frame) {
+            this.confirmedExclusion = this.excludedWindows;
+            this.macGpuTransientFailures = 0;
+            this.macGpuRetryAt = 0;
+          }
           return frame;
         } catch (error) {
-          if (generation !== this.generation || !texture.current()) return null;
+          if (generation !== this.generation) return null;
+          if (error instanceof Error && error.message === 'DESKTOP_STOPPED') {
+            this.closeMacGpu();
+            if (!this.macGpuUserStopped) {
+              this.macGpuUserStopped = true;
+              this.options.onUserStopped?.();
+            }
+            throw error;
+          }
+          if (!texture.current()) return null;
           this.closeMacGpu();
-          this.macGpuFailed = true;
-          log.warn('Mac GPU capture falling back to native JPEG', {
-            reason: error instanceof Error ? error.message : 'screen unavailable',
-          });
+          const reason = error instanceof Error ? error.message : 'screen unavailable';
+          if (error instanceof Error && TRANSIENT_MAC_GPU_ERRORS.has(error.message)) {
+            this.macGpuTransientFailures++;
+            if (this.macGpuTransientFailures < MAC_GPU_MAX_TRANSIENT_FAILURES) {
+              this.macGpuRetryAt = Date.now() + MAC_GPU_RETRY_COOLDOWN_MS;
+              log.warn('Mac GPU capture temporarily falling back to native JPEG', {
+                reason,
+                attempt: this.macGpuTransientFailures,
+                retryInMs: MAC_GPU_RETRY_COOLDOWN_MS,
+              });
+            } else {
+              this.macGpuFailed = true;
+              log.warn('Mac GPU capture falling back to native JPEG', {
+                reason,
+                attempts: this.macGpuTransientFailures,
+              });
+            }
+          } else {
+            this.macGpuFailed = true;
+            log.warn('Mac GPU capture falling back to native JPEG', { reason });
+          }
         }
       }
       const cold = !this.child;
@@ -847,7 +907,7 @@ export class NativeDesktopCapture {
           this.stdoutBuffer = '';
           this.frameLineLimit = 0;
           this.onFrame = null;
-          if (usesMacSc) activeMacScCapture = this;
+          if (usesMacSc) activeMacScCaptures.add(this);
           this.display = display;
           this.config = config;
           return child;
@@ -894,7 +954,13 @@ export class NativeDesktopCapture {
           if (this.child === child) this.teardown(false);
         });
         child.on('exit', (code) => {
-          if (this.child !== child) return;
+          const userStopped = process.platform === 'darwin' && code === 6;
+          if (this.child !== child) {
+            if (userStopped && !this.stoppedChildren.has(child)) {
+              this.options.onUserStopped?.();
+            }
+            return;
+          }
           log.warn(`Native capture helper exited code=${code}`);
           if (process.platform === 'darwin' && code === 5) {
             this.failures++;
@@ -904,10 +970,15 @@ export class NativeDesktopCapture {
           }
           this.cancel?.(
             new Error(
-              code === 3 ? 'DESKTOP_SCREEN_PERMISSION_REQUIRED' : 'DESKTOP_VIDEO_UNAVAILABLE',
+              userStopped
+                ? 'DESKTOP_STOPPED'
+                : code === 3
+                  ? 'DESKTOP_SCREEN_PERMISSION_REQUIRED'
+                  : 'DESKTOP_VIDEO_UNAVAILABLE',
             ),
           );
           this.teardown(true);
+          if (userStopped) this.options.onUserStopped?.();
         });
       }
       const child = this.child;
@@ -1043,6 +1114,8 @@ export class NativeDesktopCapture {
     this.generation++;
     this.closeMacGpu();
     this.macGpuFailed = false;
+    this.macGpuRetryAt = 0;
+    this.macGpuTransientFailures = 0;
     this.windows?.close();
     this.windows = null;
     this.cancel?.();
@@ -1056,7 +1129,7 @@ export class NativeDesktopCapture {
     this.child = null;
     this.childUsesMacSc = false;
     this.onStdoutData = null;
-    if (activeMacScCapture === this) activeMacScCapture = null;
+    activeMacScCaptures.delete(this);
     this.display = '';
     this.busy = false;
     this.lastJpeg = '';
@@ -1071,6 +1144,7 @@ export class NativeDesktopCapture {
   }
 
   stop(): void {
+    if (this.child) this.stoppedChildren.add(this.child);
     this.teardown(false);
   }
 }

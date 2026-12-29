@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>账号数据带入 · 登录后询问页与切换提示预览</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { min-height: 100%; }
+      body {
+        margin: 0;
+        background: #e9e9e4;
+        color: #1a1a1a;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      button { font: inherit; }
+      svg { display: block; }
+      .page { width: min(1380px, calc(100vw - 64px)); margin: 0 auto; padding: 40px 0 56px; }
+      .evidence-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
+      .eyebrow { margin: 0 0 7px; color: #6b6b67; font-size: 12px; font-weight: 600; letter-spacing: .04em; line-height: 16px; text-transform: uppercase; }
+      h1 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -.02em; line-height: 32px; }
+      h2.section-title { margin: 36px 0 6px; font-size: 17px; font-weight: 650; line-height: 24px; }
+      .summary, .section-summary { max-width: 860px; margin: 8px 0 0; color: #6b6b67; font-size: 13px; line-height: 20px; }
+      .section-summary { margin: 0 0 6px; }
+      .preview-badge { flex: 0 0 auto; padding: 7px 10px; border: 1px solid #c9a751; border-radius: 999px; background: #fff8df; color: #6f5414; font-size: 12px; font-weight: 600; line-height: 16px; }
+      .comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden; border: 1px solid #d1d1cc; border-radius: 18px; box-shadow: 0 18px 48px rgba(36, 36, 32, .10); }
+      .comparison + .comparison { margin-top: 20px; }
+      .scene { position: relative; min-width: 0; min-height: 560px; overflow: hidden; color: var(--text-primary); background: var(--surface); }
+      .scene.short { min-height: 380px; }
+      .scene + .scene { border-left: 1px solid #d1d1cc; }
+      .scene.light { color-scheme: light;
+        --surface: #f2f2ed; --surface-elevated: #fdfdf8; --surface-hover: #eeeee9; --surface-chip: #e5e5e5;
+        --border-default: #e4e4df; --text-primary: #1a1a1a; --text-secondary: #737373; --text-tertiary: #a3a3a3;
+        --confirm-bg: #fdfdf8; --confirm-title: #1a1a1a; --confirm-desc: #6b6b67;
+        --confirm-btn-primary-bg: #3c3f43; --confirm-btn-primary-text: #fcfcfc;
+        --confirm-btn-secondary-border: #e4e4df; --confirm-btn-secondary-text: #1a1a1a;
+        --warning-accent: #ea6b17;
+        --overlay: rgba(23, 23, 23, .40);
+        --dialog-shadow: 0 24px 60px rgba(36, 36, 32, .18), 0 3px 12px rgba(36, 36, 32, .10);
+      }
+      .scene.dark { color-scheme: dark;
+        --surface: #181818; --surface-elevated: #1f1f1f; --surface-hover: #1d1d1d; --surface-chip: #3c3c3a;
+        --border-default: #313131; --text-primary: #d4d4d4; --text-secondary: #a3a3a3; --text-tertiary: #737373;
+        --confirm-bg: #1f1f1f; --confirm-title: #d4d4d4; --confirm-desc: #c1c1c1;
+        --confirm-btn-primary-bg: #eeeeee; --confirm-btn-primary-text: #151515;
+        --confirm-btn-secondary-border: #313131; --confirm-btn-secondary-text: #d4d4d4;
+        --warning-accent: #ea6b17;
+        --overlay: rgba(10, 10, 10, .60);
+        --dialog-shadow: 0 24px 60px rgba(0, 0, 0, .50), 0 3px 12px rgba(0, 0, 0, .34);
+      }
+      .scene-label { position: absolute; z-index: 3; top: 20px; left: 24px; right: 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+      .scene-label strong { color: var(--text-primary); font-weight: 600; }
+      .blank-shell { position: absolute; inset: 0; background: var(--surface); }
+      .desktop-shell { position: absolute; inset: 0; display: grid; grid-template-columns: 178px 1fr; padding-top: 56px; }
+      .sidebar { border-right: 1px solid var(--border-default); padding: 22px 16px; }
+      .brand { margin: 0 0 26px; color: var(--text-primary); font-size: 15px; font-weight: 650; letter-spacing: .06em; }
+      .nav-item { height: 30px; margin-bottom: 7px; border-radius: 8px; background: var(--surface-hover); }
+      .nav-item.short { width: 72%; }
+      .content { padding: 28px; }
+      .content-title { width: 42%; height: 18px; margin-bottom: 26px; border-radius: 8px; background: var(--surface-hover); }
+      .content-card { height: 88px; margin-bottom: 14px; border: 1px solid var(--border-default); border-radius: 12px; background: var(--surface-elevated); }
+      .overlay { position: absolute; z-index: 2; inset: 0; display: grid; place-items: center; padding: 56px 32px 32px; background: var(--overlay); }
+      .blank-shell + .overlay { background: transparent; }
+      .dialog { width: min(400px, 100%); padding: 20px; border-radius: 12px; background: var(--confirm-bg); box-shadow: var(--dialog-shadow); }
+      .dialog.compact { padding: 16px; border-radius: 12px; }
+      .dialog-title { margin: 0; color: var(--confirm-title); font-size: 18px; font-weight: 500; line-height: 26px; }
+      .dialog-description { margin: 6px 0 0; color: var(--confirm-desc); font-size: 14px; line-height: 22px; }
+      .dialog.compact .dialog-description { font-size: 16px; line-height: 24px; margin-top: 8px; }
+
+      .flow { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; color: var(--text-tertiary); }
+      .avatar { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 999px; background: var(--surface-chip); color: var(--text-secondary); }
+      .avatar.account { background: var(--confirm-btn-primary-bg); color: var(--confirm-btn-primary-text); font-size: 15px; font-weight: 600; }
+      .avatar svg { width: 18px; height: 18px; }
+      .flow > svg { width: 16px; height: 16px; }
+
+
+      .items { margin: 14px -8px 0; padding: 0; list-style: none; }
+      .items li { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px; border-radius: 8px; color: var(--confirm-title); font-size: 14px; }
+      .items li input { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; accent-color: var(--text-primary); }
+      .items li .label { flex: 1 1 auto; min-width: 0; }
+      .items li .n { color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+      .items li .note { color: var(--text-tertiary); font-size: 12px; }
+      .items li.off .label { color: var(--text-secondary); }
+
+      .hint { margin: 14px 0 0; color: var(--text-tertiary); font-size: 12px; line-height: 18px; }
+
+      .flow.moving > svg { animation: nudge 1.4s ease-in-out infinite; color: var(--text-secondary); }
+      @keyframes nudge { 0%, 100% { transform: translateX(-2px); opacity: .45; } 50% { transform: translateX(2px); opacity: 1; } }
+      .progress { margin-top: 20px; }
+      .track { height: 4px; overflow: hidden; border-radius: 999px; background: var(--surface-chip); }
+      .fill { height: 100%; border-radius: inherit; background: var(--text-primary); transition: width .3s ease; }
+      .progress-meta { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--text-secondary); font-size: 12px; line-height: 18px; }
+      .progress-meta .pct { font-variant-numeric: tabular-nums; }
+      .toast { position: absolute; z-index: 2; left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 10px; background: var(--confirm-bg); box-shadow: var(--dialog-shadow); color: var(--text-primary); font-size: 13px; line-height: 18px; white-space: nowrap; }
+      .toast svg { width: 15px; height: 15px; color: #2f9e5b; }
+      @media (prefers-reduced-motion: reduce) { .flow.moving > svg { animation: none; } }
+      .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+      .action { min-width: 88px; padding: 10px 22px; border: 1px solid var(--confirm-btn-secondary-border); border-radius: 999px; background: transparent; color: var(--confirm-btn-secondary-text); font-size: 13px; font-weight: 500; line-height: 16px; white-space: nowrap; }
+      .action.primary { border-color: var(--confirm-btn-primary-bg); background: var(--confirm-btn-primary-bg); color: var(--confirm-btn-primary-text); }
+      .action.danger { border-color: #d93f3f; background: #d93f3f; color: #fff; }
+      .rules { margin: 14px 2px 0; padding-left: 18px; color: #4f4f4b; font-size: 13px; line-height: 21px; }
+      .rules li + li { margin-top: 2px; }
+      .evidence-note { margin: 28px 2px 0; color: #6b6b67; font-size: 12px; line-height: 18px; }
+      code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 11px; }
+      @media (max-width: 900px) {
+        .page { width: min(680px, calc(100vw - 32px)); padding-top: 24px; }
+        .evidence-header { flex-direction: column; }
+        .comparison { grid-template-columns: 1fr; }
+        .scene + .scene { border-top: 1px solid #d1d1cc; border-left: 0; }
+      }
+      @media (max-width: 520px) {
+        .scene { min-height: 560px; }
+        .desktop-shell { grid-template-columns: 84px 1fr; }
+        .sidebar { padding-inline: 12px; }
+        .brand { font-size: 12px; }
+        .overlay { padding: 56px 16px 16px; }
+        .actions { flex-direction: column-reverse; }
+        .action { width: 100%; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <header class="evidence-header">
+        <div>
+          <p class="eyebrow">feat/desktop-account-data-carry · 设计预览 v5</p>
+          <h1>登录时询问带入哪些未登录时的内容，以及切换账号时提示定时任务会暂停</h1>
+          <p class="summary">v5：顶部用「未登录 → 账号」两个头像说明方向；选项用标准勾选框，一行一项，不加底色和分隔线。勾选框为浏览器原生控件，与产品里 <code>Checkbox</code> 的方形样式一致。切换与退出登录的提示沿用 v2。</p>
+        </div>
+        <div class="preview-badge">静态预览 · 待确认后再写界面</div>
+      </header>
+
+      <h2 class="section-title">一、登录后的询问页</h2>
+      <p class="section-summary">只在这台电脑上有未登录时的内容、且要登录的账号在这台电脑上还没有任何内容时出现。只列出有内容的项；全部取消时「带入」不可点。</p>
+
+      <section class="comparison" id="adoption" aria-label="个人账号"></section>
+      <section class="comparison" id="adoption-org" aria-label="公司账号"></section>
+
+      <ul class="rules">
+        <li>「带入」：勾选的项复制一份到这个账号，未登录时的内容不变；带入的定时任务照常运行。</li>
+        <li>例外：本机 Claude / Codex 订阅在这台电脑上同一时间只归一个身份，带入是「转到此账号」，未登录状态之后不再使用它。</li>
+        <li>「暂不」：什么都不复制，这个账号以后不再询问。</li>
+        <li>公司账号：主按钮是「暂不」，订阅默认不勾。</li>
+      </ul>
+
+      <h2 class="section-title">二、点「带入」之后（内容多时可能要几分钟）</h2>
+      <p class="section-summary">同一个弹窗原地切换，不跳页。进度条是真实进度：复制数据库时按页数走，删去没勾的内容时按条数走。没有取消按钮；中途退出或断电都不会丢，下次打开自动接着带入，弹窗标题改为「继续带入…」。</p>
+
+      <section class="comparison" id="adopting" aria-label="带入中"></section>
+      <section class="comparison" id="adopt-result" aria-label="失败与完成"></section>
+
+      <ul class="rules">
+        <li>进度下方只写当前这一步：复制数据 → 整理所选内容（有没勾的项时才有）→ 复制项目和记忆 → 收尾。</li>
+        <li>失败：未登录时的内容不受影响。「重试」再来一次；「暂不带入」直接进入账号，之后不再询问。</li>
+        <li>完成：弹窗消失直接进入账号，底部提示「已带入未登录时的内容」，不再多一步确认。</li>
+        <li>带入期间界面保持响应：复制和删除都分批进行，不会卡住其他窗口。</li>
+      </ul>
+
+      <h2 class="section-title">三、切换账号 / 退出登录前的提示（沿用 v2）</h2>
+      <p class="section-summary">只在当前账号有启用中的定时任务时才出现；没有定时任务时和现在一样。「登录更多账号」用同一句，按钮为「继续」。</p>
+
+      <section class="comparison" id="switch" aria-label="切换账号提示"></section>
+      <section class="comparison" id="logout" aria-label="退出登录提示"></section>
+
+      <p class="evidence-note">证据属性：<strong>高保真自包含 HTML 预览，非实机截图</strong>。样式依据 <code>confirm-dialog.tsx</code>、<code>badge.tsx</code>、<code>AccountSwitcherDialog.tsx</code>、<code>useLogout.ts</code> 与 Cindy 默认主题；图标为 lucide。示例数字为虚构。</p>
+    </main>
+
+    <script>
+      const icon = {
+        user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>',
+        arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>',
+        check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+        building: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/></svg>',
+      };
+
+      const items = (org) => [
+        ['任务', 12, true],
+        ['项目', 3, true],
+        ['定时任务', 2, true],
+        ['记忆', null, true],
+        ['自定义供应商', 2, true],
+        ['Claude / Codex 订阅', null, !org, '转到此账号'],
+      ];
+
+      const flow = (org) => `
+        <div class="flow" aria-hidden="true">
+          <span class="avatar">${icon.user}</span>
+          ${icon.arrow}
+          <span class="avatar account">${org ? icon.building : 'L'}</span>
+        </div>`;
+
+      const head = (org) => `
+        ${flow(org)}
+        <h3 class="dialog-title">带入未登录时的内容？</h3>
+        <p class="dialog-description">复制一份到这个账号，未登录时的内容会保留。</p>
+        `;
+
+      const foot = (org) => `
+        <p class="hint">插件需重新安装 · 选「暂不」后不再询问</p>
+        <div class="actions">
+          ${org
+            ? '<button class="action" type="button">带入</button><button class="action primary" type="button">暂不</button>'
+            : '<button class="action" type="button">暂不</button><button class="action primary" type="button">带入</button>'}
+        </div>`;
+
+      const row = ([label, n, on, note]) => `
+        <li class="${on ? '' : 'off'}">
+          <input type="checkbox" ${on ? 'checked' : ''} aria-label="${label}" />
+          <span class="label">${label}</span>
+          ${n == null ? '' : `<span class="n">${n}</span>`}
+          ${note ? `<span class="note">${note}</span>` : ''}
+        </li>`;
+
+      const adoptionDialog = (org) => `
+        <section class="dialog" role="alertdialog">
+          ${head(org)}
+          <ul class="items">${items(org).map(row).join('')}</ul>
+          ${foot(org)}
+        </section>`;
+
+      function blankScene(theme, label, dialog) {
+        return `
+          <article class="scene ${theme}">
+            <div class="scene-label"><strong>${theme === 'light' ? '浅色' : '深色'}</strong><span>${label}</span></div>
+            <div class="blank-shell" aria-hidden="true"></div>
+            <div class="overlay">${dialog}</div>
+          </article>`;
+      }
+
+      const shell = `
+        <div class="desktop-shell" aria-hidden="true">
+          <aside class="sidebar"><p class="brand">CINDY</p><div class="nav-item"></div><div class="nav-item short"></div><div class="nav-item"></div></aside>
+          <div class="content"><div class="content-title"></div><div class="content-card"></div><div class="content-card"></div></div>
+        </div>`;
+
+      function appScene(theme, label, dialog) {
+        return `
+          <article class="scene short ${theme}">
+            <div class="scene-label"><strong>${theme === 'light' ? '浅色' : '深色'}</strong><span>${label}</span></div>
+            ${shell}
+            <div class="overlay">${dialog}</div>
+          </article>`;
+      }
+
+      function confirmDialog({ title, description, confirm, danger }) {
+        return `
+          <section class="dialog compact" role="alertdialog">
+            <h3 class="dialog-title">${title}</h3>
+            <p class="dialog-description">${description}</p>
+            <div class="actions">
+              <button class="action" type="button">取消</button>
+              <button class="action ${danger ? 'danger' : 'primary'}" type="button">${confirm}</button>
+            </div>
+          </section>`;
+      }
+
+      document.getElementById('adoption').innerHTML =
+        blankScene('light', '个人账号', adoptionDialog(false)) +
+        blankScene('dark', '个人账号', adoptionDialog(false));
+
+      document.getElementById('adoption-org').innerHTML =
+        blankScene('light', '公司账号', adoptionDialog(true)) +
+        blankScene('dark', '公司账号', adoptionDialog(true));
+
+      const progressDialog = ({ title, step, pct }) => `
+        <section class="dialog" role="alertdialog" aria-busy="true">
+          <div class="flow moving" aria-hidden="true">
+            <span class="avatar">${icon.user}</span>
+            ${icon.arrow}
+            <span class="avatar account">L</span>
+          </div>
+          <h3 class="dialog-title">${title}</h3>
+          <p class="dialog-description">内容多时要几分钟，中途退出不会丢，下次打开继续。</p>
+          <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+            <div class="track"><div class="fill" style="width:${pct}%"></div></div>
+            <div class="progress-meta"><span>${step}</span><span class="pct">${pct}%</span></div>
+          </div>
+        </section>`;
+
+      const failedDialog = `
+        <section class="dialog" role="alertdialog">
+          ${flow(false)}
+          <h3 class="dialog-title">带入没有完成</h3>
+          <p class="dialog-description">未登录时的内容没有变化，可以重试。</p>
+          <div class="actions">
+            <button class="action" type="button">暂不带入</button>
+            <button class="action primary" type="button">重试</button>
+          </div>
+        </section>`;
+
+      document.getElementById('adopting').innerHTML =
+        blankScene('light', '复制数据中', progressDialog({ title: '正在带入…', step: '复制数据', pct: 42 })) +
+        blankScene('dark', '下次打开自动继续', progressDialog({ title: '继续带入…', step: '复制项目和记忆', pct: 91 }));
+
+      document.getElementById('adopt-result').innerHTML =
+        blankScene('light', '失败', failedDialog) +
+        `<article class="scene dark">
+          <div class="scene-label"><strong>深色</strong><span>完成后直接进入</span></div>
+          <div class="desktop-shell" aria-hidden="true">
+            <aside class="sidebar"><p class="brand">CINDY</p><div class="nav-item"></div><div class="nav-item short"></div><div class="nav-item"></div></aside>
+            <div class="content"><div class="content-title"></div><div class="content-card"></div><div class="content-card"></div></div>
+          </div>
+          <div class="toast" role="status">${icon.check}已带入未登录时的内容</div>
+        </article>`;
+
+      document.getElementById('switch').innerHTML =
+        appScene('light', '切换账号 · 有定时任务', confirmDialog({
+          title: '切换账号？',
+          description: '当前账号的 3 个定时任务会暂停，切回后继续。',
+          confirm: '切换',
+        })) +
+        appScene('dark', '切换账号 · 同时有任务正在运行', confirmDialog({
+          title: '中断任务并切换账号？',
+          description: '当前有任务正在运行，切换会中断它们；3 个定时任务会暂停，切回后继续。',
+          confirm: '中断任务并切换',
+          danger: true,
+        }));
+
+      document.getElementById('logout').innerHTML =
+        appScene('light', '退出登录 · 有定时任务', confirmDialog({
+          title: '退出登录',
+          description: '3 个定时任务会暂停，重新登录后继续。',
+          confirm: '退出',
+          danger: true,
+        })) +
+        appScene('dark', '退出登录 · 有定时任务', confirmDialog({
+          title: '退出登录',
+          description: '3 个定时任务会暂停，重新登录后继续。',
+          confirm: '退出',
+          danger: true,
+        }));
+    </script>
+  </body>
+</html>

@@ -23,7 +23,17 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
-vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
+vi.mock('@/session/NativeVideoPlayer', async () => {
+  const { createElement } = await import('react');
+  return { NativeVideoPlayer: ({ url }: { url?: string }) => createElement('div', { 'data-testid': 'nativeVideoPlayer', 'data-url': url }) };
+});
+vi.mock('@/session/AudioAttachmentPlayer', async () => {
+  const { createElement } = await import('react');
+  return {
+    AudioAttachmentPlayer: ({ name, source }: { name: string; source: { url: string; mimeType?: string } | null }) =>
+      createElement('div', { 'data-testid': 'audioAttachmentPlayer', 'data-name': name, 'data-url': source?.url ?? '', 'data-mime': source?.mimeType ?? '' }),
+  };
+});
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -44,6 +54,7 @@ const nativeTextRoots = vi.hoisted(() => new Map<string, {
   onMenuAction?: (event: { nativeEvent: { target: number; start: number; end: number } }) => void;
   onSideChatMenuAction?: (event: { nativeEvent: { target: number; start: number; end: number } }) => void;
 }>());
+const horizontalScroll = vi.hoisted(() => ({ current: undefined as any }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('react-native', async () => {
   const React = await import('react');
@@ -66,7 +77,10 @@ vi.mock('react-native', async () => {
   });
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
-    View: view, Text: view, Pressable: pressable, ScrollView: view, Modal: () => null,
+    View: view, Text: view, Pressable: pressable, ScrollView: (props: any) => {
+      if (props.horizontal) horizontalScroll.current = props;
+      return view(props);
+    }, Modal: () => null,
     Image: Object.assign(view, { getSize() {} }), ActivityIndicator: view,
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (c: any) => c,
       timing: () => ({ start() {}, stop() {} }), loop: () => ({ start() {}, stop() {} }), sequence: () => ({ start() {}, stop() {} }) },
@@ -130,14 +144,18 @@ vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showAction
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', async () => {
   const { createElement, useEffect, useState } = await import('react');
-  return { ImageLightbox: ({ initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+  return { ImageLightbox: ({ images, initialImageKey, initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+    const entry = images.find((item: any) => item.key === initialImageKey);
     const [url, setUrl] = useState(resolveOpaqueSource ? '' : initialUrl);
     useEffect(() => {
-      if (resolveOpaqueSource) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
+      if (resolveOpaqueSource && !entry?.renderDocument) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
     }, []);
-    return createElement('div', { 'data-testid': 'lightbox', 'data-url': url });
+    if (entry?.renderDocument) return entry.renderDocument();
+    return createElement('div', { 'data-testid': 'lightbox', 'data-url': url, 'data-image-key': initialImageKey });
   } };
 });
+const savedGroupFile = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+vi.mock('@/chat/chatServerFileCache', () => ({ readChatServerFile: savedGroupFile }));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
@@ -179,16 +197,19 @@ vi.mock('@cindy/device-link', async () => ({
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { BotGroupMessageAttachments, botGroupAttachmentRuns } from '@/session/BotGroupMessageAttachments';
-import { AttachmentStrip, MarkdownBody } from '@/session/MessageRenderer';
+import { AttachmentStrip, MarkdownBody, MessagePayloadModal, messageAttachmentPages } from '@/session/MessageRenderer';
+import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { MessageContentLongPressContext } from '@/session/messageContentLongPress';
+import { HorizontalSwipeClaimContext } from '@/session/horizontalSwipeClaim';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { getActiveNativeModalCount, hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import { presentNativeInformationalAlert } from '@/session/nativeInformationalAlert';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -216,6 +237,114 @@ async function renderAttachment(messageId: string) {
   })));
   return host;
 }
+
+it('pages same-name photos, documents and video in order without fetching on open', () => {
+  const photo = buildMediaPayload({ kind: 'image', url: imageUrl, previewable: false }, 'same.png');
+  const video = buildMediaPayload({ kind: 'video', url: 'https://example.invalid/clip.mp4', previewable: true }, 'clip.mp4');
+  const pages = messageAttachmentPages([
+    photo, buildFilePayload('notes.pdf', '/docs/notes.pdf'),
+    buildFilePayload('same.png', '/docs/same.png'), video,
+  ], [], resolveMedia, vi.fn());
+  expect(pages.map(page => page.title)).toEqual(['same.png', 'notes.pdf', 'same.png', 'clip.mp4']);
+  expect(new Set(pages.map(page => page.key)).size).toBe(4);
+  expect(pages[0]).toMatchObject({ url: imageUrl });
+  expect(pages[1]).toMatchObject({ ownsHorizontalPan: true });
+  expect(pages[2]).toMatchObject({ payload: { media: {
+    kind: 'image', url: 'xdt-file://open?path=%2Fdocs%2Fsame.png', previewable: false,
+  } } });
+  expect(pages[3]).toMatchObject({ payload: video });
+  expect(resolveMedia).not.toHaveBeenCalled();
+});
+
+it('resolves image and document previews from source paths when attachment titles omit extensions', async () => {
+  const imageUrl = 'xdt-file://open?path=D%3A%5Cdocs%5C01-%E5%B0%81%E9%9D%A2.png';
+  const rawWindowsImage = 'D:\\docs\\#2\\02-起因.png';
+  const markdownUrl = 'xdt-file://open?path=%2Fdocs%2F%E6%96%87%E6%A1%88.md';
+  const pdfUrl = 'xdt-file://open?path=%2Fdocs%2Fguide.pdf';
+  const videoUrl = 'xdt-file://open?path=%2Fdocs%2Fdemo.mp4';
+  const pages = messageAttachmentPages([
+    buildFilePayload('贴图1-封面', imageUrl),
+    buildFilePayload('贴图2-起因', rawWindowsImage),
+    buildFilePayload('发布说明', pdfUrl),
+    buildFilePayload('演示录像', videoUrl),
+    buildFilePayload('贴图文案', markdownUrl),
+  ], [], resolveMedia, vi.fn());
+
+  expect(pages[0]).toMatchObject({
+    title: '贴图1-封面',
+    url: imageUrl,
+    payload: { kind: 'media', media: { kind: 'image', url: imageUrl, previewable: false } },
+  });
+  expect(pages[1]).toMatchObject({
+    title: '贴图2-起因',
+    url: `xdt-file://open?path=${encodeURIComponent(rawWindowsImage)}`,
+    payload: { kind: 'media', media: { kind: 'image', url: `xdt-file://open?path=${encodeURIComponent(rawWindowsImage)}`, previewable: false } },
+  });
+  expect(pages[2]).toMatchObject({ title: 'guide.pdf', ownsHorizontalPan: true });
+  expect(pages[3]).toMatchObject({ title: 'demo.mp4', video: true });
+  expect(pages[4]).toMatchObject({ title: '文案.md' });
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/copy.png', ossKey: '', mimeType: 'image/png', size: 10, expiresAt: '', previewable: true });
+  host = document.createElement('div');
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('贴图1-封面', imageUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe('file:///tmp/copy.png');
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/copy.md', ossKey: '', mimeType: 'text/markdown', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('贴图文案', markdownUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-kind')).toBe('markdown');
+});
+
+it('lets resolved audio/webm MIME refine WebM file previews in modals and attachment pages', async () => {
+  const audioWebmUrl = 'xdt-file://open?path=%2Faudio%2Fvoice.webm';
+  const videoWebmUrl = 'xdt-file://open?path=%2Fvideo%2Fclip.webm';
+  host = document.createElement('div');
+  root = createRoot(host);
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/voice-titled.webm', ossKey: '', mimeType: 'audio/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('voice.webm', audioWebmUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/voice-titled.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/voice-untitled.webm', ossKey: '', mimeType: 'audio/webm; codecs=opus', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('语音留言', 'xdt-file://open?path=%2Faudio%2Fnote.webm'),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-name')).toBe('note.webm');
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/voice-untitled.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/clip.webm', ossKey: '', mimeType: 'video/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('演示片段', videoWebmUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/clip.webm');
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')).toBeNull();
+
+  const [page] = messageAttachmentPages([buildFilePayload('语音留言', audioWebmUrl)], [], resolveMedia, vi.fn());
+  if (!page || !('renderDocument' in page)) throw new Error('Expected a WebM document page');
+  expect(page.renderDocument).toBeTypeOf('function');
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/page-voice.webm', ossKey: '', mimeType: 'audio/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(page.renderDocument()));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/page-voice.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+});
 
 describe('group image attachments outside LegendList (#5278)', () => {
   it.each(['image', 'file'] as const)('opens the message menu from the %s attachment responder while preserving preview taps', async (kind) => {
@@ -418,6 +547,7 @@ describe('direct-server group image previews', () => {
         await act(async () => undefined);
         expect(view.querySelector('img')?.getAttribute('src')).toBe('file:///cache/expo-image/photo.webp');
       });
+      expect(view.querySelector('img')?.getAttribute('data-cache-key')).toBe(diskKey);
       expect(resolveServerMedia).not.toHaveBeenCalled();
       await act(async () => view.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
       expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal));
@@ -474,6 +604,43 @@ describe('direct-server group image previews', () => {
       act(() => setMobileAuthOwner(null));
     }
   });
+
+  it('keeps the local preview of a queued group image instead of turning it into an unreadable file', async () => {
+    const localUri = 'file:///outbox/slot-0-queued.jpg';
+    const queued = { id: 'pending:client-1:0', name: 'queued.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 1_200, url: localUri, path: localUri };
+    const resolveServerMedia = vi.fn(async (id: string) => { throw new Error(`INVALID_CHAT_ID:${id}`); });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'local:client-1', roomId: 'room-pending', align: 'right',
+      onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [queued],
+    })));
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(localUri);
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
+    expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe(localUri);
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a queued group file', { id: 'pending:client-1:1', name: 'queued.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 1_200, url: null, path: null }],
+    ['a queued group image without a local preview', { id: 'pending:client-1:2', name: 'queued.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 1_200, url: null, path: null }],
+  ])('does not resolve %s through server media', async (_label, queued) => {
+    const resolveServerMedia = vi.fn(async (id: string) => { throw new Error(`INVALID_CHAT_ID:${id}`); });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'local:client-1', roomId: 'room-pending', align: 'right',
+      onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [queued],
+    })));
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+    const chip = host.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]');
+    expect(chip).not.toBeNull();
+    await act(async () => chip!.click());
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+  });
 });
 
 describe('rich answer bodies outside LegendList', () => {
@@ -501,6 +668,29 @@ describe('group attachments the computer has not fetched yet', () => {
   const picture = (id: string, name: string) => ({ id, name, category: 'image' as const, mimeType: 'image/png', size: 1, url: `xdt-image://cache/${id}.png`, path: null });
   const summary = (runs: ReturnType<typeof botGroupAttachmentRuns>) =>
     runs.map((run) => run.kind === 'pending' ? `${run.attachment.id}:${run.attachment.state}` : run.attachments.map((item) => item.id).join('+'));
+
+  it.each(['device', 'server'] as const)('opens the tapped group image by ID when preview URLs match (%s)', async (source) => {
+    host = document.createElement('div');
+    root = createRoot(host);
+    const shared = 'https://example.invalid/shared-preview.png';
+    const attachments = ['first', 'second'].map(id => ({ ...picture(id, 'same.png'), url: shared }));
+    const resolveServerMedia = vi.fn(async (id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => ({
+      ...attachments.find(item => item.id === id)!, url: options?.thumbnail ? shared : `https://example.invalid/full/${id}`,
+    }));
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'same-preview', align: 'left', attachments, onResolveRemoteMedia: resolveMedia,
+      ...(source === 'server' ? { resolveServerMedia } : {}),
+    })));
+    const buttons = host.querySelectorAll<HTMLElement>('[data-testid="message.mediaPreviewButton"]');
+    expect(buttons.length).toBe(2);
+    if (source === 'server') resolveServerMedia.mockClear();
+    await act(async () => buttons[1]!.click());
+    expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-image-key')).toBe('second');
+    if (source === 'server') {
+      expect(resolveServerMedia).toHaveBeenCalledTimes(1);
+      expect(resolveServerMedia).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+    }
+  });
 
   it.each(['left', 'right'] as const)('groups direct-server files while opening each same-named attachment by ID (%s)', async (align) => {
     host = document.createElement('div');
@@ -616,6 +806,31 @@ describe('group attachments the computer has not fetched yet', () => {
     expect(openBrowserAsync).not.toHaveBeenCalled();
   });
 
+  it('opens a saved group file only after the server allows it', async () => {
+    auth.user = { id: 'group-test-user' };
+    setMobileAuthOwner(auth.user.id);
+    try {
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      savedGroupFile.mockResolvedValue({ url: 'file:///saved/notes.md', mimeType: 'text/markdown', size: 10 });
+      const resolveServerMedia = vi.fn(async (id: string) => ({ ...ready(id, 'notes.md'), url: 'https://example.invalid/signed/' + id }));
+      await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+        messageId: 'saved', roomId: 'room-saved', historyRevision: 'joined', align: 'left',
+        onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [ready('notes', 'notes.md')],
+      })));
+      const open = () => act(async () => host!.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!.click());
+      const shown = () => host!.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-url');
+      await open();
+      await vi.waitFor(async () => { await act(async () => undefined); expect(shown()).toBe('file:///saved/notes.md'); });
+      expect(resolveServerMedia).toHaveBeenLastCalledWith('notes', expect.any(AbortSignal));
+    } finally {
+      savedGroupFile.mockReset().mockResolvedValue(null);
+      auth.user = undefined;
+      act(() => setMobileAuthOwner(null));
+    }
+  });
+
   it('keeps the sent order: neighbours of one kind share a strip, each pending one stands alone', () => {
     const runs = botGroupAttachmentRuns([ready('a', 'a.txt'), pending('b', 'b.png', 'loading'), ready('c', 'c.txt'), ready('d', 'd.txt'), pending('e', 'e.md', 'unavailable')]);
     expect(summary(runs)).toEqual(['a', 'b:loading', 'c+d', 'e:unavailable']);
@@ -703,6 +918,41 @@ it('renders nested reply levels inside one selectable text run', async () => {
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
 });
 
+it('gives standalone list markers a minimum width instead of a fixed one', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(createElement(MarkdownBody, {
+    layout: buildMessageContentLayout({ screenWidth: 360 }), selectable: false,
+    text: '100. ![shot](https://example.com/shot.png)\n\n- [x] ![done](https://example.com/done.png)',
+  })));
+  const markerStyle = (text: string) => [...host!.querySelectorAll<HTMLElement>('div')]
+    .find(element => element.childElementCount === 0 && element.textContent === text)!.style;
+  expect(markerStyle('100.').minWidth).toBe('20px');
+  expect(markerStyle('100.').width).toBe('');
+  expect(markerStyle('100.').flexShrink).toBe('0');
+  expect(markerStyle('✓').width).toBe('16px');
+  expect(markerStyle('✓').minWidth).toBe('');
+});
+
+it('keeps an Android paragraph, multiline quote and list in one selectable text root', async () => {
+  const originalOS = Platform.OS;
+  Platform.OS = 'android';
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  try {
+    const body = (selectable: boolean) => createElement(MarkdownBody, {
+      layout: buildMessageContentLayout({ screenWidth: 390 }), selectable,
+      text: '前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项',
+    });
+    await act(async () => root!.render(body(false)));
+    expect(host.querySelector('[data-testid="message.markdownQuote"]')).not.toBeNull();
+    await act(async () => root!.render(body(true)));
+    const runs = host.querySelectorAll('[data-testid="message.markdownTextRun"]');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.textContent).toBe('前段\n换行\n\n> 引用\n第二行\n\n• 尾项');
+  } finally {
+    Platform.OS = originalOS;
+  }
+});
+
 it('quotes across nested items after streaming completes without another native layout', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const commitQuote = vi.fn();
@@ -774,4 +1024,100 @@ it.each([
   const orphanedSpans = [...host.querySelectorAll('[data-uitextview="span"]')]
     .filter(span => !span.closest('[data-uitextview="root"]'));
   expect(orphanedSpans).toHaveLength(0);
+});
+
+it('lets earlier renders of a message go while the page around it keeps changing', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const pages: WeakRef<object>[] = [];
+  const layouts: WeakRef<object>[] = [];
+  const props = { layout: buildMessageContentLayout({ screenWidth: 390 }), selectable: true, markdownImageCacheKey: '',
+    text: 'Look: ![shot](https://example.com/shot.png)\n\n```js\nconst answer = 1;\n```' } as Parameters<typeof MarkdownBody>[0];
+  const refreshOneInput = [
+    (turn: number) => { props.markdownImageCacheKey = `files-${turn}`; },
+    (turn: number) => {
+      const page = { turn };
+      pages.push(new WeakRef(page));
+      props.onOpenPayload = () => { page.turn = -1; };
+    },
+    () => { props.layout = { ...props.layout }; layouts.push(new WeakRef(props.layout)); },
+  ];
+  for (let turn = 0; turn < 36; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    await act(async () => root!.render(createElement(MarkdownBody, { ...props })));
+  }
+  await collectGarbage();
+  expect(countAlive(pages)).toBeLessThanOrEqual(4);
+  expect(countAlive(layouts)).toBeLessThanOrEqual(4);
+});
+
+describe('rich answer tables inside a swipeable group message', () => {
+  const GROUP_ROW_INSET = 70;
+  const TABLE_BORDERS = 2;
+  const shortTable = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const wideTable = `| ${'long heading '.repeat(3)} | ${'long heading '.repeat(3)} |\n| --- | --- |\n| 1 | 2 |`;
+  const ClaimProbe = ({ claims, children }: any) => createElement('div', { 'data-claims': String(claims) }, children);
+  const claims = () => host!.querySelector('[data-claims]')!.getAttribute('data-claims');
+  const tableWidth = () => {
+    const header = host!.querySelector('[data-testid="message.markdownTable"]')!.firstElementChild!.firstElementChild!;
+    return [...header.children].reduce((total, cell) => {
+      const sized = [cell, ...cell.querySelectorAll('*')].find((element) => (element as HTMLElement).style?.width) as HTMLElement;
+      return total + parseFloat(sized.style.width);
+    }, 0);
+  };
+  const renderTable = async (screenWidth: number, table: string, swipeable = true) => {
+    if (!root) { host = document.createElement('div'); root = createRoot(host); }
+    const content = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'table', kind: 'markdown', props: { text: table } }) + '\n```';
+    await act(async () => root!.render(createElement(HorizontalSwipeClaimContext.Provider, { value: swipeable ? ClaimProbe : null },
+      createElement(MarkdownBody, { renderRichAnswers: true, text: content, layout: buildMessageContentLayout({ screenWidth }), selectable: false }))));
+  };
+  const settle = async (available: number, hugsContent = false) => {
+    const widths: number[] = [];
+    for (let pass = 0; pass < 6; pass++) {
+      const content = tableWidth() + TABLE_BORDERS;
+      const viewport = hugsContent ? Math.min(available, content) : available;
+      await act(async () => {
+        horizontalScroll.current.onLayout?.({ nativeEvent: { layout: { width: viewport, height: 80 } } });
+        horizontalScroll.current.onContentSizeChange?.(content, 80);
+      });
+      widths.push(tableWidth());
+    }
+    expect(widths.at(-1)).toBe(widths.at(-2));
+    return widths.at(-1)!;
+  };
+
+  it.each([320, 360, 361, 393, 411])('leaves the left swipe to quoting when a short table fits a %idp screen', async (screenWidth) => {
+    await renderTable(screenWidth, shortTable);
+    const width = await settle(screenWidth - GROUP_ROW_INSET);
+    expect(claims()).toBe('false');
+    expect(width + TABLE_BORDERS).toBe(screenWidth - GROUP_ROW_INSET);
+  });
+
+  it('keeps a genuinely wide table at its natural width and scrollable', async () => {
+    await renderTable(411, wideTable);
+    const natural = tableWidth();
+    expect(natural).toBeGreaterThan(411);
+    expect(await settle(411 - GROUP_ROW_INSET)).toBe(natural);
+    expect(claims()).toBe('true');
+  });
+
+  it('refits a short table across rotation in both directions', async () => {
+    for (const screenWidth of [411, 891, 411]) {
+      await renderTable(screenWidth, shortTable);
+      const width = await settle(screenWidth - GROUP_ROW_INSET);
+      expect(claims()).toBe('false');
+      expect(width + TABLE_BORDERS).toBe(screenWidth - GROUP_ROW_INSET);
+    }
+  });
+
+  it('settles instead of shrinking repeatedly when its container hugs the table', async () => {
+    await renderTable(411, shortTable);
+    expect(await settle(341.4, true)).toBe(339);
+    expect(claims()).toBe('false');
+  });
+
+  it('keeps the estimated table width outside swipeable messages', async () => {
+    await renderTable(411, shortTable, false);
+    expect(tableWidth()).toBe(347);
+    expect(horizontalScroll.current.onLayout).toBeUndefined();
+  });
 });

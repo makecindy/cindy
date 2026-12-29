@@ -21,6 +21,7 @@ const record = (v: unknown): Record<string, unknown> =>
     : {};
 export function mobilePluginSetupActions(
   raw: unknown,
+  phases: readonly string[] = ["pending", "failed"],
 ): MobilePluginSetupAction[] {
   const r = record(raw),
     ghost = record(r.ghost);
@@ -42,7 +43,7 @@ export function mobilePluginSetupActions(
     });
     if (
       !action ||
-      !["pending", "failed"].includes(s.phase as string) ||
+      !phases.includes(s.phase as string) ||
       typeof s.title !== "string" ||
       typeof s.description !== "string"
     )

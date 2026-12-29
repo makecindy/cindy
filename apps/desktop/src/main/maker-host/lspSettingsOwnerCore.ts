@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLspPreferences } from '../stage5LocalPreferencesCore.js';
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './settings-inspection.js';
 
@@ -25,17 +26,26 @@ const normalize = (raw: unknown): LspModeSettings => ({
 });
 const validate = (raw: Record<string, unknown>) => validateOptionalSettingsFields(raw, { enabled: isSettingBoolean });
 
-export function createLspSettingsOwner(profileDir: () => string, log: Parameters<typeof createLspPreferences>[1]) {
+export function createLspSettingsOwner(
+  profileDir: () => string,
+  log: Parameters<typeof createLspPreferences>[1],
+  runtime: 'host' | { isHostClientMode(): boolean },
+) {
+  const delegated = () => runtime !== 'host' && runtime.isHostClientMode();
+  function assertWriter() {
+    if (delegated()) throw new Error('LSP settings are managed by Host');
+  }
   const filePath = () => path.join(profileDir(), 'lsp-mode-settings.json');
   const preferences = createLspPreferences(filePath, log);
   const cloudStore = createOverrideSettingsFile<LspModeSettings>({
-    filePath, defaults, normalize, log, label: 'lsp-mode', preserveUnreadableFile: true, validateOverrides: validate,
+    filePath, defaults, normalize, log, label: 'lsp-mode', assertWritable: assertWriter, preserveUnreadableFile: true, validateOverrides: validate,
   });
   cloudStore.onChanged(preferences.invalidate);
 
   function captureWriter(authority: SettingsAuthority) {
     const { lease, signal } = authority;
     function caller() {
+      assertWriter();
       signal.throwIfAborted();
       authority.assertCallerCurrent();
     }
@@ -43,12 +53,30 @@ export function createLspSettingsOwner(profileDir: () => string, log: Parameters
     lease.assertCurrent();
     authority.assertWritable();
     const root = profileDir();
-    const original = fs.lstatSync(root, { bigint: true });
+    const initialResolution = resolveApprovedUserDataRoot(root);
+    if (initialResolution.status === 'invalidated' || initialResolution.status === 'missing') {
+      throw new Error('LSP settings directory changed');
+    }
+    const original = initialResolution.status === 'approved'
+      ? initialResolution.physicalStat
+      : fs.lstatSync(root, { bigint: true });
     function current() {
       caller();
+      const live = resolveApprovedUserDataRoot(root);
+      if (initialResolution.status === 'approved') {
+        if (profileDir() !== root || live.status !== 'approved'
+            || live.physicalPath !== initialResolution.physicalPath
+            || lease.profile !== live.physicalPath
+            || live.logicalStat.dev !== initialResolution.logicalStat.dev
+            || live.logicalStat.ino !== initialResolution.logicalStat.ino
+            || !live.physicalStat.isDirectory() || !live.physicalStat.ino
+            || live.physicalStat.dev !== original.dev || live.physicalStat.ino !== original.ino)
+          throw new Error('LSP settings directory changed');
+        return;
+      }
       const now = fs.lstatSync(root, { bigint: true });
-      if (profileDir() !== root || lease.profile !== fs.realpathSync.native(root) || !now.isDirectory()
-          || !original.isDirectory() || !original.ino || original.dev !== now.dev || original.ino !== now.ino)
+      if (profileDir() !== root || live.status !== 'not-approved' || lease.profile !== fs.realpathSync.native(root)
+          || !now.isDirectory() || !original.isDirectory() || !original.ino || original.dev !== now.dev || original.ino !== now.ino)
         throw new Error('LSP settings directory changed');
     }
     function writable() {
@@ -71,11 +99,21 @@ export function createLspSettingsOwner(profileDir: () => string, log: Parameters
     };
   }
 
+  function inspectLspModeSettings() {
+    return inspectSettingsFile({ filePath, defaults, normalize, savedSource: 'unknown', validate });
+  }
+
   return {
     captureWriter,
-    readLspModeSettings: () => preferences.read(() => {}),
-    writeLspModeEnabled(enabled: boolean, check = () => {}) { preferences.write(enabled, check); },
-    inspectLspModeSettings: () => inspectSettingsFile({ filePath, defaults, normalize, savedSource: 'unknown', validate }),
+    readLspModeSettings() {
+      if (!delegated()) return preferences.read(assertWriter);
+      const saved = inspectLspModeSettings();
+      return saved.status === 'ready' ? saved.value : { ...defaults };
+    },
+    writeLspModeEnabled(enabled: boolean, check = () => {}) {
+      preferences.write(enabled, () => { check(); assertWriter(); });
+    },
+    inspectLspModeSettings,
     getLspSettingsStore: () => cloudStore,
     lspModePortableSettings: portableOverrideSettings(cloudStore),
   };

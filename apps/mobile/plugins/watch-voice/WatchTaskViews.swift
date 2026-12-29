@@ -418,6 +418,8 @@ struct WatchTaskDetailView: View {
 
 struct WatchDispatchView: View {
   @ObservedObject var controller: WatchVoiceController
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.isLuminanceReduced) private var isLuminanceReduced
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dismiss) private var dismiss
 
@@ -438,6 +440,9 @@ struct WatchDispatchView: View {
       }
       .animation(reduceMotion ? nil : .snappy, value: controller.dispatchState)
       .navigationTitle("watch.dispatch.title")
+    }
+    .onChange(of: scenePhase == .active && !isLuminanceReduced) { _, active in
+      if active { controller.checkDispatch() }
     }
   }
 
