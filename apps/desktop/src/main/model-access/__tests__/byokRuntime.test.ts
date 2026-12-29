@@ -1,3 +1,4 @@
+import { requestDeltas } from '../../../../../../packages/anthropic-compat-proxy/src/delta-request.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvidersResponse, ByokProvider } from '@cindy/model-providers';
 const state = vi.hoisted(() => ({
@@ -80,6 +81,37 @@ beforeEach(() => {
   state.gate.mockImplementation(() => Object.assign(vi.fn(), { commit: vi.fn() }));
 });
 describe('BYOK Main runtime', () => {
+  it.each(['key rotation', 'connection revision', 'provider disabled', 'member revoked'])('clears only the affected request delta gateway after %s', async change => {
+    const runtime = createByokRuntime();
+    runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });
+    const clear = vi.spyOn(requestDeltas, 'clearGateway');
+    const endpoint = credentials.credentials[0]!.endpoint;
+    const key = credentials.credentials[0]!.apiKey;
+    try {
+      state.fetch.mockResolvedValueOnce(directory).mockResolvedValueOnce(credentials);
+      await runtime.sync();
+      const enterprise = requestDeltas.selectGateway(endpoint, key);
+      const platform = requestDeltas.selectGateway(endpoint, 'fake-platform-key');
+      const connectionRevision = change === 'connection revision' ? 2 : 1;
+      const updated = { ...credentials.credentials[0]!, connectionRevision, apiKey: change === 'key rotation' ? 'replacement-fake-key' : key };
+      state.fetch.mockResolvedValueOnce({ ...directory, revision: '2', providers: change === 'provider disabled' ? [] : [{ ...provider, connectionRevision }] });
+      if (change !== 'provider disabled') {
+        state.fetch.mockResolvedValueOnce({ ...credentials, credentials: change === 'member revoked'
+          ? [{ providerId: provider.id, connectionRevision, status: 'error', code: 'REVOKED' }]
+          : [updated],
+        });
+      }
+      await runtime.sync();
+      expect(clear).toHaveBeenCalledWith(endpoint.replace(/\/v1$/, ''), key);
+      expect(requestDeltas.isCurrentGateway(enterprise)).toBe(false);
+      expect(requestDeltas.isCurrentGateway(platform)).toBe(true);
+    } finally {
+      clear.mockRestore();
+      runtime.setOwner(null);
+      requestDeltas.clear();
+    }
+  });
+
   it('exposes ready organization authority only with a matching installed credential', async () => {
     const runtime = createByokRuntime();
     runtime.setOwner({ scope: 'a:cn:1', organizationId: 'org-a' });

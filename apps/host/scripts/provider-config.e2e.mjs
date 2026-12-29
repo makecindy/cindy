@@ -52,7 +52,7 @@ try {
   assert.equal(views.find(p => p.id === 'key-fixture').connected, true);
   assert.equal(JSON.stringify(views).includes('synthetic-api-key'), false);
   const native = await createHostPiNativeProviders({ userDataDir: profile, piBinaryPath: null, endpoint: () => '',
-    getCatalog: () => getActiveCatalog(), claudeProxy: null, providerConfig: config }).resolvePiNativeProviders({ workingDir: profile, model: 'fixture-model', purpose: 'preview' });
+    getCatalog: () => getActiveCatalog(), claudeProxy: null, providerConfig: config, isRequestDeltaEnabled: () => false }).resolvePiNativeProviders({ workingDir: profile, model: 'fixture-model', purpose: 'preview' });
   const provider = native.providers.find(p => p.id === 'key-fixture');
   assert.ok(provider);
   assert.equal(provider.models[0].contextWindow, 8192);

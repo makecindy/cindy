@@ -24,6 +24,7 @@ import {
   byokCodexHostState,
   byokCredentialRevisionState,
   byokDispatchState,
+  invalidateByokRequestDeltaGateways,
   projectByokProviders,
 } from './byokProvider.js';
 import { buildByokPricing, setByokPricing } from './byokPricing.js';
@@ -178,6 +179,7 @@ export function createByokRuntime(
         (id) => !isDeepStrictEqual(previousDispatchById.get(id), nextDispatchById.get(id)),
       );
       const gates = changedIds.map(beginProviderRouteMutation);
+      invalidateByokRequestDeltaGateways(previousDispatchById, changedIds);
       const previous = installed;
 
       try {

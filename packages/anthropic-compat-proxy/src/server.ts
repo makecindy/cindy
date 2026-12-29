@@ -919,7 +919,7 @@ interface DeltaForward {
   route: RoutingDecision | null;
   retried: boolean;
   fence?: {
-    generation: number;
+    gateway: ReturnType<typeof requestDeltas.selectGateway>;
     validate: (ctx: Parameters<NonNullable<ProxyOptions['resolveDeltaContext']>>[0]) => boolean;
   };
 }
@@ -1064,7 +1064,7 @@ async function sendForward(
     canSendDelta(method, upstreamPath, actualHeaders, body) && deltaForward.isEnabled()) {
     const resolve = deltaForward.resolve;
     const readDeltaContext = (ctx: typeof context) => {
-      try { return resolve(ctx); }
+      try { return ctx.route?.dispatchGenerationValid?.() === false ? null : resolve(ctx); }
       catch { return null; }
     };
     const managed = readDeltaContext(context);
@@ -1072,12 +1072,12 @@ async function sendForward(
       const model = (requestMeta ??= readRequestMeta()).model;
       if (model) {
         if (!deltaForward.fence) {
-          const generation = requestDeltas.selectGateway(managed.gateway, managed.credential);
+          const gateway = requestDeltas.selectGateway(managed.gateway, managed.credential);
           deltaForward.fence = {
-            generation,
+            gateway,
             validate: ctx => {
               const current = readDeltaContext(ctx);
-              return requestDeltas.isCurrentGeneration(generation) && !!current &&
+              return requestDeltas.isCurrentGateway(gateway) && !!current &&
                 current.gateway === managed.gateway && current.credential === managed.credential &&
                 current.endpoint === managed.endpoint && current.identity === managed.identity &&
                 managedDeltaRoute(ctx.upstreamBase, managed.endpoint, ctx.headers, managed.credential);
@@ -1087,7 +1087,7 @@ async function sendForward(
         delta = await requestDeltas.prepare({
           ...managed, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
           forceFull: deltaForward.retried,
-        }, deltaForward.fence.generation);
+        }, deltaForward.fence.gateway);
         try {
           if (beforeRetry && !(await beforeRetry())) {
             notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-rejected'));

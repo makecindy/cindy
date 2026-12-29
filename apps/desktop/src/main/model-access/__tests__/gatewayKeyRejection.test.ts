@@ -1,5 +1,7 @@
+import { requestDeltas } from '../../../../../../packages/anthropic-compat-proxy/src/delta-request.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const endpoint = 'https://fixture-gateway.invalid';
 const defaults = vi.hoisted(() => ({
   clearedListeners: new Set<() => void>(),
   providerDisabled: false,
@@ -25,7 +27,7 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
   getProviderSecretStore: () => ({ get: (id: string) => (id === 'xd' ? defaults.currentKey : null) }),
 }));
 vi.mock('../credentialsStore.js', () => ({
-  getModelAccessCredentialsStore: () => ({ getSource: () => defaults.source }),
+  getModelAccessCredentialsStore: () => ({ getSource: () => defaults.source, getServerEndpoint: () => endpoint }),
 }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({ disabledProviders: { xd: defaults.providerDisabled } }),
@@ -426,6 +428,14 @@ describe('withCindyGatewayKeyRejectionReport', () => {
 });
 
 describe('replaced gateway key history', () => {
+  it('keeps a BYOK delta gateway active when the platform key is replaced', () => {
+    const platform = requestDeltas.selectGateway(endpoint, 'fake-platform-key');
+    const enterprise = requestDeltas.selectGateway(endpoint, 'fake-enterprise-key');
+    noteCindyGatewayKeyReplaced('fake-platform-key', 'replacement-fake-platform-key');
+    expect(requestDeltas.isCurrentGateway(platform)).toBe(false);
+    expect(requestDeltas.isCurrentGateway(enterprise)).toBe(true);
+  });
+
   afterEach(() => {
     defaults.boundaryPending = false;
     for (const listener of defaults.clearedListeners) listener();

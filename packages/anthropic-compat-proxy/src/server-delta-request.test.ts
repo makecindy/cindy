@@ -6,7 +6,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Headers } from 'undici';
-import { clearManagedRequestDeltas, createAnthropicCompatProxy, discardManagedRequestDeltaBases } from './index.js';
+import { clearManagedRequestDeltaGateway, clearManagedRequestDeltas, createAnthropicCompatProxy, discardManagedRequestDeltaBases } from './index.js';
 import { closeTestConnections, fetchOverTestConnections as fetch, listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import { requestDeltas } from './delta-request.js';
 import type { ProxyOptions } from './types.js';
@@ -592,6 +592,54 @@ describe('managed delta HTTP forwarding', () => {
     await post(body('seed'));
     await post(body('turn'));
     expect(calls.map(call => !!call.headers['x-delta-base'])).toEqual([false, false]);
+  });
+
+  it.each(['rotation', 'revocation', 'provider change'])('fences enterprise recovery after %s without affecting the platform gateway session', async change => {
+    const platform = 'fixture-key';
+    const enterprise = 'enterprise-fixture-key';
+    let enterpriseKey: string | null = enterprise;
+    let enterpriseRoute = 1;
+    const businessRecovery = change === 'revocation';
+    let upstream: string;
+    const { post, executed, calls } = await setup([{}, {}, {}, {
+      ...(businessRecovery ? { status: 422, result: 'applied' } : { rejectDelta: 'miss' }),
+      beforeReply: () => {
+        clearManagedRequestDeltaGateway(upstream, enterprise);
+        enterpriseRoute++;
+        if (change === 'rotation') enterpriseKey = 'replacement-enterprise-fixture-key';
+        if (change === 'revocation') enterpriseKey = null;
+      },
+    }], base => {
+      upstream = base;
+      return {
+        recoveryRules: [{ id: 'fixture', statusCodes: [422], enabled: () => true, matches: () => true,
+          strip: () => Buffer.from(body('recovered enterprise')) }],
+        resolveDeltaContext: ({ request }) => {
+          const isEnterprise = request.headers['x-fixture-provider'] === 'enterprise';
+          const credential = isEnterprise ? enterpriseKey : platform;
+          return credential ? { gateway: base, endpoint: base, credential, identity: isEnterprise ? String(enterpriseRoute) : 'platform' } : null;
+        },
+      };
+    });
+    const platformTurn = (stage: string) => post(body(stage));
+    const enterpriseTurn = (stage: string) => post(body(stage), {
+      authorization: `Bearer ${enterpriseKey ?? enterprise}`, 'x-fixture-provider': 'enterprise',
+    });
+    await (await platformTurn('platform seed')).text();
+    await (await enterpriseTurn('enterprise seed')).text();
+    await (await platformTurn('platform continuation')).text();
+    expect((await enterpriseTurn('enterprise continuation')).status).toBe(503);
+    expect(calls).toHaveLength(4);
+    expect(calls.map(call => Boolean(call.headers['x-delta-base']))).toEqual([false, false, true, true]);
+    await (await platformTurn('platform after change')).text();
+    expect(calls[4].headers['x-delta-base']).toBeDefined();
+    expect(executed).toEqual(['platform seed', 'enterprise seed', 'platform continuation',
+      ...(businessRecovery ? ['enterprise continuation'] : []), 'platform after change'].map(marker => body(marker)));
+    if (enterpriseKey) {
+      await (await enterpriseTurn('enterprise rebound')).text();
+      expect(calls[5].headers['x-delta-accept']).toBe('1');
+      expect(calls[5].headers['x-delta-base']).toBeUndefined();
+    }
   });
 
   it('preserves model and credential boundaries when history is trimmed', async () => {

@@ -38,6 +38,7 @@ export function createHostPiNativeProviders(options: {
   piBinaryPath: string | null;
   getCatalog: PiNativeProviderPorts['getCatalog'];
   endpoint: () => string;
+  isRequestDeltaEnabled: () => boolean;
   claudeProxy: { isReady(): boolean; ready?(): Promise<void> } | null | undefined;
   providerConfig: {
     list: PiNativeProviderPorts['listCustomProvidersWithSecureHeaders'];
@@ -55,6 +56,7 @@ export function createHostPiNativeProviders(options: {
   const resolver = createPiNativeProviderResolver({
     getCatalog: () => options.getCatalog(),
     getClaudeEndpoint: () => options.endpoint(),
+    isRequestDeltaEnabled: () => options.isRequestDeltaEnabled(),
     isAnthropicCompatProxyHandleReady: () => options.claudeProxy?.isReady() ?? false,
     ensureAnthropicCompatProxyReady: () => options.claudeProxy?.ready?.() ?? Promise.resolve(),
     resolvePiBinaryPath: () => options.piBinaryPath,

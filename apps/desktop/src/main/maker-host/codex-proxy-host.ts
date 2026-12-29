@@ -1,3 +1,4 @@
+import { resolveByokRequestDelta } from './byokRequestDeltaCore.js';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, captureModelResponse, takeHttpModelRequest, WebSocketModelUsage } from './model-request-usage.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
@@ -4935,21 +4936,29 @@ async function createCodexProxyHandle(
   const handle = await createAnthropicCompatProxy({
     upstream: () => buildCodexGatewayBaseUrl(),
     isRequestDeltaEnabled: () => ports.isRequestDeltaEnabled(),
-    resolveDeltaContext: ({ request, route }) => {
-      if (isAppSessionBoundaryPending() || guestProviderId || route?.upstreamOverride
-        || isCodexCustomProviderNamespacePath(request.url)) return null;
+    resolveDeltaContext: outbound => {
+      const { request, route } = outbound;
+      if (isAppSessionBoundaryPending() || guestProviderId) return null;
       const context = providerContextForRequest(request.headers, '');
       const threadId = selectedThreadIdFromHeaders(request.headers);
       const guardianParent = guardianParentThreadIdFromHeaders(request.headers);
       if (guardianParent && (!headerValue(request.headers, 'thread-id') || threadId === guardianParent)) return null;
       if (!context.sessionId || threadToSession.get(threadId) !== context.sessionId
-        || guestProviderRouteForSession(context.sessionId)
-        || (context.providerId && context.providerId !== 'xd')) return null;
+        || guestProviderRouteForSession(context.sessionId)) return null;
+      const identity = ['codex', context.sessionId, threadId];
+      if (context.providerId && context.providerId !== 'xd') {
+        if (!context.providerId.startsWith('byok-')) return null;
+        const customPath = parseCodexCustomProviderPath(request.url);
+        if (customPath.kind !== 'not-custom-provider-route' && (customPath.kind !== 'route'
+          || customPath.pathKind !== 'responses'
+          || customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)?.providerId !== context.providerId)) return null;
+        return resolveByokRequestDelta(outbound, context.providerId, 'codex', identity);
+      }
+      if (route?.upstreamOverride || isCodexCustomProviderNamespacePath(request.url)) return null;
       const credential = _readGatewayKey();
       const gateway = claudeUpstreamEndpoint();
       return credential && gateway ? {
-        gateway, endpoint: buildCodexGatewayBaseUrl(), credential,
-        identity: JSON.stringify(['codex', context.sessionId, threadId]),
+        gateway, endpoint: buildCodexGatewayBaseUrl(), credential, identity: JSON.stringify(identity),
       } : null;
     },
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),

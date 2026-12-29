@@ -116,7 +116,7 @@ describe('delta request scope', () => {
     }
   });
 
-  it('isolates models, paths and parent and child threads, and resets on credential or gateway change', async () => {
+  it('isolates models, paths, parent and child threads, credentials and gateways', async () => {
     const store = new RequestDeltaStore();
     const first = (await dispatch(store, context))!;
     expect(first.headers['x-delta-session']).toMatch(/^[A-Za-z0-9_-]{22}$/);
@@ -127,13 +127,42 @@ describe('delta request scope', () => {
       expect(other.sentDelta).toBe(false);
     }
     expect((await dispatch(store, context))?.sentDelta).toBe(true);
-    expect((await dispatch(store, { ...context, credential: 'rotated' }))?.sentDelta).toBe(false);
-    expect((await dispatch(store, context))?.sentDelta).toBe(false);
-    const active = (await dispatch(store, context))!;
-    store.settle(active, payload, 200, version());
-    expect((await dispatch(store, { ...context, gateway: 'https://other.invalid' }))?.sentDelta).toBe(false);
-    expect((await dispatch(store, context))?.sentDelta).toBe(false);
+    const differentKey = { ...context, credential: 'other-test-key' };
+    const differentGateway = { ...context, gateway: 'https://other.invalid' };
+    for (const input of [differentKey, differentGateway]) {
+      const other = (await dispatch(store, input))!;
+      expect(other.sentDelta).toBe(false);
+      expect(other.session).not.toBe(first.session);
+      store.settle(other, payload, 200, version());
+    }
+    const alternating = await Promise.all([context, differentKey, differentGateway].map(input => store.prepare(input)));
+    for (const request of alternating) {
+      expect(request?.sentDelta).toBe(true);
+      expect(store.markSent(request!)).toBe(true);
+    }
     store.clear();
+  });
+
+  it('isolates cooldown, invalidation and retained bodies by gateway credential', async () => {
+    const store = new RequestDeltaStore();
+    const byok = { ...context, credential: 'enterprise-fixture-key' };
+    for (const input of [context, byok]) {
+      const initial = (await dispatch(store, input))!;
+      store.settle(initial, payload, 200, version());
+    }
+    const delayed = (await dispatch(store, byok))!;
+    store.cooldown(delayed);
+    expect(await store.prepare(byok)).toBeUndefined();
+    expect((await dispatch(store, context))?.sentDelta).toBe(true);
+    store.clearGateway(gateway + '/v1', byok.credential);
+    store.settle(delayed, payload, 200, version());
+    expect(store.markSent(delayed)).toBe(false);
+    expect((await dispatch(store, context))?.sentDelta).toBe(true);
+    const resumed = (await dispatch(store, byok))!;
+    expect(resumed.sentDelta).toBe(false);
+    expect(resumed.session).not.toBe(delayed.session);
+    store.clear();
+    expect(store.markSent(resumed)).toBe(false);
   });
 
   it('does not let late confirmations or misses replace a newer base', async () => {
