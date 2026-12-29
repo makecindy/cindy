@@ -2,7 +2,7 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botDmThreadVisibleAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads } from '../../../desktop/src/main/localDb/botDmThreadOperationsCore.js';
-import type { BotTopicActivity } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
+import type { readBotProfileProjection } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { requireBoundedString, requireObject, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -18,7 +18,7 @@ import { MODEL_ROUTE_FIELDS } from './bot-im-settings.js';
 type Directory = ReturnType<typeof createHostBotDirectory>;
 type Profile = Omit<Awaited<ReturnType<Directory['list']>>[number], 'dmThreadsSupported'>;
 type Scope = Awaited<ReturnType<Directory['followScopes']>>[number];
-type Session = Omit<Profile['sessions'][number], keyof BotTopicActivity>;
+type Session = Awaited<ReturnType<typeof readBotProfileProjection>>['sessions'][number];
 type WireFields<T> = { [K in keyof T]-?: undefined extends T[K] ? 'optional' : 'required' };
 
 export interface BotProfilesDeps {
@@ -60,6 +60,7 @@ const PROFILE_RESULT_FIELDS = {
     failureReason: 'required', needsAttention: 'required', status: 'required', templateId: 'optional',
     currentVersion: 'required', canonicalSessionId: 'optional', homeDir: 'required',
     lastMessagePreview: 'required', lastMessageAt: 'required', lastMessageRole: 'required', unreadCount: 'required',
+    unreadMessageIds: 'optional', unreadMessageTimes: 'optional',
     inboxSnooze: 'optional', createdAt: 'required', updatedAt: 'required', skills: 'required',
     capabilities: 'required', sessions: 'required',
   } satisfies WireFields<Profile>,
@@ -83,6 +84,8 @@ const PROFILE_RESULT_FIELDS = {
   'result[].capabilities.modelChainOverride[]': MODEL_ROUTE_FIELDS,
   'result[].sessions[]': {
     id: 'required', title: 'required', kind: 'required', updatedAt: 'required', status: 'required',
+    threadLinkArchived: 'optional', unreadCount: 'optional', unreadMessageIds: 'optional',
+    unreadMessageTimes: 'optional', lastMessageAt: 'optional', lastMessagePreview: 'optional',
     role: 'required', groupId: 'optional', threadRoot: 'optional', profileVersion: 'required', runtimeSnapshot: 'optional',
   } satisfies WireFields<Session>,
   'result[].sessions[].threadRoot': {

@@ -1,11 +1,11 @@
-import type { BotGroupListResult } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupListResult, BotGroupSummary } from '@cindy/maker-shared/botGroupChat';
 import type { createHostGroupEntry } from '../agent/group-entry.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 
 type ReadGroups = ReturnType<typeof createHostGroupEntry>['listDesktopGroups'];
 type Groups = Extract<Awaited<ReturnType<ReadGroups>>, { ok: true }>;
 type Failure = Extract<BotGroupListResult, { ok: false }>;
-type Group = Groups['groups'][number];
+type Group = Groups['groups'][number] & Pick<BotGroupSummary, 'incomingMessageIds'>;
 type LastMessage = NonNullable<Group['lastMessage']>;
 type Member = Group['members'][number];
 type UnionKeys<T> = T extends unknown ? keyof T : never;
@@ -92,6 +92,10 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       lastMessage: 'required',
       lastReplyAt: 'required',
       incomingMessageTimes: 'required',
+      incomingMessageIds: 'optional',
+      unreadEventsTruncated: 'optional',
+      unreadReadPositions: 'optional',
+      unreadEvents: 'optional',
       serverUnread: 'optional',
       createdAt: 'required',
       updatedAt: 'required',
@@ -140,6 +144,12 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       authorName: 'required', noticeCode: 'optional', preview: 'required', createdAt: 'required',
       threadShare: 'optional', task: 'optional',
     } satisfies ResultFields<Omit<LastMessage, 'noticeCode'> & Partial<Pick<LastMessage, 'noticeCode'>>>,
+    'result|0.groups[].unreadReadPositions[]': {
+      root: 'required', seq: 'required',
+    } satisfies ResultFields<NonNullable<Group['unreadReadPositions']>[number]>,
+    'result|0.groups[].unreadEvents[]': {
+      id: 'required', seq: 'optional', root: 'required', mentioned: 'required', listed: 'required',
+    } satisfies ResultFields<NonNullable<Group['unreadEvents']>[number]>,
     'result|0.groups[].serverUnread': {
       count: 'required', mentioned: 'required',
     } satisfies ResultFields<NonNullable<Group['serverUnread']>>,

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createServerApiClient } from '../../../desktop/src/main/serverApiClient.ts';
@@ -205,6 +205,17 @@ test('the Host roster paginates joined groups and serves the same read-only summ
   assert.equal(result.groups[0].supportsMemberAvatar, false);
   assert.equal(result.groups[0].supportsGroupAssistant, undefined);
   assert.deepEqual(result.groups[0].serverUnread, { count: 1, mentioned: false });
+  assert.deepEqual(result.groups[0].unreadReadPositions, [{ root: '', seq: '2' }]);
+  assert.deepEqual(result.groups[0].unreadEvents, [{ id: message.id, seq: '5', root: '', mentioned: false, listed: true }]);
+  const schema = findHostIpcEntry(CHANNEL).result;
+  assert.equal(checkHostIpcValue(schema, result), null);
+  for (const bad of [
+    { unreadEvents: [{ ...result.groups[0].unreadEvents[0], seq: 5 }] },
+    { unreadReadPositions: [{ root: '', seq: '2', unknown: true }] },
+    { unreadEventsTruncated: 'true' },
+  ]) {
+    assert.ok(checkHostIpcValue(schema, { ...result, groups: [{ ...result.groups[0], ...bad }] }));
+  }
   assert.equal(result.groups[1].archived, true);
   assert.equal(result.groups[1].topic, '');
   assert.equal(result.groups[1].description, '');
@@ -539,4 +550,28 @@ test('an owner change while Chat is reading drops the old group result with HTTP
     body: { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } },
   }]);
   assert.equal(h.events.at(-1)?.outcome, 'owner_scope_changed');
+});
+
+test('the Host roster reports truncation for 100 unlisted thread replies', async t => {
+  const room = makeRoom(1);
+  const h = await fixture(t, route => {
+    if (route === '/conversation-list-state') return [];
+    if (route === '/conversations') return [room];
+    if (route === `/conversations/${room.id}/snapshot`) return {
+      ...snapshot(room), cursor: '105',
+      messages: Array.from({ length: 100 }, (_, i) => ({
+        ...message, id: id(10000 + i), seq: String(105 - i), threadRootId: message.id,
+      })),
+    };
+    if (route === `/conversations/${room.id}/messages`) return [message];
+    throw new Error('Unexpected Chat read');
+  });
+  const result = await h.invoke();
+  assert.equal(result.ok, true);
+  const [group] = result.groups;
+  assert.deepEqual(group.serverUnread, { count: 0, mentioned: false });
+  assert.equal(group.unreadEventsTruncated, true);
+  assert.equal(Object.hasOwn(group, 'unreadEvents'), false);
+  assert.deepEqual(group.unreadReadPositions, [{ root: '', seq: '2' }]);
+  h.assertValidResult();
 });

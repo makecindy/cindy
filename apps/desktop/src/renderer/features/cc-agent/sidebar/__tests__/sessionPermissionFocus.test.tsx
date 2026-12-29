@@ -506,3 +506,26 @@ it.each(['remote-failed', 'local-failed', 'local-card', 'remote-card', 'read-rem
     remoteProjectsStore.removeDevice(device);
   }
 });
+
+it.each([true, false])('isolates successful runs on same-ID cards (remote unread=%s)', remoteUnread => {
+  const device = 'other-device';
+  const local = sessions[0];
+  const remote = { ...local, deviceLinkDeviceId: device };
+  remoteProjectsStore.setDeviceSessions(device, device, [remote]);
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead(device);
+  try {
+    expect(read.commit(new Map([[local.id, { ...scheduleInfo, hasUnreadRun: remoteUnread,
+      unreadRunIds: remoteUnread ? ['R'] : [] }]]))).toBe(true);
+    const view = render(<SessionAttentionUrgencyProvider urgentSessionIds={new Set()}>
+      <SessionCard {...rowProps} session={local} variant="list" hasAttentionNotification={!remoteUnread} />
+      <SessionCard {...rowProps} session={remote} variant="list" />
+    </SessionAttentionUrgencyProvider>);
+    const cards = view.container.querySelectorAll('[data-session-id="A"]');
+    expect(Array.from(cards, card => !!card.querySelector('[data-sidebar-right-status="done"]')))
+      .toEqual([!remoteUnread, remoteUnread]);
+    view.unmount();
+  } finally {
+    read.release();
+    remoteProjectsStore.removeDevice(device);
+  }
+});

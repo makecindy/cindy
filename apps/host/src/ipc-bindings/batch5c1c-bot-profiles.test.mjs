@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
-import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -187,6 +187,18 @@ test('directory IPC preserves valid private-chat topic roots and omits other roo
   }
   assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
   assert.equal(byId.has('topic-without-root'), false);
+  const topic = { ...byId.get('private-topic'), unreadCount: 1, unreadMessageIds: ['reply'],
+    unreadMessageTimes: [10], lastMessageAt: 10, lastMessagePreview: 'answer' };
+  for (const channel of [GET, LIST]) {
+    const check = extra => {
+      const value = { ...profile, sessions: [{ ...topic, ...extra }] };
+      return checkHostIpcValue(findHostIpcEntry(channel).result, channel === LIST ? [value] : value);
+    };
+    assert.equal(check({}), null);
+    assert.ok(check({ unreadMessageIds: [10] }));
+    assert.ok(check({ unreadMessageTimes: ['10'] }));
+    assert.ok(check({ extra: true }));
+  }
   h.assertShape();
 });
 
@@ -225,6 +237,8 @@ test('held directory reads keep profiles and join 5B acknowledgement without rep
   assert.equal(current.canonicalSessionId, 'canonical-task');
   assert.equal(current.lastMessagePreview, 'answer');
   assert.equal(current.unreadCount, 2, 'a later Host seed does not hide the first reply');
+  assert.deepEqual(current.unreadMessageIds.slice().sort(), ['1000', '3000']);
+  assert.deepEqual(current.unreadMessageTimes.slice().sort(), [1000, 3000]);
   assert.equal(current.pinnedAt, 2);
   assert.equal(current.avatar, legacyAvatar);
   assert.equal(current.sessions[0].runtimeSnapshot.status, 'applied');

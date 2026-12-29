@@ -121,10 +121,9 @@ export function useTeammateMarks(
       const scope = (root: string) => groupScope(group.id, root);
       if (group.serverUnread) {
         for (const event of group.unreadEvents ?? []) {
-          if (validSeq(event.seq)) {
-            groupEvidence.positions.set(groupKey(group.id, event.root, event.id),
-              { scope: scope(event.root), through: BigInt(event.seq) });
-          }
+          groupEvidence.positions.set(groupKey(group.id, event.root, event.id), {
+            scope: scope(event.root), through: validSeq(event.seq) ? BigInt(event.seq) : undefined,
+          });
         }
         for (const read of group.unreadReadPositions ?? []) {
           if (validSeq(read.seq)) groupEvidence.watermarks.set(scope(read.root), BigInt(read.seq));

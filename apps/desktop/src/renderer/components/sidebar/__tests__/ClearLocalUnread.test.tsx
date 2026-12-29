@@ -338,3 +338,21 @@ it('attaches a later verified position before a partial read and replay', () => 
   act(() => batch.undo());
   expect(screen.getByRole('status').textContent).toBe('B');
 });
+
+it.each(['4', '5'])('retains a confirmed watermark %s across unmount until the reply position arrives', seq => {
+  function Thread({ read }: { read: boolean }) {
+    const unread = read
+      ? { count: 0, mentioned: false, readSequence: seq }
+      : { count: 1, mentioned: false, events: [{ id: '0', seq: '5', mentioned: false }] };
+    const marks = useThreadMarks('group', 'root', unread);
+    return <output>{marks.count}</output>;
+  }
+  const list = render(<GroupList size={1} />);
+  const batch = hide();
+  expect(batch.cleared).toBe(1);
+  list.unmount();
+  render(<Thread read />).unmount();
+  render(<Thread read={false} />);
+  act(() => batch.undo());
+  expect(screen.getByRole('status').textContent).toBe(seq === '5' ? '0' : '1');
+});

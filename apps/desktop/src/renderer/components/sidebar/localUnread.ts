@@ -4,11 +4,12 @@ import { observeLocalReads, ownerKey, type UnreadSnapshot } from '@/lib/unreadSn
 export { unreadSnapshot } from '@/lib/unreadSnapshot';
 
 export type UnreadItems = ReadonlyMap<string, string | null>;
+type Position = { scope: string; through?: bigint };
 export type ReadEvidence = {
-  positions: Map<string, { scope: string; through: bigint }>;
+  positions: Map<string, Position>;
   watermarks: Map<string, bigint>;
 };
-type Mark = { version: string; batch: symbol; position?: { scope: string; through: bigint } };
+type Mark = { version: string; batch: symbol; position?: Position; pendingRead?: bigint };
 const active = new Map<symbol, { items: UnreadItems; evidence?: ReadEvidence }>();
 const listeners = new Set<() => void>();
 let hidden: ReadonlyMap<string, Mark> = new Map();
@@ -54,14 +55,25 @@ export function useLocalUnreadSource(
     if (!evidence || !hidden.size) return;
     for (const [key, position] of evidence.positions) {
       const mark = hidden.get(key);
-      if (mark && mark.version === items.get(key)) mark.position ??= position;
+      if (!mark || mark.version !== items.get(key)) continue;
+      if (!mark.position || (mark.position.scope === position.scope && mark.position.through === undefined)) {
+        mark.position = position;
+        if (position.through !== undefined && mark.pendingRead !== undefined && mark.pendingRead >= position.through) {
+          readMarks.add(mark);
+        }
+      }
     }
     if (!evidence.watermarks.size) return;
     for (const mark of hidden.values()) {
       if (!mark.position || readMarks.has(mark)) continue;
       const { scope, through } = mark.position;
       const read = evidence.watermarks.get(scope);
-      if (read !== undefined && read >= through) readMarks.add(mark);
+      if (read === undefined) continue;
+      if (through !== undefined) {
+        if (read >= through) readMarks.add(mark);
+      } else if (mark.pendingRead === undefined || read > mark.pendingRead) {
+        mark.pendingRead = read;
+      }
     }
   }, [items, owner, source, stamp, evidence]);
   useLayoutEffect(() => {
@@ -80,7 +92,8 @@ export function clearLocalUnread() {
     for (const [key, version] of items) {
       const prior = events.get(key);
       if (prior) {
-        prior.position ??= evidence?.positions.get(key);
+        const position = evidence?.positions.get(key);
+        if (prior.position?.through === undefined && position) prior.position = position;
         if (prior.version !== version) prior.version = null;
       } else {
         events.set(key, { position: evidence?.positions.get(key), version });
