@@ -31,7 +31,10 @@ export function spawnWindowsBackgroundProcess(
 }
 
 function environment(env: NodeJS.ProcessEnv): string[] {
-  return Object.entries(env).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`);
+  const entries = Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined);
+  const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+  if (systemRoot !== undefined && !entries.some(([key]) => key.toLowerCase() === 'systemroot')) entries.push(['SystemRoot', systemRoot]);
+  return entries.map(([key, value]) => `${key}=${value}`);
 }
 
 export function spawnWindowsJobProcess(options: {

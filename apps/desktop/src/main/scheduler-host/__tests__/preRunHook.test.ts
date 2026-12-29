@@ -139,6 +139,39 @@ describe('executePreRunHook', () => {
         stdout: 'x'.repeat(8192), stdoutTruncated: true, stderr: '\uFFFD', stderrTruncated: false,
       });
     });
+
+    it.runIf(process.platform === 'win32')('decodes split GB18030 cmd.exe stderr without mojibake on Windows shell hooks', async () => {
+      const gbkStderr = Buffer.from([
+        0x27, 0x6e, 0x6f, 0x64, 0x65, 0x27, 0x20,
+        0xb2, 0xbb, 0xca, 0xc7, 0xc4, 0xda, 0xb2, 0xbf, 0xbb, 0xf2, 0xcd, 0xe2, 0xb2, 0xbf, 0xc3, 0xfc, 0xc1, 0xee,
+      ]);
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      spawnOverride.fn = () => {
+        queueMicrotask(() => {
+          child.stderr.emit('data', gbkStderr.subarray(0, 8));
+          child.stderr.emit('data', gbkStderr.subarray(8));
+          child.emit('exit', 1, null);
+          child.emit('close', 1);
+        });
+        return child as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      };
+      const scopedHandle = (() => ({
+        child: spawnOverride.fn!(process.execPath, [], {}),
+        scopeEmpty: () => true,
+        terminate: (done: (confirmed: boolean) => void) => { done(true); return true; },
+      })) as unknown as NonNullable<typeof jobOverride.fn>;
+      jobOverride.fn = scopedHandle;
+      scopedOverride.fn = scopedHandle as unknown as typeof scopedOverride.fn;
+      try {
+        const result = await executePreRunHook({ command: 'echo check', stdinPayload: payload });
+        expect(result.stderr).toBe("'node' 不是内部或外部命令");
+        expect(formatPreRunHookFailure(result)).toContain("'node' 不是内部或外部命令");
+      } finally {
+        spawnOverride.fn = null;
+        jobOverride.fn = null;
+        scopedOverride.fn = null;
+      }
+    });
   });
 
   it.each([0, 1, 2])('only successful exits can attest healthy checks (exit %s)', async (exitCode) => {

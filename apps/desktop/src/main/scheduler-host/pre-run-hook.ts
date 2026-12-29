@@ -1,4 +1,4 @@
-import { captureExecutionPath } from '../commands/shellCommandExecutor.js';
+import { captureExecutionPath, decodeOutputBuffer } from '../commands/shellCommandExecutor.js';
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
@@ -29,6 +29,7 @@ export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript
 }
 
 const OUTPUT_CAP = 8 * 1024;
+const RAW_OUTPUT_BYTE_CAP = OUTPUT_CAP * 4 + 4;
 const preRunHookTimeoutGate = createSleepTimeoutGate('scheduler-pre-run-hook');
 
 export type { PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
@@ -59,9 +60,79 @@ function resolveHookCommand(command: string): string {
   return command;
 }
 
-const NODE_BINARY_NAME = process.platform === 'win32' ? 'node.exe' : 'node';
+const BARE_NODE_PREFIX = /^node\s+/i;
+const WIN32_DEFAULT_NODE_EXTS = ['.com', '.exe', '.bat', '.cmd'] as const;
+const WIN32_ALLOWED_NODE_EXTS = new Set<string>(WIN32_DEFAULT_NODE_EXTS);
+const MISSING_HOOK_NODE_ERROR =
+  'Node.js 18+ is required on PATH to run this pre-run check. Install Node.js 18+, add its executable directory to the PATH used to launch Cindy, and restart Cindy.';
 const NODE_LOOKUP_CACHE_TTL_MS = 60_000;
 const nodePathLookupCache = new Map<string, { executable: string | undefined; checkedAt: number }>();
+
+function resolvePathEnvKey(env: NodeJS.ProcessEnv): string {
+  if (typeof env.PATH === 'string' && Object.prototype.hasOwnProperty.call(env, 'PATH')) return 'PATH';
+  if (process.platform === 'win32') {
+    if (typeof env.Path === 'string' && Object.prototype.hasOwnProperty.call(env, 'Path')) return 'Path';
+    const matched = Object.keys(env).find(key => key.toUpperCase() === 'PATH' && typeof env[key] === 'string');
+    if (matched) return matched;
+  }
+  return Object.prototype.hasOwnProperty.call(env, 'PATH')
+    ? 'PATH'
+    : Object.prototype.hasOwnProperty.call(env, 'Path')
+      ? 'Path'
+      : 'PATH';
+}
+
+function resolveNodeBinaryNames(env: NodeJS.ProcessEnv): readonly string[] {
+  if (process.platform !== 'win32') return ['node'];
+  const raw = typeof env.PATHEXT === 'string' && Object.prototype.hasOwnProperty.call(env, 'PATHEXT')
+    ? env.PATHEXT
+    : Object.entries(env).find(([key, value]) => key.toUpperCase() === 'PATHEXT' && typeof value === 'string')?.[1];
+  if (!raw?.trim()) return WIN32_DEFAULT_NODE_EXTS.map(ext => `node${ext}`);
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const token of raw.split(';')) {
+    const ext = token.trim().toLowerCase();
+    if (!WIN32_ALLOWED_NODE_EXTS.has(ext) || seen.has(ext)) continue;
+    seen.add(ext);
+    names.push(`node${ext}`);
+  }
+  return names;
+}
+
+function createRawOutputCollector(): {
+  push(chunk: Buffer): void;
+  finish(): { text: string; truncated: boolean };
+} {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  let rawTruncated = false;
+  return {
+    push(chunk: Buffer) {
+      if (rawTruncated || chunk.length === 0) return;
+      const remaining = RAW_OUTPUT_BYTE_CAP - bytes;
+      if (remaining <= 0) {
+        rawTruncated = true;
+        return;
+      }
+      if (chunk.length > remaining) {
+        chunks.push(chunk.subarray(0, remaining));
+        bytes += remaining;
+        rawTruncated = true;
+        return;
+      }
+      chunks.push(chunk);
+      bytes += chunk.length;
+    },
+    finish() {
+      if (chunks.length === 0) return { text: '', truncated: rawTruncated };
+      const decoded = decodeOutputBuffer(Buffer.concat(chunks), rawTruncated, 'win32');
+      if (decoded.length > OUTPUT_CAP) {
+        return { text: decoded.slice(0, OUTPUT_CAP), truncated: true };
+      }
+      return { text: decoded, truncated: rawTruncated };
+    },
+  };
+}
 
 async function isExecutableFile(file: string): Promise<boolean> {
   try {
@@ -73,14 +144,52 @@ async function isExecutableFile(file: string): Promise<boolean> {
   }
 }
 
-async function findExecutableInDirs(dirs: Iterable<string>, binary: string): Promise<string | undefined> {
+function normalizePathEntryDir(rawDir: string): string {
+  return process.platform === 'win32'
+    ? rawDir.trim().replace(/^"|"$/g, '').trim()
+    : rawDir.replace(/^"|"$/g, '');
+}
+
+async function findExecutableInDirs(
+  dirs: Iterable<string>,
+  binaries: string | readonly string[],
+): Promise<string | undefined> {
+  const candidates = typeof binaries === 'string' ? [binaries] : binaries;
+  if (candidates.length === 0) return undefined;
   for (const rawDir of dirs) {
-    const directory = rawDir.replace(/^"|"$/g, '');
+    const directory = normalizePathEntryDir(rawDir);
     if (!directory || !path.isAbsolute(directory)) continue;
-    const file = path.join(directory, binary);
-    if (await isExecutableFile(file)) return file;
+    for (const binary of candidates) {
+      const file = path.join(directory, binary);
+      if (await isExecutableFile(file)) return file;
+    }
   }
   return undefined;
+}
+
+async function findWin32ShellNodeInWorkingDir(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  if (process.platform !== 'win32' || !cwd) return undefined;
+  const binaries = resolveNodeBinaryNames(env);
+  if (binaries.length === 0) return undefined;
+  const resolvedCwd = path.resolve(cwd);
+  const dirs: string[] = [resolvedCwd];
+  const seen = new Set<string>([resolvedCwd.toLowerCase()]);
+  const pathVal = env[resolvePathEnvKey(env)] ?? '';
+  for (const rawDir of pathVal.split(path.delimiter)) {
+    const directory = normalizePathEntryDir(rawDir);
+    if (!directory) continue;
+    const isDriveRelative = /^[\\/](?![\\/])/.test(directory);
+    if (path.isAbsolute(directory) && !isDriveRelative) continue;
+    const resolvedDir = path.resolve(resolvedCwd, directory);
+    const key = resolvedDir.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dirs.push(resolvedDir);
+  }
+  return findExecutableInDirs(dirs, binaries);
 }
 
 function parseSemverTuple(name: string): [number, number, number] {
@@ -130,39 +239,38 @@ export async function legacyNodeExecutable(
   options?: { fallbackDirs?: readonly string[] },
 ): Promise<string | undefined> {
   if (!process.versions.electron) return process.execPath;
-  const pathVal = env.PATH ?? env.Path ?? '';
-  const fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), NODE_BINARY_NAME);
+  const pathVal = env[resolvePathEnvKey(env)] ?? '';
+  const binaries = resolveNodeBinaryNames(env);
+  const fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), binaries);
   if (fromPath) return fromPath;
   const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
-  return findExecutableInDirs(fallbacks, NODE_BINARY_NAME);
+  return findExecutableInDirs(fallbacks, binaries);
 }
 
 export async function resolveHookNodeEnv(
   env: NodeJS.ProcessEnv,
   options?: { legacy?: boolean; webhookHealthy?: boolean; prGate?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
 ): Promise<{ env: NodeJS.ProcessEnv; executable?: string }> {
-  const pathKey = Object.prototype.hasOwnProperty.call(env, 'PATH')
-    ? 'PATH'
-    : Object.prototype.hasOwnProperty.call(env, 'Path')
-      ? 'Path'
-      : 'PATH';
+  const pathKey = resolvePathEnvKey(env);
   const pathVal = env[pathKey] ?? '';
+  const binaries = resolveNodeBinaryNames(env);
+  const cacheKey = process.platform === 'win32' ? `${pathVal}\0${binaries.join('\0')}` : pathVal;
   const now = Date.now();
   const useCache = !options?.fallbackDirs && !options?.skipCache;
   let fromPath: string | undefined;
   let cachedHit = false;
   if (useCache) {
-    const cached = nodePathLookupCache.get(pathVal);
+    const cached = nodePathLookupCache.get(cacheKey);
     if (cached && now - cached.checkedAt < NODE_LOOKUP_CACHE_TTL_MS) {
       fromPath = cached.executable;
       cachedHit = true;
     }
   }
   if (!cachedHit) {
-    fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), NODE_BINARY_NAME);
-    if (useCache) {
+    fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), binaries);
+    if (useCache && fromPath) {
       if (nodePathLookupCache.size > 32) nodePathLookupCache.clear();
-      nodePathLookupCache.set(pathVal, { executable: fromPath, checkedAt: now });
+      nodePathLookupCache.set(cacheKey, { executable: fromPath, checkedAt: now });
     }
   }
   const prGate = options?.prGate && process.platform !== 'win32';
@@ -175,10 +283,10 @@ export async function resolveHookNodeEnv(
       executable = process.execPath;
     } else {
       const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(prGate ? prHome : env.HOME || os.homedir());
-      executable = await findExecutableInDirs(fallbacks, NODE_BINARY_NAME);
+      executable = await findExecutableInDirs(fallbacks, binaries);
     }
     if (!executable && localRoot) {
-      executable = await findExecutableInDirs([path.join(localRoot, 'node', 'bin'), path.join(localRoot, 'bin')], NODE_BINARY_NAME);
+      executable = await findExecutableInDirs([path.join(localRoot, 'node', 'bin'), path.join(localRoot, 'bin')], binaries);
     }
     if (executable) {
       const dir = path.dirname(executable);
@@ -530,8 +638,12 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let aborted = false;
     let stdoutTruncated = false;
     let stderrTruncated = false;
+    const useWin32ShellDecoder = !nodeScript && process.platform === 'win32';
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
+    const stdoutRaw = useWin32ShellDecoder ? createRawOutputCollector() : undefined;
+    const stderrRaw = useWin32ShellDecoder ? createRawOutputCollector() : undefined;
+    let resolvedExecutable: string | undefined;
     const appendStdout = (text: string) => {
       if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
       stdout = capAppendBase(stdout, text, OUTPUT_CAP);
@@ -562,8 +674,17 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         forceSettleTimer = undefined;
       }
       input.signal?.removeEventListener('abort', onAbort);
-      appendStdout(stdoutDecoder.end());
-      appendStderr(stderrDecoder.end());
+      if (stdoutRaw && stderrRaw) {
+        const out = stdoutRaw.finish();
+        const errOut = stderrRaw.finish();
+        stdout = out.text;
+        stdoutTruncated = out.truncated;
+        stderr = errOut.text;
+        stderrTruncated = errOut.truncated;
+      } else {
+        appendStdout(stdoutDecoder.end());
+        appendStderr(stderrDecoder.end());
+      }
       const exitCode = partial.exitCode;
       const status = aborted
         ? 'aborted'
@@ -586,6 +707,16 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       const safeStderr = status === 'aborted' ? '' : stderr;
       const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
       const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
+      const missingBareNode =
+        !nodeScript &&
+        !legacy &&
+        process.platform === 'win32' &&
+        status === 'failed' &&
+        !partial.spawnError &&
+        exitCode === 1 &&
+        !safeStdout.trim() &&
+        BARE_NODE_PREFIX.test(input.command.trim()) &&
+        !resolvedExecutable;
       const diagnosis = status === 'failed' && !safeStdoutTruncated ? parsePrCheckOutput(safeStdout) : undefined;
       const nextCheckAt = status === 'skipped' && !safeStdoutTruncated ? parseNextCheckAt(safeStdout, now) : undefined;
       resolve({
@@ -613,9 +744,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           partial.spawnError ?? partial.cleanupError ??
           (timedOut
             ? `pre-run hook timed out after ${timeoutMs ?? 0}ms`
-            : !aborted && exitCode === null
-              ? 'pre-run hook exited without a valid result'
-              : undefined),
+            : missingBareNode
+              ? MISSING_HOOK_NODE_ERROR
+              : !aborted && exitCode === null
+                ? 'pre-run hook exited without a valid result'
+                : undefined),
       });
     };
 
@@ -670,6 +803,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       }
       try {
         assertSchedulerProcessScopeOpen();
+        resolvedExecutable = resolvedEnv.executable;
         if (legacy && !resolvedEnv.executable) throw new Error('xdt-node requires a Node executable on PATH');
         const nodeScriptEnv = webhookHealthy
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
@@ -691,7 +825,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
       const child = 'child' in spawned ? spawned.child : spawned;
       child.stdout?.on('data', (chunk: Buffer) => {
-        appendStdout(stdoutDecoder.write(chunk));
+        if (stdoutRaw) stdoutRaw.push(chunk);
+        else appendStdout(stdoutDecoder.write(chunk));
 
         const lines = chunk.toString('latin1').split('\n');
         for (const [index, part] of lines.entries()) {
@@ -708,7 +843,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         }
       });
       child.stderr?.on('data', (chunk: Buffer) => {
-        appendStderr(stderrDecoder.write(chunk));
+        if (stderrRaw) stderrRaw.push(chunk);
+        else appendStderr(stderrDecoder.write(chunk));
       });
       const scoped = 'child' in spawned || !(nodeScript && process.versions.electron);
       const owner = ownProcess(spawned, { scoped });
@@ -786,6 +922,29 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         },
       );
     };
+    const resolveEffectiveExecutable = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+      if (settled || aborted || timedOut) return;
+      if (
+        !nodeScript &&
+        !legacy &&
+        process.platform === 'win32' &&
+        !resolvedEnv.executable &&
+        BARE_NODE_PREFIX.test(input.command.trim())
+      ) {
+        void findWin32ShellNodeInWorkingDir(effectiveCwd, resolvedEnv.env).then(
+          (cwdExecutable) => {
+            if (settled || aborted || timedOut) return;
+            spawnNow(cwdExecutable ? { ...resolvedEnv, executable: cwdExecutable } : resolvedEnv);
+          },
+          () => {
+            if (settled || aborted || timedOut) return;
+            spawnNow(resolvedEnv);
+          },
+        );
+        return;
+      }
+      spawnNow(resolvedEnv);
+    };
     const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       if (explicitCwd) {
@@ -798,11 +957,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
             settle({ exitCode: null, spawnError: cwdError });
             return;
           }
-          spawnNow(resolvedEnv);
+          resolveEffectiveExecutable(resolvedEnv);
         });
         return;
       }
-      spawnNow(resolvedEnv);
+      resolveEffectiveExecutable(resolvedEnv);
     };
     if (nodeScript) {
       start({ env });

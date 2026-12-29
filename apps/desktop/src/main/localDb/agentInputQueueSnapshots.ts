@@ -7,7 +7,7 @@ import { agentInputQueueSnapshots, messages, sessions } from './schema';
 import { nonTerminalBoundaryMessageSql } from './sessionTerminal.js';
 import { createLogger } from '../logger';
 import {
-  isUncertainPeerSteerItem,
+  isUncertainIsolatedQueueItem,
   sanitizeQueuedMessageForPersistence,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
@@ -63,6 +63,10 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
     return;
   }
   return isRestorableQueuedMessage(value) ? withoutSnapshotMetadata(value) : undefined;
+}
+
+export function hasRestorableQueueSnapshotItem(value: unknown): boolean {
+  return !!readSnapshotItem(value);
 }
 
 function isQueuedMessageShape(value: unknown): value is AgentInputQueuedMessage {
@@ -285,7 +289,7 @@ export async function readInputDeliveryReceipts(
   const provisional = new Set<string>();
   for (const value of raw) {
     const item = readDeliveryReceiptPendingItem(value);
-    if (!item || isUncertainPeerSteerItem(item)) continue;
+    if (!item || isUncertainIsolatedQueueItem(item)) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
     if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
@@ -520,6 +524,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
                IN ('claude-code', 'codex', 'pi', 'acp')
            AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
            AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.steerState'), '') <> 'uncertain'
+           AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.deliveryState'), '') <> 'uncertain'
          ELSE 0 END
        )
        AND NOT EXISTS (
@@ -819,8 +824,17 @@ export async function readPersistedInputReceiptStates(
       result.set(row.clientId, 'accepted');
     }
   }
+  const owner = getCurrentDbClientSnapshot();
+  const key = owner ? queueKey(owner, sessionId) : null;
+  const cancelledSet = key ? cancelledDeliveryIds.get(key) : undefined;
+  const pendingMap = key ? pendingCancellations.get(key) : undefined;
   for (const clientId of clientIds) {
-    if (!result.has(clientId)) result.set(clientId, 'absent');
+    if (!result.has(clientId)) {
+      result.set(
+        clientId,
+        cancelledSet?.has(clientId) || pendingMap?.has(clientId) ? 'removed' : 'absent',
+      );
+    }
   }
   return result;
 }

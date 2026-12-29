@@ -128,7 +128,6 @@ import {
   botGroupSidebarSessionId,
   dmThreadTopicKey,
   formatGroupThreadTabTitle,
-  formatTopicTabTitle,
   groupThreadListTopicKey,
   groupThreadTopicKey,
   hydrateDmThreadTabState,
@@ -1385,7 +1384,6 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
 
     expect(formatGroupThreadTabTitle({ root: root({ deleted: true, content: '已删除' }), members, t: zhT })).toBeUndefined();
 
-    expect(formatTopicTabTitle('# [发布清单](https://example.com) **最终版**')).toBe('发布清单 最终版');
     expect(
       formatGroupThreadTabTitle({
         root: root({
