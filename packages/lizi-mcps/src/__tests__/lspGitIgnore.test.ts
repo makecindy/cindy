@@ -133,6 +133,20 @@ describe('filterGitIgnoredUris', () => {
     expect(git).toHaveBeenCalledTimes(b.startsWith('other/') ? 3 : 2);
   });
 
+  it.each(['.', 'app'])('anchors repeated submodule names to the checkout root from %s', async (dir) => {
+    const repo = path.join(root, 'lib', 'repo');
+    mkdirSync(path.join(repo, 'app'), { recursive: true });
+    init(repo);
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', '160000,' + '1'.repeat(40) + ',lib'], {
+      cwd: repo, windowsHide: true,
+    });
+    const files = Array.from({ length: 8 }, (_, i) => uri(`lib/repo/lib/pkg-${i}/lib/file.ts`));
+    const ignored = uri('lib/repo/vendor/generated.ts');
+    expect(await filterGitIgnoredUris(path.join(repo, dir), [...files, ignored])).toEqual(new Set([ignored]));
+    expect(git.mock.calls.filter(([, args]) => args[0] === 'check-ignore')).toHaveLength(2);
+    expect(git.mock.calls.filter(([, args]) => args[0] === 'rev-parse')).toHaveLength(1);
+  });
+
   it('retains all paths when nothing matches, outside Git or with no Git executable', async () => {
     const files = [uri('a.ts')];
     expect(await filterGitIgnoredUris(root, [])).toEqual(new Set());

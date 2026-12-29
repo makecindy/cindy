@@ -218,6 +218,29 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
   const uriToAbs = new Map<string, string>();
   let root: string | null | undefined;
   let alias: string | null = null;
+  async function checkoutRoot() {
+    if (root === undefined) {
+      root = await gitRoot(workdir);
+      if (root) alias = await checkoutAlias(workdir, root);
+    }
+    return root;
+  }
+
+  async function submodulePrefix(rejected: string, modulePath: string): Promise<string | null> {
+    if (!modulePath) return null;
+    const segment = path.sep + modulePath.split('/').join(path.sep) + path.sep;
+    const index = rejected.indexOf(segment);
+    if (index < 0) return null;
+    if (index === rejected.lastIndexOf(segment)) return rejected.slice(0, index + segment.length);
+    const repo = await checkoutRoot();
+    for (const base of [repo, alias]) {
+      if (!base) continue;
+      const prefix = path.join(base, modulePath) + path.sep;
+      if (rejected.startsWith(prefix)) return prefix;
+    }
+    return null;
+  }
+
   for (const uri of uris) {
     if (!uri || uriToAbs.has(uri)) continue;
     let abs = uriToPath(uri);
@@ -225,16 +248,13 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
     const relative = path.relative(workdir, abs);
     if (!relative || path.isAbsolute(relative)) continue;
     if (outside(relative)) {
-      if (root === undefined) {
-        root = await gitRoot(workdir);
-        if (root) alias = await checkoutAlias(workdir, root);
-      }
-      if (!root) continue;
+      const repo = root === undefined ? await checkoutRoot() : root;
+      if (!repo) continue;
       if (alias) {
         const fromAlias = path.relative(alias, abs);
-        if (!outside(fromAlias)) abs = path.join(root, fromAlias);
+        if (!outside(fromAlias)) abs = path.join(repo, fromAlias);
       }
-      if (outside(path.relative(root, abs))) continue;
+      if (outside(path.relative(repo, abs))) continue;
     }
     uriToAbs.set(uri, abs);
   }
@@ -246,14 +266,14 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
     const size = Buffer.byteLength(file) + 1;
     if (size > MAX_IGNORE_BYTES) continue;
     if (bytes + size > MAX_IGNORE_BYTES) {
-      await runGitCheckIgnore(workdir, batch, ignoredAbs);
+      await runGitCheckIgnore(workdir, batch, ignoredAbs, submodulePrefix);
       batch = [];
       bytes = 0;
     }
     batch.push(file);
     bytes += size;
   }
-  if (batch.length) await runGitCheckIgnore(workdir, batch, ignoredAbs);
+  if (batch.length) await runGitCheckIgnore(workdir, batch, ignoredAbs, submodulePrefix);
 
   const ignoredUris = new Set<string>();
   for (const [uri, abs] of uriToAbs) {
@@ -262,7 +282,13 @@ export async function filterGitIgnoredUris(workdir: string, uris: string[]): Pro
   return ignoredUris;
 }
 
-function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string>, retry = true): Promise<void> {
+function runGitCheckIgnore(
+  workdir: string,
+  batch: string[],
+  ignored: Set<string>,
+  submodulePrefix: (rejected: string, modulePath: string) => Promise<string | null>,
+  retry = true,
+): Promise<void> {
   return new Promise<void>((resolve) => {
     let failed = false;
     let stdinClosedEarly = false;
@@ -281,11 +307,10 @@ function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string
             const marker = `'${rejected}' is in submodule '`;
             const start = message.indexOf(marker);
             const modulePath = start < 0 ? '' : message.slice(start + marker.length, message.lastIndexOf("'"));
-            const segment = path.sep + modulePath.split('/').join(path.sep) + path.sep;
-            const index = modulePath ? rejected.lastIndexOf(segment) : -1;
-            const prefix = index < 0 ? null : rejected.slice(0, index + segment.length);
-            const remaining = batch.filter((file) => prefix ? !file.startsWith(prefix) : file !== rejected);
-            resolve(remaining.length ? runGitCheckIgnore(workdir, remaining, ignored, prefix !== null) : undefined);
+            resolve(submodulePrefix(rejected, modulePath).then((prefix) => {
+              const remaining = batch.filter((file) => prefix ? !file.startsWith(prefix) : file !== rejected);
+              if (remaining.length) return runGitCheckIgnore(workdir, remaining, ignored, submodulePrefix, prefix !== null);
+            }));
             return;
           }
         }
