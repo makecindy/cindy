@@ -130,6 +130,7 @@ function makeHarness(opts?: {
   peerResetReadRetry?: ConstructorParameters<typeof DeviceLinkClient>[0]['peerResetReadRetry'];
   invokeMetrics?: ConstructorParameters<typeof DeviceLinkClient>[0]['invokeMetrics'];
   frameAuth?: ConstructorParameters<typeof DeviceLinkClient>[0]['frameAuth'];
+  waitUntilOnlineAllowed?: () => boolean;
   transportAllowed?: () => boolean;
   retainDirectPathsOnRelayLoss?: boolean;
   directRuntime?: DirectRuntime;
@@ -159,6 +160,7 @@ function makeHarness(opts?: {
     backoffOfflineLinkOpen: opts?.backoffOfflineLinkOpen,
     invokeMetrics: opts?.invokeMetrics,
     frameAuth: opts?.frameAuth,
+    waitUntilOnlineAllowed: opts?.waitUntilOnlineAllowed,
     transportAllowed: opts?.transportAllowed,
     retainDirectPathsOnRelayLoss: opts?.retainDirectPathsOnRelayLoss,
     directRuntime: opts?.directRuntime,
@@ -9079,6 +9081,57 @@ describe('DeviceLinkClient', () => {
     const h = makeHarness();
     await expect(h.client.waitUntilOnline(50)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
     expect(h.sockets.length).toBe(0);
+  });
+
+  it('waitUntilOnline:waitUntilOnlineAllowed 返回 false 且未上线时立即 NOT_CONNECTED，且已上线与退避重连循环不受抑制', async () => {
+    vi.useFakeTimers();
+    let allowed = false;
+    let blockSocket = true;
+    const warn = vi.fn();
+    const debug = vi.fn();
+    const h = makeHarness({
+      waitUntilOnlineAllowed: () => allowed,
+      logger: { debug, info: vi.fn(), warn, error: vi.fn() },
+      beforeSocket: () => {
+        if (blockSocket) throw Object.assign(new Error('LOCAL_PARKED'), { retryAt: Date.now() + 60_000, quietBackoff: true });
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(h.client.waitUntilOnline(5_000)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      expect(h.sockets.length).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+
+      allowed = true;
+      blockSocket = false;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(h.sockets.length).toBe(1);
+      h.current().ack();
+      expect(h.client.getStatus()).toBe('online');
+
+      allowed = false;
+      await expect(h.client.waitUntilOnline(50)).resolves.toBeUndefined();
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('transportAllowed 初始为 false 且仅在 createWebSocket 内置为 true 时仍可达 socket 工厂并上线', async () => {
+    let encrypted = false;
+    const h = makeHarness({
+      transportAllowed: () => encrypted,
+      beforeSocket: () => { encrypted = true; },
+    });
+    h.client.start();
+    const waiting = h.client.waitUntilOnline(1_000);
+    await tick();
+    expect(h.sockets.length).toBe(1);
+    h.current().ack();
+    await expect(waiting).resolves.toBeUndefined();
+    expect(h.client.getStatus()).toBe('online');
+    h.client.stop();
   });
 
   it('默认行为(桌面)不受影响:不调用 connectNow/waitUntilOnline 时,断线仍按退避不提前重连', async () => {
