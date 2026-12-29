@@ -670,7 +670,7 @@ export function createTurnRunner(
   deps: ImTurnRunnerDeps = {},
 ): ImTurnRunner {
   const { im, output, ui, channel } = adapter;
-  const runtime = readImRuntimePorts();
+  const runtime: ImRuntimePorts & { isExecutionPaused?(sessionId: string): boolean } = readImRuntimePorts();
   const { persistUserMessage, enqueueDurableWrite, redactToolInputForUntrustedBoundary, resolveImageUrl, translate: t } = runtime;
   const { pendingHandoff: agentHandoffPending, readGatewayKey: readXdGatewayApiKey } = runtime;
   const {
@@ -3278,7 +3278,10 @@ export function createTurnRunner(
   }
 
   function advanceMemberAnswers(state: SessionState): void {
-    if (state.memberAnswers?.advance(state.memberDispatch?.rowId)) armDispatchRetry(state, state.userId);
+    if (!state.memberAnswers) return;
+    const waiting = runtime.isExecutionPaused?.(state.makerSession.id)
+      ? state.memberAnswers.has() : state.memberAnswers.advance(state.memberDispatch?.rowId);
+    if (waiting) armDispatchRetry(state, state.userId);
   }
 
   function waitsForMemberDispatch(state: SessionState, item: QueuedSend): boolean {
@@ -3317,14 +3320,15 @@ export function createTurnRunner(
       && !queue.slice(0, index).some(earlier => earlier.turn.questionRespondentId === item.independentMember));
     const scope = next?.channelToolScope;
     if (!next?.independentMember || scope?.channel !== 'feishu' || (!active && !next.memberContinuation)) return;
-    if (state.memberAnswers?.has()) return armDispatchRetry(state, state.userId);
     const parent = state.makerSession;
+    const paused = () => runtime.isExecutionPaused?.(parent.id);
+    if (paused() || state.memberAnswers?.has()) return armDispatchRetry(state, state.userId);
     const origin = active?.overloadRetryItem?.channelToolScope;
     if (active && !sameGroupRoute(origin, scope)) return;
     const account = next.queuedFor ? next.queuedFor.account : captureImAccountGeneration();
     const current = () => account !== null && isImAccountGenerationCurrent(account)
       && sessionStates.get(parent.id) === state && state.makerSession === parent && !state.disposalIntent
-      && state.queue[0] === active && allowed() && state.sendQueue.includes(next)
+      && state.queue[0] === active && allowed() && !paused() && state.sendQueue.includes(next)
       && !next.claim && (!next.queuedFor || next.queuedFor.session === parent)
       && !companionBotIdFor(scope.botId, scope.laneUserId);
     if (!current()) return;
@@ -3400,7 +3404,7 @@ export function createTurnRunner(
       log.warn('Feishu member queue preparation failed', { stage, reason: normalizeSendError(err).reason });
     }).finally(() => {
       if (next.groupParent) return;
-      if (!next.memberContinuation || !active || (state.queue[0] === active && allowed())) {
+      if (!paused() && (!next.memberContinuation || !active || (state.queue[0] === active && allowed()))) {
         next.independentMember = undefined;
         next.memberContinuation = undefined;
       }
@@ -3425,6 +3429,7 @@ export function createTurnRunner(
       return;
     }
     const next = state.sendQueue[0];
+    if (next.groupParent && runtime.isExecutionPaused?.(next.groupParent.makerSession.id)) return armDispatchRetry(state, userId);
     if (next.memberContinuation) {
       if (state.memberDispatch) return;
       if (state.memberAnswers?.has()) return armDispatchRetry(state, userId);
@@ -3462,10 +3467,10 @@ export function createTurnRunner(
     }
     state.sendQueue.shift();
     void dispatchQueuedSend(state, userId, next).catch((err) => {
-      if (next.groupParent && !state.queue.includes(next.turn)) settleTurnTerminal(next.turn);
       const msg = err instanceof Error ? err.message : String(err);
       if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
+      if (next.groupParent && !state.queue.includes(next.turn)) settleTurnTerminal(next.turn);
     });
   }
 
@@ -6761,21 +6766,21 @@ export function createTurnRunner(
     if (state.sendQueue.length === 0) return;
     const dropped = state.sendQueue.splice(0, state.sendQueue.length);
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
-    for (const item of dropped) {
-      if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
-      dropPendingSend(item);
-    }
+    dropPendingSends(dropped, retiring);
   }
 
-  function dropPendingSend(item: QueuedSend): void {
-    if (item.groupParent) {
-      if (item.claim?.phase === 'claimed') settleClaim(item, 'SESSION_CLOSED');
-      item.turn.terminalKind = 'aborted';
-      settleTurnTerminal(item.turn);
+  function dropPendingSends(dropped: QueuedSend[], retiring = false): void {
+    for (const item of dropped) {
+      if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
+      endOutboundTurnFor(item.turn);
+      releaseAttachedImTurnHeadless(item.turn);
+      void cancelAckReaction(item.turn);
+      if (item.groupParent) {
+        if (item.claim) settleClaim(item, 'SESSION_CLOSED');
+        item.turn.terminalKind = 'aborted';
+        settleTurnTerminal(item.turn);
+      }
     }
-    endOutboundTurnFor(item.turn);
-    releaseAttachedImTurnHeadless(item.turn);
-    void cancelAckReaction(item.turn);
   }
 
   function clearQueuedTurnTimers(state: SessionState): void {
@@ -7036,8 +7041,7 @@ export function createTurnRunner(
     }
     const index = member.sendQueue.indexOf(dispatch);
     if (index < 0) return;
-    member.sendQueue.splice(index, 1);
-    dropPendingSend(dispatch);
+    dropPendingSends(member.sendQueue.splice(index, 1));
     return { droppedQueued: 1 };
   }
 

@@ -10281,6 +10281,37 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(member)).toBeNull());
     });
 
+    it('keeps the member queued when the group pauses during lookup and dispatches once on resume', async () => {
+      const { primary, member, send, permission, decisions, findMember } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'request-a');
+      await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+      const runtime: ReturnType<typeof readImRuntimePorts> & { isExecutionPaused?(id: string): boolean } = readImRuntimePorts();
+      const previous = runtime.isExecutionPaused;
+      let paused = false;
+      runtime.isExecutionPaused = id => paused && id === primary.session.id;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const row = await findMember();
+        findMember.mockClear().mockImplementationOnce(async () => { paused = true; return row; });
+        await send('ou_b', 'om_b');
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(findMember).toHaveBeenCalledOnce();
+        expect(member.send).not.toHaveBeenCalled();
+        paused = false;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(member.send).toHaveBeenCalledOnce();
+        expect(primary.send).toHaveBeenCalledOnce();
+        member.emit({ type: 'done', data: {} });
+        decisions.get('request-a')!({ kind: 'permission', behavior: 'deny' });
+        await waiting;
+        primary.emit({ type: 'done', data: {} });
+      } finally {
+        vi.useRealTimers();
+        runtime.isExecutionPaused = previous;
+      }
+    });
+
     it.each(['stop', 'dispose'])('drops a transferred input paused before claim (%s)', async action => {
       const { primary, member, local, send, permission, decisions } = groupQueueHarness();
       await send('ou_a', 'om_a');
