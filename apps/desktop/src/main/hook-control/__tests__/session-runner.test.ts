@@ -1,6 +1,7 @@
 import { createHookQuestionPublisher } from '../questionPublisher';
 import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
+import { isOwnerChannelQuestionAnswer } from '../../maker-ipc/telegramQuestionReply';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../i18n.desktop';
@@ -4755,6 +4756,36 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
   });
 
+  it.each([
+    ['group', false],
+    ['dm', true],
+  ] as const)('treats an official Feishu async answer as the owner\'s only outside group chats (%s)', async (laneKind, owner) => {
+    vi.useFakeTimers();
+    try {
+      const session = makeInteractiveSession('sess-new');
+      let settle!: (decision: import('@cindy/maker-core').InteractionDecision) => void;
+      let routed: import('@cindy/maker-core').InteractionDecision | undefined;
+      installDesktopInteractionHandler(session, () => new Promise(resolve => { settle = resolve; }), undefined, (_id, decision) => { routed = decision; settle(decision); });
+      fakeMaker.createSession.mockResolvedValueOnce(session);
+      const onQuestion = vi.fn(async (_question: InteractionRequest, _controls: import('../../maker-ipc/interactionRouter').QuestionControls) => undefined);
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'feishu', userText: 'Choose a format' }, laneKind, onQuestion,
+        sendQuestionReply: vi.fn(async () => undefined),
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = h.interactionListeners.get('sess-new')!({
+        kind: 'ask_user_question', requestId: 'async-feishu', delivery: 'async', questions: [{ question: 'Any constraints?' }],
+      });
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      await run;
+      onQuestion.mock.calls[0][1].answer({ kind: 'ask_user_question', answers: { 'Any constraints?': 'Keep it short' } });
+      await pending;
+      const reply = routed ? Object.getOwnPropertySymbols(routed).map(key => (routed as unknown as Record<symbol, unknown>)[key]).find(Boolean) as { origin?: import('@cindy/maker-core').SendOrigin } | undefined : undefined;
+      expect(reply?.origin).toBeDefined();
+      expect(isOwnerChannelQuestionAnswer(reply?.origin)).toBe(owner);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
     vi.useFakeTimers();
     try {
@@ -5199,7 +5230,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     h.eventCbs.get('sess-new')!({ type: 'done', data: null });
     const outcome = await p;
     expect(outcome.status).toBe('ok');
-    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
+    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
     expect(cancels).toEqual([{ interactionId: 'int-z', reason: '任务已结束，此交互已失效' }]);
   });
 });
@@ -5882,6 +5913,28 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       expect(outcome.attachments).toHaveLength(1);
       expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));
     } finally { snapshot.mockRestore(); read.mockRestore(); }
+  });
+
+  it('delivers a cindy-media audio link on a legacy Slack continuation without a task source', async () => {
+    const url = `cindy-media://blobs/${'e'.repeat(64)}.mp3`;
+    const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('mp3 bytes'));
+    const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ isFile: () => true, size: 9 } as never);
+    try {
+      fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+      const onEnd = vi.fn();
+      createMakerHookSessionRunner({ log }).watchContinuation!(watchReq({ onEnd }).req as never);
+      const emit = h.eventCbs.get('sess-live')!;
+      emit({ type: 'text', data: { text: `配乐：[音频](${url})`, isFinal: true } });
+      emit({ type: 'done', data: null });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+      const outcome = onEnd.mock.calls[0]![0];
+      expect(outcome.finalText).toBe('配乐：音频');
+      expect(outcome.attachments).toEqual([{
+        name: 'e'.repeat(64) + '.mp3',
+        mimeType: 'audio/mpeg',
+        dataBase64: Buffer.from('mp3 bytes').toString('base64'),
+      }]);
+    } finally { read.mockRestore(); stat.mockRestore(); }
   });
 
   it('returns the continuation process record so official final delivery keeps the plan', async () => {
@@ -7438,6 +7491,119 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(outcome.status).toBe('ok');
     expect(outcome.finalText).toContain('预派发切源完成。');
     expect(progressUpdates.some((text) => text.includes('Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续'))).toBe(true);
+  });
+
+  it.each([
+    { failure: undefined, code: undefined },
+    { failure: new Error('ACP endpoint did not exit'), code: 'endpoint_exit_timeout' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'ERR_IPC_CHANNEL_CLOSED' }), code: 'ipc_channel_closed' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'private-code' }), code: 'unknown' },
+  ])('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted in hook runs ($code)', async ({ failure, code }) => {
+    vi.useFakeTimers();
+    try {
+      const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+      const staleCatalogError = {
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+        reason: 'acp-request-failed',
+        isTerminal: true,
+      };
+      h.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'acp',
+        agents: {
+          ...IM_DEFAULT_SETTINGS.agents,
+          acp: { providerId: agyProvider, model: 'gemini-4-neon', effort: 'high', agentDeviceId: null },
+        },
+      });
+      h.canSwitchTaskAccount.mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+      h.prepareUnhealthy.mockResolvedValue(false);
+
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<{ id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }> = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = Object.assign(makeManualSession(id), {
+          agentKind: 'acp' as const,
+          resumedFromNativeSession: false,
+          hasStartedClosing: () => false,
+        });
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+
+      const sid = 'sess-hook-agy-catalog-exhausted';
+      const firstSession = makeAttemptAcpSession(sid);
+      const secondSession = makeAttemptAcpSession(sid);
+      const thirdSession = makeAttemptAcpSession(sid);
+      let liveSession: ReturnType<typeof makeAttemptAcpSession> | undefined;
+      let createCount = 0;
+      const seq = [firstSession, secondSession, thirdSession];
+      fakeMaker.getSession.mockImplementation(() => liveSession);
+      fakeMaker.createSession.mockImplementation(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+        createdOpts.push({ ...opts });
+        const next = seq[createCount] ?? thirdSession;
+        createCount += 1;
+        liveSession = next;
+        return next;
+      });
+      fakeMaker.closeSession.mockImplementation(async () => {
+        const terminal = liveSession === thirdSession;
+        liveSession = undefined;
+        if (terminal && failure) throw failure;
+      });
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValue({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        providerId: agyProvider,
+        sdkSessionId: null,
+      } as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const run = runner.run(baseReq({
+        sessionId: sid,
+        isNew: true,
+        prompt: 'first beat catalog test',
+        source: { im: 'slack', userText: 'first beat catalog test' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createdOpts).toHaveLength(1);
+
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(createdOpts).toHaveLength(2);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(1);
+      expect(String((sentMessages[1] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      secondSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(createdOpts).toHaveLength(3);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(2);
+      expect(String((sentMessages[2] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      thirdSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const outcome = await run;
+      expect(outcome.status).toBe('error');
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(3);
+      expect(fakeMaker.closeSession).toHaveBeenLastCalledWith(sid, 'runtime-refresh');
+      expect(liveSession).toBeUndefined();
+      if (code) {
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(`stage=closeSession code=${code}`));
+        expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-detail|private-code/);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes persisted sdkSessionId and rebuilds live ACP runtime on same-source Antigravity 404/400 retry while respecting non-Antigravity, runtime overrides, and archived rows', async () => {

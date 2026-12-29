@@ -32,5 +32,5 @@ export async function gzipTextToBase64(text: string): Promise<string> {
 export async function gunzipBase64ToText(b64: string): Promise<string> {
   const gz = base64ToBytes(b64);
   const bytes = await pipeThrough(gz, new DecompressionStream('gzip'));
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
 }

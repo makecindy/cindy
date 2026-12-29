@@ -1,6 +1,7 @@
 import type { MarketSource, MarketSourceSummary, PluginMarketDetail, PluginMarketInstallResult, PluginMarketItem, PluginMarketSnapshot,
   PluginMarketPage, PluginRemovalUserNotice, PluginReviewTarget, PluginMarketLocalIconResult } from '../../../desktop/src/shared/pluginMarket.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { PendingUpdate } from '../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import type { ShareContent } from '../../../desktop/src/shared/share.js';
 import {
   MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
@@ -23,10 +24,12 @@ declare module './family-ports.js' {
 
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
+  'plugin-market:organization-previews',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
+  'plugin-market:pending-updates',
   'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
-  'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
+  'plugin-market:public-share-preview', 'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
 ] as const;
 type MarketCommand = typeof commands[number];
 
@@ -39,7 +42,7 @@ const item = {
   customIconKey: 'optional', installState: 'required', enabled: 'required', sourceType: 'required', sourceMarketName: 'required',
   sourceIdentity: 'optional', installedSourceId: 'optional', installedOperationId: 'optional',
   installedOperationAttribution: 'optional', updateRequiresConsent: 'optional', updateScheduled: 'optional',
-} as const satisfies ResultFields<PluginMarketItem>;
+} as const satisfies ResultFields<Omit<PluginMarketItem, 'pendingUpdateVersion'>>;
 
 type Identity = NonNullable<PluginMarketItem['sourceIdentity']>;
 function itemFields(at: string) {
@@ -109,7 +112,7 @@ const installedGhostFields = {
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
-} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions'>>;
+} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions' | 'oauthReauthorizationSuggested'>>;
 const marketInstallResultFields = {
   'plugin-market:install': {
     result: { ghost: 'required', deferred: 'optional' } satisfies ResultFields<PluginMarketInstallResult>,
@@ -148,10 +151,13 @@ export const wave4MarketFamily = {
     },
     ...marketInstallResultFields,
     'plugin-market:snapshot': snapshot,
+    'plugin-market:pending-updates': {
+      'result[]': { pluginId: 'required', releaseId: 'required', version: 'required' } satisfies ResultFields<PendingUpdate>,
+    },
     'plugin-market:lookup': snapshot,
     'plugin-market:recommendations': { 'result[]': item, ...itemFields('result[]') },
     'plugin-market:detail': {
-      result: { ...item, manifest: 'required', readme: 'optional', updates: 'optional' } satisfies ResultFields<PluginMarketDetail>,
+      result: { ...item, manifest: 'required', readme: 'optional', updates: 'optional' } satisfies ResultFields<Omit<PluginMarketDetail, 'pendingUpdateVersion'>>,
       ...itemFields('result'),
       'result.updates[]': { version: 'required', publishedAt: 'required', releaseNotes: 'required' } satisfies ResultFields<NonNullable<PluginMarketDetail['updates']>[number]>,
       'result.readme': { path: 'required', markdown: 'required', images: 'required' } satisfies ResultFields<NonNullable<PluginMarketDetail['readme']>>,
@@ -190,6 +196,12 @@ export const wave4MarketFamily = {
     'plugin-market:put-my-review': {
       result: { review: 'required', summary: 'required' } satisfies ResultFields<PutMyPluginReviewResponse>,
       ...own, ...summary,
+    },
+    'plugin-market:organization-previews': {
+      'result[]': { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
+    },
+    'plugin-market:public-share-preview': {
+      result: { pluginId: 'required', name: 'required', description: 'required', icon: 'optional' } satisfies ResultFields<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview>,
     },
     'plugin-market:local-share-detail': {
       result: localShareSnapshotFields,

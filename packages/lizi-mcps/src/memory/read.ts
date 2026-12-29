@@ -66,7 +66,7 @@ export function registerMemoryReadTool(registry: MemoryToolRegistry, deps: Memor
         );
         const record = await target.store.read(filename, { allowSeparatorFallback: true });
         if (record.frontmatter.type !== 'digest') {
-          const readScope = ctx.scopes.user && !(project && target.scope === 'project')
+          const readScope = (ctx.scopes.user || ctx.projectOnly) && !(project && target.scope === 'project')
             ? target.scope
             : undefined;
           readReceipt = {

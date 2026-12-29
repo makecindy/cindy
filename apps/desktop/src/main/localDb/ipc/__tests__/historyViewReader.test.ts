@@ -241,6 +241,24 @@ describe('host history view', () => {
     expect(details.messages[0].agentMeta).toEqual(source[1].agentMeta);
     expect(details.hasMore).toBe(true);
   });
+  it('returns the same latest page from the first outlined chunk when a steer message sits inside an earlier turn', async () => {
+    let n = 0;
+    const source: HistoryMessageSource[] = [row(n++, 'user')];
+    for (let i = 0; i < 300; i++) source.push(row(n++));
+    source.push({ ...row(n++, 'user'), agentMeta: { delivery: 'steer' } });
+    for (let i = 0; i < 5; i++) source.push(row(n++));
+    for (let i = 0; i < 6; i++) {
+      source.push(row(n++, 'user'), row(n++), { ...row(n++, 'assistant'), agentMeta: { turnCompleted: true } });
+    }
+    const outlined = reader(source.map(withHistoryArtifacts));
+    const lazy = createHistoryViewReader({ list: reader(source).list, outline: outlined.list,
+      hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false });
+    const shape = (page: Awaited<ReturnType<typeof lazy.page>>) => ({ hasMore: page.hasMore, cursor: page.nextCursor,
+      items: page.items.map(item => item.type === 'work' ? `work:${item.summary.firstMessageId}-${item.summary.lastMessageId}`
+        : `messages:${item.messages.map(message => message.id).join(',')}`) });
+    expect(shape(await lazy.page('s', undefined, true))).toEqual(shape(await reader(source).api.page('s')));
+  });
   it('pages settled plugin work by visible groups and retains every call in details', async () => {
     const source: HistoryMessageSource[] = [row(0, 'user')];
     for (let n = 1; n <= 80; n++) {
@@ -507,7 +525,7 @@ describe('history scan budget', () => {
       hydrate: async (_sid, ids) => source.filter((r) => ids.includes(r.id)),
       anchor: async (_sid, id) => source.find((r) => r.id === id)!, running: () => false });
     const page = await api.page('s', undefined, true);
-    expect(base.list).toHaveBeenCalledTimes(1);
+    expect(base.list.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800]);
     expect(page.items.length).toBeGreaterThan(1);
     expect(page.items.length).toBeLessThan(20);
     expect(page.hasMore).toBe(true);
@@ -548,7 +566,7 @@ describe('history scan budget', () => {
       hydrate: async (_sid, ids) => source.filter((r) => ids.includes(r.id)),
       anchor: async (_sid, id) => source.find((r) => r.id === id)!, running: () => false });
     const page = await api.page('s', undefined, true);
-    expect(base.list).toHaveBeenCalledTimes(12);
+    expect(base.list.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800, ...Array(11).fill(1000)]);
     expect(page.items.length).toBeGreaterThan(0);
     expect(page.items.length).toBeLessThan(20);
     expect(page.hasMore).toBe(true);
@@ -568,6 +586,26 @@ describe('history scan budget', () => {
     }
     expect(ids(received)).toEqual(everything);
   });
+  it('finishes a page on the first complete turn across the initial outline chunk without importing twice', async () => {
+    const source = Array.from({ length: 2400 }, (_, n) => row(n));
+    for (let n = 2181; n < 2200; n += 2) source[n] = row(n, 'user');
+    source[2399] = { ...row(2399, 'assistant'), content: '# Report\nDelivered', agentMeta: { turnCompleted: true } };
+    const base = reader(source);
+    const outline = vi.fn(async (sid: string, opts: { limit: number; before?: string }, _skipImport: boolean) =>
+      base.list(sid, opts));
+    const api = createHistoryViewReader({ list: base.list, outline,
+      hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false });
+    const page = await api.page('s', undefined, true);
+    expect(outline.mock.calls).toEqual([
+      ['s', { limit: 200 }, false],
+      ['s', { limit: 800, before: '2200' }, true],
+    ]);
+    expect(page.items).toHaveLength(20);
+    expect(page.items.at(-2)).toMatchObject({ type: 'work', summary: { firstMessageId: '2200', lastMessageId: '2398' } });
+    expect(page.items.at(-1)).toMatchObject({ type: 'messages', messages: [{ id: '2399' }] });
+    expect(page.nextCursor).toBe('2182');
+  });
   it('releases the oldest work group once a page reaches the start of history', async () => {
     const source = Array.from({ length: 999 }, (_, index) => row(index));
     source.push({ ...row(999, 'assistant'), content: '# Report\nDelivered', agentMeta: { turnCompleted: true } });
@@ -576,7 +614,7 @@ describe('history scan budget', () => {
       hydrate: async (_sid, ids) => source.filter((r) => ids.includes(r.id)),
       anchor: async (_sid, id) => source.find((r) => r.id === id)!, running: () => false });
     const page = await api.page('s', undefined, true);
-    expect(base.list).toHaveBeenCalledTimes(2);
+    expect(base.list.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800, 1000]);
     expect(page.items[0]).toMatchObject({ type: 'work', summary: { firstMessageId: '0', lastMessageId: '998' } });
     expect(page.items.at(-1)).toMatchObject({ type: 'messages', messages: [{ id: '999' }] });
     expect(page.hasMore).toBe(false);
@@ -586,6 +624,16 @@ describe('history scan budget', () => {
     const { api, list } = reader(Array.from({ length: 2500 }, (_, i) => row(i)));
     await expect(api.page('s')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(list).toHaveBeenCalledTimes(20);
+  });
+  it('keeps the latest complete turn when a full-message batch exceeds the byte budget', async () => {
+    const older = Array.from({ length: 100 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100_000) }));
+    const latest = [row(100, 'user'), row(101, 'assistant')];
+    const { api, list } = reader([...older, ...latest]);
+    const page = await api.page('s');
+    expect(page.items).toEqual(projectHistoryView(latest, false, false));
+    expect(page.nextCursor).toBe('100');
+    expect(list).toHaveBeenCalledTimes(1);
+    await expect(api.page('s', '100')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
   it('stops retained bytes before projecting a large result batch', async () => {
     const { api, list } = reader(Array.from({ length: 150 }, (_, i) => ({ ...row(i), content: 'x'.repeat(100000) })));
@@ -695,16 +743,16 @@ describe('outline history reads', () => {
       expect(withoutRevision(await readAll(source))).toEqual(withoutRevision(projectHistoryView(source, false, true)));
     });
 
-    it.each<{ name: string; parts: Parts }>([
-      { name: 'an ordinary tool call spans the messages', parts: [[1, call('toolu_main', 'Bash')], [25, user], [1, result('toolu_main')]] },
-      { name: 'imported rows link to their previous message', parts: [[25, user], [30, child('4f1c9a7e-3b2d-4c8a-9e5f-1a2b3c4d5e6f')]] },
-      { name: 'the subagent ends before a full page', parts: [[1, call()], [1500, child()], [1, user], [40, child()], [25, user]] },
-      { name: 'the whole subagent is in it', parts: [[25, user], [1, call()], [40, child()], [5, user], [40, child()], [1, user]] },
-    ])('reads a single batch when $name', async ({ parts }) => {
+    it.each<{ name: string; parts: Parts; reads: number[] }>([
+      { name: 'an ordinary tool call spans the messages', parts: [[1, call('toolu_main', 'Bash')], [25, user], [1, result('toolu_main')]], reads: [200, 800] },
+      { name: 'imported rows link to their previous message', parts: [[25, user], [30, child('4f1c9a7e-3b2d-4c8a-9e5f-1a2b3c4d5e6f')]], reads: [200, 800] },
+      { name: 'the subagent ends before a full page', parts: [[1, call()], [1500, child()], [1, user], [40, child()], [25, user]], reads: [200] },
+      { name: 'the whole subagent is in it', parts: [[25, user], [1, call()], [40, child()], [5, user], [40, child()], [1, user]], reads: [200] },
+    ])('checks the first outline chunk for a safe page boundary when $name', async ({ parts, reads }) => {
       const { api, list } = outlined(build([[1, user], [2000, {}], ...parts]));
       const page = await api.page('s', undefined, true);
       expect(page.items.length).toBeGreaterThanOrEqual(20);
-      expect(list).toHaveBeenCalledTimes(1);
+      expect(list.mock.calls.map(([, opts]) => opts.limit)).toEqual(reads);
     });
 
     it('serves twenty items at a time while the subagent does not fit in one page', async () => {
@@ -724,17 +772,28 @@ describe('outline history reads', () => {
     ])('keeps the steps when the page is cut after $name was read', async ({ parts, steps }) => {
       const { api, list } = outlined(build(parts));
       const page = await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(12);
+      expect(list.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800, ...Array(11).fill(1000)]);
       const cards = page.items.filter((item) => item.type === 'messages' && item.deferred?.parentToolUseId === agent);
       expect(cards).toHaveLength(1);
       expect(cards[0].type === 'messages' && cards[0].deferred?.messageCount).toBe(steps);
+    });
+
+    it.each(['toolu_agent1', 'functions.Agent:0'])('keeps a subagent in one card when its call %s is older than the first chunk', async (id) => {
+      const said = { ...child(id), role: 'assistant', content: 'Working' };
+      const source = build([...Array.from({ length: 20 }, (): Parts => [[1, user], [1, delivered]]).flat(),
+        [1, user], [1, call(id)], [160, said], [1, user], [100, said], [1, delivered]]);
+      const { api, list } = outlined(source);
+      const page = await api.page('s', undefined, true);
+      expect(list.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800]);
+      expect(withoutRevision(page.items)).toEqual(withoutRevision(projectHistoryView(source, false, true).slice(-20)));
+      expect(shown(page.items).filter((message) => (message.agentMeta as { parentUuid?: string } | null | undefined)?.parentUuid)).toEqual([]);
     });
 
     it('leaves out only the steps when the call is out of reach', async () => {
       const { api, list } = outlined(build([[1, user], [1, call()], [12500, child()], [1, user], [300, child()],
         [1, call('toolu_card', 'mcp__cindy__card', agent)], [1, result('toolu_card', '{"xdt_card_id":"card"}')], [20, child()]]));
       const page = await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(12);
+      expect(list.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800, ...Array(11).fill(1000)]);
       expect(shown(page.items).map((message) => message.id)).toEqual(['12502', '12803', '12804']);
       expect(page.hasMore).toBe(true);
     });
@@ -821,7 +880,7 @@ describe('outline history reads', () => {
     expect(page.items.filter((item) => item.type === 'messages').flatMap((item) => item.messages.map((message) => message.id)))
       .toEqual(['0', '1', '2', '3003']);
     expect(hydrate.mock.calls.flatMap(([, ids]) => ids)).toEqual(['0', '1', '2', '3003']);
-    expect(outline).toHaveBeenCalledTimes(4);
+    expect(outline.mock.calls.map(([, opts]) => opts.limit)).toEqual([200, 800, 1000, 1000, 1000]);
     const card = page.items.find((item) => item.type === 'messages' && item.deferred?.parentToolUseId === 'a');
     if (card?.type !== 'messages' || !card.deferred) throw new Error('Missing lazy subagent');
     hydrate.mockClear(); outline.mockClear();

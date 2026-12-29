@@ -147,6 +147,28 @@ describe('plugin engine model list', () => {
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([flash, { ...pro, efforts: ['low', 'high'] }]);
   });
 
+  it('keeps the speeds last seen for a model while a report marks them unknown', () => {
+    const flash = { id: 'flash', displayName: 'Flash' };
+    const pro = { id: 'pro', displayName: 'Pro' };
+    cache.rememberPluginHarnessModels(KEY, [
+      { ...flash, efforts: [], speeds: ['standard', 'ultrafast'] },
+      { ...pro, efforts: [], speedsUnknown: true },
+    ]);
+    cache.rememberPluginHarnessModels(KEY, [
+      { ...flash, efforts: [], speedsUnknown: true },
+      { ...pro, efforts: [], speeds: ['standard', 'fast'] },
+    ]);
+    const learned = [
+      { ...flash, speeds: ['standard', 'ultrafast'] },
+      { ...pro, speeds: ['standard', 'fast'] },
+    ];
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(learned);
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(learned);
+    cache.rememberPluginHarnessModels(KEY, [{ ...flash, efforts: [] }, { ...pro, efforts: [], speedsUnknown: true }]);
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([flash, { ...pro, speeds: ['standard', 'fast'] }]);
+  });
+
   it('persists validated defaultEffort across restarts and loads legacy cache files without defaultEffort', () => {
     cache.rememberPluginHarnessModels(KEY, [
       { id: 'v4-pro', displayName: 'V4 Pro', efforts: ['max', 'low', 'high'], defaultEffort: 'high' },

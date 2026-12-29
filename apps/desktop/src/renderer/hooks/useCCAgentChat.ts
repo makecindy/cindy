@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
+import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
@@ -228,6 +229,7 @@ interface UseCCAgentChatReturn {
     optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
   ) => void;
   pendingPlanReview: PendingPlanReview | null;
+  setPlanReviewAnnotations: (requestId: string, annotations: PlanAnnotation[]) => void;
   respondToPlanReview: (requestId: string, approved: boolean, feedback?: string) => void;
   cancelPlanReview: (requestId: string) => void;
   pendingIssueConfirm: PendingIssueConfirm | null;
@@ -719,6 +721,13 @@ export function useCCAgentChat(
     [sessionId],
   );
 
+  const setPlanReviewAnnotations = useCallback(
+    (requestId: string, annotations: PlanAnnotation[]) => {
+      if (sessionId) makerChatStore.setPlanReviewAnnotations(sessionId, requestId, annotations);
+    },
+    [sessionId],
+  );
+
   const setPlanViewerState = useCallback(
     (next: PlanViewerState) => {
       if (!sessionId) return;
@@ -988,6 +997,7 @@ export function useCCAgentChat(
     setAskUserDraft,
     answerUserQuestion,
     pendingPlanReview: lightState.pendingPlanReview,
+    setPlanReviewAnnotations,
     respondToPlanReview,
     cancelPlanReview,
     pendingIssueConfirm: lightState.pendingIssueConfirm,

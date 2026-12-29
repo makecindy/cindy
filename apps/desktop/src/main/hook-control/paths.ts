@@ -14,3 +14,15 @@ export function isPathWithin(
   const rel = pathApi.relative(normalize(base), normalize(target));
   return rel === '' || (!rel.startsWith('..') && !pathApi.isAbsolute(rel));
 }
+
+export function availableProjectRoots(
+  roots: readonly string[],
+  removedRoots: readonly string[],
+  target: string,
+): string[] {
+  const containing = roots.filter((root) => isPathWithin(root, target));
+  const underRemoved = removedRoots.some(
+    (removed) => isPathWithin(removed, target) && !containing.some((root) => isPathWithin(removed, root)),
+  );
+  return underRemoved ? [] : containing;
+}

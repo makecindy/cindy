@@ -9,6 +9,9 @@ const native = vi.hoisted(() => ({
   resourceRequest: vi.fn(),
   network: new Set<(state: { isConnected: boolean }) => void>(),
   replaceRoute: vi.fn(),
+  pushRoute: vi.fn(),
+  segments: ['index'],
+  alert: vi.fn(),
   closeAccount: undefined as (() => void) | undefined,
   storage: new Map<string, string>(),
   chatFiles: new Map<string, string>(),
@@ -19,6 +22,8 @@ const native = vi.hoisted(() => ({
   logoutCleanup: vi.fn(),
   unregisterPush: vi.fn(),
   clearAnalyticsConsent: vi.fn(async () => {}),
+  clearOutbox: vi.fn(async () => {}),
+  clearComposerDrafts: vi.fn(async () => {}),
   clearSpeaker: vi.fn(),
   retrySpeaker: vi.fn(),
   prepareBeta: vi.fn(),
@@ -42,12 +47,20 @@ const native = vi.hoisted(() => ({
   state: 0,
 }));
 
-vi.mock('expo-router', () => ({ useRouter: () => ({ replace: native.replaceRoute }) }));
+vi.mock('expo-router', () => ({
+  useRouter: () => ({ replace: native.replaceRoute, push: native.pushRoute }),
+  useSegments: () => native.segments,
+}));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string, values?: { name: string }) => values ? `${key}[${values.name}]` : key }),
+}));
 vi.mock('@/session/projectIconDiskCacheExpo', () => ({ clearProjectIconDiskCache: async () => {} }));
 vi.mock('../../../app/(auth)/login', () => ({
   LoginScreen: ({ onClose }: { onClose?: () => void }) => { native.closeAccount = onClose; return null; },
 }));
 vi.mock('react-native', () => ({
+  Alert: { alert: native.alert },
   Platform: { get OS() { return native.platform; } },
   AppState: {
     addEventListener: (_: string, listener: (state: string) => void) => {
@@ -130,7 +143,6 @@ vi.mock('@/auth/mobileAccountVault', async (original) => ({
 vi.mock('@/api/client', async (original) => ({
   ...(await original<typeof import('@/api/client')>()),
   apiFetchRaw: native.resourceRequest,
-  registerAccountUnavailableHandler: () => () => {},
 }));
 vi.mock('@/auth/nativeSocial', () => ({}));
 vi.mock('@/auth/ssoOrgHistory', () => ({ rememberSsoOrgIdentifier: async () => {} }));
@@ -153,6 +165,8 @@ vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
 vi.mock('@/session/cacheWriteNotice', () => ({ notifyCacheWriteFailure: vi.fn() }));
 vi.mock('@/session/mobileSessionMessageCache', () => ({ clearCachedSessionMessages: async () => {} }));
 vi.mock('@/session/remoteHistoryDiskCache', () => ({ clearHistoryDisk: async () => {} }));
+vi.mock('@/session/mobileDurableOutbox', () => ({ clearAllMobileDurableOutbox: native.clearOutbox }));
+vi.mock('@/session/composerDraftStore', () => ({ clearComposerDrafts: native.clearComposerDrafts }));
 vi.mock('@/session/mobileVoiceCredentialStore', () => ({ clearAllMobileVoiceCredentials: async () => {} }));
 vi.mock('@/session/mobileSpeakerFilterStorage', () => ({
   clearMobileSpeakerFilterForAccount: native.clearSpeaker,
@@ -170,15 +184,18 @@ vi.mock('@/update/canaryChannelStore', () => ({ clearCanaryChannel: async () => 
 vi.mock('@/update/betaChannelStore', () => ({ prepareBetaChannelForDevice: native.prepareBeta }));
 vi.mock('@/update/fetchLatestRelease', () => ({}));
 
-import { AuthApiError, accountVaultKey } from '@cindy/auth-client';
+import { AuthApiError, accountVaultKey, encodeQrLoginUrl } from '@cindy/auth-client';
 import { ApiError } from '@/api/client';
 import { MOBILE_ACCOUNT_VAULT_KEY } from '../mobileAccountVault';
 import { AuthProvider, useAuth } from '../AuthContext';
+import * as authOwner from '../authOwnerGeneration';
 import {
   clearQrAddAccountSession,
+  clearQrLoginIntent,
   getQrAddAccountSessionId,
   startQrAddAccountSession,
 } from '../qrLoginIntent';
+import { useQrLoginLinkNavigation } from '../useQrLoginLinkNavigation';
 import AddAccountScreen from '../../../app/add-account';
 import { redirectSystemPath } from '../../../app/+native-intent';
 
@@ -242,6 +259,9 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.platform = 'android';
     clearQrAddAccountSession();
     native.replaceRoute.mockReset();
+    native.pushRoute.mockReset();
+    native.segments = ['index'];
+    native.alert.mockReset();
     native.closeAccount = undefined;
     native.crossRealm = false;
     native.refresh.mockReset();
@@ -259,6 +279,8 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.logoutCleanup.mockReset();
     native.unregisterPush.mockReset();
     native.clearAnalyticsConsent.mockClear();
+    native.clearOutbox.mockReset().mockResolvedValue(undefined);
+    native.clearComposerDrafts.mockReset().mockResolvedValue(undefined);
     native.clearSpeaker.mockReset().mockResolvedValue(undefined);
     native.retrySpeaker.mockReset().mockResolvedValue(undefined);
     native.prepareBeta.mockReset().mockResolvedValue(undefined);
@@ -463,6 +485,8 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await act(async () => { await auth[action](); });
     expect(native.clearSpeaker).toHaveBeenCalledWith(owner.accountKey);
+    expect(native.clearOutbox).toHaveBeenCalledTimes(1);
+    expect(native.clearComposerDrafts).toHaveBeenCalledTimes(1);
     expect(native.chatFiles.size).toBe(0);
     expect(native.storage.has('cindy.mobile.auth.session.v1')).toBe(false);
     expect(native.storage.has('cindy.mobile.auth.userProfile')).toBe(false);
@@ -1601,6 +1625,107 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(auth.loginState?.step).toBe('identifier');
   });
 
+  it('remembers which account each access token belongs to across an account switch', async () => {
+    const signIn = async (id: string) => {
+      native.verifyCode.mockResolvedValueOnce({
+        status: 'ok', accessToken: `access-${id}`, refreshToken: `refresh-${id}`, expiresIn: 3600,
+        membership: { ...membership, id },
+      });
+      const login = { kind: 'email', identifier: `${id}@example.invalid` } as const;
+      await act(async () => { await auth.dispatchLoginAction({ type: 'request-code', ...login }); });
+      await act(async () => { await auth.dispatchLoginAction({ type: 'verify-code', ...login, code: '123456' }); });
+      expect(auth.user?.id).toBe(id);
+    };
+    await signIn('a');
+    expect(authOwner.isMobileAccessTokenAccountCurrent('access-a')).toBe(true);
+    await act(async () => { await auth.beginAddAccount(); });
+    await signIn('b');
+    expect(authOwner.isMobileAccessTokenAccountCurrent('access-a')).toBe(false);
+    expect(authOwner.isMobileAccessTokenAccountCurrent('access-b')).toBe(true);
+  });
+
+  it.each(['control', 'raw', 'wrapped'])('keeps the pending login when a request starts during the switch: %s', async mode => {
+    const signIn = async (id: string) => {
+      native.verifyCode.mockResolvedValueOnce({
+        status: 'ok', accessToken: 'access-' + id, refreshToken: 'refresh-' + id, expiresIn: 3600,
+        membership: { ...membership, id },
+      });
+      const login = { kind: 'email', identifier: id + '@example.invalid' } as const;
+      await auth.dispatchLoginAction({ type: 'request-code', ...login });
+      await auth.dispatchLoginAction({ type: 'verify-code', ...login, code: '123456' });
+    };
+    await act(async () => { await signIn('a'); });
+    expect(auth.user?.id).toBe('a');
+    await act(async () => { await auth.beginAddAccount(); });
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    native.unregisterPush.mockImplementationOnce(() => { entered.resolve(); return finish.promise; });
+    const { apiFetchRaw } = await vi.importActual<typeof import('@/api/client')>('@/api/client');
+    native.resourceRequest.mockImplementation(apiFetchRaw);
+    const network = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 }));
+    vi.stubGlobal('fetch', network);
+    let next!: Promise<unknown>;
+    let request: Promise<unknown> = Promise.resolve();
+    try {
+      await act(async () => {
+        next = signIn('b').catch(error => error);
+        await entered.promise;
+      });
+      expect(authOwner.getMobileAuthOwner().switching).toBe(true);
+      expect(authOwner.isMobileAccessTokenAccountCurrent('access-a')).toBe(false);
+      expect(auth.user?.id).toBe('a');
+      if (mode !== 'control') {
+        await act(async () => {
+          const opts = { baseUrl: 'https://resource.example.invalid' };
+          request = (mode === 'raw' ? apiFetchRaw('/x', { ...opts, token: 'access-a' }) : auth.apiFetch('/x', opts)).catch(error => error);
+          await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
+        });
+        expect(new Headers(network.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer access-a');
+      }
+    } finally {
+      await act(async () => { finish.resolve(); await next; await request; });
+      vi.unstubAllGlobals();
+    }
+    if (mode !== 'control') expect(await request).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE', status: 401 });
+    expect(auth.user?.id).toBe('b');
+  });
+
+  it('rejects an unavailable retry without signing out while the owner is still switching', async () => {
+    seedSession(membership.id);
+    native.refresh.mockResolvedValueOnce({ membership, accessToken: 'before-retry', refreshToken: 'rotated' });
+    await restartProvider();
+    expect(auth.user?.id).toBe(membership.id);
+    authOwner.invalidateMobileAuthOwnerForSwitch();
+    const switching = authOwner.getMobileAuthOwner();
+    expect(switching.switching).toBe(true);
+    const deferRefreshOwnerPublication = vi.spyOn(authOwner, 'setMobileAuthOwner').mockImplementationOnce(() => {});
+    native.refresh.mockResolvedValueOnce({ membership, accessToken: 'after-retry', refreshToken: 'rotated-again' });
+    const { apiFetchRaw } = await vi.importActual<typeof import('@/api/client')>('@/api/client');
+    native.resourceRequest.mockImplementation(apiFetchRaw);
+    const network = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }), { status: 401 }))
+      .mockImplementationOnce(async () => {
+        expect(authOwner.getMobileAuthOwner()).toBe(switching);
+        return new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 });
+      });
+    vi.stubGlobal('fetch', network);
+    try {
+      await act(async () => {
+        await expect(auth.apiFetch('/x', { baseUrl: 'https://resource.example.invalid' }))
+          .rejects.toMatchObject({ code: 'ACCOUNT_UNAVAILABLE', status: 401 });
+      });
+      expect(network.mock.calls.map(([, opts]) => new Headers(opts?.headers).get('Authorization')))
+        .toEqual(['Bearer before-retry', 'Bearer after-retry']);
+      expect(auth.user?.id).toBe(membership.id);
+      expect(authOwner.getMobileAuthOwner()).toBe(switching);
+    } finally {
+      vi.unstubAllGlobals();
+      deferRefreshOwnerPublication.mockRestore();
+      authOwner.setMobileAuthOwner(membership.id, 'cn');
+    }
+  });
+
   it('asks before creating an account and signs up only after confirmation', async () => {
     native.verifyCode.mockResolvedValueOnce({
       status: 'signup_required', signupTicket: 'fixture-signup-ticket',
@@ -1846,6 +1971,119 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('computer sign-in links opened while signed in', () => {
+    const payload = {
+      kind: 'handoff', region: 'cn', id: 'fixture-handoff-0020', scanToken: 'fixture-scan-token-0000000000000020', deviceName: 'Fixture Mac',
+    } as const;
+    const webLink = encodeQrLoginUrl('https://cindy.cn/app/login', payload);
+    const appLink = `cindy://qr-login${new URL(webLink).search}`;
+    const nextMembership = { ...membership, id: 'next', passportId: 'passport-next', displayName: 'Next' };
+
+    function LinkNavigation() {
+      useQrLoginLinkNavigation();
+      return null;
+    }
+
+    async function openLink(path: string, initial = false) {
+      if (initial) {
+        await act(async () => root.unmount());
+        root = createRoot(document.createElement('div'));
+        redirectSystemPath({ path, initial });
+        await act(async () => { root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>); });
+        return;
+      }
+      await act(async () => { redirectSystemPath({ path, initial }); });
+    }
+
+    const press = (index: number) => act(async () => { native.alert.mock.lastCall![2][index].onPress?.(); });
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      seedSession(membership.id);
+      native.refresh.mockRejectedValue(new AuthApiError('NETWORK_ERROR', 0, 'offline'));
+      await act(async () => root.unmount());
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>); });
+      expect(auth.user?.id).toBe(membership.id);
+      native.claimQrHandoff.mockClear();
+      native.pollQrHandoff.mockResolvedValue({
+        status: 'approved',
+        outcome: { status: 'ok', accessToken: 'access-next', refreshToken: 'refresh-next', expiresIn: 3600, membership: nextMembership },
+      });
+    });
+    afterEach(() => { clearQrLoginIntent(); vi.useRealTimers(); });
+
+    it.each([
+      ['web', 'running', webLink, false],
+      ['web', 'cold start', webLink, true],
+      ['app', 'running', appLink, false],
+      ['app', 'cold start', appLink, true],
+    ] as const)('asks before switching accounts from a %s link (%s)', async (_kind, _state, link, initial) => {
+      await openLink(link, initial);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(native.alert).toHaveBeenCalledOnce();
+      expect(native.alert.mock.lastCall![1]).toBe('settings.qrLogin.switchMessage\n\nsettings.qrLogin.switchDevice[Fixture Mac]');
+      expect(native.pushRoute).not.toHaveBeenCalled();
+
+      await press(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(getQrAddAccountSessionId()).toBe(0);
+      expect(auth.user?.id).toBe(membership.id);
+
+      await openLink(link);
+      await press(1);
+      expect(native.claimQrHandoff).toHaveBeenCalledOnce();
+      expect(native.pushRoute).toHaveBeenCalledExactlyOnceWith('/add-account');
+      expect(auth.user?.id).toBe(membership.id);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.user?.id).toBe(nextMembership.id);
+      expect(native.alert).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the edition switch as the only question when editions differ', async () => {
+      await openLink(encodeQrLoginUrl('https://cindy.app/app/login', { ...payload, region: 'global' }));
+      expect(native.alert).not.toHaveBeenCalled();
+      expect(auth.loginState).toEqual({ step: 'qr-region-switch', targetRegion: 'global' });
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['add-account', 'sessions', 1],
+      ['index', 'add-account', 0],
+    ])('uses the page shown when confirming (%s to %s)', async (before, after, pushes) => {
+      const show = (segment: string) => act(async () => {
+        native.segments = [segment];
+        root.render(<AuthProvider><Probe /><LinkNavigation /></AuthProvider>);
+      });
+      await show(before);
+      await openLink(webLink);
+      await show(after);
+      await press(1);
+      expect(native.claimQrHandoff).toHaveBeenCalledOnce();
+      expect(native.pushRoute).toHaveBeenCalledTimes(pushes);
+    });
+
+    it('ignores a late confirmation after the account has signed out', async () => {
+      await openLink(webLink);
+      await act(async () => { await auth.logout(); });
+      await press(1);
+      expect(native.claimQrHandoff).not.toHaveBeenCalled();
+      expect(native.pushRoute).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['A\n\nB\u0000\u202eC\u2028D', '\n\nsettings.qrLogin.switchDevice[A B C D]'],
+      ['名'.repeat(64), `\n\nsettings.qrLogin.switchDevice[${'名'.repeat(32)}…]`],
+      ['\n\u200b ', ''],
+      [undefined, ''],
+    ])('shows the computer name from the link as one short line: %j', async (deviceName, line) => {
+      await openLink(encodeQrLoginUrl('https://cindy.cn/app/login', { ...payload, deviceName }));
+      expect(native.alert.mock.lastCall![1]).toBe(`settings.qrLogin.switchMessage${line}`);
+    });
   });
 
   it('keeps add-account initialization and cancellation as explicit lifecycle boundaries', async () => {

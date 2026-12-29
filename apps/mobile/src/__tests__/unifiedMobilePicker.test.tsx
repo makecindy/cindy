@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
+import { boundByokPickerEngines } from '@/session/pluginEngines';
 import { ModelComputerUnresponsiveError } from '@/session/modelSelectionCapabilities';
 import { mobileWeeklyQuota } from '@/session/mobileModelRowPresentation';
 import {
@@ -1586,6 +1587,48 @@ it('keeps a listed share in the Source page while it has no models, and explains
   expect(test.view.filters.some((filter: any) => filter.id === shareFilter)).toBe(true);
   await act(async () => test.view.onFilter(shareFilter));
   expect(test.view.emptyHint).toBe('models.picker.noResults');
+});
+
+it.each([
+  { models: ['claude-sonnet-4-6', 'gpt-5.5', 'gemini-3-pro'], brands: ['anthropic', 'openai', 'google'] },
+  { models: ['gpt-5.5', 'gemini-3-pro'], brands: ['anthropic', 'openai', 'google'] },
+  { models: ['gpt-5.5', 'gemini-3-pro', 'llama-3'], brands: ['anthropic', 'openai', 'google', 'meta'] },
+])('keeps a resolved host-routed plugin favorite under its provider and matching brand with $models', async ({ models, brands }) => {
+  const providerId = 'byok-fixture';
+  const routeProviderId = 'acp-plugin:mock-engine:droid@byok-fixture';
+  const modelId = 'claude-sonnet-4-6';
+  const engines = boundByokPickerEngines('computer', { version: 1, routes: [{
+    providerId, routeProviderId, modelId, modelName: 'Sonnet', engineName: 'Droid',
+    efforts: ['low', 'high'], defaultEffort: 'high', permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask', pluginOwnLogin: true,
+  }] });
+  const selectPlugin = vi.fn(async () => true);
+  test.prefs.favorites = [{ uid: 'saved', providerId: routeProviderId, modelId, agent: 'claude-code', effort: 'low', fast: false }];
+  const entry = test.entries[0];
+  test.entries = [entry, ...models.map(id => ({
+    ...entry, providerId, modelId: id, displayName: id,
+    capabilities: { ...entry.capabilities, codex: { ...entry.capabilities.codex, wireModelId: id } },
+  }))];
+  await mount(undefined, {
+    providers: ['account', providerId].map(id => ({ id, name: id, models: {}, connected: true })),
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({}), onSelect: vi.fn(),
+      pluginEngines: { engines, active: null, onSelect: selectPlugin },
+    },
+  });
+  const favorites = () => test.view.groups.find((group: any) => group.key === 'favorites')?.items;
+  expect(favorites()).toHaveLength(1);
+  await act(async () => test.view.onFilter('account'));
+  expect(favorites()).toBeUndefined();
+  await act(async () => test.view.onFilter(providerId));
+  expect(favorites()).toHaveLength(1);
+  expect(test.view.subTabs?.tabs.map((tab: any) => tab.key)).toEqual(['all', ...brands]);
+  await act(async () => test.view.subTabs.onSelect('openai'));
+  expect(favorites()).toBeUndefined();
+  await act(async () => test.view.subTabs.onSelect('anthropic'));
+  expect(favorites()).toHaveLength(1);
+  await act(async () => test.view.pluginEngines.onSelect(favorites()[0].row));
+  expect(selectPlugin).toHaveBeenCalledExactlyOnceWith({ providerId: routeProviderId, modelId, effort: 'low' });
 });
 
 it('favorites, edits, selects, and removes plugin engine models in UnifiedModelPickerSheet', async () => {

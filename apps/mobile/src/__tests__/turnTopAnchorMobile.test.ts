@@ -655,8 +655,8 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 ));
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
-  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'releaseDisclosureForNewTail',
+  'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'resumeDisclosureFollow', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
+  'repinAfterViewportExpand', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'holdForOpenDisclosure',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'scrollToBottom', 'handleJumpToBottom', 'handleFollowLatestRequest', 'checkTurnTopAnchor', 'releaseTurnTopAnchor', 'takeOverEntryPosition', 'handleScroll',
   'maybeTriggerHistoryTouch',
@@ -753,8 +753,7 @@ function productionHarness(options: {
   const nearBottomRef = ref(true);
   const anchoredTurnTopKeyRef = ref<string | null>(null);
   const anchoredTurnTopTargetIndexRef = ref<number | null>(null);
-  const disclosureResizePendingRef = ref(new Map<string, boolean>());
-  const disclosureUnmeasuredRef = ref(new Set<string>());
+  const disclosureResizePendingRef = ref(new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>());
   const disclosureFollowSuspendedRef = ref(false);
   const disclosureViewportRef = ref<scrollModel.MessageScrollMetrics | null>(null);
   const focusedItemKeyRef = ref<string | null>(null);
@@ -866,7 +865,6 @@ function productionHarness(options: {
     anchoredTurnTopKeyRef,
     anchoredTurnTopTargetIndexRef,
     disclosureResizePendingRef,
-    disclosureUnmeasuredRef,
     disclosureFollowSuspendedRef,
     disclosureViewportRef,
     followingDisclosureKeyRef: ref<string | null>(null),
@@ -905,7 +903,7 @@ function productionHarness(options: {
     acknowledgeCompanionReadRef,
     reopeningAnchorRef,
     reopeningFrameRef: ref<number | null>(null),
-    loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: null }, focusOwnershipKeyRef: { current: 'jump' }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef, detachedReading: false, previousWindowDetachedRef: { current: false },
+    releaseYieldingHome: vi.fn(), loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: null }, focusOwnershipKeyRef: { current: 'jump' }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef, detachedReading: false, previousWindowDetachedRef: { current: false },
     stepMobileFocusSettle,
     MOBILE_FOCUS_SETTLE_MAX_MS,
     itemsForStructureRef,
@@ -986,7 +984,7 @@ function productionHarness(options: {
   const runMessageWindowUpdateEffect = () => {
     const bindings = {
       evaluateMessageWindowUpdate: scrollModel.evaluateMessageWindowUpdate,
-      releaseDisclosureForNewTail: callbacks.releaseDisclosureForNewTail,
+      disclosureResizePendingRef,
       previousItemKeysRef,
       detachedReading: false,
       previousWindowDetachedRef: { current: false },
@@ -1026,6 +1024,7 @@ function productionHarness(options: {
     anchoredTurnTopKeyRef,
     anchoredTurnTopTargetIndexRef,
     reopeningAnchorRef,
+    historyPositioningRef,
     focusedItemKeyRef,
     readingOlderRef,
     renderFocus,
@@ -1084,6 +1083,72 @@ function productionHarness(options: {
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.mockTailFollower.contentChanged).not.toHaveBeenCalled();
+    });
+
+    describe('when the native list starts moving long after the task opened', () => {
+      afterEach(() => vi.useRealTimers());
+      const openTask = () => {
+        vi.useFakeTimers();
+        const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+        const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
+        h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', longBody)];
+        const nativeScrollTo = vi.fn();
+        const readState = h.mockListRef.current.getState;
+        Object.assign(h.mockListRef.current, {
+          getState: () => ({ ...readState(), scroll: 600 }),
+          getNativeScrollRef: () => ({ scrollTo: nativeScrollTo }),
+        });
+        const frames = (count: number) => {
+          for (let frame = 0; frame < count; frame++) {
+            vi.advanceTimersByTime(16);
+            h.flushFrame();
+          }
+        };
+        h.callbacks.handleContentSize(400, 2600);
+        frames(1);
+        expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledOnce();
+        return { h, nativeScrollTo, frames };
+      };
+      const stopShortAfter = ({ h, frames }: ReturnType<typeof openTask>, delay: number) => {
+        vi.advanceTimersByTime(delay);
+        h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
+        frames(4);
+        h.callbacks.handleScroll(h.scrollEvent(960, 2600));
+      };
+
+      it('still moves on to the reply top when it stops partway', () => {
+        const task = openTask();
+        stopShortAfter(task, 1685);
+        task.frames(3);
+        expect(task.nativeScrollTo).toHaveBeenCalledExactlyOnceWith({ y: 600, animated: false });
+        task.h.callbacks.handleScroll(task.h.scrollEvent(600, 2600));
+        expect(task.h.reopeningAnchorRef.current).toBeNull();
+        task.h.callbacks.handleScroll(task.h.scrollEvent(960, 2600));
+        task.frames(10);
+        expect(task.nativeScrollTo).toHaveBeenCalledOnce();
+      });
+
+      it('stays where it is once the total time is over', () => {
+        const task = openTask();
+        stopShortAfter(task, scrollModel.MOBILE_TURN_TOP_ANCHOR_MAX_MS);
+        task.frames(10);
+        expect(task.nativeScrollTo).not.toHaveBeenCalled();
+        expect(task.h.reopeningAnchorRef.current).toBeNull();
+      });
+
+      it.each(['touched before it moves', 'touched after it stops', 'dragged', 'coasting', 'hidden'] as const)(
+        'stays where it is when the list is %s', (reader) => {
+          const task = openTask();
+          const { h } = task;
+          if (reader === 'touched before it moves') h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 400 } });
+          if (reader === 'dragged') h.callbacks.handleScrollBeginDrag(h.scrollEvent(960, 2600));
+          if (reader === 'coasting') h.callbacks.handleMomentumScrollBegin();
+          if (reader === 'hidden') h.historyPositioningRef.current = false;
+          stopShortAfter(task, 1685);
+          if (reader === 'touched after it stops') h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 400 } });
+          task.frames(10);
+          expect(task.nativeScrollTo).not.toHaveBeenCalled();
+        });
     });
 
     it('clears anchor and tracks bottom on manual scroll-to-bottom via real handleScroll', () => {
@@ -1790,8 +1855,8 @@ function productionHarness(options: {
       h.callbacks.handleContentSize(669, 48_249);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a');
       sizes.set('a', 240);
-      h.callbacks.handleItemSizeChanged({ itemKey: 'a' });
-      h.callbacks.handleItemSizeChanged({ itemKey: 'a' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a', previous: 0, size: 0 });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a', previous: 0, size: 0 });
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.mockTailFollower.reconcile).toHaveBeenCalledTimes(1);
     });
@@ -2058,7 +2123,8 @@ function productionHarness(options: {
       h.checkTurnTopAnchorRef.current = () => null;
       h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
 
-      h.callbacks.releaseTurnTopAnchor(true, 'work');
+      h.callbacks.releaseTurnTopAnchor(true, 'work', 'work');
+      h.callbacks.handleItemSizeChanged({ itemKey: 'work', previous: 100, size: 240 });
       h.callbacks.handleContentSize(400, 600);
       expect(h.nearBottomRef.current).toBe(true);
 
@@ -2096,6 +2162,44 @@ function productionHarness(options: {
       expect(h.userScrollForOlderRef.current).toBe(true);
       expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
       h.callbacks.getTailFollower().reset();
+    });
+
+    it.each([
+      ['content-first', 0, 'nothing', false], ['keys-first', 0, 'nothing', false],
+      ['content-first', 5_000, 'nothing', false], ['keys-first', 5_000, 'nothing', false],
+      ['content-first', 0, 'assistant-1', false], ['content-first', 5_000, 'assistant-1', false],
+      ['content-first', 0, 'work', true], ['keys-first', 0, 'work', true],
+      ['content-first', 5_000, 'work', true], ['keys-first', 5_000, 'work', true],
+    ])('with %s delivery, a message landing %s ms after opening a disclosure while %s grew and still fit leaves following=%s', (delivery, wait, grown, follows) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [
+        makeMessageItem('user-1', 'user', 'First question'),
+        makeWorkGroupItem('work'),
+        makeMessageItem('assistant-1', 'assistant', 'First reply'),
+      ];
+      h.previousItemKeysRef.current = h.listDataRef.current.map(item => item.key);
+      h.checkTurnTopAnchorRef.current = () => null;
+      h.scrollMetricsRef.current = { contentHeight: 700, viewportHeight: 800, offsetY: 0 };
+
+      h.callbacks.releaseTurnTopAnchor(true, 'work', 'work');
+      if (grown !== 'nothing') h.callbacks.handleItemSizeChanged({ itemKey: grown, previous: 100, size: 140 });
+      h.callbacks.handleContentSize(400, 700);
+      now.mockReturnValue(1_000_000 + wait);
+      h.listDataRef.current.push(makeMessageItem('new', 'assistant', 'Reply'));
+      if (delivery === 'keys-first') h.runMessageWindowUpdateEffect();
+      h.callbacks.handleContentSize(400, 1300);
+      if (delivery === 'content-first') h.runMessageWindowUpdateEffect();
+      expect(h.nearBottomRef.current).toBe(follows);
+      if (follows) expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 500 });
+      else {
+        expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+        expect(h.setIsAwayFromBottom).toHaveBeenLastCalledWith(true);
+      }
+      h.callbacks.getTailFollower().reset();
+      now.mockRestore();
     });
 
     it('keeps a reader who scrolled back during disclosure in place when the card collapses', () => {
@@ -2393,6 +2497,45 @@ function productionHarness(options: {
       } });
       h.callbacks.handleHistoryTouchEnd({ nativeEvent: { pageY: 100 } });
       expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      h.callbacks.getTailFollower().reset();
+    });
+
+    it.each([
+      ['collapse', 'layout-first'],
+      ['collapse', 'scroll-first'],
+      ['unmount', 'layout-first'],
+      ['unmount', 'scroll-first'],
+    ] as const)('drops stale fitting disclosure baseline after %s so a later %s keyboard shrink keeps the bottom visible', (endMode, order) => {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      const h = productionHarness({ realTailFollower: true });
+      h.listDataRef.current = [makeWorkGroupItem('a'), makeWorkGroupItem('b')];
+      h.previousItemKeysRef.current = ['a', 'b'];
+      h.scrollMetricsRef.current = { contentHeight: 460, viewportHeight: 800, offsetY: 0 };
+
+      h.callbacks.releaseTurnTopAnchor(true, 'a');
+      h.callbacks.handleContentSize(400, 700);
+      if (endMode === 'collapse') {
+        h.callbacks.releaseTurnTopAnchor(false, 'a');
+        h.callbacks.handleContentSize(400, 460);
+      } else {
+        h.callbacks.releaseTurnTopAnchor(null, 'a');
+      }
+
+      h.listDataRef.current.push(makeMessageItem('remote-reply', 'assistant', 'Remote reply'));
+      h.runMessageWindowUpdateEffect();
+      h.callbacks.handleContentSize(400, 1200);
+      h.mockListRef.current.scrollToOffset.mockClear();
+      h.callbacks.releaseTurnTopAnchor(true, 'b');
+
+      if (order === 'scroll-first') {
+        h.callbacks.handleScroll({ nativeEvent: {
+          contentSize: { height: 1200 }, contentOffset: { y: 400 }, layoutMeasurement: { height: 450 },
+        } });
+      }
+      h.callbacks.handleListLayout({ nativeEvent: { layout: { height: 450 } } });
+      expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 750 });
+      expect(h.nearBottomRef.current).toBe(true);
       h.callbacks.getTailFollower().reset();
     });
 
@@ -2834,7 +2977,7 @@ function productionHarness(options: {
 
       sizes.set('a1', 640);
       contentLength = 1500;
-      h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a1', previous: 0, size: 0 });
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
@@ -2893,7 +3036,7 @@ function productionHarness(options: {
       h.scrollMetricsRef.current.contentHeight = 1400;
       h.scrollMetricsRef.current.offsetY = 600;
 
-      h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a1', previous: 0, size: 0 });
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({
         index: 0,
@@ -2901,7 +3044,7 @@ function productionHarness(options: {
 
       h.callbacks.releaseTurnTopAnchor(true, 'work-group:wg-known');
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
-      h.callbacks.handleItemSizeChanged({ itemKey: 'wg-known' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'wg-known', previous: 0, size: 0 });
       expect(h.anchoredTurnTopKeyRef.current).toBeNull();
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
     });
@@ -3044,7 +3187,7 @@ function productionHarness(options: {
       expect(h.reopeningAnchorRef.current?.source).toBe('focus');
 
       resolvedOffset = 2400;
-      h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a1', previous: 0, size: 0 });
       h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({
         offset: 2400,
@@ -3054,7 +3197,7 @@ function productionHarness(options: {
       h.scrollMetricsRef.current.offsetY = 2400;
       targetMeasured = true;
       resolvedOffset = 3100;
-      h.callbacks.handleItemSizeChanged({ itemKey: 'u2' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'u2', previous: 0, size: 0 });
       h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenLastCalledWith({
         offset: 3100,
@@ -3063,7 +3206,7 @@ function productionHarness(options: {
 
       const callCount = h.mockListRef.current.scrollToOffset.mock.calls.length;
       h.scrollMetricsRef.current.offsetY = 3100;
-      h.callbacks.handleItemSizeChanged({ itemKey: 'a2' });
+      h.callbacks.handleItemSizeChanged({ itemKey: 'a2', previous: 0, size: 0 });
       h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledTimes(callCount);
       h.flushFrames();
@@ -3107,7 +3250,7 @@ function productionHarness(options: {
 
         expect(h.reopeningAnchorRef.current).toBeNull();
         resolvedOffset = 1800;
-        h.callbacks.handleItemSizeChanged({ itemKey: 'a1' });
+        h.callbacks.handleItemSizeChanged({ itemKey: 'a1', previous: 0, size: 0 });
         h.flushFrames();
         expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
       },

@@ -1,14 +1,21 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { readSessionBatch } from '@/lib/sessionBatchRead';
+import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
+import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
 
 export interface RemoteBotDmThreadProjection {
   id: string;
   role?: string;
   status?: string;
   threadRoot?: { rootSessionId: string; rootClientId: string };
+  lastMessagePreview?: string;
+  lastMessageAt?: number;
 }
 
 export interface RemoteBotDmThreadProfile {
@@ -32,6 +39,9 @@ export type RemoteBotDmThreadResolveResult =
   | { ok: true; session: Session }
   | { ok: false; kind: 'unavailable' | 'rootUnavailable' | 'failed' };
 
+const isDisplayableTime = (value: unknown): value is number =>
+  typeof value === 'number' && !Number.isNaN(new Date(value).getTime());
+
 export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadProfile | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;
@@ -50,6 +60,8 @@ export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadPr
         ...(typeof session.status === 'string' ? { status: session.status } : {}),
         ...(root && typeof root.rootSessionId === 'string' && typeof root.rootClientId === 'string'
           ? { threadRoot: { rootSessionId: root.rootSessionId, rootClientId: root.rootClientId } } : {}),
+        ...(typeof session.lastMessagePreview === 'string' ? { lastMessagePreview: session.lastMessagePreview } : {}),
+        ...(isDisplayableTime(session.lastMessageAt) ? { lastMessageAt: session.lastMessageAt } : {}),
       });
     }
   }
@@ -84,12 +96,142 @@ export function useRemoteBotDmThreadProfile(
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
       setState({ key, profile: null });
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setState(undefined);
+    };
   }, [botId, deviceId, enabled, key]);
   const profile = state?.key === key ? state.profile : undefined;
   const supported = enabled && !!deviceId && !!profile && profile.id === botId
     && profile.dmThreadsSupported && !!canonicalSessionId && profile.canonicalSessionId === canonicalSessionId;
   return { profile, supported };
+}
+
+export async function findRemoteBotDmTopic(deviceId: string, sessionId: string): Promise<Session | null> {
+  try {
+    const session = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [sessionId]) as Session | null;
+    return session?.id === sessionId && session.source === 'bot' && session.status === 'active' ? session : null;
+  } catch (error) {
+    if (extractCode(error) === 'NOT_FOUND') return null;
+    throw error;
+  }
+}
+
+async function readRemoteBotDmTopicIndex(
+  deviceId: string, botId: string, rootSessionId: string, knownIds: ReadonlySet<string> | null, isCurrent: () => boolean,
+): Promise<{ topicIds: ReadonlySet<string>; rows: BotDmThreadIndexRow[] } | null> {
+  const profile = parseRemoteBotDmThreadProfile(await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:bots:get', [botId]));
+  if (!isCurrent()) return null;
+  if (profile?.id !== botId || !profile.dmThreadsSupported || profile.canonicalSessionId !== rootSessionId) {
+    throw new Error('Remote topic list is unavailable');
+  }
+  const topics = new Map(profile.sessions.flatMap(({ id, role, status, threadRoot, ...activity }) =>
+    role === 'thread' && status === 'active' && threadRoot?.rootSessionId === rootSessionId
+      ? [[id, { ...threadRoot, ...activity }] as const] : []));
+  const ids = [...topics.keys()];
+  if (knownIds?.size === ids.length && ids.every(id => knownIds.has(id))) return null;
+  const rows: BotDmThreadIndexRow[] = [];
+  for (let start = 0; start < ids.length; start += SESSION_READ_BATCH_LIMIT) {
+    const batch = await readSessionBatch(ids.slice(start, start + SESSION_READ_BATCH_LIMIT), deviceId);
+    if (!isCurrent()) return null;
+    for (const { sessionId, value, errorCode } of batch) {
+      if (!value && errorCode !== 'NOT_FOUND') throw new Error('Remote topic details are unavailable');
+      const topic = topics.get(sessionId);
+      if (topic && value?.status === 'active') {
+        const updatedAt = Date.parse(value.updatedAt);
+        rows.push({ sessionId, ...topic, title: value.title, updatedAt: isDisplayableTime(updatedAt) ? updatedAt : -Infinity });
+      }
+    }
+  }
+  return { topicIds: new Set(ids), rows };
+}
+
+type RemoteBotDmTopicIndex = { status: 'loading' | 'failed' | 'ready'; rows: readonly BotDmThreadIndexRow[] };
+const LOADING_INDEX: RemoteBotDmTopicIndex = { status: 'loading', rows: [] };
+const INDEX_SETTLE_MS = 120;
+
+export function useRemoteBotDmTopicIndex(
+  deviceId: string, botId: string, rootSessionId: string, open: boolean, visible: boolean,
+) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const [index, setIndex] = useState(LOADING_INDEX);
+  const readNow = useRef<(() => void) | null>(null);
+  const listedIds = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => open ? () => {
+    listedIds.current = null;
+    setIndex(LOADING_INDEX);
+  } : undefined, [botId, deviceId, open, owner, rootSessionId]);
+  useEffect(() => {
+    if (!open || !visible) return;
+    let cancelled = false;
+    let reading = false;
+    let pending: 'topics' | 'all' | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changedWhileReading = new Set<string>();
+    const isCurrent = () => !cancelled && isDataOwnerGenerationCurrent(owner);
+    const run = async () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (reading || !pending || !isCurrent()) return;
+      const knownIds = pending === 'topics' ? listedIds.current : null;
+      pending = null;
+      reading = true;
+      changedWhileReading.clear();
+      try {
+        const result = await readRemoteBotDmTopicIndex(deviceId, botId, rootSessionId, knownIds, isCurrent);
+        if (result && isCurrent()) {
+          listedIds.current = result.topicIds;
+          setIndex({ status: 'ready', rows: result.rows });
+          if ([...changedWhileReading].some(id => result.topicIds.has(id))) pending = 'all';
+        }
+      } catch {
+        if (isCurrent()) setIndex(previous => previous.status === 'ready' ? previous : { status: 'failed', rows: [] });
+      } finally {
+        reading = false;
+      }
+      void run();
+    };
+    const request = (need: 'topics' | 'all') => {
+      if (pending !== 'all') pending = need;
+      if (!reading) timer ??= setTimeout(() => { void run(); }, INDEX_SETTLE_MS);
+    };
+    const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
+      if (push.deviceId !== deviceId || !isDeviceLinkRemotePushCurrent(push, stamp)) return;
+      const payload = push.payload as {
+        sessionId?: string; id?: string; source?: string; patch?: Partial<Session>; message?: { clientId?: string };
+      } | null;
+      const sessionId = payload?.sessionId ?? payload?.id;
+      if (!payload || !sessionId) return;
+      if (push.channel === 'local-db:sessions:created') {
+        if (payload.source && payload.source !== 'bot') return;
+        if (!listedIds.current?.has(sessionId)) { request('topics'); return; }
+      } else if (push.channel === 'local-db:messages:created') {
+        if (sessionId === rootSessionId && payload.message?.clientId?.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)) {
+          request('topics');
+          return;
+        }
+      } else if (push.channel === 'local-db:messages:deleted') {
+        if (sessionId === rootSessionId) { request('topics'); return; }
+      } else if (push.channel !== 'local-db:sessions:patched' || !payload.patch
+        || !('title' in payload.patch || 'status' in payload.patch)) return;
+      if (listedIds.current?.has(sessionId)) request('all');
+      else if (reading) changedWhileReading.add(sessionId);
+    });
+    readNow.current = () => { pending = 'all'; void run(); };
+    readNow.current();
+    return () => {
+      cancelled = true;
+      readNow.current = null;
+      clearTimeout(timer);
+      offPush();
+    };
+  }, [botId, deviceId, open, owner, rootSessionId, visible]);
+  const refresh = useCallback(() => { readNow.current?.(); }, []);
+  const retry = useCallback(() => {
+    setIndex(LOADING_INDEX);
+    readNow.current?.();
+  }, []);
+  return { ...index, refresh, retry };
 }
 
 export async function ensureRemoteBotDmThread(

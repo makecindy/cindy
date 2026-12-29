@@ -22,10 +22,12 @@ export interface BotDeletedContext {
   keepLocalProject: boolean;
   retainedProjectDir: string | null;
   skipCloudRetire?: boolean;
+  expectedActorId?: string;
 }
 
 export interface BotLifecycleRunOptions {
   skipCloudRetire?: boolean;
+  expectedActorId?: string;
 }
 
 export interface BotLifecycleCorePorts {
@@ -409,6 +411,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
             keepLocalProject: deletion.keepLocalProject,
             retainedProjectDir,
             skipCloudRetire: options?.skipCloudRetire,
+            ...(options?.expectedActorId ? { expectedActorId: options.expectedActorId } : {}),
           });
         } catch {
           preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');
