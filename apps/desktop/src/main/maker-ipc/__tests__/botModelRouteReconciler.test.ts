@@ -1349,4 +1349,53 @@ describe('botRouteAppliedStore concurrent replacement safety', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('binds model group session on reconcile even when already on the picked candidate, and on restore/baseline recovery', async () => {
+    const picked: SessionRuntimeProfile = {
+      agentKind: 'claude-code',
+      model: 'claude-opus-5-6',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+    };
+    const bind = vi.fn();
+    const commit = vi.fn();
+    const apply = vi.fn(async () => undefined);
+    const state = {
+      chain: [{ harness: 'claude', model: 'claude-opus-5-6', providerId: null, effort: 'high', fastMode: false, modelGroup: 'src:merged:opus' }] as BotModelRoute[],
+      current: picked,
+      hasRuntimeOverride: false,
+      scheduledModelBaseline: null as string | null,
+    };
+    const reconciler = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => state,
+      apply,
+      onSelectionAccepted: async () => true,
+      pickModelGroup: async () => ({ route: picked, commit, bind }),
+    });
+
+    await reconciler('bot-s1');
+    expect(apply).not.toHaveBeenCalled();
+    expect(bind).toHaveBeenCalledExactlyOnceWith('bot-s1');
+    expect(commit).toHaveBeenCalledOnce();
+
+    bind.mockClear();
+    commit.mockClear();
+    await reconciler.restorePluginImDefault('bot-s1', () => {}, async () => 'cleared');
+    expect(bind).toHaveBeenCalledExactlyOnceWith('bot-s1');
+    expect(commit).toHaveBeenCalledOnce();
+
+    bind.mockClear();
+    commit.mockClear();
+    state.scheduledModelBaseline = JSON.stringify({
+      ...picked,
+      scopeId: 'automation',
+    });
+    const recovered = await reconciler.recoverUnavailableBaseline('bot-s1', state.scheduledModelBaseline);
+    expect(recovered).toBe(true);
+    expect(bind).toHaveBeenCalledExactlyOnceWith('bot-s1');
+    expect(commit).toHaveBeenCalledOnce();
+  });
 });
