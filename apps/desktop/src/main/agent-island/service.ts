@@ -1578,7 +1578,6 @@ export class AgentIslandService {
     this.publish();
   }
 
-  // 排队预览也会推进交互轮次，纯图片消息又可能没有预览。只追踪准备确认期间发生的停止和清理。
   captureIssueConfirmation(sessionId: string): () => boolean {
     let token = this.issueConfirmationTokens.get(sessionId);
     if (!token) {
