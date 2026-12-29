@@ -63,6 +63,18 @@ describe('portable store device-bound filters', () => {
     expect(readCollaborationSettings().remoteWorkerModel).toEqual(remoteWorkerModel);
   });
 
+  it.each([null, 'bad', { agent: 'codex', model: '', effort: 'high' }])(
+    'skips an invalid remote Worker model without creating a settings file: %j', async remoteWorkerModel => {
+      const target = freshUserData();
+      const { collaborationPortableSettings } = await import('../../maker-host/collaboration-settings-store.js');
+      const { splitSettingsValues } = await import('../plan.js');
+      expect(await collaborationPortableSettings.applyPatch(
+        here => splitSettingsValues({ remoteWorkerModel }, here).apply,
+      )).toBe(false);
+      expect(fs.existsSync(path.join(target, 'collaboration-settings.json'))).toBe(false);
+    },
+  );
+
   it('keeps a custom remote Worker model when importing other collaboration settings', async () => {
     freshUserData();
     const { writeCollaborationSetting, collaborationPortableSettings, readCollaborationSettings } =

@@ -105,6 +105,12 @@ it('imports the remote Worker model alone into a fresh Host profile', async () =
   expect((await readHostCollaborationSettings(profile)).remoteWorkerModel).toEqual(remoteWorkerModel);
 });
 
+it('skips a null remote Worker model when importing into a fresh Host profile', async () => {
+  const settings = createCollaborationPortableSettings(profile, { info() {}, warn() {} });
+  expect(await settings.applyPatch(() => ({ remoteWorkerModel: null }))).toBe(false);
+  expect(existsSync(file)).toBe(false);
+});
+
 it('adds and clears the remote Worker model independently of existing overrides', async () => {
   const original = { workerSoftLimit: 3, workerHardLimit: 9, workerIdleReleaseMinutes: 0, futureSetting: 7 };
   await fs.writeFile(file, JSON.stringify(original));
