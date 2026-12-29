@@ -41,7 +41,7 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, taskItem: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { focusContext:[], focusClientId:'', goalTitle:'', goalStatus:'', collabActive:false, queue:[], taskError: undefined, taskItem: undefined, sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, extraDirs:[], completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, modelWarning: '', agentDeviceId: '', modelGroupId: '', modelGroupName: '', effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const sortHomeDevices = rows => rows.slice().sort((a, b) =>
   (!!a.offline !== !!b.offline ? (a.offline ? 1 : -1) : compareDevicesByName({ name: a.title || '', deviceId: a.id }, { name: b.title || '', deviceId: b.id })));
@@ -3471,6 +3471,12 @@ export class Workspace {
         shareLabel: event.share.text.slice(0, 60) || files[0] || '' });
       return;
     }
+    if (event.taskLink) {
+      this.navigationEpoch++;
+      this.notification = { ...event.taskLink, fromLink: true, owner: this.session?.id };
+      if (this.session && this.state.relay === 'online') this.openNotification().catch(e => this.report(e));
+      return;
+    }
     if (!event.target) return;
     if (!this.session) { this.notification = event.target; return; }
     if (!event.target.chatActorId && event.target.owner !== this.session.id) {
@@ -3492,7 +3498,7 @@ export class Workspace {
       this.notification = null;
       if (target.chatActorId) {
         await this.routeChatNotification(target);
-      } else if (target.owner !== this.session.id) {
+      } else if (target.owner !== this.session.id && !(target.fromLink && !target.owner)) {
         this.show({ error: '通知所属账号与当前登录账号不匹配' });
         await this.devices();
       } else {
@@ -3555,6 +3561,11 @@ export class Workspace {
     const current = this.notificationGuard(), version = this.version;
     await this.devices(false);
     if (!current() || version !== this.version) return;
+    if (target.fromLink && !target.host) {
+      const hosts = new Set(this.state.homeIndex?.filter(row => row.id === target.task).map(row => row.host));
+      if (hosts.size !== 1) throw feedbackError('action_unavailable');
+      target.host = [...hosts][0];
+    }
     if (!this.available(target.host)) throw new Error('通知对应的电脑离线或已撤权');
     await this.flushDraft();
     if (!current()) return;
@@ -3586,6 +3597,7 @@ export class Workspace {
     if (this.state.task === row.id && (!buddy || this.companion?.key === buddy.key)) {
       this.notificationOpened();
       await this.history(before);
+      if (current() && target.message) await this.focusHistory(target.message, current);
       return;
     }
     if (this.state.task) await this.leaveView(current);
@@ -3594,7 +3606,76 @@ export class Workspace {
     this.companions?.close();
     this.home?.metadata(target.host, row.id, row);
     if (isHomeTaskListSession(row) && !this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
-    await this.enterTask(row.id, buddy);
+    const entering = this.enterTask(row.id, buddy);
+    const entered = this.notificationGuard();
+    await entering;
+    if (entered() && target.message && this.state.task === row.id && this.state.device === target.host) {
+      await this.focusHistory(target.message, entered);
+    }
+  }
+  async focusHistory(message, current = () => true) {
+    const version = this.version, task = this.state.task;
+    const active = () => task && this.version === version && this.state.task === task && current();
+    if (!message || !active()) return;
+    for (let i = 0; i < 2 && this.state.hasOlder && !this.revealQuestionMessage(message); i++) {
+      const before = this.state.messages[0]?.id;
+      await this.older();
+      if (!active()) return;
+      if (this.state.messages[0]?.id === before) break;
+    }
+    let context = [];
+    if (active() && this.state.hasOlder && !this.revealQuestionMessage(message)) {
+      for (const channel of ['local-db:messages:around-client-id', 'local-db:messages:around']) {
+        try {
+          const rows = await this.invoke(channel, [task, message, {radius: 4}], version);
+          if (!active()) return;
+          const boundary = this.taskRow?.source === 'side-chat' || this.taskRow?.sideChatPromoted ? Date.parse(this.taskRow.createdAt) : 0;
+          const safe = rows.filter(row => row.sessionId === task && (!boundary || Date.parse(row.createdAt) >= boundary));
+          const page = taskPage(safe, task, { ...this.historyOrigin, accountId:this.session?.id, remoteDeviceId:this.state.device });
+          if (page.some(row => row.clientId === message || row.id === message)) {
+            context = page;
+            break;
+          }
+        } catch { if (!active()) return; }
+      }
+    }
+    if (active()) this.show({ focusClientId: message, focusContext: context, focusRevision: (this.state.focusRevision || 0) + 1 });
+  }
+  async openSearchResult(hit) {
+    if (!this.session || !this.available(hit.host)) throw feedbackError('action_unavailable');
+    this.navigationEpoch++;
+    await this.routeNotification({ task: hit.id, host: hit.host, message: hit.clientId });
+  }
+  async searchHistory(text, scope, status, task) {
+    const query = text.trim(), owner = this.session, epoch = this.authEpoch;
+    if (!owner || !query || this.settings.relays.route || (task && (scope !== this.state.device || task !== this.state.task))) return [];
+    const current = () => owner === this.session && epoch === this.authEpoch;
+    const hosts = this.state.devices.filter(row => (!scope || scope === row.id) && this.available(row.id));
+    const pages = await Promise.all(hosts.map(async row => {
+      const host = row.id;
+      const request = { query, semanticMode: 'keyword', limit: 24,
+        filters: { status: task ? 'all' : status, ...(task ? { sessionIds: [task] } : {}) } };
+      try {
+        const reply = await this.settings.invokePeerWithOptions(host, 'local-db:conversations:search', [request], {
+          preSend: () => { if (!current() || !this.available(host)) throw feedbackError('action_unavailable'); }
+        });
+        if (!current() || !this.available(host) || !Array.isArray(reply?.results)) return [];
+        const hits = [];
+        for (const item of reply.results) {
+          const session = item?.session;
+          if (!session?.id || (task && task !== session.id) || session.status === 'deleted' || session.hiddenAt) continue;
+          if (!task && status !== 'all' && (status === 'archived') !== (session.status === 'archived')) continue;
+          for (const hit of item.contentHits?.length ? item.contentHits : [item.contentHit]) {
+            if (!hit?.messageClientId && !hit?.messageId) continue;
+            hits.push({ host, id: session.id, title: session.title || session.id, clientId: hit.messageClientId || hit.messageId,
+              summary: (hit.snippet || hit.preview || '').slice(0, 200), rank: hit.score || item.rankScore || 0 });
+          }
+        }
+        return hits;
+      } catch { return []; }
+    }));
+    if (!current()) return [];
+    return pages.flat().filter(hit => this.available(hit.host)).sort((a,b) => b.rank - a.rank).slice(0, 80);
   }
   setBackgrounded(backgrounded) {
     if (this.backgrounded === backgrounded) return;

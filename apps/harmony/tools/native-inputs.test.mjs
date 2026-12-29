@@ -267,6 +267,15 @@ test('register, rotate and unbind one device and import only granted share URIs'
     ]},ability);
     await Promise.resolve();await Promise.resolve();
     assert.deepEqual(events[0].share,{text:'shared text',uris:['file://org.test.sender/data/storage/el2/base/files/sample.png']});
+    for (const scheme of ['cindy', 'cindycn']) {
+      launch({uri: scheme + '://session/t%2E1?message=m%3A2&device=desk'}, ability);
+      assert.deepEqual(events.pop(), {taskLink:{host:'desk',task:'t.1',message:'m:2'}});
+      launch({uri: scheme + '://session/t1?device=desk'}, ability);
+      assert.deepEqual(events.pop(), {taskLink:{host:'desk',task:'t1',message:''}});
+    }
+    for (const uri of ['cindy://session/%2f?device=a','cindy://session/session?device=a&device=b',
+      'cindy://session/task?message=bad%','cindy://session/task?device=desk&action=send']) launch({uri}, ability);
+    assert.equal(events.length, 1);
     launch({parameters:{accountId:'owner',deepLink:'/sessions/task?deviceId=mac'}},ability);
     assert.deepEqual(events[1].target,{owner:'owner',task:'task',host:'mac'});
     launch({action:'ohos.want.action.viewData',uri:'file://docs/storage/Users/currentUser/Download/report.pdf'},ability);
@@ -376,6 +385,9 @@ test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whit
   );
   assert.ok(browsable);
   assert.ok(browsable.uris.every(uri => uri.scheme === 'cindycn'));
+  assert.ok(browsable.uris.some(uri => uri.host === 'session'));
+  assert.deepEqual(entry.skills.flatMap(skill => skill.uris || []).filter(uri => uri.scheme === 'cindy'),
+    [{scheme:'cindy',host:'session'}]);
 
   const fileOpen = entry.skills.find(skill =>
     skill.actions?.includes('ohos.want.action.viewData') && !skill.entities?.includes('entity.system.browsable'),

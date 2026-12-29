@@ -19,6 +19,26 @@ export function messageMedia(attachments) {
 }
 
 const chatId = id => typeof id === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id);
+export function taskLink(uri) {
+  if (typeof uri !== 'string' || uri.length > 2048) return;
+  const match = /^cindy(?:cn)?:\/\/session\/([^/?#]+)(?:\?([^#]+))?$/.exec(uri);
+  if (!match) return;
+  try {
+    const valid = value => /^[a-zA-Z0-9_.:@~-]{1,256}$/.test(value) && value !== '.' && value !== '..';
+    const task = decodeURIComponent(match[1]);
+    if (!valid(task)) return;
+    const params = new Map();
+    for (const pair of match[2]?.split('&') || []) {
+      const [key, encoded, extra] = pair.split('=');
+      if (!encoded || extra !== undefined || !['device', 'message'].includes(key) || params.has(key)) return;
+      const value = decodeURIComponent(encoded);
+      if (!valid(value)) return;
+      params.set(key, value);
+    }
+    return { task, host: params.get('device') || '', message: params.get('message') || '' };
+  } catch { return; }
+}
+
 export function notificationTarget(parameters) {
   const { accountId: owner, deepLink, chatActorId } = parameters || {};
   if (typeof deepLink !== 'string' || deepLink.length > 1000) return null;

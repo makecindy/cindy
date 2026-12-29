@@ -66,8 +66,14 @@
               },
               { "scheme": "cindycn", "host": "relay", "path": "join" },
               { "scheme": "cindycn", "host": "shared-task", "path": "join" },
-              { "scheme": "cindycn", "host": "shared-session" }
+              { "scheme": "cindycn", "host": "shared-session" },
+              { "scheme": "cindycn", "host": "session" }
             ]
+          },
+          {
+            "actions": ["ohos.want.action.viewData"],
+            "entities": ["entity.system.browsable"],
+            "uris": [{ "scheme": "cindy", "host": "session" }]
           },
           {
             "actions": [

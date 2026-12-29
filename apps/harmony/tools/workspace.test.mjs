@@ -2316,6 +2316,47 @@ test('keeps pending Harmony remote Workers reachable while their Lead is unavail
   assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
 });
 
+test('search scopes content to paired hosts, drops late results and focuses older messages without crossing tasks', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#search-in-history');
+  const app = new Workspace(() => {});
+  app.session = { id:'owner' };
+  Object.assign(app.state, { device:'a', task:'sample', relay:'online', devices:[{id:'a'},{id:'b'},{id:'c',offline:true}] });
+  const calls = [];
+  const result = {results:[{session:{id:'sample',title:'Trip',status:'active'},contentHits:[{messageClientId:'m1',preview:'raincoat'}]}]};
+  app.settings.invokePeerWithOptions = async (host,channel,[request],options) => {
+    options.preSend();
+    calls.push([host,channel,request.filters.sessionIds]);
+    if (host === 'b') throw new Error('unsupported');
+    return result;
+  };
+  const hits = await app.searchHistory('rain','','active');
+  assert.equal(hits.length,1);
+  assert.deepEqual(calls.map(row=>row[0]), ['a','b']);
+  assert.equal(hits[0].clientId,'m1');
+  await app.searchHistory('rain','a','all','sample');
+  assert.deepEqual(calls[2],['a','local-db:conversations:search',['sample']]);
+  assert.deepEqual(await app.searchHistory('rain','b','all','sample'),[]);
+  let release;
+  app.settings.invokePeerWithOptions = () => new Promise(resolve => { release=resolve; });
+  const late = app.searchHistory('rain','a','active');
+  app.session = {id:'another'};
+  release(result);
+  assert.deepEqual(await late,[]);
+  app.state.hasOlder = true;
+  app.state.messages = [{id:'m2'}];
+  app.older = async()=>{ app.state.messages.unshift({id:'m1'}); app.state.hasOlder=false; };
+  app.revealQuestionMessage = id => app.state.messages.find(x=>x.id===id)?.id;
+  app.show = patch => Object.assign(app.state,patch);
+  await app.focusHistory('m1');
+  assert.equal(app.state.focusClientId,'m1');
+  app.state.hasOlder=true;
+  app.older=async()=>{app.state.task='elsewhere';};
+  await app.focusHistory('m0');
+  assert.equal(app.state.focusRevision,1);
+});
+
 test('opens historical Harmony Worker search results and hidden Worker notifications without injecting them into the task list', async t => {
   const directory = [
     { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
@@ -2418,6 +2459,10 @@ test('opens historical Harmony Worker search results and hidden Worker notificat
   await assert.rejects(app.openTask('unknown-id'), /请选择当前电脑上的任务/);
   await assert.rejects(app.openTask('deleted-worker'), /请选择当前电脑上的任务/);
 
+  app.external({taskLink:{host:'a', task:'local-worker', message:'example-message'}});
+  await app.openNotification();
+  assert.equal(app.state.focusClientId,'example-message');
+  await app.back();
   await app.routeNotification({ owner: 'owner', host: 'a', task: 'local-worker' });
   assert.equal(app.state.task, 'local-worker');
   assert.equal(app.state.taskItem?.title, 'Local Active Worker');

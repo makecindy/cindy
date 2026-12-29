@@ -122,6 +122,7 @@ export interface ViewState {
   savedAccounts?:Row[]; callPhase?:string;callMuted?:boolean;callError?:string;callText?:string;callTurns?:CallTurn[];callModelName?:string;callVoice?:string; invitationRevision?:number; guestLost?:number; guestRevision?:number; goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; taskError?: TaskError; taskItem?: Row; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; extraDirs?: string[]; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   relayInvitationRevision?: number;
+  focusContext?: Row[]; focusClientId?: string; focusRevision?: number;
   notificationRevision?: number;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -224,6 +225,9 @@ export class Workspace {
   taskActions(): import('./taskActions').TaskActions;
   sendQuestionFollowUp(task: string, id: string, drafts: FollowUpAnswer[]): Promise<string>;
   revealQuestionMessage(clientId: string): string;
+  searchHistory(query: string, scope: string, status: string, task?: string): Promise<Row[]>;
+  openSearchResult(hit: Row): Promise<void>;
+  focusHistory(message: string, current?: () => boolean): Promise<void>;
   searchTask(query: string): string[];
   toggleWork(id: string): void;
   openTask(id: string): Promise<void>;
