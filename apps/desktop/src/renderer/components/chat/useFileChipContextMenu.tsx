@@ -36,6 +36,7 @@ import {
   openExternalFileInSidebarFileBrowser,
   openFileInSidebarFileBrowser,
 } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
+import { sidebarTabLimitMessageKey } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import {
   copyRemoteChatFile,
@@ -225,8 +226,8 @@ export function useFileChipContextMenu({
         return;
       }
       await openExternalFileInSidebarFileBrowser(sessionId, abs);
-    } catch {
-      toast.error(t('chat.markdownRenderer.openInSidebarFileBrowserFailed'));
+    } catch (error) {
+      toast.error(t(sidebarTabLimitMessageKey(error) ?? 'chat.markdownRenderer.openInSidebarFileBrowserFailed'));
     }
   }
 
