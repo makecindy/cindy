@@ -2503,7 +2503,7 @@ export class PiAgent extends BaseAgent {
       ? opts.imProjectQuery : undefined;
     const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
     const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
-    const snapshotHiddenTools = imQuery?.snapshot ? new Set(filesystemReadTools) : undefined;
+    const snapshotHiddenTools = imQuery?.snapshot && !imQuery.snapshot.recoveredProject ? new Set(filesystemReadTools) : undefined;
     const readOnlyToolNames = [
       ...(snapshotHiddenTools ? [] : filesystemReadTools),
       ...(imQuery ? ['cindy_request_worktree'] : []),

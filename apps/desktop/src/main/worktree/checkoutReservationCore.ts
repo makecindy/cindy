@@ -4,7 +4,7 @@ import path from 'node:path';
 import { devNull } from 'node:os';
 import { ReservationConflictError } from '@cindy/maker-shared/worktree-paths';
 import { gitExec } from './gitExec.js';
-import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
+import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths.js';
 import { physicalWorktreeKey } from './resourceLock.js';
 import type { WorktreeMeta } from './types.js';
 
@@ -17,9 +17,11 @@ function marker(meta: WorktreeMeta): string {
 }
 
 async function checkPath(meta: WorktreeMeta): Promise<void> {
-  const parent = path.join(await physicalWorktreeKey(meta.baseRepo), MANAGED_WORKTREE_DIR_NAME);
+  const container = path.basename(path.dirname(meta.path));
+  if (!isManagedWorktreeDirectoryName(container)) throw new Error('The reserved project directory changed');
+  const parent = path.join(await physicalWorktreeKey(meta.baseRepo), container);
   if (path.basename(meta.path) !== meta.name || path.dirname(await physicalWorktreeKey(meta.path)) !== parent ||
-      path.join(meta.baseRepo, MANAGED_WORKTREE_DIR_NAME, meta.name) !== meta.path) {
+      path.join(meta.baseRepo, container, meta.name) !== meta.path) {
     throw new Error('The reserved project directory changed');
   }
 }

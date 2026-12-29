@@ -8315,7 +8315,7 @@ for (const readiness of ['ready', 'retry', 'gone']) {
   test('archived ordinary task with removed worktree checks restoration before sending: ' + readiness, async t => {
     signInUnitOwner();
     const id = 'resume-archived-' + readiness;
-    const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-'));
+    const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cindy-host-archive-')));
     t.after(() => rmSync(repo, { recursive: true, force: true }));
     const worktree = path.join(repo, '.cindy-worktrees', id);
     const fallback = worktreeConversationFallbackDir(ownerScopedPath('dialogues'), id, worktree);
@@ -8333,6 +8333,22 @@ for (const readiness of ['ready', 'retry', 'gone']) {
       },
       ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     });
+    if (readiness === 'gone') {
+      const { execFileSync } = await import('node:child_process');
+      const { createHostWorktreeLifecycle } = await import('./worktree-lifecycle.ts');
+      const { prepareProjectCheckout } = await import('../../../desktop/src/main/worktree/projectCheckoutCore.ts');
+      createHostWorktreeLifecycle(unitProfile);
+      const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
+      git('init', '-q', '-b', 'main');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'initial');
+      const open = h.maker.createSession.bind(h.maker);
+      h.maker.createSession = async opts => {
+        await prepareProjectCheckout(id, opts, () => {});
+        const session = await open(opts);
+        session.imProjectQuery = opts.imProjectQuery;
+        return session;
+      };
+    }
     t.after(() => h.queue.dispose());
     await h.queue.enqueue(id, { clientId: 'continue-1', text: 'keep the input' }, undefined, {});
     await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
@@ -8343,14 +8359,12 @@ for (const readiness of ['ready', 'retry', 'gone']) {
       assert.equal(existsSync(fallback), false);
     } else if (readiness === 'gone') {
       const session = h.maker.getSession(id);
-      assert.equal(session?.workDir, fallback);
-      assert.equal(path.dirname(session.workDir), path.join(ownerScopedPath('dialogues'), 'worktree-recovery'));
-      assert.notEqual(h.maker.sessions.get(id).options.workingDir, repo);
-      assert.equal(existsSync(fallback), true);
-      assert.equal(existsSync(worktree), false);
-      assert.equal(session.sent.length, 1);
-      assert.match(session.sent[0], /could not restore the task worktree/);
-      assert.match(session.sent[0], /keep the input$/);
+      assert.equal(session?.workDir, worktree);
+      assert.equal(session.options.readOnlyTools, true);
+      assert.equal(session.imProjectQuery.snapshot.recoveredProject.root, repo);
+      assert.equal(existsSync(fallback), false);
+      assert.match(readFileSync(path.join(worktree, '.git'), 'utf8'), /^gitdir: \.cindy-pending-/);
+      assert.deepEqual(session.sent, ['keep the input']);
       session.emit({ type: 'done', data: {} });
       await enqueueUntilSent(h, id, { clientId: 'continue-2', text: 'follow up' }, 2);
       assert.equal(h.maker.getSession(id), session);

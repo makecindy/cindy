@@ -20731,6 +20731,13 @@
       "enablePlugin": "启用插件",
       "dismissTitle": "关闭历史失败提示"
     },
+    "recoveredWorktree": {
+      "status": "项目只读",
+      "notice": "原 worktree 已清理。项目主目录只读，修改时会新建 worktree。",
+      "dismiss": "我知道了",
+      "create": "立即创建新 worktree",
+      "failed": "未能创建 worktree，项目仍为只读。请重试。"
+    },
     "worktreeCheckoutPending": "工作区 {{workspace}} 待检出。检出时才会创建分支 {{branch}}。只读快照限制插件调用和外部访问，暂不支持桌面操作。可在本任务中请 Cindy 检出后继续。仅凭工具缺失无法判断插件是否已安装、已授权或网关是否正常。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",

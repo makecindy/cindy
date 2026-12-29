@@ -171,6 +171,8 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
   })], result: branchSyncStatus },
   { ...read, timeoutMs: 150_000, channel: 'worktree:candidate-size:v1', params: [object({ viewId: bounded(64), path: absolutePath, refresh: optional(boolean) })],
     result: nullable(object({ bytes: number, approximate: boolean, measuredAt: number })) },
+  { ...read, access: 'write', timeoutMs: 300_000, awaitsAcceptedWork: true, channel: 'worktree:checkout-recovered',
+    params: [sessionId, bounded(64)], result: object({ ok: boolean }) },
   { ...read, channel: 'worktree:cleanup-candidates', params: [object({ baseRepo: absolutePath })], result: cleanupCandidates },
   { ...read, channel: 'worktree:cleanup-candidates:v2', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean) })], result: object({ ...cleanupCandidates.properties, sizeMeasuredAt: optional(number), probesPending: optional(boolean) }) },
   { ...read, channel: 'worktree:cleanup-candidates:v3', params: [object({ baseRepo: absolutePath, refreshSizes: optional(boolean), sizesStale: optional(boolean), cacheOnly: optional(boolean), viewId: optional(bounded(64)), ...worktreeStoragePage.properties })], result: object({ ...cleanupCandidates.properties, items: array(object({ ...candidate.properties, unchecked: optional(boolean), sizeMeasuredAt: optional(number) })), nextCursor: optional(text), retryLater: optional(boolean), sizeMeasuredAt: optional(number), probesPending: optional(boolean), measuredCount: optional(number), candidateCount: optional(number) }) },

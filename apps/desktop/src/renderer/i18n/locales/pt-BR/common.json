@@ -21074,6 +21074,13 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
+    "recoveredWorktree": {
+      "status": "Projeto somente leitura",
+      "notice": "O worktree anterior foi removido. A pasta principal do projeto está no modo somente leitura. A Cindy criará outro worktree quando for preciso editar.",
+      "dismiss": "Entendi",
+      "create": "Criar novo worktree agora",
+      "failed": "Não foi possível criar o worktree. O projeto continua no modo somente leitura. Tente de novo."
+    },
     "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O branch {{branch}} só será criado no checkout. O snapshot somente leitura limita as chamadas de plugins e o acesso externo e bloqueia ações na área de trabalho. Peça à Cindy para fazer checkout e continuar aqui. A ausência de uma ferramenta não indica se o plugin está instalado e autorizado ou se o gateway funciona.",
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",

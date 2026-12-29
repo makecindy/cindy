@@ -111,18 +111,21 @@ describe('working directory send preflight', () => {
     })).resolves.toBe(false);
     expect(h.recover).not.toHaveBeenCalled();
     expect(allocate).not.toHaveBeenCalled();
+    expect(h.deps.reserveRecoveredProject).not.toHaveBeenCalled();
     if (state === 'suppressed') expect(h.emitMissing).not.toHaveBeenCalled();
     else expect(h.emitMissing.mock.calls[0]?.slice(0, 4)).toEqual(['s', h.dir, 'codex', 'not-exist']);
     expect(h.recovery.resolve('s', h.dir)).toBe(h.dir);
   });
 
-  it('keeps the original binding and reports missing when the isolated directory cannot be allocated', async () => {
-    const allocate = vi.fn().mockRejectedValue(filesystemError('EACCES'));
+  it('keeps the original binding and reports missing when read-only recovery fails', async () => {
+    const allocate = vi.fn(async () => '/unexpected');
     const h = createPreflightHarness(allocate);
+    h.deps.reserveRecoveredProject = vi.fn().mockRejectedValue(filesystemError('EACCES'));
     h.deps.getManagedWorktreeBasePath = () => h.dir;
     h.io.stat.mockRejectedValue(filesystemError('ENOENT'));
     await expect(createWorkingDirectoryPreflight(h.deps)('s', h.dir, 'codex')).resolves.toBe(false);
-    expect(allocate).toHaveBeenCalledExactlyOnceWith('s', h.dir, 'unrestored-worktree', expect.any(Function));
+    expect(h.deps.reserveRecoveredProject).toHaveBeenCalledExactlyOnceWith('s', h.dir, 'codex');
+    expect(allocate).not.toHaveBeenCalled();
     expect(h.emitMissing).toHaveBeenCalledOnce();
     expect(h.io.mkdir).not.toHaveBeenCalled();
     expect(h.deps.findSimilarDirOnDisk).not.toHaveBeenCalled();

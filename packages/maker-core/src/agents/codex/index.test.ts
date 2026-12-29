@@ -3071,9 +3071,11 @@ describe('CodexAgent permissions', () => {
     await handle.close();
   });
 
-  it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query without widening Codex permissions', async mode => {
+  it.each(['im', 'ordinary', 'recovered'])('requests an isolated worktree only from an active %s project query without widening Codex permissions', async mode => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-im-query-'));
     tempRoots.push(workspace);
+    const workingDir = mode === 'recovered' ? path.join(workspace, '.cindy-worktrees', 'old') : workspace;
+    if (mode === 'recovered') await fs.mkdir(workingDir, { recursive: true });
     const agent = new CodexAgent(createDeps({}, {
       mcpProviders: ['cindy_group_history', 'cindy'].map(name => ({
         name, toClaudeSdkConfig: () => ({ type: 'sdk', name, instance: {} }),
@@ -3089,15 +3091,17 @@ describe('CodexAgent permissions', () => {
     }, { userAgent: 'mock-codex/0.156.0' });
     const captureFullAccess = vi.fn(() => () => true);
     const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess, isOwnerTurn: vi.fn(() => true) };
+    if (mode === 'recovered') Object.assign(snapshot, { recoveredProject: { root: workspace, generation: 'recovered' } });
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
-      ...(mode === 'ordinary' ? { snapshot } : {}) };
+      ...(mode !== 'im' ? { snapshot } : {}) };
     const handle = await agent.startSession({
-      sessionId: 'im-query', sessionInstanceId: 'query-instance', model: 'gpt-5.5', workingDir: workspace,
+      sessionId: 'im-query', sessionInstanceId: 'query-instance', model: 'gpt-5.5', workingDir,
+      ...(mode === 'recovered' ? { extraDirs: [workspace], writableDirs: [] } : {}),
       permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
     try {
       const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
-        kind: 'permission', behavior: mode === 'ordinary' ? 'allow' : 'deny',
+        kind: 'permission', behavior: mode !== 'im' ? 'allow' : 'deny',
       }));
       handle.setInteractionResolver(resolve);
       const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
@@ -3118,20 +3122,20 @@ describe('CodexAgent permissions', () => {
       await expect(call(query)).resolves.toMatchObject({ success: true, contentItems: [{ text: 'scoped history' }] });
       const committed = await call({ tool: 'cindy_project_query',
         arguments: { operation: 'snapshot_list', arguments_json: '{}' } });
-      expect(committed).toMatchObject({ success: mode === 'ordinary' });
-      expect(snapshot.read).toHaveBeenCalledTimes(mode === 'ordinary' ? 1 : 0);
+      expect(committed).toMatchObject({ success: mode !== 'im' });
+      expect(snapshot.read).toHaveBeenCalledTimes(mode !== 'im' ? 1 : 0);
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
       const search = await call({ tool: 'cindy_project_query', arguments: {
         operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}',
       } });
-      expect(search.success).toBe(mode === 'ordinary');
-      if (mode === 'ordinary') expect(captureFullAccess).toHaveBeenCalledWith('im-query', 'query-instance');
-      expect(resolve).toHaveBeenCalledTimes(mode === 'ordinary' ? 0 : 1);
-      expect(imProjectQuery.invoke).toHaveBeenCalledTimes(mode === 'ordinary' ? 2 : 1);
+      expect(search.success).toBe(mode !== 'im');
+      if (mode !== 'im') expect(captureFullAccess).toHaveBeenCalledWith('im-query', 'query-instance');
+      expect(resolve).toHaveBeenCalledTimes(mode !== 'im' ? 0 : 1);
+      expect(imProjectQuery.invoke).toHaveBeenCalledTimes(mode !== 'im' ? 2 : 1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });
       expect(resolve).toHaveBeenCalledTimes(1);
-      if (mode === 'ordinary') {
+      if (mode !== 'im') {
         expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'permission', toolName: 'cindy_request_worktree', input: {},
           description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',

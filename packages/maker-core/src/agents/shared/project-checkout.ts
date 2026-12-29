@@ -40,11 +40,16 @@ export function withProjectCheckout(
 ): AgentSessionHandle {
   const snapshot = query.snapshot;
   if (!snapshot) return initial;
-  const note = 'The project is pinned to Git commit ' + snapshot.commit +
+  const note = (snapshot.recoveredProject
+    ? 'The old worktree was removed. You may read the current files in the project directory ' +
+      JSON.stringify(snapshot.recoveredProject.root) + ' using the scoped read tools. Do not change that directory. ' +
+      'Snapshot queries and the new isolated checkout use commit ' + snapshot.commit +
+      ', without uncommitted changes. Do not assume the old worktree or its changes are available. '
+    : 'The project is pinned to Git commit ' + snapshot.commit +
     '. Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
     'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
     'These three accept optional sha (full lowercase hash of this commit or an ancestor). ' +
-    'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ' +
+    'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ') +
     'For ' + SNAPSHOT_TASK_ACTIONS + ', call cindy_request_worktree. ' +
     'For requested plugin or web queries, try approved project queries first. If unavailable, follow the checkout tool description. Never bypass a denial. ' +
     'After a successful checkout request, end this turn immediately. ' +

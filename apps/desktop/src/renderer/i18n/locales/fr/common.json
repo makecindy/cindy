@@ -21074,6 +21074,13 @@
       "enablePlugin": "Activer le plugin",
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
+    "recoveredWorktree": {
+      "status": "Projet en lecture seule",
+      "notice": "L’ancien worktree a été supprimé. Le dossier principal du projet est en lecture seule. Cindy créera un worktree pour les modifications.",
+      "dismiss": "Compris",
+      "create": "Créer un worktree maintenant",
+      "failed": "Impossible de créer un worktree. Le projet reste en lecture seule. Réessayez."
+    },
     "worktreeCheckoutPending": "L’espace {{workspace}} est en attente d’extraction. La branche {{branch}} sera créée à l’extraction. L’instantané en lecture seule limite les appels aux extensions et les accès externes et bloque les actions sur le bureau. Demandez à Cindy d’extraire l’espace et de poursuivre ici. L’absence d’un outil ne permet pas de vérifier l’installation de l’extension, ses autorisations ou l’état de la passerelle.",
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",

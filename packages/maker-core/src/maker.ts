@@ -848,7 +848,7 @@ export class Maker {
             ...launch,
             ...(previous?.model ? { model: previous.model } : {}),
             ...changes,
-            extraDirs: [],
+            extraDirs: snapshot.recoveredProject ? [snapshot.recoveredProject.root] : [],
             writableDirs: [],
             ...(previous ? {
               resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : launch.resumeSessionId,

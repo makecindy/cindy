@@ -33,6 +33,7 @@ function harness(originalState: 'EACCES' | 'file' | 'ENOENT' | 'ready', saved = 
     isCindyMakeWorktreePath: isCindyMake,
     assertCindyMakeWorkspace: vi.fn(async () => {}),
     getManagedWorktreeBasePath: managedBase,
+    reserveRecoveredProject: async () => false,
     getManagedWorktreeReadinessForSession: readiness,
     ensureAttachedWorktreeReadyForSession: vi.fn(async () => ({ status: 'ready' as const })),
     findSimilarDirOnDisk: vi.fn(async () => null),

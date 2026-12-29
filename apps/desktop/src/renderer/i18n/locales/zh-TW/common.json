@@ -20730,6 +20730,13 @@
       "enablePlugin": "啟用插件",
       "dismissTitle": "關閉歷史失敗提示"
     },
+    "recoveredWorktree": {
+      "status": "專案唯讀",
+      "notice": "原來的 worktree 已清理，目前只能讀取專案主目錄。需要修改時會建立新的 worktree。",
+      "dismiss": "我知道了",
+      "create": "立即建立新 worktree",
+      "failed": "無法建立 worktree，專案仍為唯讀。請重試。"
+    },
     "worktreeCheckoutPending": "工作區 {{workspace}} 等待簽出。簽出時才會建立分支 {{branch}}。唯讀快照限制插件呼叫和外部存取，暫不支援桌面操作。可在本任務中請 Cindy 簽出後繼續。僅憑工具缺失無法判斷插件是否已安裝、已授權或閘道是否正常。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",

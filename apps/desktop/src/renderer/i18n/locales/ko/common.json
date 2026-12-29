@@ -20731,6 +20731,13 @@
       "enablePlugin": "플러그인 켜기",
       "dismissTitle": "이전 실패 알림 닫기"
     },
+    "recoveredWorktree": {
+      "status": "읽기 전용 프로젝트",
+      "notice": "이전 worktree가 삭제되어 프로젝트 기본 폴더를 읽기 전용으로 보고 있습니다. 수정이 필요하면 새 worktree를 만듭니다.",
+      "dismiss": "확인",
+      "create": "지금 새 worktree 만들기",
+      "failed": "worktree를 만들지 못했습니다. 프로젝트는 여전히 읽기 전용입니다. 다시 시도하세요."
+    },
     "worktreeCheckoutPending": "작업 공간 {{workspace}}의 체크아웃을 기다리는 중입니다. 체크아웃 시 브랜치 {{branch}}가 생성됩니다. 읽기 전용 스냅샷에서는 플러그인 호출과 외부 접근이 제한되며 데스크톱 조작은 불가능합니다. 이 작업에서 Cindy에게 체크아웃 후 계속하도록 요청할 수 있습니다. 도구가 보이지 않는 것만으로는 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",

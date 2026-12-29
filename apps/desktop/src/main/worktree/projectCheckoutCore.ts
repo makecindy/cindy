@@ -3,15 +3,18 @@ import { writeProjectDocument } from './projectDocumentCore.js';
 import path from 'node:path';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { workingDirEquals } from '../../shared/workingDir.js';
+import type { ProjectBinding } from './recoveredProjectCore.js';
+import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
-import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
+import { getManagedWorktreeBasePath, isRecoveredProjectReservation } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
 import { checkReservation } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
 import { formatWorktreeError } from './errorClassifier.js';
-import type { WorktreeError } from './types.js';
+import type { WorktreeError, WorktreeMeta } from './types.js';
 
 const INCOMPLETE_CHECKOUT_NOTICE = '隔离工作区未完整检出，请勿在该目录继续修改代码。';
 
@@ -19,19 +22,18 @@ function formatIncompleteCheckoutError(error: WorktreeError): string {
   return `${INCOMPLETE_CHECKOUT_NOTICE}${formatWorktreeError(error)}`;
 }
 
-export async function prepareProjectCheckout(
-  id: string, opts: CreateSessionOptions, assertWritable: () => void, onCheckout?: (sessionId: string) => void,
-): Promise<void> {
-  if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
-  const meta = getForRead(id);
-  if (!meta?.pendingCommit) return;
+async function prepareReservation(
+  id: string, meta: WorktreeMeta, workingDir: () => string,
+  assertWritable: () => void, onCheckout?: (id: string) => void,
+) {
   const commit = meta.pendingCommit;
+  if (!commit) throw new Error('The project is no longer reserved');
   const scope = activeOwnerScopeKey();
   const guard = () => {
     assertWritable();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
         captureOwnerStamp().dataOwnerId !== meta.ownerStamp?.dataOwnerId ||
-        meta.sessionId !== id || path.resolve(opts.workingDir) !== path.resolve(meta.path)) {
+        meta.sessionId !== id || path.resolve(workingDir()) !== path.resolve(meta.path)) {
       throw new Error('Project snapshot ownership changed');
     }
   };
@@ -63,16 +65,51 @@ export async function prepareProjectCheckout(
     onCheckout?.(id);
     signal.throwIfAborted();
   };
+  return { guard, activate };
+}
+
+export async function checkoutRecoveredProject(
+  id: string, generation: unknown,
+  readBinding: () => Promise<ProjectBinding | null | undefined>,
+  assertWritable: () => void,
+): Promise<{ ok: boolean }> {
+  return withSendToSessionLock(id, async () => {
+    assertWritable();
+    const row = await readBinding();
+    assertWritable();
+    const meta = getForRead(id);
+    if (!isRecoveredProjectReservation(meta) || meta.generation !== generation ||
+        !meta.ownerStamp?.dataOwnerId || isSharedGuestTurnActive(id) || row?.status !== 'active' ||
+        row.remoteHostId || row.agentDeviceId || (row.projectDir && !workingDirEquals(row.projectDir, meta.baseRepo)) ||
+        !workingDirEquals(row.workingDir, meta.path) || !workingDirEquals(row.worktreePath, meta.path)) return { ok: false };
+    const { activate } = await prepareReservation(id, meta, () => meta.path, assertWritable);
+    await activate(new AbortController().signal);
+    return { ok: true };
+  });
+}
+
+export async function prepareProjectCheckout(
+  id: string, opts: CreateSessionOptions, assertWritable: () => void, onCheckout?: (sessionId: string) => void,
+): Promise<void> {
+  if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
+  const meta = getForRead(id);
+  if (!meta?.pendingCommit) return;
+  const commit = meta.pendingCommit;
+  const { guard, activate } = await prepareReservation(id, meta, () => opts.workingDir, assertWritable, onCheckout);
   if (opts.agentDeviceId || opts.deviceHosted || opts.botRuntimeProfile || opts.reviewMode || opts.readOnlyTools ||
       opts.vendorOptions?.orcaRole || !['codex', 'claude-code', 'pi'].includes(opts.agentKind)) {
     await activate(new AbortController().signal);
     return;
   }
+  if (isRecoveredProjectReservation(meta)) onCheckout?.(id);
   opts.readOnlyTools = true;
   opts.imProjectQuery = {
     requested: false, invoke: invokeProjectQuery,
     snapshot: {
       commit, activate,
+      ...(isRecoveredProjectReservation(meta) ? {
+        recoveredProject: { root: meta.baseRepo, generation: meta.generation },
+      } : {}),
       isOwnerTurn() {
         guard();
         return !isSharedGuestTurnActive(id);

@@ -663,6 +663,31 @@ describe('ClaudeCodeAgent plan mode', () => {
     } finally { await handle.close(); }
   });
 
+  it('allows scoped reads of the recovered main project and denies edits even in full access mode', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const root = await makeTempDir();
+    const workingDir = path.join(root, '.cindy-worktrees', 'removed');
+    const file = path.join(root, 'project.txt');
+    await fs.mkdir(workingDir, { recursive: true });
+    await fs.writeFile(file, 'uncommitted');
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'recovered-project', workingDir, model: 'claude-opus-4-6', readOnlyTools: true,
+      permissionMode: 'bypassPermissions', extraDirs: [root], writableDirs: [],
+      imProjectQuery: { requested: false, invoke: vi.fn(), snapshot: {
+        commit: 'b'.repeat(40), recoveredProject: { root, generation: 'recovered' }, read: vi.fn(), activate: vi.fn(),
+      } },
+    });
+    try {
+      const check = sdkMock.query.mock.calls.at(-1)?.[0]?.options.hooks.PreToolUse[0].hooks[0];
+      for (const name of ['Read', 'Edit', 'Write', 'Bash']) {
+        await expect(check({ hook_event_name: 'PreToolUse', tool_name: name, tool_input: { file_path: file } }))
+          .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: name === 'Read' ? 'allow' : 'deny' } });
+      }
+      expect(await fs.readFile(file, 'utf8')).toBe('uncommitted');
+    } finally { await handle.close(); }
+  });
+
   it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();

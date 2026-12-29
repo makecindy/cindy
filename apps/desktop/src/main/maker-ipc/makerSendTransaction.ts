@@ -346,6 +346,7 @@ function isSessionUnavailableError(err: unknown): boolean {
 }
 
 export interface MakerSendTransactionSession {
+  readonly imProjectQuery?: Session['imProjectQuery'];
   readonly agentDeviceId?: string | null;
   readonly sdkSessionId?: string;
   revalidateCodexAccountReadRetry?: Session['revalidateCodexAccountReadRetry'];
@@ -430,6 +431,7 @@ export interface MakerSendTransactionDeps {
     remoteHostId?: string | null,
     opts?: { suppressMissingBroadcast?: boolean; preferFallbackOnMissing?: boolean },
   ): Promise<boolean>;
+  recoveredProjectGeneration?(sessionId: string): string | undefined;
   resolveRecoveredWorkingDir?(sessionId: string, workingDir: string): string;
   isPersistedWorktreeFallback?(workingDir: string): boolean;
   statDirectory(dir: string): Promise<{ isDirectory(): boolean }>;
@@ -1728,7 +1730,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const recoveredDir = !sess.remoteHostId
           ? deps.resolveRecoveredWorkingDir?.(sessionId, sess.workDir) ?? sess.workDir
           : sess.workDir;
+        const snapshot = sess.imProjectQuery?.snapshot;
+        const runningRecovery = snapshot?.activated ? undefined : snapshot?.recoveredProject?.generation;
+        const expectedRecovery = ok && !sess.remoteHostId && getManagedWorktreeBasePath(normalizeWorkingDirForStorage(sess.workDir) ?? sess.workDir)
+          ? deps.recoveredProjectGeneration?.(sessionId) : undefined;
         const liveDirNeedsRecovery =
+          runningRecovery !== expectedRecovery ||
           recoveredDir !== sess.workDir ||
           ((sess.agentKind === 'claude-code' || sess.agentKind === 'pi') &&
           !!deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir));

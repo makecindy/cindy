@@ -20,6 +20,7 @@ export function createPreflightHarness(allocateFallback?: Parameters<typeof crea
     isCindyMakeWorktreePath: vi.fn(() => false),
     assertCindyMakeWorkspace: vi.fn(async () => {}),
     getManagedWorktreeBasePath: vi.fn(() => null),
+    reserveRecoveredProject: vi.fn(async () => false),
     getManagedWorktreeReadinessForSession: vi.fn(async () => 'gone' as const),
     ensureAttachedWorktreeReadyForSession: vi.fn(async () => ({ status: 'ready' as const })),
     findSimilarDirOnDisk: vi.fn(async () => null),

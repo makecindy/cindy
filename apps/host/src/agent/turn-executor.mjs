@@ -1175,10 +1175,7 @@ export function createTurnExecutor(deps) {
     stat: deps.statDirectory,
     readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
       await readExecutionSession(id).then(row => row.workingDir ?? null, () => null)],
-    readSessionWorktreeMeta: async id => {
-      const row = await deps.readSession(id);
-      return row ? { worktreePath: row.worktreePath ?? null, projectDir: row.projectDir ?? null } : null;
-    },
+    readSessionWorktreeMeta: id => deps.readSession(id),
     listActiveSessions: () => deps.getMaker().listActiveSessions?.() ?? [],
     isCurrent: () => deps.isCurrent?.() !== false && !deps.isStoppingRuntime?.(),
     isProfileHeld: deps.isProfileHeld,
@@ -1234,6 +1231,7 @@ export function createTurnExecutor(deps) {
       }
       return workingDirectory.checkWorkDirExists(id, workingDir, agentKind, remoteHostId, options);
     },
+    recoveredProjectGeneration: workingDirectory.recoveredProjectGeneration,
     resolveRecoveredWorkingDir: workingDirectory.resolveRecoveredWorkingDir,
     isPersistedWorktreeFallback: workingDirectory.isPersistedWorktreeFallback,
     peekWorkingDirectoryRecoveryNote: workingDirectory.peekWorkingDirectoryRecoveryNote,

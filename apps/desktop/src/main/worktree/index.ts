@@ -2,6 +2,8 @@ import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
+import { checkoutRecoveredProject } from './projectCheckoutCore.js';
+import { readProjectBinding } from './recoveredProjectCore.js';
 import { createCheckoutHandler } from './checkoutHandler';
 import type { CheckoutActivity } from './checkout';
 import { readOriginDefaultBranch } from './branchSync';
@@ -401,6 +403,21 @@ export function registerWorktreeIpc(
   ipcMain.handle('worktree:restore-status', (_e, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) return { state: 'no-worktree' };
     return getWorktreeRestoreStatus(sessionId);
+  });
+
+  ipcMain.handle('worktree:checkout-recovered', async (event, sessionId: unknown, generation: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:checkout-recovered is local only');
+    assertTrustedAppRendererEvent(event);
+    if (typeof sessionId !== 'string' || !sessionId || typeof generation !== 'string') return { ok: false };
+    const client = getCurrentDbClientSnapshot();
+    return checkoutRecoveredProject(sessionId, generation, async () => {
+      if ((await listActivity()).some(entry => entry.id === sessionId && entry.running)) return null;
+      return readProjectBinding(sessionId);
+    }, () => {
+      if (!client || client !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending()) {
+        throwIpcError('PRECONDITION_FAILED', 'Worktree owner changed');
+      }
+    });
   });
 
   const restoreChannel = 'worktree:restore-for-session';

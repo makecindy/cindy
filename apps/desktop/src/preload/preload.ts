@@ -5789,6 +5789,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>
     ipcRenderer.invoke('worktree:restore-status', sessionId),
+  worktreeCheckoutRecovered: (sessionId: string, generation: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('worktree:checkout-recovered', sessionId, generation),
   worktreeRestoreForSession: (
     sessionId: string,
   ): Promise<{ ok: boolean; snapshotApplied?: boolean; message?: string }> =>

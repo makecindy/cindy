@@ -5235,6 +5235,29 @@ describe('ordinary task on-demand checkout', () => {
     return { storage, open, initial, next, query, read, write, start, maker };
   }
 
+  it('exposes the recovered project for reading only and continues the same request in the isolated checkout', async () => {
+    const f = fixture();
+    Object.assign(f.query.snapshot, { recoveredProject: { root: '/project', generation: 'new' } });
+    const session = await f.open();
+    try {
+      expect(f.start.mock.calls[0]?.[0]).toMatchObject({
+        workingDir: '/isolated', readOnlyTools: true, extraDirs: ['/project'], writableDirs: [],
+      });
+      await session.send('Edit project.txt');
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({
+        content: expect.stringContaining('current files in the project directory'),
+      }), expect.anything());
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: {}, source: 'codex' });
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      const launch = f.start.mock.calls[1]?.[0];
+      expect(launch?.workingDir).toBe('/isolated');
+      expect(launch?.extraDirs).not.toContain('/project');
+      expect(launch?.writableDirs ?? []).not.toContain('/project');
+      expect(launch?.readOnlyTools).toBeUndefined();
+    } finally { await f.maker.shutdown(); }
+  });
+
   const search = { operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}' };
 
   it.each(['success', 'failure', 'cancel'] as const)('only restores Pi worktree tools after successful checkout: %s', async outcome => {

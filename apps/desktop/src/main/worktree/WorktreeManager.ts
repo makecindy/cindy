@@ -98,7 +98,9 @@ import { getDbClient } from '../localDb/client/current';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   getManagedWorktreeBasePath,
+  isManagedWorktreeDirectoryName,
   MANAGED_WORKTREE_DIR_NAME,
+  recoveredProjectKey,
 } from '../../shared/managedWorktreePaths';
 import type { PrecreatedWorktreePreserveReason } from '../../shared/remotePrecreatedWorktreeLedger.js';
 
@@ -517,9 +519,10 @@ interface WorktreeNameReadSources {
   recycleRecords: typeof listRecycleRecords;
 }
 
-async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources): Promise<string[]> {
+async function getTakenNames(baseRepo: string, sources?: WorktreeNameReadSources, missingSession?: string): Promise<string[]> {
   const taken = new Set<string>();
   for (const meta of sources?.entries ?? store.getAll()) {
+    if (missingSession && meta.sessionId === missingSession) continue;
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
@@ -1615,6 +1618,7 @@ async function abortAndAwaitBackgroundCheckout(
 
 export interface CreateWorktreeOptions {
   activateReservation?: WorktreeMeta;
+  recoverMissing?: { path: string; generation: string | null };
   refreshDefaultSource?: boolean;
   trackBackgroundCheckout?: boolean;
   strictSelectiveCheckout?: boolean;
@@ -1878,7 +1882,7 @@ async function createWorktreeInner(
     }
 
     const [taken, partialClone] = await Promise.all([
-      timed('collect taken names', () => getTakenNames(baseRepo)),
+      timed('collect taken names', () => getTakenNames(baseRepo, undefined, options?.recoverMissing ? req.sessionId : undefined)),
       options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
         ? hasPromisorRemote(baseRepo, signal)
         : false,
@@ -1896,13 +1900,19 @@ async function createWorktreeInner(
       };
     }
     let name = reservation ? reservation.name : avoidCollision(requestedName, taken);
-    let worktreePath = path.join(baseRepo, MANAGED_WORKTREE_DIR_NAME, name);
+    const reservedPath = options?.recoverMissing?.path ?? reservation?.path;
+    const container = reservedPath ? path.basename(path.dirname(reservedPath)) : MANAGED_WORKTREE_DIR_NAME;
+    if (!isManagedWorktreeDirectoryName(container)) throw new Error('Invalid worktree reservation location');
+    let worktreePath = path.join(baseRepo, container, name);
     let attempts = 0;
     while (!reservation && (await pathExists(worktreePath)) && attempts < 100) {
       const all = [...taken, name];
       name = avoidCollision(name, all);
-      worktreePath = path.join(baseRepo, MANAGED_WORKTREE_DIR_NAME, name);
+      worktreePath = path.join(baseRepo, container, name);
       attempts += 1;
+    }
+    if ((reservedPath && reservedPath !== worktreePath) || (options?.recoverMissing && !deferCheckout)) {
+      throw new Error('The missing worktree location is no longer available');
     }
     if (activeEntry) activeEntry.worktreePath = worktreePath;
 
@@ -1948,7 +1958,7 @@ async function createWorktreeInner(
 
     const resp = await withWorktreeResourceLock(worktreePath, async (): Promise<CreateWorktreeResp> => {
       if (scopedReceipt) {
-        const expected = path.join(await physicalWorktreeKey(baseRepo), MANAGED_WORKTREE_DIR_NAME, name);
+        const expected = path.join(await physicalWorktreeKey(baseRepo), container, name);
         const match = process.platform === 'win32' ? expected.toLowerCase() : expected;
         if ((await physicalWorktreeKey(worktreePath)) !== match || await pathExists(worktreePath)) {
           throwIpcError('PERMISSION_DENIED', 'The worktree target is outside its primary repository');
@@ -1962,6 +1972,7 @@ async function createWorktreeInner(
         sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch,
         sourceBranch: reservation?.sourceBranch ?? (resolveOriginAlias ? checkoutSource : sourceBranch),
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
+        ...(options?.recoverMissing ? { recoveryKey: recoveredProjectKey(generation) } : {}),
         ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
       };
       if (deferCheckout) {
@@ -1976,7 +1987,7 @@ async function createWorktreeInner(
         try {
           await store.set(req.sessionId, meta, assertPublish, {
             syncDb: !options?.deferDbSync, owner, assertWriteAllowed,
-            syncWorktreePath: options?.syncWorktreePath, expectedGeneration: replacedResidue,
+            syncWorktreePath: options?.syncWorktreePath, expectedGeneration: options?.recoverMissing?.generation ?? replacedResidue,
           });
         } catch (error) {
           if (store.getForRead(req.sessionId)?.generation === generation) throw error;

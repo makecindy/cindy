@@ -20817,6 +20817,13 @@
       "enablePlugin": "Aktifkan Plugin",
       "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya"
     },
+    "recoveredWorktree": {
+      "status": "Proyek hanya-baca",
+      "notice": "Worktree sebelumnya telah dihapus. Folder utama proyek hanya dapat dibaca. Cindy akan membuat worktree baru saat perlu mengedit.",
+      "dismiss": "Mengerti",
+      "create": "Buat worktree baru sekarang",
+      "failed": "Worktree gagal dibuat. Proyek tetap hanya-baca. Coba lagi."
+    },
     "worktreeCheckoutPending": "Ruang kerja {{workspace}} menunggu checkout. Cabang {{branch}} baru dibuat saat checkout. Snapshot hanya baca membatasi panggilan plugin dan akses eksternal serta memblokir tindakan desktop. Minta Cindy melakukan checkout dan melanjutkan di sini. Tidak munculnya alat saja tidak menunjukkan status pemasangan atau izin plugin maupun kondisi gateway.",
     "worktreeRestoreBanner": {
       "text": "worktree “{{name}}” untuk tugas ini sudah dibersihkan (direktori tidak ada).",

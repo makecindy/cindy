@@ -20870,6 +20870,13 @@
       "enablePlugin": "Turn on plugin",
       "dismissTitle": "Dismiss past failure notice"
     },
+    "recoveredWorktree": {
+      "status": "Read-only project",
+      "notice": "The old worktree was removed. The main project folder is read-only. Cindy will create a new worktree for edits.",
+      "dismiss": "Got it",
+      "create": "Create new worktree now",
+      "failed": "Couldn’t create a worktree. The project is still read-only. Try again."
+    },
     "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",

@@ -16,6 +16,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js'
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { recoveredProjectGeneration, reserveRecoveredProject } from '../../../desktop/src/main/worktree/recoveredProjectCore.js';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.js';
@@ -129,11 +130,13 @@ async function fixture(context: TestContext, writable = false, nestedSession?: '
   t.after(() => clearCurrentDbClient(client));
   let owner = { dataOwnerId: OWNER, ownerGeneration: 1, canEnterApp: true };
   const lifecycle = createHostWorktreeLifecycle(profile);
+  let busy = false;
   let holdGeneration = 0;
   let changeAtRead = false;
   const bindings = gitWorktreeIpcBindings({
     assertWritable: () => { assert.ok(writable); if (changeAtRead) { holdGeneration++; changeAtRead = false; } },
     profileHoldGeneration: () => holdGeneration, getWorktree: () => lifecycle,
+    taskProjections: { isTurnRunning: () => busy, isLiveTurnRunning: () => false, isTurnContinuationPending: () => false },
     isOwnerCurrent: current => current.dataOwnerId === owner.dataOwnerId && current.ownerGeneration === owner.ownerGeneration,
     isOwnerBoundaryPending: () => false });
   const instanceId = 'restore-status-fixture';
@@ -181,6 +184,9 @@ async function fixture(context: TestContext, writable = false, nestedSession?: '
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
   const remove = (id: string) => db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
   return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, remove, registry, writeRegistry, saved, client, db,
+    setBusy: (value: boolean) => { busy = value; },
+    checkoutRecovered: (id: string, generation: string) =>
+      proxy.invoke(findHostIpcEntry('worktree:checkout-recovered')!, [id, generation]),
     routeResult: () => received, outcomes, branchSync, gitContext, gitContextForSession: (sessionId: string) =>
       proxy.invoke(findHostIpcEntry('git-context:get-for-session')!, [{ sessionId }]),
     findLinkedWorktree: (sessionId: string) => proxy.invoke(findHostIpcEntry('git-context:find-linked-worktree')!, [{ sessionId }]),
@@ -460,6 +466,32 @@ test('an unrelated null registry entry does not hide the session checkout', asyn
   const before = fingerprint(f.root);
   assert.deepEqual(await f.invoke('live'), { state: 'present', worktreePath: f.live, hasSnapshot: false });
   assert.deepEqual(fingerprint(f.root), before);
+});
+
+test('the local checkout button activates only the current recovered reservation through the Host route', async t => {
+  const f = await fixture(t, true);
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => { commitVolatileAppSession('signed-out'); });
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: OWNER, transitionId: 'checkout-recovered', updatedAt: Date.now(),
+  }));
+  const id = 'removed';
+  const workingDir = path.join(f.repo, '.cindy-worktrees', id);
+  f.add(id, workingDir);
+  const row = { status: 'active', workingDir, projectDir: f.repo, worktreePath: workingDir };
+  assert.equal(await reserveRecoveredProject(id, workingDir, 'codex', async () => row, () => {}), true);
+  const generation = recoveredProjectGeneration(id);
+  assert.ok(generation);
+  assert.deepEqual(await f.checkoutRecovered(id, 'outdated'), { ok: false });
+  assert.deepEqual(await f.checkoutRecovered('live', generation), { ok: false });
+  f.setBusy(true);
+  assert.deepEqual(await f.checkoutRecovered(id, generation), { ok: false });
+  f.setBusy(false);
+  assert.equal(f.git('branch', '--list', 'cindy/removed'), '');
+  assert.deepEqual(await f.checkoutRecovered(id, generation), { ok: true });
+  assert.equal(f.git('-C', workingDir, 'rev-parse', 'HEAD'), f.git('rev-parse', 'HEAD'));
+  assert.equal(f.git('for-each-ref', 'refs/cindy/pending'), '');
+  assert.deepEqual(await f.checkoutRecovered(id, generation), { ok: false });
 });
 
 test('local client restores an archived task and its untracked bytes through the writable Host route', async t => {

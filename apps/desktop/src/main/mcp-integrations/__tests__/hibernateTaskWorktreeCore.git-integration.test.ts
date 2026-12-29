@@ -721,6 +721,7 @@ describe('createHibernateTaskWorktreeService', () => {
       assertCindyMakeWorkspace: async () => {},
       getManagedWorktreeBasePath,
       getManagedWorktreeReadinessForSession,
+      reserveRecoveredProject: async () => false,
       ensureAttachedWorktreeReadyForSession,
       findSimilarDirOnDisk: async () => null,
       listActiveSessions: () => [],

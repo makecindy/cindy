@@ -5418,6 +5418,7 @@ interface ElectronAPI {
   // P1: 删除/归档确认预检
   worktreeRemovalPreview: (sessionId: string) => Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview>;
   // P1: worktree 回收后的可恢复状态 + 一键恢复
+  worktreeCheckoutRecovered: (sessionId: string, generation: string) => Promise<{ ok: boolean }>;
   worktreeRestoreStatus: (
     sessionId: string,
   ) => Promise<

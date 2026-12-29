@@ -72,7 +72,7 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-it('shows the read-only snapshot status when Windows normalizes the session working directory', async () => {
+it.each([false, true])('shows the Windows read-only status for the normalized directory (recovered: %s)', async recovered => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('CSS', { escape: (value: string) => value });
@@ -85,6 +85,7 @@ it('shows the read-only snapshot status when Windows normalizes the session work
   const worktree = {
     sessionId: SESSION_ID, name: 'snap', path: 'C:\\repo\\.cindy-worktrees\\snap', baseRepo: 'C:\\repo',
     branch: 'cindy/snap', sourceBranch: 'main', createdAt: '2026-12-11T00:00:00Z', pendingCommit,
+    ...(recovered ? { generation: 'second', recoveryKey: 'recovered-project-second' } : {}),
   };
   const unsubscribe = () => () => {};
   vi.stubGlobal('electronAPI', {
@@ -142,5 +143,6 @@ it('shows the read-only snapshot status when Windows normalizes the session work
   await waitFor(() => {
     if (!document.querySelector('[contenteditable="true"]')) throw new Error('Waiting for the snapshot composer');
   });
-  expect(await screen.findByText('Read-only snapshot')).toBeTruthy();
+  expect(await screen.findByText(recovered ? 'Read-only project' : 'Read-only snapshot')).toBeTruthy();
+  if (recovered) expect(await screen.findByRole('button', { name: 'Create new worktree now' })).toBeTruthy();
 });

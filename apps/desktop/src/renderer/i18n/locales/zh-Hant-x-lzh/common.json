@@ -20722,6 +20722,13 @@
       "enablePlugin": "啟法器",
       "dismissTitle": "闔往昔未成之示"
     },
+    "recoveredWorktree": {
+      "status": "專案唯讀",
+      "notice": "原 worktree 已清，今惟可閱專案主目錄。須改時另建 worktree。",
+      "dismiss": "知悉",
+      "create": "即建新 worktree",
+      "failed": "worktree 未成，專案仍唯讀。請再試。"
+    },
     "worktreeCheckoutPending": "工作區 {{workspace}} 待檢出，屆時始建分支 {{branch}}。唯讀快照限法器呼叫及外訪，亦不可操控桌面。可於本差事請 Cindy 檢出而續辦。工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",

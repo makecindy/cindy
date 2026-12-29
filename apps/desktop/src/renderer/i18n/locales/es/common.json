@@ -21074,6 +21074,13 @@
       "enablePlugin": "Activar complemento",
       "dismissTitle": "Cerrar aviso de error anterior"
     },
+    "recoveredWorktree": {
+      "status": "Proyecto de solo lectura",
+      "notice": "Se eliminó el worktree anterior. La carpeta principal del proyecto es de solo lectura. Cindy creará otro worktree cuando sea necesario editar.",
+      "dismiss": "Entendido",
+      "create": "Crear nuevo worktree ahora",
+      "failed": "No se pudo crear el worktree. El proyecto sigue en modo de solo lectura. Inténtalo de nuevo."
+    },
     "worktreeCheckoutPending": "El espacio {{workspace}} está pendiente de extracción. La rama {{branch}} se creará al extraerlo. La instantánea de solo lectura limita las llamadas a complementos y el acceso externo e impide controlar el escritorio. Pide a Cindy que extraiga el espacio y continúe aquí. La ausencia de herramientas no indica si el complemento está instalado o autorizado ni si la puerta de enlace funciona.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",

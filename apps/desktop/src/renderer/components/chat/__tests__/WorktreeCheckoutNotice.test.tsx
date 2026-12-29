@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import { WorktreeCheckoutNotice } from '../WorktreeCheckoutNotice';
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -68,4 +69,47 @@ it('shows only the selected reservation from the workspace snapshot and clears i
   expect(screen.queryByRole('status')).toBeNull();
   expect(worktreeListAll).toHaveBeenCalledTimes(2);
   expect(worktreeGetForSession).toHaveBeenCalledExactlyOnceWith('pending');
+});
+
+it('keeps the project readable on failure and checks out only the currently displayed recovery', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: common } } });
+  const meta = (generation: string) => ({
+    sessionId: 'task', path: '/repo/.cindy-worktrees/old', name: 'old', branch: 'cindy/old',
+    pendingCommit: 'a'.repeat(40), generation, recoveryKey: 'recovered-project-' + generation,
+  });
+  let current = meta('first');
+  let notify: ((event: { sessionId: string }) => void) | undefined;
+  let finish!: (reply: { ok: boolean }) => void;
+  const checkout = vi.fn().mockRejectedValueOnce(new Error('busy'))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  vi.stubGlobal('electronAPI', {
+    worktreeListAll: async () => [current], worktreeGetForSession: async () => current,
+    worktreeCheckoutRecovered: checkout,
+    onWorktreeChanged: (listener: typeof notify) => { notify = listener; return () => { notify = undefined; }; },
+  });
+  const view = (busy = false) => <WorktreeProvider><I18nextProvider i18n={i18n}>
+    <WorktreeCheckoutNotice sessionId="task" busy={busy} />
+  </I18nextProvider></WorktreeProvider>;
+  const first = render(view());
+  const button = () => screen.getByRole('button', { name: 'Create new worktree now' });
+  expect((await screen.findByRole('status')).textContent).toContain('main project folder');
+  fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(checkout).not.toHaveBeenCalled();
+  first.unmount();
+  const next = render(view(true));
+  await act(async () => notify?.({ sessionId: 'task' }));
+  expect(screen.queryByRole('status')).toBeNull();
+  current = meta('second');
+  await act(async () => notify?.({ sessionId: 'task' }));
+  expect(button().hasAttribute('disabled')).toBe(true);
+  next.rerender(view());
+  fireEvent.click(button());
+  expect(await screen.findByText(common.chat.recoveredWorktree.failed)).toBeTruthy();
+  fireEvent.click(button());
+  fireEvent.click(button());
+  expect(checkout.mock.calls).toEqual([['task', 'second'], ['task', 'second']]);
+  await act(async () => finish({ ok: true }));
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
 });

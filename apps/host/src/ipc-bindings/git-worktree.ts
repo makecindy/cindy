@@ -3,6 +3,8 @@ import { readCandidateWorktreeSize } from '../../../desktop/src/main/worktree/id
 import { admitWorktreeViewPaths, CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
+import { readProjectBinding } from '../../../desktop/src/main/worktree/recoveredProjectCore.js';
+import { checkoutRecoveredProject } from '../../../desktop/src/main/worktree/projectCheckoutCore.js';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
@@ -130,6 +132,11 @@ export interface GitWorktreeDeps {
   assertWritable(): void;
   profileHoldGeneration(): number;
   getWorktree(): GitWorktreeLifecycleReads;
+  taskProjections?: {
+    isTurnRunning(id: string): boolean;
+    isLiveTurnRunning(id: string): boolean | undefined;
+    isTurnContinuationPending(id: string): boolean;
+  };
   listWorktreeProvisioning?(): WorktreeProvisioningSnapshot[];
   isOwnerCurrent?(stamp: HostIpcHandlerContext['owner']): boolean;
   isOwnerBoundaryPending?(): boolean;
@@ -264,6 +271,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       unmerged: 'optional',
     } satisfies ResultFields<Omit<WorktreeRemovalPreview, 'canDiscardChanges'>>,
   },
+  'worktree:checkout-recovered': { result: { ok: 'required' } },
   'worktree:restore-for-session': { result: { ok: 'required', snapshotApplied: 'optional', reason: 'optional' } },
   'worktree:restore-status': {
     'result|0': { state: 'required' },
@@ -878,6 +886,24 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         throwIpcError('WORKTREE_STATE_CHANGED', 'Worktree no longer matches its saved state');
       }
       return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
+    }),
+    'worktree:checkout-recovered': (args, ctx) => read(ctx, async admission => {
+      const generation = deps.profileHoldGeneration();
+      const sessionId = requireSessionId(args[0]);
+      const assertCurrentRestore = () => {
+        assertCurrent(ctx);
+        deps.assertWritable();
+        if (deps.profileHoldGeneration() !== generation) {
+          throwIpcError('PRECONDITION_FAILED', 'Profile hold changed during worktree restore');
+        }
+        if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
+      };
+      return checkoutRecoveredProject(sessionId, args[1], async () => {
+        const runtime = deps.taskProjections;
+        if (runtime && (runtime.isTurnRunning(sessionId) || runtime.isLiveTurnRunning(sessionId) ||
+            runtime.isTurnContinuationPending(sessionId))) return null;
+        return readProjectBinding(sessionId);
+      }, assertCurrentRestore);
     }),
     'worktree:restore-status': async (args, ctx) => {
       try {

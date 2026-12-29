@@ -3050,10 +3050,11 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   });
 
-  it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query in this Pi process', async mode => {
+  it.each(['im', 'ordinary', 'recovered'])('requests an isolated worktree only from an active %s project query in this Pi process', async mode => {
     const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
+    if (mode === 'recovered') Object.assign(snapshot, { recoveredProject: { root: opts().workingDir, generation: 'recovered' } });
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
-      ...(mode === 'ordinary' ? { snapshot } : {}) };
+      ...(mode !== 'im' ? { snapshot } : {}) };
     const handle = await new PiAgent(buildDeps({
       mcpProviders: [{ name: 'cindy_group_history',
         toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }) }],
@@ -3085,8 +3086,8 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
         type: 'extension_ui_response', value: JSON.stringify({ text: 'scoped history' }),
       })));
-      expect(env.CINDY_PI_IM_QUERY_TOOLS).toBe(mode === 'ordinary' ? 'snapshot' : '1');
-      if (mode === 'ordinary') {
+      expect(env.CINDY_PI_IM_QUERY_TOOLS).toBe(mode !== 'im' ? 'snapshot' : '1');
+      if (mode !== 'im') {
         knobs.onEvent?.({ type: 'extension_ui_request', method: 'input', id: 'snapshot-query',
           title: 'cindy:project-query:' + env.CINDY_PI_TURN_TOOL_POLICY,
           placeholder: JSON.stringify({ operation: 'snapshot_list', arguments_json: '{}' }) });
