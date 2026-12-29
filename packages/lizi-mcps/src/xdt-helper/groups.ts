@@ -179,7 +179,7 @@ export function registerGroupChatTools(
     name: 'get_group',
     category: 'groups',
     description:
-      '读取指定群聊的详情与完整成员列表（含每位人类成员、伙伴和群公共助手的 actor_id、角色与显示名）。' +
+      '读取指定群聊的详情与完整成员列表（含每位人类成员、伙伴和群公共助手的 actor_id、角色、显示名与头像链接 avatar_url）。' +
       '群内会话可省略 group_id；需要精确 @ 某位群成员或按成员筛选消息时可由此获取 actor_id。',
     inputShape: {
       group_id: groupSelector,

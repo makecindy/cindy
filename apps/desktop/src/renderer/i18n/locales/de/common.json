@@ -3488,6 +3488,22 @@
       "harnessUpdateAvailable": "Update verfügbar",
       "harnessCheck": "Nach Updates suchen",
       "harnessCheckedAt": "Zuletzt geprüft: {{time}}",
+      "harnessUninstallButton": "{{name}} deinstallieren",
+      "harnessCleanupResidualButton": "Verbleibende Dateien bereinigen",
+      "harnessUninstallTitle": "{{name}} deinstallieren",
+      "harnessUninstallDescription": "Entfernt die von Cindy lokal verwalteten {{name}}-CLI-Dateien, beendet aktive lokale Aufgaben mit {{name}} und deaktiviert automatische Hintergrunddownloads. Du kannst es hier jederzeit wieder installieren.",
+      "harnessUninstallConfirm": "{{name}} deinstallieren",
+      "harnessUninstalling": "Wird deinstalliert…",
+      "harnessUninstalledToast": "{{name}} deinstalliert und automatische Downloads deaktiviert",
+      "harnessUninstallPartialToast": "Automatische Downloads für {{name}} sind deaktiviert, aber einige Dateien werden noch verwendet. Starte Cindy neu und deinstalliere erneut, um die Bereinigung abzuschließen.",
+      "harnessUninstallFailed": "{{name}} konnte nicht deinstalliert werden. Versuche es später erneut.",
+      "harnessUninstalledFootnote": "Auf diesem Computer deinstalliert. Automatische Downloads sind deaktiviert.",
+      "harnessEnvDisabledFootnote": "Per Umgebungsvariable deaktiviert. Automatische Downloads sind deaktiviert.",
+      "harnessInstallButton": "{{name}} installieren",
+      "harnessInstalling": "Wird installiert…",
+      "harnessInstalledToast": "{{name}} installiert",
+      "harnessInstallFailed": "{{name}} konnte nicht installiert werden. Prüfe deine Netzwerkverbindung und versuche es erneut.",
+      "harnessUninstalledError": "Auf diesem Computer deinstalliert. Installiere es unter Einstellungen → Info erneut, um es zu verwenden.",
       "logsDirLabel": "Protokollverzeichnis",
       "openLogsDir": "Öffnen",
       "openLogsDirTooltip": "Protokollverzeichnis im Dateimanager des Systems öffnen",
@@ -3603,7 +3619,8 @@
       "version": {
         "loading": "Wird ermittelt…",
         "notReady": "Noch nicht bereit",
-        "unknown": "Unbekannt"
+        "unknown": "Unbekannt",
+        "uninstalled": "Deinstalliert"
       },
       "storage": {
         "dialogueDirectoryTitle": "Chat-Arbeitsbereich",
@@ -17708,7 +17725,7 @@
         "remoteOffline": "{{device}} ist offline. Bringe den Computer online und versuche es erneut.",
         "remoteControlOff": "{{device}} erlaubt keine Fernsteuerung.",
         "remoteMainTaskUnavailable": "Die Hauptaufgabe des ausgewählten Freundes ist nicht verfügbar. Öffne {{target}} auf {{device}} und versuche es erneut.",
-        "remoteModelUnavailable": "Wähle auf {{device}} zuerst ein verfügbares Standardmodell und versuche es erneut.",
+        "remoteModelUnavailable": "Öffne auf „{{device}}“ den Pfad „Anbieter → Smartes Routing → Freund-Modelle“. Wähle dort ein verfügbares Standardmodell und versuche erneut, den Freund zu kopieren.",
         "cindyBlocked": "Die Standard-Cindy-Identität kann nicht auf andere Computer kopiert werden.",
         "failed": "Konfiguration von „{{name}}“ konnte nicht auf {{device}} kopiert werden.",
         "partialRemoteCreate": "„{{createdName}}“ wurde auf „{{device}}“ erstellt, aber die Einstellungen konnten nicht angewendet werden. Bestätige unten, um die Aktualisierung erneut zu versuchen."
@@ -27908,7 +27925,7 @@
     },
     "requirements": {
       "platform": "Windows x64, macOS x64/arm64 und Linux x64/arm64 werden unterstützt. Baue auf dem entsprechenden Betriebssystem.",
-      "git": "Erfordert ein funktionierendes Git 2.x oder neuer. Ein GitHub-Konto ist nicht nötig.",
+      "git": "Erfordert ein funktionierendes Git 2.36 oder neuer (ältere Git-Version aktualisieren). Ein GitHub-Konto ist nicht nötig.",
       "gitLfs": "Erfordert Git LFS, um große Dateien im Quellcode abzurufen.",
       "node": "Erfordert Node.js ≥ 22.12.",
       "pnpm": "Erfordert pnpm ≥ 10.7 und < 11; 10.33.2 wird empfohlen. Automatische Downloads sind für diese Prüfung deaktiviert.",

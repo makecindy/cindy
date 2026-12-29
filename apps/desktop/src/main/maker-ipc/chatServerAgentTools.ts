@@ -5,6 +5,7 @@ import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import { botGroupMessageHeadline } from '@cindy/maker-shared/botGroupChat';
 import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import {
+  botGroupPictureUrl,
   botGroupThreadShareOperationId,
   buildBotGroupQuoteCard,
   buildBotGroupThreadShareCard,
@@ -809,13 +810,20 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
   function projectMember(member: Member, members: Member[]) {
     const self = ports.selfId();
     const botProfile = ports.localBot?.(member.id);
+    const isAssistant = ports.projection.isAssistant(member);
+    const avatarUrl = isAssistant
+      ? null
+      : (botGroupPictureUrl(member.groupAvatar)
+        ?? botGroupPictureUrl(member.avatar)
+        ?? botGroupPictureUrl(member.defaultAvatarUrl));
     return {
       actor_id: member.id,
       ...(botProfile ? { bot_id: botProfile.id } : {}),
-      kind: ports.projection.isAssistant(member) ? 'assistant' : member.kind,
+      kind: isAssistant ? 'assistant' : member.kind,
       name: ports.projection.memberName(member, members),
       raw_name: member.displayName || member.name,
       ...(member.nickname ? { nickname: member.nickname } : {}),
+      ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
       role: member.role,
       is_self: member.id === self,
       is_owned: member.ownerActorId === self || Boolean(botProfile),
