@@ -374,6 +374,45 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
   });
 
+  it('preserves data-rsb-territory on the body-portaled card only when hosted in the right sidebar', async () => {
+    const now = Date.now();
+    setDataOwnerGeneration('plugin-usage-rsb-territory');
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: { messages: { estimatedSessionValue: vi.fn(async () => ({ entries: [], costBreakdown: [] })) }, sessions: { get: async () => null } },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    const mainView = render(
+      <I18nextProvider i18n={i18n}>
+        <main data-panel-drag-root="chat-main">
+          <PluginEngineUsageChip engineKey="rsb-territory:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+        </main>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).toBeNull();
+    mainView.unmount();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <aside data-panel-drag-root="right-tabs">
+          <PluginEngineUsageChip engineKey="rsb-territory:agy" name="Antigravity" deviceId={null}
+            modelId="gemini-4-neon" running={false} />
+        </aside>
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).not.toBeNull();
+  });
+
   it.each([
     {
       label: 'subscription estimate',

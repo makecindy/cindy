@@ -27,6 +27,7 @@ import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { pluginEngineProviderId } from '../../../shared/pluginEngines';
 import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
+  isInRightSidebarTerritory,
   registerStatusBarCard,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
   STATUS_CARD_HOVER_OPEN_DELAY_MS,
@@ -325,6 +326,7 @@ export function PluginEngineUsageChip({
   const rollupC = useQuotaResetRollup(windowSlotC);
 
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [inRightSidebar, setInRightSidebar] = useState(false);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const pointerInsideRef = useRef(false);
@@ -432,6 +434,11 @@ export function PluginEngineUsageChip({
     setPopoverOpen(false);
     statusCardHandleRef.current?.release();
   }, [visible, keepOpen]);
+  useLayoutEffect(() => {
+    if (visible && popoverOpen) {
+      setInRightSidebar(isInRightSidebarTerritory(triggerRef.current ?? chipRef.current));
+    }
+  }, [visible, popoverOpen]);
 
   const contextIdentity = JSON.stringify([sessionId ?? null, engineKey, deviceId ?? null, modelId ?? null]);
   const prevContextRef = useRef(contextIdentity);
@@ -740,6 +747,7 @@ export function PluginEngineUsageChip({
         </PopoverTrigger>
         <PopoverContent
           ref={contentRef}
+          data-rsb-territory={inRightSidebar ? '' : undefined}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Tab') return;
             const cardRoot = event.currentTarget;

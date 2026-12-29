@@ -1525,6 +1525,35 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
   });
 
+  it('位于右侧边栏宿主内时为 body 浮层透传 data-rsb-territory，主聊天区不标记', () => {
+    const mainView = render(
+      <main data-panel-drag-root="chat-main">
+        <TodaySpendChip
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+      </main>,
+    );
+    act(() => screen.getByTestId('task-usage-trigger').focus());
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).toBeNull();
+    mainView.unmount();
+
+    render(
+      <aside data-panel-drag-root="right-tabs">
+        <TodaySpendChip
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+      </aside>,
+    );
+    act(() => screen.getByTestId('task-usage-trigger').focus());
+    expect(screen.getByTestId('quota-hover-card').closest('[data-rsb-territory]')).not.toBeNull();
+  });
+
   it('指针可在宽限期内移入卡片并点击看板动作', () => {
     renderClaudeSubscriptionChip();
     const { trigger, card } = openCardFromHover();

@@ -683,6 +683,49 @@ describe('ContextWindowBudgetChip', () => {
     expect(document.activeElement).toBe(afterChip);
   });
 
+  it('forwards data-rsb-territory only when hosted inside the right sidebar pane', async () => {
+    const mainView = render(
+      <main data-panel-drag-root="chat-main">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+      </main>,
+    );
+    fireEvent.click(mainView.container.querySelector('[data-context-window-budget-chip]')!);
+    await waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+    expect(document.querySelector('[role="dialog"]')?.hasAttribute('data-rsb-territory')).toBe(false);
+    mainView.unmount();
+
+    const sidebarView = render(
+      <aside data-panel-drag-root="right-tabs">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+      </aside>,
+    );
+    fireEvent.click(sidebarView.container.querySelector('[data-context-window-budget-chip]')!);
+    await waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+    expect(document.querySelector('[role="dialog"]')?.hasAttribute('data-rsb-territory')).toBe(true);
+  });
+
   it('closes the body-portaled card when ContextCapacityRing visible flips to false and stays closed on return', async () => {
     const ring = (visible: boolean) => (
       <ContextCapacityRing

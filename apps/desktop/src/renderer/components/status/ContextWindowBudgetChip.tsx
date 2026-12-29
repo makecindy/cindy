@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import type * as React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,6 +13,7 @@ import { toast } from '@/lib/toast';
 import {
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
   STATUS_CARD_HOVER_OPEN_DELAY_MS,
+  isInRightSidebarTerritory,
   registerStatusBarCard,
   type StatusBarCardHandle,
 } from '@/lib/statusBarCards';
@@ -96,6 +97,7 @@ export function ContextWindowBudgetChip({
     setRemoteUnsupported(false);
   }, [deviceId]);
   const [cardOpen, setCardOpen] = useState(false);
+  const [inRightSidebar, setInRightSidebar] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const cardOpenTimerRef = useRef<number | null>(null);
@@ -160,6 +162,11 @@ export function ContextWindowBudgetChip({
     cardPointerInsideRef.current = false;
     closeCard();
   }, [visible, closeCard]);
+  useLayoutEffect(() => {
+    if (visible && cardOpen) {
+      setInRightSidebar(isInRightSidebarTerritory(triggerRef.current));
+    }
+  }, [visible, cardOpen]);
   useEffect(() => {
     const handle = registerStatusBarCard('context-window', () => {
       clearCardTimers();
@@ -418,6 +425,7 @@ export function ContextWindowBudgetChip({
       </PopoverTrigger>
       <PopoverContent
         ref={contentRef}
+        data-rsb-territory={inRightSidebar ? '' : undefined}
         align="end"
         side="top"
         sideOffset={8}

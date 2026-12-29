@@ -38,6 +38,7 @@ import {
 } from '@/lib/usageFormat';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
+  isInRightSidebarTerritory,
   registerStatusBarCard,
   STATUS_CARD_HOVER_OPEN_DELAY_MS,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
@@ -1160,6 +1161,7 @@ export function TodaySpendChip({
         usesZhipuCodingPlanForm),
   });
   const [resetListOpen, setResetListOpen] = React.useState(false);
+  const [inRightSidebar, setInRightSidebar] = React.useState(false);
   const quotaPopoverOpenTimerRef = React.useRef<number | null>(null);
   const quotaPopoverCloseTimerRef = React.useRef<number | null>(null);
   const quotaPopoverPointerInsideRef = React.useRef(false);
@@ -1287,6 +1289,11 @@ export function TodaySpendChip({
     setResetListOpen(false);
     statusCardHandleRef.current?.release();
   }, [visible, keepQuotaPopoverOpen]);
+  React.useLayoutEffect(() => {
+    if (visible && (quotaPopoverOpen || resetListOpen)) {
+      setInRightSidebar(isInRightSidebarTerritory(quotaPopoverTriggerRef.current ?? chipRef.current));
+    }
+  }, [visible, quotaPopoverOpen, resetListOpen]);
 
   const quotaPopoverContextRef = React.useRef({
     identity: JSON.stringify([
@@ -2135,6 +2142,7 @@ export function TodaySpendChip({
         </PopoverTrigger>
         <PopoverContent
           ref={quotaPopoverContentRef}
+          data-rsb-territory={inRightSidebar ? '' : undefined}
           onKeyDownCapture={(event) => {
             if (event.key !== 'Tab') return;
             const cardRoot = event.currentTarget;
@@ -2238,6 +2246,7 @@ export function TodaySpendChip({
           <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
           <Dialog.Content
             aria-describedby={undefined}
+            data-rsb-territory={inRightSidebar ? '' : undefined}
             onPointerDownOutside={(event) => event.preventDefault()}
             className="modal-panel fixed left-1/2 top-1/2 z-modal w-[400px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 p-4"
             onCloseAutoFocus={(event) => {
