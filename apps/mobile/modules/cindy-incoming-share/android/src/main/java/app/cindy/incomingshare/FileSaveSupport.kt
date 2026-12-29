@@ -27,6 +27,15 @@ internal object FileSaveSupport {
     return value
   }
 
+  fun resolveMimeType(raw: String?, fileName: String?, mimeForExtension: (String) -> String?): String {
+    val normalized = normalizeMimeType(raw)
+    if (normalized != FALLBACK_MIME) return normalized
+    val name = fileName?.trim().orEmpty()
+    val dot = name.lastIndexOf('.')
+    if (dot <= 0 || dot == name.length - 1) return FALLBACK_MIME
+    return normalizeMimeType(mimeForExtension(name.substring(dot + 1).lowercase()))
+  }
+
   fun normalizeFileName(raw: String?): String {
     val cleaned = buildString(raw?.length ?: 0) {
       for (ch in raw.orEmpty()) {

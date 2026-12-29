@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
 import expo.modules.kotlin.Promise
@@ -135,10 +136,13 @@ class CindyIncomingShareModule : Module() {
             )
             val activity = requireNotNull(appContext.currentActivity)
             pendingSave = PendingSave(promise, source)
+            val title = FileSaveSupport.normalizeFileName(fileName)
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
               addCategory(Intent.CATEGORY_OPENABLE)
-              type = FileSaveSupport.normalizeMimeType(mimeType)
-              putExtra(Intent.EXTRA_TITLE, FileSaveSupport.normalizeFileName(fileName))
+              type = FileSaveSupport.resolveMimeType(mimeType, title) { extension ->
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+              }
+              putExtra(Intent.EXTRA_TITLE, title)
             }
             activity.startActivityForResult(intent, saveRequestCode)
           } catch (error: Exception) {

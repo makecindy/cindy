@@ -89,6 +89,45 @@ class FileSaveAndroidTest {
   }
 
   @Test
+  fun infersConcreteMimeTypeFromFileNameBeforeFallingBackToOctetStream() {
+    val mimeForExtension = { extension: String ->
+      when (extension) {
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "png" -> "image/png"
+        else -> null
+      }
+    }
+    assertEquals(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      FileSaveSupport.resolveMimeType("application/octet-stream", "report.xlsx", mimeForExtension),
+    )
+    assertEquals(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      FileSaveSupport.resolveMimeType(null, "季度报告.XLSX", mimeForExtension),
+    )
+    assertEquals(
+      "image/png",
+      FileSaveSupport.resolveMimeType("", "photo.png", mimeForExtension),
+    )
+    assertEquals(
+      "application/pdf",
+      FileSaveSupport.resolveMimeType("application/pdf", "report.xlsx", mimeForExtension),
+    )
+    assertEquals(
+      FileSaveSupport.FALLBACK_MIME,
+      FileSaveSupport.resolveMimeType("application/octet-stream", "release.crx", mimeForExtension),
+    )
+    assertEquals(
+      FileSaveSupport.FALLBACK_MIME,
+      FileSaveSupport.resolveMimeType("application/octet-stream", ".xlsx", mimeForExtension),
+    )
+    assertEquals(
+      FileSaveSupport.FALLBACK_MIME,
+      FileSaveSupport.resolveMimeType("application/octet-stream", "xlsx", mimeForExtension),
+    )
+  }
+
+  @Test
   fun sanitizesDocumentTitlesWithoutLosingTheVisibleName() {
     assertEquals("release.crx", FileSaveSupport.normalizeFileName("release.crx"))
     assertEquals("季度报告.pdf", FileSaveSupport.normalizeFileName("季度报告.pdf"))
