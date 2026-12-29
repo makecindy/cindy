@@ -446,6 +446,43 @@ describe('side chat IPC after rebuilding task history', () => {
     }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
   });
 
+  it('keeps ordinary fork database responses bounded when many later questions exist', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null })
+        .where(eq(sessions.id, sessionId)).run();
+      db.insert(messages).values(Array.from({ length: 3000 }, (_, index) => ({
+        id: `later-${index}`, clientId: `later-${index}`, sessionId, role: 'user' as const,
+        content: JSON.stringify(`later question ${index}`), createdAt: 201 + index,
+        agentMeta: JSON.stringify({ uuid: `later-${index}` }),
+      }))).run();
+      const reads: Array<{ rows: number; bytes: number }> = [];
+      snapshotClient!.withMemberDatabase!(rawDb => {
+        const sqlite = rawDb as unknown as {
+          prepare: (...args: unknown[]) => { all: (...params: unknown[]) => unknown[] };
+        };
+        const prepare = sqlite.prepare.bind(sqlite);
+        sqlite.prepare = (...args: unknown[]) => {
+          const statement = prepare(...args);
+          const all = statement.all.bind(statement);
+          statement.all = (...params: unknown[]) => {
+            const rows = all(...params);
+            reads.push({ rows: rows.length, bytes: JSON.stringify(rows).length });
+            return rows;
+          };
+          return statement;
+        };
+      });
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+      expect(reads.length).toBeGreaterThan(0);
+      expect(Math.max(...reads.map(read => read.rows))).toBeLessThanOrEqual(4);
+      expect(Math.max(...reads.map(read => read.bytes))).toBeLessThan(20_000);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
   it('rejects a historical fork when a deleted question tombstone lacks round evidence', async () => {
     await withForkReceiptDb(async db => {
       await deleteParentMessage(db, 'next', 'later reply');

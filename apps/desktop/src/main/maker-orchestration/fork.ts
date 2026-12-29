@@ -27,7 +27,7 @@ import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { botProfiles, botSessionLinks, sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
-import { isDeletedUserHeadTombstone, isValidDeletedMessageTombstone } from '../localDb/messageTombstoneEvidence.js';
+import { isValidDeletedMessageTombstone } from '../localDb/messageTombstoneEvidence.js';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
@@ -934,6 +934,26 @@ function beforePosition(position: MessagePosition) {
       );
 }
 
+function deletedUserHeadTombstoneCondition() {
+  return sql`CASE WHEN json_valid(${messages.agentMeta}) THEN (
+    json_type(${messages.agentMeta}, '$.deleteEvidence') IN ('integer', 'real')
+    AND json_extract(${messages.agentMeta}, '$.deleteEvidence') = 1
+    AND json_type(${messages.agentMeta}, '$.messageId') = 'text'
+    AND json_extract(${messages.agentMeta}, '$.messageId') = ${messages.id}
+    AND json_type(${messages.agentMeta}, '$.head') = 'true'
+    AND json_type(${messages.agentMeta}, '$.round') = 'text'
+    AND json_extract(${messages.agentMeta}, '$.round') = ${messages.id}
+    AND (
+      json_type(${messages.agentMeta}, '$.tool') = 'null'
+      OR (
+        json_type(${messages.agentMeta}, '$.tool') = 'text'
+        AND length(json_extract(${messages.agentMeta}, '$.tool')) = 64
+        AND json_extract(${messages.agentMeta}, '$.tool') NOT GLOB '*[^0-9a-f]*'
+      )
+    )
+  ) ELSE 0 END = 1`;
+}
+
 function findFirstUserAfterSwitchBoundary(
   rows: ForkTimelineMessage[],
   targetRole: string,
@@ -1345,49 +1365,55 @@ async function forkSessionAtMessage(
   }
 
   let copyBoundary: MessagePosition;
-  let tombstoneRows: Array<{ id: string; agentMeta: string | null; createdAt: number; rowid: number }> = [];
   if (target.role === 'user') {
     copyBoundary = { createdAt: target.createdAt, rowid: target.rowid };
   } else {
-    const candidates = await db
-      .select({
-        id: messages.id,
-        role: messages.role,
-        agentMeta: messages.agentMeta,
-        createdAt: messages.createdAt,
-        rowid: messageRowid,
-      })
+    let historyBoundary: MessagePosition | undefined;
+    for (const boundary of [forkSource.nextSwitch, forkSource.rewindBoundary, forkSource.rebuildCutoff]) {
+      if (boundary && (!historyBoundary || isBefore(boundary, historyBoundary))) historyBoundary = boundary;
+    }
+    const [nextBoundary] = await db
+      .select({ createdAt: messages.createdAt, rowid: messageRowid })
       .from(messages)
       .where(
         and(
           eq(messages.sessionId, sourceSessionId),
           or(
             and(eq(messages.role, 'user'), isNull(messages.rewindAt)),
-            eq(messages.role, 'message_tombstone'),
+            and(eq(messages.role, 'message_tombstone'), deletedUserHeadTombstoneCondition()),
           ),
           or(
             gt(messages.createdAt, target.createdAt),
             and(eq(messages.createdAt, target.createdAt), gt(messageRowid, target.rowid)),
           ),
+          historyBoundary ? beforePosition(historyBoundary) : undefined,
         ),
       )
-      .orderBy(asc(messages.createdAt), asc(messageRowid));
-    tombstoneRows = candidates.filter(row => row.role === 'message_tombstone');
-    const nextBoundary = candidates.find(row => row.role !== 'message_tombstone'
-      || isDeletedUserHeadTombstone(row.id, row.agentMeta));
+      .orderBy(asc(messages.createdAt), asc(messageRowid))
+      .limit(1);
     copyBoundary = nextBoundary
       ? { createdAt: nextBoundary.createdAt, rowid: nextBoundary.rowid }
       : { createdAt: Number.MAX_SAFE_INTEGER, rowid: null };
-  }
-  for (const historyBoundary of [forkSource.nextSwitch, forkSource.rewindBoundary, forkSource.rebuildCutoff]) {
     if (historyBoundary && isBefore(historyBoundary, copyBoundary)) copyBoundary = historyBoundary;
-  }
-  if (
-    forkSource.rebuildCutoff
-    && tombstoneRows.some(row => isBefore({ createdAt: row.createdAt, rowid: row.rowid }, copyBoundary)
-      && !isValidDeletedMessageTombstone(row.id, row.agentMeta))
-  ) {
-    throw forkError('UNSUPPORTED_HISTORY', '无法确认已删除消息对应的历史轮次');
+    if (forkSource.rebuildCutoff) {
+      const tombstoneRows = await db
+        .select({ id: messages.id, agentMeta: messages.agentMeta })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sourceSessionId),
+            eq(messages.role, 'message_tombstone'),
+            or(
+              gt(messages.createdAt, target.createdAt),
+              and(eq(messages.createdAt, target.createdAt), gt(messageRowid, target.rowid)),
+            ),
+            beforePosition(copyBoundary),
+          ),
+        );
+      if (tombstoneRows.some(row => !isValidDeletedMessageTombstone(row.id, row.agentMeta))) {
+        throw forkError('UNSUPPORTED_HISTORY', '无法确认已删除消息对应的历史轮次');
+      }
+    }
   }
 
   const sourceMessages = await db
