@@ -1,8 +1,11 @@
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as probe from '../../utils/win32NativeProbe.js';
 import {
   _resetCodexProcessRegistryForTests,
+  listCodexProcessReapTargets,
   listRegisteredLocalAgentProcesses,
   normalizeProcessExecutable,
   readInitialTaskHostIdentity,
@@ -10,6 +13,7 @@ import {
   registerCodexProcessRole,
   resolveAgentProcessRegistration,
   resolveCodexProcessRole,
+  trackTaskExecutionProcess,
 } from '../codex-process-registry.js';
 
 beforeEach(() => {
@@ -27,6 +31,32 @@ function mockProcessIdentity(result: probe.Win32NativeProcessIdentityResult) {
 }
 
 describe('codex process registry', () => {
+  it('tracks only live execution children without making them engine or cleanup targets', () => {
+    const child = (pid?: number) =>
+      Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null }) as ChildProcess;
+    const first = child(307);
+    const second = child(307);
+    trackTaskExecutionProcess(child(), 'codex', 'failed');
+    trackTaskExecutionProcess(first, 'codex', 'build');
+    const original = resolveAgentProcessRegistration(307, 'sample');
+    expect(original).toMatchObject({
+      kind: 'codex', role: 'task-executor', sessionId: 'build', registeredAtMs: expect.any(Number),
+    });
+    expect(listRegisteredLocalAgentProcesses()).toEqual([]);
+    expect(listCodexProcessReapTargets()).toEqual([]);
+    expect(resolveCodexProcessRole(307)).toBeNull();
+    first.emit('exit', 0, null);
+    expect(resolveAgentProcessRegistration(307)).toBeNull();
+    trackTaskExecutionProcess(second, 'claude', 'test');
+    first.emit('close', 0, null);
+    const replacement = resolveAgentProcessRegistration(307);
+    expect(replacement).toMatchObject({ kind: 'claude', role: 'task-executor', sessionId: 'test' });
+    expect(replacement?.instanceId).not.toBe(original?.instanceId);
+    expect(listRegisteredLocalAgentProcesses()).toEqual([]);
+    second.emit('close', 1, null);
+    expect(resolveAgentProcessRegistration(307)).toBeNull();
+  });
+
   it('keeps the dedicated session and registration time, protecting shared hosts', () => {
     registerCodexProcessRole(102, 'task-host', undefined, 'a');
     expect(resolveAgentProcessRegistration(102)).not.toHaveProperty('registeredAtMs');

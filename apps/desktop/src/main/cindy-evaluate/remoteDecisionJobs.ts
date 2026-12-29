@@ -24,14 +24,16 @@ export interface RemoteDecisionFailure {
   usage?: RemoteDecisionUsage;
 }
 
-export type RemoteDecisionOutcome =
-  | ({ ok: true } & RemoteDecisionOutput)
+export type RemoteHostedOutcome<Output extends object> =
+  | ({ ok: true; usage?: RemoteDecisionUsage } & Output)
   | ({ ok: false } & RemoteDecisionFailure);
 
-export type RemoteDecisionReadResult =
+export type RemoteHostedReadResult<Output extends object> =
   | { state: 'pending' }
-  | ({ state: 'complete' } & RemoteDecisionOutput)
+  | ({ state: 'complete'; usage?: RemoteDecisionUsage } & Output)
   | ({ state: 'failed' } & RemoteDecisionFailure);
+
+export type RemoteDecisionOutcome = RemoteHostedOutcome<RemoteDecisionOutput>;
 
 const EXECUTION_TIMEOUT_MS = 65_000;
 const RESULT_LIFETIME_MS = 120_000;
@@ -113,7 +115,12 @@ function failureFromError(error: unknown): RemoteDecisionFailure {
   return { errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
 }
 
-export function createRemoteDecisionJobs() {
+export type RemoteHostedJobs<Output extends object> = ReturnType<typeof createRemoteHostedJobs<Output>>;
+
+export const createRemoteDecisionJobs = () => createRemoteHostedJobs<RemoteDecisionOutput>();
+
+export function createRemoteHostedJobs<Output extends object>(limits: { perController?: number } = {}) {
+  const maxPerController = limits.perController ?? MAX_ACTIVE_PER_CONTROLLER;
   const jobs = new Map<string, {
     controller: string;
     relay?: string;
@@ -124,7 +131,7 @@ export function createRemoteDecisionJobs() {
     state:
       | { status: 'pending' }
       | { status: 'released' }
-      | { status: 'complete'; result: RemoteDecisionOutput }
+      | { status: 'complete'; result: Output }
       | { status: 'failed'; failure: RemoteDecisionFailure };
   }>();
   const keyFor = (controller: string, requestId: string, relay?: string) =>
@@ -135,7 +142,7 @@ export function createRemoteDecisionJobs() {
       controller: string,
       requestId: string,
       assertAllowed: () => void,
-      run: (signal: AbortSignal, reportUsage: (usage: RemoteDecisionUsage) => void) => Promise<RemoteDecisionOutcome>,
+      run: (signal: AbortSignal, reportUsage: (usage: RemoteDecisionUsage) => void) => Promise<RemoteHostedOutcome<Output>>,
       relay?: string,
     ): void {
       assertAllowed();
@@ -143,8 +150,8 @@ export function createRemoteDecisionJobs() {
       if (jobs.has(key)) return;
       const active = [...jobs.values()].filter(job => job.state.status === 'pending');
       if (active.length >= MAX_ACTIVE_JOBS
-        || active.filter(job => job.controller === controller && job.relay === relay).length >= MAX_ACTIVE_PER_CONTROLLER) {
-        throw new Error('[REMOTE_AGENT_BUSY] Too many concurrent decision requests');
+        || active.filter(job => job.controller === controller && job.relay === relay).length >= maxPerController) {
+        throw new Error('[REMOTE_AGENT_BUSY] Too many concurrent model requests');
       }
       if (jobs.size >= 64) {
         const finished = [...jobs].find(([, job]) => job.state.status !== 'pending');
@@ -181,13 +188,8 @@ export function createRemoteDecisionJobs() {
         signal.throwIfAborted();
         assertAfterAdmit(assertAllowed);
         if (outcome.ok) {
-          job.state = {
-            status: 'complete',
-            result: {
-              model: outcome.model, providerId: outcome.providerId, answers: outcome.answers,
-              ...(outcome.nativeUsage ? { nativeUsage: outcome.nativeUsage } : {}),
-            },
-          };
+          const { ok: _ok, usage: _usage, ...result } = outcome;
+          job.state = { status: 'complete', result: result as unknown as Output };
           return;
         }
         job.state = {
@@ -205,10 +207,10 @@ export function createRemoteDecisionJobs() {
       });
     },
 
-    read(controller: string, requestId: string, relay?: string): RemoteDecisionReadResult {
+    read(controller: string, requestId: string, relay?: string): RemoteHostedReadResult<Output> {
       const job = jobs.get(keyFor(controller, requestId, relay));
       if (!job || job.state.status === 'released') {
-        throw new Error('[REMOTE_AGENT_NOT_FOUND] Decision request not found');
+        throw new Error('[REMOTE_AGENT_NOT_FOUND] Model request not found');
       }
       assertAfterAdmit(job.assertAllowed);
       const state = job.state;
