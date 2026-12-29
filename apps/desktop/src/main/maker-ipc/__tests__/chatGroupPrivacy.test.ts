@@ -2,19 +2,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-const state = vi.hoisted(() => ({ rows: [] as unknown[][], ownerRoot: '' }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: { select: () => {
-  const q: Record<string, unknown> = {};
-  for (const method of ['from', 'innerJoin', 'where', 'orderBy']) q[method] = () => q;
-  q.limit = async () => state.rows.shift() ?? [];
-  return q;
-} } }) }));
+const state = vi.hoisted(() => ({ rows: [] as unknown[][], ownerRoot: '', prepared: [] as unknown[] }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({
+  drizzle: { select: () => {
+    const q: Record<string, unknown> = {};
+    for (const method of ['from', 'innerJoin', 'where', 'orderBy']) q[method] = () => q;
+    q.limit = async () => state.rows.shift() ?? [];
+    return q;
+  } },
+  tx: async (_name: string, payload: unknown) => { state.prepared.push(payload); },
+}) }));
 vi.mock('../../ownerContext.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../ownerContext.js')>(),
   ownerScopedPath: () => state.ownerRoot,
 }));
 import { hydrateBotProfileRuntime } from '../botProfileRuntime';
 import { prepareBotWorkspaceRuntime } from '../botWorkspaceRuntime.js';
+import { botRuntimeRefreshNeedsReplacement } from '../botCompactRuntimeRefresh';
 import { chatGroupLaneRouteKey, groupLaneGuestPolicy, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../../shared/botGroupChat';
 import { DEFAULT_GROUP_BOT_SETTINGS } from '../../../shared/groupBotSettings';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
@@ -393,4 +397,49 @@ describe('bound group project instructions', () => {
       }
     },
   );
+
+  it('reuses the stored runtime when refresh preflights run from a plan worktree with its own rules', async () => {
+    const repo = path.join(state.ownerRoot, 'bound-repo');
+    const worktree = path.join(state.ownerRoot, 'plan-worktree');
+    await mkdir(repo);
+    await mkdir(worktree);
+    await writeFile(path.join(repo, 'AGENTS.md'), 'BOUND_REPO_RULE: Follow the bound repository rules.');
+    await writeFile(path.join(worktree, 'AGENTS.md'), 'PLAN_WORKTREE_RULE: Follow the plan worktree rules.');
+    const routeKey = `${chatGroupLaneRouteKey('test', { mode: 'owner', revision: 1 })}:plan:plan-1`;
+    const link = { botId: 'bot', role: 'group', routeKey, profileVersion: 1 };
+    const sessionLink = { ...link, projectDir: repo };
+    const lane = { workingDir: worktree, workspaceKind: 'project', projectDir: repo };
+    const profile = [{ status: 'active', displayName: 'Companion', description: 'Support bot' }];
+    const version = [{ identitySource: 'COMPANION_SOUL', capabilitiesJson: JSON.stringify({ memory: false }) }];
+    const deps = {
+      readProfileFolder: async () => ({ homeDir: path.join(state.ownerRoot, 'companion'), systemPromptOverride: '' }),
+      readGroupBotSettings: () => ({
+        ...DEFAULT_GROUP_BOT_SETTINGS, projectMode: 'project' as const, projectDir: repo, guestPermission: 'chat' as const,
+      }),
+    };
+
+    state.rows = [[link], [lane], [sessionLink], profile, version, []];
+    const startupOpts: MakerSessionCreateOpts = {
+      id: 'plan-lane', agentKind: 'pi', workingDir: worktree, model: 'fixture', permissionMode: 'bypassPermissions',
+    };
+    await prepareBotWorkspaceRuntime(startupOpts, { ownerUserDataPath: () => state.ownerRoot });
+    expect(startupOpts).toMatchObject({ projectDir: repo, workingDir: worktree, workspaceKind: 'project' });
+    await hydrateBotProfileRuntime(startupOpts, deps);
+    expect(startupOpts.botProfileContextPrompt).toContain('BOUND_REPO_RULE');
+    expect(startupOpts.botProfileContextPrompt).not.toContain('PLAN_WORKTREE_RULE');
+    const stored = state.prepared.at(-1) as { snapshot: { resolvedJson: string } };
+
+    for (let round = 0; round < 2; round += 1) {
+      state.rows = [
+        [sessionLink], profile, version,
+        [{ profileVersion: 1, resolvedJson: stored.snapshot.resolvedJson }],
+      ];
+      const preflight = await hydrateBotProfileRuntime({
+        id: 'plan-lane', agentKind: 'pi', workingDir: worktree, workspaceKind: 'project',
+        model: 'fixture', permissionMode: 'bypassPermissions',
+      }, deps, { persistSnapshot: false });
+      expect(preflight?.runtimeEpochChanged, 'preflight must compare against the bound project rules').toBe(false);
+      expect(botRuntimeRefreshNeedsReplacement(preflight!)).toBe(false);
+    }
+  });
 });

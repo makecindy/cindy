@@ -462,6 +462,7 @@ export async function hydrateBotProfileRuntime(
       role: botSessionLinks.role,
       routeKey: botSessionLinks.routeKey,
       profileVersion: botSessionLinks.profileVersion,
+      projectDir: sessions.projectDir,
     })
     .from(botSessionLinks)
     .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
@@ -485,6 +486,7 @@ export async function hydrateBotProfileRuntime(
         role: 'collab',
         routeKey: null,
         profileVersion: pendingProfile.currentVersion,
+        projectDir: null,
       };
     }
   }
@@ -608,7 +610,7 @@ export async function hydrateBotProfileRuntime(
     && !path.resolve(opts.workingDir).startsWith(path.dirname(workspaceDir) + path.sep);
   const projectContext = !!workspaceDir && readBotProjectMode(config) && !restrictedGuest;
   const boundProjectRoot = !chatOnly && !opts.remoteHostId && !projectContext && opts.workspaceKind !== 'dialogue'
-    ? (opts.projectDir ?? opts.workingDir)
+    ? (row.projectDir ?? opts.projectDir ?? opts.workingDir)
     : '';
   const boundProjectRules = boundProjectRoot ? await readBoundProjectRules(boundProjectRoot) : '';
   const nativeTeammateProject = projectContext && inTeammateWorkspace;
