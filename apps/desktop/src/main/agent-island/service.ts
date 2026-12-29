@@ -3120,7 +3120,9 @@ export class AgentIslandService {
 
   private hasActiveSidebarFallbackRules(): boolean {
     const rules = this.sidebarVisibility?.fallbackRules;
-    return Boolean(rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideTeammates));
+    return Boolean(
+      rules && (rules.hideAutomations || rules.hideIm || rules.hideTaskCreated || rules.hideGroupChat || rules.hideTeammates),
+    );
   }
 
   private isLocalSessionSidebarHidden(
@@ -3154,6 +3156,7 @@ export class AgentIslandService {
       if (
         !rules.hideAutomations
         && !rules.hideIm
+        && !rules.hideGroupChat
         && !rules.hideTeammates
         && activity
         && isSessionRightStatusWaitingOrError(resolveSessionRightStatus(activity))

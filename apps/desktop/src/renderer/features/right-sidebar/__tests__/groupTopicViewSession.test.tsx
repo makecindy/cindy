@@ -7,7 +7,8 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { BotGroupMessageTasks } from '@/features/bots/BotGroupTaskCard';
 import { BotGroupViewSessionContext } from '@/features/bots/botGroupViewSessionContext';
 import { clearBotGroupDetails } from '@/features/bots/botGroupDetailCache';
-import { botGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
+import * as groupMessageLocate from '@/features/bots/groupMessageLocate';
+import { botGroupSidebarSessionId, hydrateGroupThreadTabState } from '@/features/bots/botGroupSidebarSession';
 import { CindyMakeSessionGate } from '@/features/cc-agent/CindyMakeSessionGate';
 import { SessionRouteOriginGate } from '@/features/cc-agent/SessionRouteOriginGate';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -273,6 +274,46 @@ afterEach(() => {
   __resetStickySessionOriginForTest();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('consumes a sidebar jump only after locating the reply and allows a fresh jump after remount', async () => {
+  installTopicApi();
+  const root = makeMessage();
+  const replies = [answer('earlier', 2, {}), answer('latest', 3, {})];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: makeGroup() });
+  mocks.thread.mockResolvedValue({ ok: true, root, replies, hasMore: false });
+  const locate = vi.spyOn(groupMessageLocate, 'locateGroupMessage').mockReturnValue(false);
+  let state = hydrateGroupThreadTabState({ groupId: 'g1', rootId: root.id });
+  const ctx = {
+    tabId: 'tab-1', sessionId: botGroupSidebarSessionId('g1'), workdir: '', remoteHostId: null,
+    patchState: (patch: unknown) => { state = hydrateGroupThreadTabState({ ...state, ...patch as object }); },
+    onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {},
+  };
+  const open = async () => {
+    const view = render(<ConfirmDialogProvider><Tooltip.Provider>
+      <GroupThreadTabBody state={state} ctx={ctx} />
+    </Tooltip.Provider></ConfirmDialogProvider>);
+    await screen.findByText('latest');
+    return view;
+  };
+  const ordinary = await open();
+  expect(locate).not.toHaveBeenCalled();
+  ordinary.unmount();
+  state = { ...state, focusMessageId: 'earlier', focusNonce: 1 };
+  const pending = await open();
+  expect(locate).toHaveBeenCalled();
+  pending.unmount();
+  locate.mockClear().mockReturnValue(true);
+  const first = await open();
+  expect(locate).toHaveBeenCalledTimes(1);
+  first.unmount();
+  const restored = await open();
+  expect(locate).toHaveBeenCalledTimes(1);
+  restored.unmount();
+  state = { ...state, focusMessageId: 'earlier', focusNonce: 2, focusMentionNonce: 2 };
+  await open();
+  expect(locate).toHaveBeenCalledTimes(2);
+  expect(locate).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ align: 'nearest' }));
 });
 
 describe('group topic session entries', () => {
