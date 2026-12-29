@@ -7,7 +7,9 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
   NEW_SESSION_AGENT_OPTIONS,
   hostDraftModelGroupFromDefaults,
+  hostDraftPermissionModeFromDefaults,
   hostDraftRuntimeFromDefaults,
+  hostDraftSelectedAgentKindFromDefaults,
   isHostDraftDefaultsReady,
   type NewSessionDraft,
   type NewSessionAgentKind,
@@ -96,6 +98,8 @@ export function useNewSessionHostDefaults({
     });
     const readAgent = async (agentKind: NewSessionAgentKind): Promise<{
       runtime: NewSessionRuntime | null;
+      permissionMode?: string;
+      selectedAgentKind?: NewSessionAgentKind;
       selectedModelGroup?: { type: 'route'; id: string } | null;
     } | null> => {
       for (let attempt = 0; ; attempt += 1) {
@@ -111,6 +115,8 @@ export function useNewSessionHostDefaults({
           successfulAgents.add(agentKind);
           return {
             runtime: hostDraftRuntimeFromDefaults(defaults, agentKind),
+            permissionMode: hostDraftPermissionModeFromDefaults(defaults, agentKind),
+            selectedAgentKind: hostDraftSelectedAgentKindFromDefaults(defaults),
             selectedModelGroup: hostDraftModelGroupFromDefaults(defaults),
           };
         }
@@ -123,15 +129,30 @@ export function useNewSessionHostDefaults({
       const { runtime } = result;
       const liveModelGroup =
         modelGroupUpdateSeqRef.current === modelGroupSeqAtStart ? result.selectedModelGroup : undefined;
+      const livePermissionMode = result.permissionMode;
+      const snapshotPermissions = {
+        ...hostDraftDefaultsRef.current?.permissionModeByAgent,
+        ...(livePermissionMode !== undefined ? { [kind]: livePermissionMode } : {}),
+      };
+      const liveSelectedAgentKind = result.selectedAgentKind !== undefined
+        ? result.selectedAgentKind
+        : hostDraftDefaultsRef.current?.selectedAgentKind;
       const snapshot: NewSessionHostDefaults = {
         deviceId,
         byAgent: { ...hostDraftDefaultsRef.current?.byAgent, [kind]: runtime, ...hostChoiceOverridesRef.current.get(deviceId) },
+        ...(Object.keys(snapshotPermissions).length > 0 ? { permissionModeByAgent: snapshotPermissions } : {}),
+        ...(liveSelectedAgentKind !== undefined ? { selectedAgentKind: liveSelectedAgentKind } : {}),
         ...(liveModelGroup !== undefined
           ? { selectedModelGroup: liveModelGroup }
           : hostDraftDefaultsRef.current?.selectedModelGroup !== undefined
             ? { selectedModelGroup: hostDraftDefaultsRef.current.selectedModelGroup }
             : {}),
       };
+      const cachePermissions = {
+        ...cached?.permissionModeByAgent,
+        ...(livePermissionMode !== undefined ? { [kind]: livePermissionMode } : {}),
+      };
+      const cacheSelectedAgentKind = result.selectedAgentKind ?? cached?.selectedAgentKind;
       const cacheable: NewSessionHostDefaults = {
         deviceId,
         byAgent: {
@@ -139,12 +160,21 @@ export function useNewSessionHostDefaults({
           [kind]: runtime,
           ...hostChoiceOverridesRef.current.get(deviceId),
         },
+        ...(Object.keys(cachePermissions).length > 0 ? { permissionModeByAgent: cachePermissions } : {}),
+        ...(cacheSelectedAgentKind !== undefined ? { selectedAgentKind: cacheSelectedAgentKind } : {}),
         ...(liveModelGroup !== undefined ? { selectedModelGroup: liveModelGroup } : {}),
       };
       const remembered = successfulAgents.has(kind) ? cacheNewSessionHostDefaults(cacheable, cached) : getNewSessionHostDefaults(deviceId);
+      const rememberedPermissions = {
+        ...snapshotPermissions,
+        ...remembered?.permissionModeByAgent,
+      };
+      const rememberedSelectedAgentKind = remembered?.selectedAgentKind ?? liveSelectedAgentKind;
       const next: NewSessionHostDefaults = {
         ...snapshot,
         byAgent: { ...snapshot.byAgent, ...remembered?.byAgent, ...hostChoiceOverridesRef.current.get(deviceId) },
+        ...(Object.keys(rememberedPermissions).length > 0 ? { permissionModeByAgent: rememberedPermissions } : {}),
+        ...(rememberedSelectedAgentKind !== undefined ? { selectedAgentKind: rememberedSelectedAgentKind } : {}),
         ...(remembered?.selectedModelGroup !== undefined ? { selectedModelGroup: remembered.selectedModelGroup } : {}),
       };
       hostDraftDefaultsRef.current = next;
@@ -191,6 +221,15 @@ export function useNewSessionHostDefaults({
       return current && current.deviceId === deviceId
         ? current.byAgent[agentKind] ?? null
         : null;
+    },
+    [],
+  );
+  const hostPermissionModeFor = useCallback(
+    (agentKind: NewSessionAgentKind): string | undefined => {
+      const current = hostDraftDefaultsRef.current;
+      return current && current.deviceId === selectedDeviceRef.current
+        ? current.permissionModeByAgent?.[agentKind]
+        : undefined;
     },
     [],
   );
@@ -254,6 +293,7 @@ export function useNewSessionHostDefaults({
     hostDefaultsSettled,
     hostLiveModelGroup,
     hostRuntimeFor,
+    hostPermissionModeFor,
     waitHostDraftDefaults,
     requestHostChoiceWrite,
     writeHostModelGroupChoice,
