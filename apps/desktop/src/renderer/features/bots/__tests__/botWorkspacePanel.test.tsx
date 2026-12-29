@@ -13,6 +13,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
 import * as roster from '@/cindy-brain/useInstalledGhosts';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import * as pluginUi from '@/cindy-brain/PluginUiView';
 import * as pluginControls from '@/cindy-brain/pluginUiControls';
 import * as runtime from '@/cindy-brain/runtimeStates';
@@ -237,8 +238,9 @@ vi.mock('../botStore', () => ({
   useBotProfiles: () => [{ id: 'bot-1', name: 'Cindy', sessions: [{ id: 'root-s1', role: 'canonical' }] }],
   useBotUnreadCounts: () => ({}),
 }));
+const remoteRoster = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
 vi.mock('../useRemoteBots', () => ({
-  useRemoteBots: () => [],
+  useRemoteBots: () => remoteRoster.rows,
   useRemoteCindyIds: () => new Set<string>(),
 }));
 vi.mock('../companionCloudStore', () => ({
@@ -1709,6 +1711,69 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(screen.queryByTestId('extension-view')).toBeNull();
       expect(screen.getByTestId('bot-glance-subtab-overview').tabIndex).toBe(0);
     } finally {
+      controls.mockRestore();
+      installed.mockRestore();
+      pluginView.mockRestore();
+    }
+  });
+
+  it('requires fresh consent for a qualified remote companion and never binds its session to a local task', () => {
+    const controls = vi.spyOn(pluginControls, 'usePluginUiControlStates').mockReturnValue([]);
+    const ghost = companionHostGhost(undefined, 'test-ext');
+    Object.assign(ghost, { namespace: null, namespaceState: 'confirmed' });
+    Object.assign(ghost.manifest, { deviceSync: true, agent: { companions: true } });
+    const host = ghost.manifest.mcpApps.host;
+    Object.assign(host, { capabilities: ['context'] });
+    host.views[0].scope = 'global';
+    Object.assign(host.contributions[0], { remoteSessions: true });
+    const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
+      [ghost] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
+    );
+    const pluginView = vi.spyOn(pluginUi, 'PluginUiView').mockImplementation(() => <div data-testid="remote-extension" />);
+    const target = { id: 'one', deviceId: 'desk', deviceName: 'Office', name: 'One', sessionId: 'remote-chat',
+      online: true, connectionKnown: true };
+    const panel = (sessionId = 'remote-chat', deviceLinkDeviceId = 'desk') => (
+      <BotGlanceTabBody state={{ botId: 'one', deviceId: 'desk', activeSubTab: 'plugin:test-ext:a' }}
+        ctx={{ ...ctx, sessionId, deviceLinkDeviceId }} />
+    );
+    try {
+      remoteRoster.rows = [target];
+      const view = render(panel());
+      expect(screen.queryByTestId('bot-glance-subtab-plugin:test-ext:b')).toBeNull();
+      expect(pluginView).not.toHaveBeenCalled();
+      expect(controls).toHaveBeenLastCalledWith([], false);
+      const approve = () => fireEvent.click(screen.getByText('bots.glance.allowRemoteTabOnce'));
+      approve();
+      expect(pluginView.mock.calls.at(-1)?.[0]).toMatchObject({
+        sessionId: null, input: { remoteCompanion: {
+          deviceId: 'desk', companionId: 'one', sessionId: 'remote-chat', contributionId: 'a',
+        } },
+      });
+      act(() => revokedDevicesStore.markRevoked('desk'));
+      expect(screen.queryByTestId('remote-extension')).toBeNull();
+      act(() => revokedDevicesStore.clearRevoked('desk'));
+      expect(screen.queryByTestId('remote-extension')).toBeNull();
+      approve();
+      ghost.approval.revision = '2';
+      view.rerender(panel());
+      expect(screen.queryByTestId('remote-extension')).toBeNull();
+      approve();
+      view.rerender(panel('remote-chat', 'other'));
+      expect(screen.queryByTestId('remote-extension')).toBeNull();
+      view.rerender(panel('other-chat'));
+      expect(screen.queryByText('bots.glance.allowRemoteTabOnce')).toBeNull();
+      remoteRoster.rows = [{ ...target, connectionKnown: undefined }];
+      view.rerender(panel());
+      expect(screen.queryByText('bots.glance.allowRemoteTabOnce')).toBeNull();
+      remoteRoster.rows = [target];
+      view.rerender(panel());
+      approve();
+      installed.mockReturnValue([]);
+      view.rerender(panel());
+      expect(screen.queryByTestId('remote-extension')).toBeNull();
+    } finally {
+      remoteRoster.rows = [];
+      revokedDevicesStore.clearRevoked('desk');
       controls.mockRestore();
       installed.mockRestore();
       pluginView.mockRestore();

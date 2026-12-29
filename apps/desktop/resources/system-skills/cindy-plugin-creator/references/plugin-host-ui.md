@@ -217,7 +217,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.completion` | 输入 `/` 或 `@` 后的文本补全提供者 |
 | `composer.attachment` | 用户新添加附件的处理提供者 |
 | `sidebar.section` | 侧栏中的折叠插件交互视图分区 |
-| `companion.tab` | 本机伙伴「近况」面板的子标签入口 |
+| `companion.tab` | 伙伴「近况」面板的子标签入口，默认仅本机 |
 | `window.titlebar` | 窗口标题区的原生图标按钮 |
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
@@ -268,7 +268,9 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 `companion.tab` 必须引用具名 view，仅支持按钮形态（`kind` 缺省或为 `"button"`），不支持 `presentation`。
 标签显示在本机伙伴「近况」面板的单行横向滚动标签栏中，单插件最多展示前 6 项，沿用 `mcpApps.host` 的逐项审批（升级新增或变更条目须重新批准）。
 `context` 对象受 `capabilities: ["context"]` 控制，且仅在已获伙伴权限（`companionsCapabilityApproved`）时传递 `companion` 标识；
-远程伙伴隐藏本机插件标签，若当前选中了 `plugin:` 子标签则显示明确不可用提示并指明对应电脑，不留空白页。
+要在同账号的远程伙伴面板使用本机插件，须为对应的 `companion.tab` 单独声明 `remoteSessions: true`，引用全局视图（`scope: "global"`），并声明 `capabilities: ["context"]`、`deviceSync: true` 和 `agent.companions: true`。只有已批准、命名空间已确认且伙伴权限有效的插件可用。默认隐藏的入口不在远端订阅动态状态。
+
+设备在线且主聊身份匹配时，用户每次打开该标签都须明确允许。本机视图在 `input.remoteCompanion` 中收到 `deviceId`、`companionId`、`sessionId` 和 `contributionId`。此字段由宿主提供，不能用作权限凭据。不要把远端会话 ID 当作本机任务。无需在另一台设备安装此视图，也不会自动读取对话内容。旧端或未取得完整身份时沿用本机入口限制。
 
 ## 单条回复、输入框与插件设置
 

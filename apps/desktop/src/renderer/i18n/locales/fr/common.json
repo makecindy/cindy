@@ -14566,6 +14566,8 @@
       "offlineCount_many": "{{count}} hors ligne",
       "doneCount_many": "{{count}} terminées",
       "tabTitle": "Aperçu",
+      "remoteTabConsent": "Autoriser {{plugin}} à lire les identifiants de l’appareil, du compagnon et de la session de {{name}} sur {{device}} tant que cet onglet est ouvert ?",
+      "allowRemoteTabOnce": "Autoriser une fois",
       "pluginTabLocalOnly": "Cet onglet de plug-in est uniquement disponible pour les compagnons locaux. Ouvrez-le sur {{device}}.",
       "pluginTabHostFallback": "l’ordinateur hôte"
     },

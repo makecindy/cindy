@@ -14368,6 +14368,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "没能打开文件",
       "tabTitle": "近况",
+      "remoteTabConsent": "允许「{{plugin}}」在此次打开期间读取 {{device}} 上伙伴「{{name}}」的设备、伙伴和会话标识吗？",
+      "allowRemoteTabOnce": "仅允许这次",
       "pluginTabLocalOnly": "此插件子标签仅在本机伙伴可用。请在 {{device}} 上打开查看。",
       "pluginTabHostFallback": "该伙伴所在的电脑"
     },

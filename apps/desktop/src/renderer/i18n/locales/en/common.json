@@ -14438,6 +14438,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Couldn't open the file",
       "tabTitle": "Glance",
+      "remoteTabConsent": "Allow {{plugin}} to read the device, companion and session IDs for {{name}} on {{device}} while this tab is open?",
+      "allowRemoteTabOnce": "Allow once",
       "pluginTabLocalOnly": "This plugin tab is only available for local companions. Open it on {{device}}.",
       "pluginTabHostFallback": "the host computer"
     },

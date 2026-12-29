@@ -10,6 +10,7 @@ function fixture(
     contributions?: Array<Record<string, unknown>>;
     views?: Array<Record<string, unknown>>;
     instanceKey?: string;
+    capabilities?: string[];
   },
 ) {
   const views = overrides?.views ?? [{ id: 'panel', title: 'Panel', resourceUri: 'ui://panel', scope: 'task' }];
@@ -18,7 +19,7 @@ function fixture(
     { id: 'other-slot', title: 'Other', position: 'sidebar.section', view: 'panel' },
     { id: 'two', title: 'Two', position: 'companion.tab', view: 'panel', arguments: { mode: 'compact' } },
   ];
-  const host = { views, contributions };
+  const host = { views, contributions, capabilities: overrides?.capabilities };
   const approved = overrides?.approved ?? true;
   return {
     enabled: overrides?.enabled ?? true,
@@ -97,4 +98,33 @@ it('caps companion tabs per plugin and keeps separate installations distinct', (
     'plugin:_ns__team__same:one',
     'plugin:_ns__team__same:two',
   ]);
+});
+
+it('limits remote views to individually opted-in contributions with a matching approved namespace', () => {
+  const view = { id: 'panel', title: 'Panel', resourceUri: 'ui://panel', scope: 'global' };
+  const ghost = fixture('sample', {
+    capabilities: ['context'],
+    instanceKey: '_ns__local__sample',
+    views: [view],
+    contributions: [
+      { id: 'a', title: 'A', position: 'companion.tab', view: 'panel', remoteSessions: true },
+      { id: 'b', title: 'B', position: 'companion.tab', view: 'panel' },
+    ],
+  });
+
+  Object.assign(ghost.manifest, { deviceSync: true, agent: { companions: true } });
+  Object.assign(ghost, { namespace: 'local', namespaceState: 'confirmed', companionsCapabilityApproved: true });
+  expect(companionTabs([ghost], true).map(t => t.label)).toEqual(['A']);
+  expect(companionTabs([ghost]).map(t => t.label)).toEqual(['A', 'B']);
+  for (const denied of [
+    { ...ghost, enabled: false },
+    { ...ghost, namespace: 'another' },
+    { ...ghost, namespaceState: 'pending' as const },
+    { ...ghost, companionsCapabilityApproved: undefined },
+    { ...ghost, manifest: { ...ghost.manifest, deviceSync: undefined } },
+    { ...ghost, manifest: { ...ghost.manifest, agent: undefined } },
+    { ...ghost, approval: { state: 'legacy-unapproved' as const } },
+  ]) expect(companionTabs([denied], true)).toEqual([]);
+  view.scope = 'task';
+  expect(companionTabs([ghost], true)).toEqual([]);
 });

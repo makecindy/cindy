@@ -14566,6 +14566,8 @@
       "offlineCount_many": "{{count}} offline",
       "doneCount_many": "{{count}} concluídos",
       "tabTitle": "Resumo",
+      "remoteTabConsent": "Permitir que {{plugin}} leia os identificadores do dispositivo, do parceiro e da sessão de {{name}} em {{device}} enquanto este separador estiver aberto?",
+      "allowRemoteTabOnce": "Permitir uma vez",
       "pluginTabLocalOnly": "Este separador de plugin só está disponível para parceiros locais. Abra-o em {{device}}.",
       "pluginTabHostFallback": "o computador anfitrião"
     },

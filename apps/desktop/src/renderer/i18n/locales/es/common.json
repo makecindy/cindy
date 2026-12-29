@@ -14566,6 +14566,8 @@
       "offlineCount_many": "{{count}} sin conexión",
       "doneCount_many": "{{count}} completados",
       "tabTitle": "Resumen",
+      "remoteTabConsent": "¿Permitir que {{plugin}} lea los identificadores del dispositivo, del compañero y de la sesión de {{name}} en {{device}} mientras esta pestaña esté abierta?",
+      "allowRemoteTabOnce": "Permitir una vez",
       "pluginTabLocalOnly": "Esta pestaña de complemento solo está disponible para compañeros locales. Ábrela en {{device}}.",
       "pluginTabHostFallback": "el equipo anfitrión"
     },

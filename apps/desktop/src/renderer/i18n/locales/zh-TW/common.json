@@ -14368,6 +14368,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "無法開啟檔案",
       "tabTitle": "近況",
+      "remoteTabConsent": "允許「{{plugin}}」在本次開啟期間讀取 {{device}} 上夥伴「{{name}}」的裝置、夥伴及工作階段識別碼嗎？",
+      "allowRemoteTabOnce": "僅允許這次",
       "pluginTabLocalOnly": "此外掛程式子分頁僅在本機夥伴可用。請在 {{device}} 上開啟檢視。",
       "pluginTabHostFallback": "該夥伴所在的電腦"
     },

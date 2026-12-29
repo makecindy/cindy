@@ -14421,6 +14421,8 @@
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Berkas tidak dapat dibuka",
       "tabTitle": "Ringkasan",
+      "remoteTabConsent": "Izinkan {{plugin}} membaca ID perangkat, rekan, dan sesi {{name}} di {{device}} selama tab ini terbuka?",
+      "allowRemoteTabOnce": "Izinkan sekali",
       "pluginTabLocalOnly": "Tab plugin ini hanya tersedia untuk pendamping lokal. Buka di {{device}}.",
       "pluginTabHostFallback": "komputer host"
     },
