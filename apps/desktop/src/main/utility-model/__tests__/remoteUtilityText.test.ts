@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { providerShareGuestPeer, type InvokeResultPayload, type ProviderShareReceived } from '@cindy/device-link';
 import { remoteProviderDisableKey, type Catalog, type ModelDisableOverrides, type Provider } from '@cindy/model-providers';
+import { PROVIDER_GROUP_LOCAL_MEMBER_KEY } from '../../../shared/providerGroup.js';
 
 const mocks = vi.hoisted(() => ({
   utility: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('../../device-link/providerShareReserveRuntime.js', () => ({ resolveDesk
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import type { RemoteDecisionsAccess } from '../../cindy-evaluate/remoteDecisions.js';
 import { createRemoteUtilityText } from '../remoteUtilityText.js';
+import { pickHostedUtilityModel } from '../remoteUtilityTextClient.js';
 import { listHostedUtilityModels, runHostedUtilityText } from '../remoteUtilityTextHost.js';
 import type { RemoteUtilityRoute, RemoteUtilityTextOptions } from '../remoteUtilityTextTypes.js';
 
@@ -79,11 +81,13 @@ function executionHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0
     providerAccess: { resolve: async () => 'team', isAllowed: id => id === 'team' },
     utilityText: {
       list: (_controller, isGuest, isAllowed) => listHostedUtilityModels({ isGuest, guestProviderId: isGuest ? 'team' : undefined, isAllowed }),
-      supportsLocalModel: () => true,
+      supportsLocalModel: (providerId, model, agentKind) => !!pickHostedUtilityModel(
+        listHostedUtilityModels({ isGuest: true, guestProviderId: providerId, isAllowed: () => true }),
+        { model, agentKind },
+      ),
       run: (request, assertAllowed, signal, onUsage, ownComputer) =>
         runHostedUtilityText({ request, assertAllowed, signal, onUsage, ownComputer }),
     },
-    checkHostedReserve: async () => 'ok' as const,
     captureOwner: () => 'owner',
     isOwnerCurrent: () => true,
     runsRoot,
@@ -291,6 +295,37 @@ describe('remote auxiliary models', () => {
     await expect(remote.request(sharedRoute, 'hello', requestOptions())).resolves.toEqual({ ok: true, text: 'From member' });
     expect(invokeOld).toHaveBeenCalledOnce();
     expect(invokeMember).toHaveBeenCalledWith([expect.objectContaining({ op: 'utility-text', action: 'start', providerId: 'member', prompt: 'hello' })]);
+    expect(mocks.utility).not.toHaveBeenCalled();
+  });
+
+  it('routes a group Pi selection to a matching member when the local model only supports Codex', async () => {
+    const invoke = vi.fn(async ([request]: unknown[]) => {
+      const { op, action } = request as { op: string; action?: string };
+      if (op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, utilityText: true };
+      if (action === 'list') return { models: [{ id: 'small', providerId: 'member', agentKind: 'pi' }] };
+      if (action === 'read') return { state: 'complete', result: { ok: true, text: 'From Pi' } };
+      return action === 'start' ? { accepted: true } : {};
+    });
+    const plan = vi.fn(async ({ exclude }: { exclude?: ReadonlySet<string> }) =>
+      exclude?.has(PROVIDER_GROUP_LOCAL_MEMBER_KEY)
+        ? { kind: 'member' as const, sameAccount: true, memberKey: 'pi-member', agentDeviceId: 'pi-computer', providerId: 'member' }
+        : { kind: 'local' as const });
+    const { remote } = controller(executionHost({
+      groupRelay: {
+        plan, connect: () => ({ invoke, poller: {} as never }),
+        noteStartFailure: () => false, noteRunFailure: () => false,
+        trackRun: () => ({ setRunning() {}, release() {} }), async forget() {},
+      },
+      decisionMemberAllowed: () => true,
+    }));
+
+    await expect(remote.request({ ...sharedRoute, agentKind: 'pi' }, 'hello', requestOptions()))
+      .resolves.toEqual({ ok: true, text: 'From Pi' });
+    expect(plan.mock.calls.map(([request]) => request)).toEqual([
+      expect.objectContaining({ kind: 'pi' }),
+      expect.objectContaining({ kind: 'pi' }),
+    ]);
+    expect(invoke).toHaveBeenCalledWith([expect.objectContaining({ op: 'utility-text', action: 'start', agentKind: 'pi' })]);
     expect(mocks.utility).not.toHaveBeenCalled();
   });
 });
