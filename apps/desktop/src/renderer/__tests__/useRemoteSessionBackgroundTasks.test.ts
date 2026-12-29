@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; connected: boolean }>,
-  visible: true,
   activity: vi.fn<(sessionId: string) => Promise<{ active: boolean }>>(async () => ({
     active: false,
   })),
@@ -25,9 +24,6 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteDevices: () => mocks.devices,
 }));
-vi.mock('@/hooks/useWindowVisible', () => ({
-  useDocumentVisible: (enabled = true) => enabled && mocks.visible,
-}));
 vi.mock('@/lib/makerTransport', () => ({
   sessionBackgroundActivityFor: mocks.activity,
   listSessionBackgroundTasksFor: mocks.list,
@@ -45,6 +41,7 @@ import {
   pickRemoteBashTasks,
   useRemoteSessionBackgroundTasks,
 } from '@/hooks/useRemoteSessionBackgroundTasks';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 async function flush(): Promise<void> {
   await act(async () => {
@@ -65,16 +62,26 @@ describe('pickRemoteBashTasks', () => {
   });
 });
 
+function setDocumentVisibility(state: DocumentVisibilityState): void {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
 describe('useRemoteSessionBackgroundTasks', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    setDocumentVisibility('visible');
     mocks.devices = [{ deviceId: 'dev-1', connected: true }];
-    mocks.visible = true;
     mocks.activity.mockResolvedValue({ active: false });
     mocks.list.mockResolvedValue({ tasks: [] });
   });
 
   afterEach(() => {
+    setDocumentVisibility('visible');
+    Reflect.deleteProperty(window, 'electronAPI');
     vi.useRealTimers();
     vi.clearAllMocks();
   });
@@ -166,15 +173,79 @@ describe('useRemoteSessionBackgroundTasks', () => {
 
   it('设备断连或窗口不可见时不读取', async () => {
     mocks.devices = [{ deviceId: 'dev-1', connected: false }];
-    renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
+    const disconnected = renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
     await flush();
     expect(mocks.activity).not.toHaveBeenCalled();
+    disconnected.unmount();
 
     mocks.devices = [{ deviceId: 'dev-1', connected: true }];
-    mocks.visible = false;
-    renderHook(() => useRemoteSessionBackgroundTasks('s2', 'dev-1', false));
+    setDocumentVisibility('hidden');
+    const hidden = renderHook(() => useRemoteSessionBackgroundTasks('s2', 'dev-1', false));
     await flush();
     expect(mocks.activity).not.toHaveBeenCalled();
+    hidden.unmount();
+  });
+
+  it.each([
+    { source: '窗口隐藏', physicalHidden: undefined },
+    { source: '离开遮罩', physicalHidden: false },
+  ])('$source 时暂停 15 秒轮询，恢复时只补刷到期请求', async ({ physicalHidden }) => {
+    type HiddenListener = (hidden: boolean, physicalHidden?: boolean) => void;
+    let emitWindowHidden: HiddenListener | undefined;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        onWindowHiddenChange: (cb: HiddenListener) => {
+          emitWindowHidden = cb;
+          return () => {
+            emitWindowHidden = undefined;
+          };
+        },
+      },
+    });
+    const disposeGate = installHiddenAnimationGate();
+    try {
+      const view = renderHook(() => useRemoteSessionBackgroundTasks('s1', 'dev-1', false));
+      await flush();
+      expect(mocks.activity).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        emitWindowHidden?.(true, physicalHidden);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mocks.activity).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        emitWindowHidden?.(false);
+      });
+      await flush();
+      expect(mocks.activity).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(mocks.activity).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        emitWindowHidden?.(true, physicalHidden);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(mocks.activity).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        emitWindowHidden?.(false);
+      });
+      await flush();
+      expect(mocks.activity).toHaveBeenCalledTimes(3);
+
+      view.unmount();
+    } finally {
+      disposeGate();
+    }
   });
 
   it('有模型活动时「全部停止」关闭被控端会话进程,成功后立即熄灭', async () => {

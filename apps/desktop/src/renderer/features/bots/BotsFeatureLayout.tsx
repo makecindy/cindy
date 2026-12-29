@@ -55,7 +55,7 @@ export function BotsFeatureLayout() {
     setRightSidebarAvailable?: (available: boolean) => void;
     setRightSidebarSessionId?: (
       sessionId: string | null,
-      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean },
+      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean; subagentsAvailable?: boolean; partnerScope?: boolean },
     ) => void;
     setRightSidebarWorkdir?: (
       workdir: string,

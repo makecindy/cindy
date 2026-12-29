@@ -1,8 +1,10 @@
+import { streamSimple as streamPiMessages } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
 import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { readProviderOrder, setProviderOrder, stageProviderOrderClear, __testing as orderTesting } from '../../maker-host/provider-order-store.js';
 import * as customProviderStore from '../../maker-host/custom-provider-store.js';
+import * as remoteAccess from '../../maker-host/remote-provider-access-store.js';
 import { configureModelSettingsActions, manageAppModels } from '../../app-settings/models';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -21,6 +23,8 @@ import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, P
 import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
 
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
+import { beginAppSessionBoundary } from '../../appSessionState.js';
 import type { ProviderImportPreview } from '../../../shared/providerImport.js';
 import { BUILTIN_REFRESHABLE_PROVIDER_IDS } from '../../../shared/providerModelRefresh.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -45,8 +49,11 @@ import {
   clearProviderImportDraftsForTest,
   createProviderImportDraftFromRest,
 } from '../../provider-import/providerImport.js';
+import { checkOwnedShareGuestAccess } from '../../device-link/providerShareOwnedSnapshotCore.js';
+import { providerShareGuestPeer } from '@cindy/device-link';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
+import { createSubscriptionModelRediscovery } from '../providerModelRefreshCore.js';
 import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
 import { clearModelVisibilityMirror, waitForModelVisibilityMirror, getModelVisibilityMirrorSnapshot, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { runDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
@@ -148,6 +155,7 @@ function makeDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps 
     setProviderOrder: vi.fn(() => true),
     getProviderOrder: () => [],
     stageClearProviderOrder: vi.fn(() => () => true),
+    stageClearRemoteProviderAccess: vi.fn(() => () => true),
     listPresets: () => [],
     getModelCatalog: () => BUNDLED_CATALOG,
     testConnection: vi.fn(async () => ({ ok: true, latencyMs: 1 })),
@@ -899,7 +907,7 @@ describe('model-disable:set handler', () => {
     expect(deps.setModelsDisabled).toHaveBeenCalledWith('xd', ['seedream-5', 'seedance-2'], true);
   });
 
-  it.each(['audioModels', 'embeddingModels', 'evaluationModels'] as const)(
+  it.each(['audioModels', 'embeddingModels', 'evaluationModels', 'byokMediaModels'] as const)(
     'accepts media-only members in %s and rejects unknown IDs',
     async (field) => {
       const harness = new IpcHarness();
@@ -919,6 +927,22 @@ describe('model-disable:set handler', () => {
       expect(deps.setModelsDisabled).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('writes a disable override for a BYOK model that has no built-in engine', async () => {
+    const harness = new IpcHarness();
+    const provider = {
+      ...catalogView('byok-fixture', {}),
+      byokPluginModels: [{ id: 'droid-only', name: 'Droid model', contextWindow: 0, efforts: [], defaultEffort: null }],
+    };
+    const deps = makeDeps({ listProviders: async () => [provider] });
+    registerProviderHandlers(harness, deps);
+
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'model', providerId: provider.id, modelIds: ['droid-only'], disabled: true,
+    })).resolves.toEqual({ ok: true });
+    expect(deps.setModelsDisabled).toHaveBeenCalledExactlyOnceWith(provider.id, ['droid-only'], true);
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
 
   it('停用按目录成员校验:未知 providerId / 未知 modelId → INVALID_PARAMS,不写', async () => {
     const harness = new IpcHarness();
@@ -961,12 +985,17 @@ describe('model-disable:set handler', () => {
   it('写入串行:先到的停用(等目录校验)不被后到的启用超车,最后一次操作赢', async () => {
     const harness = new IpcHarness();
     const order: string[] = [];
+    let catalogEntered!: () => void;
+    const enteredCatalog = new Promise<void>((resolve) => {
+      catalogEntered = resolve;
+    });
     let releaseCatalog!: () => void;
     const catalogGate = new Promise<void>((resolve) => {
       releaseCatalog = resolve;
     });
     const deps = makeDeps({
       listProviders: async () => {
+        catalogEntered();
         await catalogGate;
         return xdCatalog();
       },
@@ -979,6 +1008,7 @@ describe('model-disable:set handler', () => {
     const disableReq = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
       kind: 'model', providerId: 'xd', modelIds: ['claude-opus-5'], disabled: true,
     });
+    await enteredCatalog;
     const enableReq = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
       kind: 'model', providerId: 'xd', modelIds: ['claude-opus-5'], disabled: false,
     });
@@ -1211,6 +1241,73 @@ describe('provider:models-rediscover handler', () => {
     expect(deps.broadcastChanged).not.toHaveBeenCalled();
   });
 
+  describe('subscription model rediscovery', () => {
+    function setup() {
+      let generation = 1;
+      const harness = new IpcHarness();
+      const codexAccountState = vi.fn((id: string) => ({ authenticated: id === 'extra-codex' }));
+      const refreshAgentLocalModels = vi.fn(async () => true);
+      const deps = makeDeps({
+        rediscoverModels: createSubscriptionModelRediscovery({
+          resolvePoolProvider: (id) => id === 'claude-pool' ? { kind: 'anthropic' }
+            : id === 'codex-pool' ? { kind: 'openai' } : null,
+          isCodexAccountProvider: (id) => id.endsWith('-codex') || id === 'codex-pool',
+          codexAccountState,
+          getScopeKey: () => generation,
+          refreshAgentLocalModels,
+        }),
+      });
+      registerProviderHandlers(harness, deps);
+      return {
+        rediscover: (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REDISCOVER, id),
+        switchOwner: () => { generation++; },
+        refreshAgentLocalModels, codexAccountState, refreshBuiltinModels: deps.refreshBuiltinModels,
+      };
+    }
+
+    it('queries the selected standalone Codex account even without a built-in login', async () => {
+      const h = setup();
+      await expect(h.rediscover('extra-codex')).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+        providerId: 'extra-codex', credentialMode: 'oauth-bearer', assertCurrent: expect.any(Function),
+      }));
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('reports a disconnected account without querying another account', async () => {
+      const h = setup();
+      await expect(h.rediscover('offline-codex')).resolves.toMatchObject({
+        ok: false, failure: { kind: 'unauthorized' },
+      });
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+      expect(h.refreshBuiltinModels).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unapplied snapshot or a change of owner during discovery', async () => {
+      const h = setup();
+      h.refreshAgentLocalModels.mockResolvedValueOnce(false);
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+      h.refreshAgentLocalModels.mockImplementationOnce(async () => { h.switchOwner(); return true; });
+      await expect(h.rediscover('extra-codex')).rejects.toThrow(/INTERNAL/);
+    });
+
+    it.each([['claude-pool', 'claude-code'], ['codex-pool', 'codex']])('preserves the pool route for %s', async (providerId, agent) => {
+      const h = setup();
+      await expect(h.rediscover(providerId)).resolves.toEqual({ ok: true });
+      expect(h.refreshAgentLocalModels).toHaveBeenCalledExactlyOnceWith(agent, {
+        providerId, credentialMode: 'oauth-bearer',
+      });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+    });
+
+    it('does not send unrelated custom providers to Codex', async () => {
+      const h = setup();
+      await expect(h.rediscover('custom-api')).resolves.toEqual({ ok: true });
+      expect(h.codexAccountState).not.toHaveBeenCalled();
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+    });
+  });
+
   it('回传失败归因供 renderer 渲染分类文案,但剥掉 detail', async () => {
     const harness = new IpcHarness();
     const failure = {
@@ -1353,20 +1450,29 @@ describe('provider:models-refresh handler', () => {
 });
 
 describe('provider:models-auto-refresh handler', () => {
-  it('guards the sender and forwards an allowed renderer trigger', async () => {
+  it('starts a background BYOK refresh only when a trusted local renderer opens the picker', async () => {
     const harness = new IpcHarness();
     const assertTrustedSender = vi.fn();
     const requestModelsAutoRefresh = vi.fn(async () => {});
-    registerProviderHandlers(
-      harness,
-      makeDeps({ assertTrustedSender, requestModelsAutoRefresh }),
-    );
+    const pendingByok = Promise.withResolvers<void>();
+    const requestByokPickerRefresh = vi.fn(() => pendingByok.promise);
+    const isTrustedSender = vi.fn(() => true);
+    registerProviderHandlers(harness, makeDeps({
+      assertTrustedSender, requestModelsAutoRefresh, isTrustedSender, requestByokPickerRefresh,
+    }));
 
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open'),
     ).resolves.toEqual({ ok: true });
     expect(assertTrustedSender).toHaveBeenCalledOnce();
     expect(requestModelsAutoRefresh).toHaveBeenCalledWith('model-selector-open');
+    expect(requestByokPickerRefresh).toHaveBeenCalledOnce();
+
+    await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open');
+    isTrustedSender.mockReturnValue(false);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open');
+    expect(requestByokPickerRefresh).toHaveBeenCalledOnce();
+    pendingByok.resolve();
   });
 
   it('rejects foreground and unknown renderer triggers', async () => {
@@ -1399,6 +1505,45 @@ describe('provider:models-auto-refresh handler', () => {
       harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open'),
     ).rejects.toThrow(/PERMISSION_DENIED/);
     expect(requestModelsAutoRefresh).not.toHaveBeenCalled();
+  });
+
+  it('allows same-account remote owner controllers to trigger model-selector-open asynchronously', async () => {
+    const harness = new IpcHarness();
+    const assertTrustedSender = vi.fn(() => {
+      throw new Error('[PERMISSION_DENIED] untrusted sender');
+    });
+    const requestByokPickerRefresh = vi.fn();
+    let resolveRefresh!: () => void;
+    const requestModelsAutoRefresh = vi.fn(
+      () => new Promise<void>((resolve) => { resolveRefresh = resolve; }),
+    );
+    registerProviderHandlers(
+      harness,
+      makeDeps({
+        assertTrustedSender,
+        isRemoteContextRead: () => true,
+        isTrustedSender: () => true,
+        requestByokPickerRefresh,
+        requestModelsAutoRefresh,
+      }),
+    );
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open'),
+    ).resolves.toEqual({ ok: true });
+    expect(assertTrustedSender).not.toHaveBeenCalled();
+    expect(requestByokPickerRefresh).not.toHaveBeenCalled();
+    expect(requestModelsAutoRefresh).toHaveBeenCalledExactlyOnceWith('model-selector-open');
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open'),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'network-restored'),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    expect(requestModelsAutoRefresh).toHaveBeenCalledTimes(1);
+
+    resolveRefresh();
   });
 });
 
@@ -1990,6 +2135,175 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(finalize).toHaveBeenCalledTimes(2);
   });
 
+  it('binds overlapping OpenRouter image discoveries, prices and listing receipts to the saved connection', async () => {
+    mountDb();
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (id: string): CustomProviderConfig => ({
+      id, name: id, runtimes: { pi: { baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'both', name: 'Both', defaultEnabled: false }] } },
+    });
+    const a = config('studio-a');
+    const b = config('studio-b');
+    await createCustomProvider(a);
+    await createCustomProvider(b);
+    let release!: () => void;
+    let markStarted!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    let reads = 0;
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null }),
+      readCustomProviderKeyForMutation: id => id,
+      fetchModels: spec => {
+        const first = ++reads === 1;
+        return fetchProviderModels(spec, async (url, init) => {
+          const id = spec.savedProviderId!;
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + id);
+          const modality = new URL(String(url)).searchParams.get('output_modalities');
+          if (first && modality === 'image') { markStarted(); await stalled; }
+          const architecture = { input_modalities: ['text'], output_modalities: ['text', 'image'] };
+          const both = { id: 'both', architecture, pricing: { prompt: id === a.id ? '0.000002' : '0.000009' } };
+          return Response.json({ data: modality === 'speech' ? [] : modality === 'image'
+            ? [both, { id: id + '/canvas', architecture: { ...architecture, output_modalities: ['image'] } }]
+            : [both] });
+        });
+      },
+    }));
+    const fetch = (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'pi', baseUrl, authMethod: 'apiKey', apiKey: id, savedProviderId: id,
+    }) as Promise<{ models: DiscoveredModel[]; listingReceipt: string }>;
+    const earlier = fetch(a.id);
+    await started;
+    const second = await fetch(b.id);
+    const latest = await fetch(a.id);
+    release();
+    expect(await earlier).toEqual({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    expect(second.models.map(model => model.id)).toEqual(['both', 'studio-b/canvas']);
+    expect(latest.models.map(model => model.id)).toEqual(['both', 'studio-a/canvas']);
+    expect(second.models[0]?.discoveredCost?.input).toBe(9);
+    expect(latest.models[0]?.discoveredCost?.input).toBe(2);
+    expect(latest.listingReceipt).toBeTruthy();
+    expect(latest.listingReceipt).not.toBe(second.listingReceipt);
+    const save = async (connection: CustomProviderConfig, models: DiscoveredModel[], receipt: string) => {
+      const runtime = connection.runtimes.pi!;
+      const next = mergeDiscoveredRuntimeModels(runtime.models, models).map(model => ({ ...model, listedUpstream: true }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...connection, runtimes: { pi: { ...runtime, models: next } } },
+        {}, { listingReceipts: { pi: receipt } });
+      return (await getCustomProvider(connection.id))!.runtimes.pi!.models;
+    };
+    expect((await save(b, second.models, latest.listingReceipt)).some(model => model.listedUpstream)).toBe(false);
+    const saved = await save(a, latest.models, latest.listingReceipt);
+    expect(saved.every(model => model.listedUpstream)).toBe(true);
+    expect(saved.find(model => model.id === 'both')).toMatchObject({ defaultEnabled: false, discoveredCost: { input: 2 } });
+  });
+
+  it.each([
+    ['another account', { dataOwnerId: 'owner-b', generation: 2 }],
+    ['a new session of the same account', { dataOwnerId: 'owner-a', generation: 3 }],
+  ])('does not save a refreshed catalog over the same connection id after switching to %s', async (_name, next) => {
+    mountDb();
+    let owner = { dataOwnerId: 'owner-a', generation: 1 };
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => owner }));
+    const config = (name: string, contextWindow: number): CustomProviderConfig => ({ id: 'openrouter', name, runtimes: {
+      codex: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'both', name: 'Both', contextWindow, defaultEnabled: false }] },
+    } });
+    const refresh = async () => ({ listingReceipts: { codex: (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: 'https://openrouter.ai/api/v1', authMethod: 'apiKey', savedProviderId: 'openrouter',
+    }) as { listingReceipt: string }).listingReceipt } });
+    await createCustomProvider(config('Current', 64_000));
+    const before = await getCustomProvider('openrouter');
+    const stale = await refresh();
+    owner = next;
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Previous', 8_000), {}, stale))
+      .rejects.toThrow(/active account changed/);
+    expect(await getCustomProvider('openrouter')).toEqual(before);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Refreshed', 64_000), {}, await refresh());
+    expect((await getCustomProvider('openrouter'))?.name).toBe('Refreshed');
+  });
+
+  describe('when a listing receipt is no longer held', () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (name: string, listed = false): CustomProviderConfig => {
+      const runtime = { baseUrl, models: [{ id: 'both', name: 'Both', ...(listed && { listedUpstream: true as const }) }] };
+      return { id: 'openrouter', name, runtimes: { codex: runtime, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' } } };
+    };
+    const connect = (owner: { dataOwnerId: string; generation: number }) => {
+      const session = { owner };
+      const harness = new IpcHarness();
+      registerProviderHandlers(harness, makeDeps({ currentOwnerSession: () => session.owner }));
+      const list = async (agent: 'codex' | 'pi' = 'codex') => (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', savedProviderId: 'openrouter',
+      }) as { listingReceipt: string }).listingReceipt;
+      return {
+        list,
+        switchTo: (next: typeof owner) => { session.owner = next; },
+        listUntilDropped: async () => { for (let count = 0; count < 64; count++) await list(); },
+        save: (...options: object[]) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config('Saved', true), {}, ...options),
+      };
+    };
+    const first = { dataOwnerId: 'owner-a', generation: 1 };
+    const second = { dataOwnerId: 'owner-b', generation: 2 };
+    const expectSaved = async (listed: boolean) => {
+      const saved = await getCustomProvider('openrouter');
+      expect(saved?.name).toBe('Saved');
+      expect(saved?.runtimes.codex?.models[0]?.listedUpstream).toBe(listed || undefined);
+    };
+
+    it.each([
+      ['another account', [second]],
+      ['another account and back', [second, { dataOwnerId: 'owner-a', generation: 3 }]],
+      ['a new session of the same account', [{ dataOwnerId: 'owner-a', generation: 2 }]],
+    ] as const)('refuses to save the earlier catalog after switching to %s', async (_name, sessions) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const before = await getCustomProvider('openrouter');
+      const receipt = await app.list();
+      for (const session of sessions) {
+        app.switchTo(session);
+        await app.listUntilDropped();
+      }
+      await expect(app.save({ listingReceipts: { codex: receipt } })).rejects.toThrow(/active account changed/);
+      await expect(app.save({ listingReceipts: { codex: receipt, pi: await app.list('pi') } })).rejects.toThrow(/active account changed/);
+      expect(await getCustomProvider('openrouter')).toEqual(before);
+      await app.save({ listingReceipts: { codex: await app.list() } });
+      await expectSaved(true);
+    });
+
+    it('still saves for the same session without trusting the listing marker', async () => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      const receipt = await app.list();
+      await app.listUntilDropped();
+      await app.save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
+
+    it.each([
+      ['no options', []],
+      ['no receipts', [{ source: 'manual-settings' }]],
+      ['empty receipts', [{ listingReceipts: {} }]],
+      ['a receipt of the earlier format', [{ listingReceipts: { codex: '00000000-0000-4000-8000-000000000000' } }]],
+    ] as const)('still saves after an account switch with %s', async (_name, options) => {
+      mountDb();
+      const app = connect(first);
+      await createCustomProvider(config('Current'));
+      app.switchTo(second);
+      await app.save(...options);
+      await expectSaved(false);
+    });
+
+    it('still saves with a receipt issued before a restart', async () => {
+      mountDb();
+      await createCustomProvider(config('Current'));
+      const receipt = await connect({ dataOwnerId: 'owner-a', generation: 5 }).list();
+      await connect(first).save({ listingReceipts: { codex: receipt } });
+      await expectSaved(false);
+    });
+  });
+
   it('keeps the upstream listing marker across saves and drops it on a key or endpoint change', async () => {
     mountDb();
     const harness = new IpcHarness();
@@ -2025,10 +2339,196 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(await marked()).toEqual([]);
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('keeps only the display status after an OpenRouter image timeout for %s', async agent => {
+    mountDb();
+    const id = 'openrouter';
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const harness = new IpcHarness();
+    let partial = false;
+    let ids = ['current', 'gone', 'back'];
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null }),
+      readCustomProviderKeyForMutation: () => 'key',
+      fetchModels: spec => fetchProviderModels(spec, async url => {
+        const modality = new URL(String(url)).searchParams.get('output_modalities');
+        if (partial && modality === 'image') throw new DOMException('Timed out', 'TimeoutError');
+        return Response.json({ data: modality ? [] : ids.map(id => ({ id })) });
+      }),
+    }));
+    const config: CustomProviderConfig = { id, name: id, runtimes: { [agent]: {
+      baseUrl, ...(agent === 'pi' && { wireProtocol: 'openai-chat' }),
+      models: ids.map(id => ({ id, name: id, discoveredMetadata: {} })),
+    } } };
+    await createCustomProvider(config);
+    const read = async () => (await getCustomProvider(id))!;
+    const missing = async () => buildUserProvider(await read()).models[agent]!
+      .filter(model => model.userModelConfig?.missingUpstream).map(model => model.id);
+    const refresh = async () => {
+      const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', apiKey: 'key', savedProviderId: id,
+      }) as { complete: boolean; models: DiscoveredModel[]; listingReceipt: string };
+      expect(result.complete).toBe(!partial);
+      const next = await read();
+      const runtime = next.runtimes[agent]!;
+      runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) => ({
+        ...model, listedUpstream: true as const,
+        ...(result.complete && !result.models.some(row => row.id === model.id) && { missingUpstream: true as const }),
+      }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, next, {}, { listingReceipts: { [agent]: result.listingReceipt } });
+    };
+    await refresh();
+    ids = ['current'];
+    await refresh();
+    expect(await missing()).toEqual(['gone', 'back']);
+    const stale = await read();
+    partial = true;
+    ids.push('back');
+    await refresh();
+    await refresh();
+    expect(await missing()).toEqual(['gone']);
+    const remove = () => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stale, {}, {
+      removeWithdrawnModels: [{ agent, modelId: 'gone' }],
+    });
+    expect(await remove()).toMatchObject({ withdrawnRemoved: [] });
+    expect(await missing()).toEqual(['gone']);
+    partial = false;
+    await refresh();
+    expect(await remove()).toMatchObject({ withdrawnRemoved: [{ agent, modelId: 'gone' }] });
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('retains Flash status without allowing removal after a probe timeout for %s', async agent => {
+    mountDb();
+    const harness = new IpcHarness();
+    const id = 'glm-test';
+    const flash = 'glm-realtime-flash';
+    const baseUrl = 'https://open.bigmodel.cn/api/paas/v4';
+    const catalogPresetId = 'zhipu-glm-cn';
+    let access: 'available' | 'unavailable' | 'unknown' = 'available';
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null, catalogPresetId }),
+      readCustomProviderKeyForMutation: () => 'key',
+      fetchModels: spec => fetchProviderModels({ ...spec, probeGlmFlash: async () => access },
+        async () => Response.json({ data: [{ id: 'glm-5' }] })),
+    }));
+    await createCustomProvider({ id, name: 'GLM', runtimes: { [agent]: {
+      baseUrl, catalogPresetId, ...(agent === 'pi' && { wireProtocol: 'openai-chat' }), models: [],
+    } } });
+    const refresh = async () => {
+      const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', apiKey: 'key', savedProviderId: id,
+      }) as Awaited<ReturnType<typeof fetchProviderModels>>;
+      expect(result.complete).toBe(true);
+      const config = (await getCustomProvider(id))!;
+      const runtime = config.runtimes[agent]!;
+      runtime.models = mergeDiscoveredRuntimeModels(runtime.models, result.models!).map(({ missingUpstream: _old, ...model }) => ({
+        ...model, listedUpstream: true as const,
+        ...(model.id === flash && result.glmFlashProbe === 'unavailable' && { missingUpstream: true as const }),
+      }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { [agent]: result.listingReceipt } });
+      return (await getCustomProvider(id))!.runtimes[agent]!.models.filter(model => model.missingUpstream).map(model => model.id);
+    };
+    expect(await refresh()).toEqual([]);
+    access = 'unavailable';
+    expect(await refresh()).toEqual([flash]);
+    const stale = await getCustomProvider(id);
+    access = 'unknown';
+    expect(await refresh()).toEqual([flash]);
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stale, {}, {
+      removeWithdrawnModels: [{ agent, modelId: flash }],
+    })).toMatchObject({ withdrawnRemoved: [] });
+    access = 'available';
+    expect(await refresh()).toEqual([]);
+  });
+
+  it('allows separate removals from the same complete listing until a partial refresh', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    runtime.models = ['gone', 'gone2', 'gone3'].map(id => ({ id, name: id, listedUpstream: true, missingUpstream: true }));
+    await createCustomProvider(config);
+    let complete = true;
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: async () => ({ ok: true, complete, models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const fetch = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+    }) as Promise<{ listingReceipt: string }>;
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { codex: (await fetch()).listingReceipt } });
+    const remove = (modelId: string) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      removeWithdrawnModels: [{ agent: 'codex', modelId }],
+    });
+    for (const modelId of ['gone', 'gone2']) {
+      expect(await remove(modelId)).toMatchObject({ withdrawnRemoved: [{ agent: 'codex', modelId }] });
+    }
+    complete = false;
+    await fetch();
+    expect(await remove('gone3')).toMatchObject({ withdrawnRemoved: [] });
+    expect((await getCustomProvider(config.id))!.runtimes.codex!.models.map(model => model.id)).toEqual(['gone3']);
+  });
+
+  it.each(['endpoint', 'headers', 'key'] as const)('keeps a partial refresh display marker only until the %s changes', async change => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    runtime.models[0] = { ...runtime.models[0]!, listedUpstream: true, missingUpstream: true };
+    config.runtimes.pi = { ...structuredClone(runtime), wireProtocol: 'openai-chat' };
+    await createCustomProvider(config);
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: () => 'key',
+      fetchModels: async spec => ({ ok: true, complete: spec.agent === 'codex', models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const listingReceipts: Partial<Record<AgentKind, string>> = {};
+    for (const agent of ['pi', 'codex'] as const) {
+      const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+      }) as { listingReceipt: string };
+      listingReceipts[agent] = result.listingReceipt;
+    }
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts });
+    const removeWithdrawnModels = ['pi', 'codex'].map(agent => ({ agent, modelId: runtime.models[0]!.id }));
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { removeWithdrawnModels }))
+      .toMatchObject({ withdrawnRemoved: [] });
+    const status = async () => (await getCustomProvider(config.id))!.runtimes.codex!.models[0]?.missingUpstream;
+    expect(await status()).toBe(true);
+    if (change === 'endpoint') runtime.baseUrl = 'https://other.example/v1';
+    if (change === 'headers') runtime.headers = { 'X-Project': 'another' };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, change === 'key' ? { codex: 'new-key' } : {});
+    expect(await status()).toBeUndefined();
+  });
+
+  it('cannot renew a withdrawal with an older listing after a newer partial response', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    const model = runtime.models[0]!;
+    model.listedUpstream = model.missingUpstream = true;
+    await createCustomProvider(config);
+    let complete = true;
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: async () => ({ ok: true, complete, models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const fetch = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+    }) as Promise<{ listingReceipt: string }>;
+    const older = await fetch();
+    complete = false;
+    await fetch();
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { codex: older.listingReceipt } });
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      removeWithdrawnModels: [{ agent: 'codex', modelId: model.id }],
+    })).toMatchObject({ withdrawnRemoved: [] });
+  });
+
   it('applies confirmed withdrawals to the latest saved connection only', async () => {
     mountDb();
     const harness = new IpcHarness();
-    registerProviderHandlers(harness, makeDeps({ readCustomProviderKeyForMutation: vi.fn(() => 'key') }));
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: vi.fn(() => 'key'),
+      fetchModels: async () => ({ ok: true, complete: true, models: [{ id: 'old', name: 'old' }] }),
+    }));
     const row = (id: string, listed = true, missing = false) => ({ id, name: id, discoveredMetadata: {},
       ...(listed ? { listedUpstream: true as const } : {}), ...(missing ? { missingUpstream: true as const } : {}) });
     const base = (models: ReturnType<typeof row>[]): CustomProviderConfig => ({ id: 'withdraw-gw', name: 'Gateway',
@@ -2684,6 +3184,497 @@ describe('provider:custom:* CRUD handlers', () => {
 
     expect(removeCustomProviderHeaders).toHaveBeenCalledWith('move-headers', 'pi');
     expect(headers.get('pi')).toBeUndefined();
+  });
+
+  it('merges headers case-insensitively only for requested agents whose endpoint did not change', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const headers = new Map<AgentKind, Record<string, string>>();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) =>
+        headers.has(agent) ? { ...headers.get(agent)! } : null),
+      storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+        headers.set(agent, { ...value });
+        return true;
+      }),
+      removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+        headers.delete(agent);
+        return { success: true };
+      }),
+    }));
+    const config: CustomProviderConfig = {
+      id: 'merge-headers',
+      name: 'Merge Headers',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'secret', 'X-Org': 'org-1' },
+        },
+        codex: {
+          baseUrl: 'https://codex.example/v1',
+          wireProtocol: 'openai-responses',
+          models: [{ id: 'c', name: 'C' }],
+          headers: { 'X-Codex-Auth': 'codex-secret', 'X-Org': 'codex-org' },
+        },
+      },
+    };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'trace-1' } },
+        codex: { ...config.runtimes.codex!, headers: undefined },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] })).resolves.toEqual({ ok: true });
+    expect(headers.get('pi')).toEqual({
+      'X-Gateway-Auth': 'secret',
+      'X-Org': 'org-1',
+      'X-Trace': 'trace-1',
+    });
+    expect(headers.get('codex')).toEqual({
+      'X-Codex-Auth': 'codex-secret',
+      'X-Org': 'codex-org',
+    });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'x-org': 'org-2' } },
+        codex: { ...config.runtimes.codex!, baseUrl: 'https://codex-moved.example/v1', headers: { 'X-Codex-New': 'v2' } },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi', 'codex'] })).resolves.toEqual({ ok: true });
+    const piHeaders = headers.get('pi')!;
+    expect(piHeaders['X-Gateway-Auth']).toBe('secret');
+    expect(piHeaders['X-Trace']).toBe('trace-1');
+    const orgEntries = Object.entries(piHeaders).filter(([name]) => name.toLowerCase() === 'x-org');
+    expect(orgEntries).toEqual([['x-org', 'org-2']]);
+    expect(Object.keys(piHeaders)).toHaveLength(3);
+    expect(headers.get('codex')).toEqual({ 'X-Codex-New': 'v2' });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'X-Replaced-Only': 'yes' } },
+        codex: { ...config.runtimes.codex!, baseUrl: 'https://codex-moved.example/v1', headers: undefined },
+      },
+    })).resolves.toEqual({ ok: true });
+    expect(headers.get('pi')).toEqual({ 'X-Replaced-Only': 'yes' });
+  });
+
+  it('rejects undecryptable stored headers when mergeExistingHeaderAgents is requested and rejects invalid merge options', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const headers = new Map<AgentKind, Record<string, string> | UnrecoverableProviderCredential>();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => headers.get(agent) ?? null),
+      storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+        headers.set(agent, { ...value });
+        return true;
+      }),
+      removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+        headers.delete(agent);
+        return { success: true };
+      }),
+    }));
+    const config: CustomProviderConfig = {
+      id: 'merge-validation',
+      name: 'Merge Validation',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'secret' },
+        },
+      },
+    };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, {}, { mergeExistingHeaderAgents: ['pi'] }),
+    ).rejects.toThrow(/invalid custom provider create options/);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+    for (const invalidOptions of [
+      { mergeExistingHeaderAgents: [] },
+      { mergeExistingHeaderAgents: ['unknown-agent'] },
+      { mergeExistingHeaderAgents: ['pi', 'pi'] },
+      { appendSpeechModelsOnly: true, mergeExistingHeaderAgents: ['pi'] },
+    ]) {
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, invalidOptions),
+      ).rejects.toThrow(/invalid custom provider update options/);
+    }
+
+    headers.set('pi', UNRECOVERABLE_PROVIDER_CREDENTIAL);
+    modelRefreshDiagnostics.mockClear();
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': '1' } } },
+      }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+    ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
+    expect(headers.get('pi')).toBe(UNRECOVERABLE_PROVIDER_CREDENTIAL);
+    expect(modelRefreshDiagnostics).not.toHaveBeenCalled();
+
+    const hostHarness = new IpcHarness();
+    registerProviderHandlers(hostHarness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => headers.get(agent) ?? null),
+      logUnrecoverableHeaderRead: true,
+    }));
+    modelRefreshDiagnostics.mockClear();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        hostHarness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'host-secret' } } },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+      ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
+    }
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'merge-existing-headers',
+        agent: 'pi',
+        code: 'CREDENTIAL_UNRECOVERABLE',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain('host-secret');
+  });
+
+  it('logs a single controlled diagnostic without leaking secrets when reading stored headers throws during mutation', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    let storedHeaders: Record<string, string> | null = { 'X-Gateway-Auth': 'stored-secret-token' };
+    let readBehavior: () => Record<string, string> | null = () => (storedHeaders ? { ...storedHeaders } : null);
+    const storeCustomProviderHeaders = vi.fn((_providerId, _agent: AgentKind, value: Record<string, string>) => {
+      storedHeaders = { ...value };
+      return true;
+    });
+    const removeCustomProviderHeaders = vi.fn(() => {
+      storedHeaders = null;
+      return { success: true };
+    });
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn(() => readBehavior()),
+      storeCustomProviderHeaders,
+      removeCustomProviderHeaders,
+    }));
+    const config: CustomProviderConfig = {
+      id: 'header-read-diagnostics',
+      name: 'Header Read Diagnostics',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'stored-secret-token' },
+        },
+      },
+    };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+    storeCustomProviderHeaders.mockClear();
+    removeCustomProviderHeaders.mockClear();
+
+    const cases: Array<{ error: unknown; expectedCode: string }> = [
+      { error: new Error('provider credential encryption is unavailable'), expectedCode: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE' },
+      { error: new Error('existing provider header credentials are unreadable'), expectedCode: 'CREDENTIAL_FILE_UNREADABLE' },
+      { error: new Error('provider secret owner is unavailable'), expectedCode: 'CREDENTIAL_OWNER_UNAVAILABLE' },
+      {
+        error: Object.assign(new Error('raw-secret-leak: X-Gateway-Auth=stored-secret-token'), { code: 'EACCES' }),
+        expectedCode: 'EACCES',
+      },
+      { error: new Error('unexpected header X-Trace=incoming-secret-value'), expectedCode: 'UNKNOWN' },
+    ];
+
+    for (const { error, expectedCode } of cases) {
+      modelRefreshDiagnostics.mockClear();
+      readBehavior = () => { throw error; };
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          name: 'Should Not Save',
+          runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'incoming-secret-value' } } },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+      ).rejects.toThrow(/failed to read existing pi provider headers/);
+
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: expectedCode,
+        },
+      ]]);
+      const serialized = JSON.stringify(modelRefreshDiagnostics.mock.calls);
+      expect(serialized).not.toContain('stored-secret-token');
+      expect(serialized).not.toContain('incoming-secret-value');
+      expect(serialized).not.toContain('raw-secret-leak');
+      expect(serialized).not.toContain('X-Gateway-Auth');
+      expect(serialized).not.toContain('X-Trace');
+      expect(storeCustomProviderHeaders).not.toHaveBeenCalled();
+      expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
+      expect(storedHeaders).toEqual({ 'X-Gateway-Auth': 'stored-secret-token' });
+      expect((await getCustomProvider(config.id))?.name).toBe('Header Read Diagnostics');
+    }
+
+    modelRefreshDiagnostics.mockClear();
+    readBehavior = () => { throw new Error('existing provider header credentials are unreadable'); };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-secret' } } },
+      }),
+    ).rejects.toThrow(/failed to read existing pi provider headers/);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'diff-existing-headers',
+        agent: 'pi',
+        code: 'CREDENTIAL_FILE_UNREADABLE',
+      },
+    ]]);
+
+    modelRefreshDiagnostics.mockClear();
+    let reads = 0;
+    readBehavior = () => {
+      reads += 1;
+      if (reads === 1) return { 'X-Gateway-Auth': 'stored-secret-token' };
+      throw Object.assign(new Error('disk-secret-leak'), { code: 'EIO' });
+    };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-secret' } } },
+      }),
+    ).rejects.toThrow(/failed to read existing pi provider headers/);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'stage-existing-headers',
+        agent: 'pi',
+        code: 'EIO',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain('disk-secret-leak');
+    expect(storeCustomProviderHeaders).not.toHaveBeenCalled();
+    expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
+    expect(storedHeaders).toEqual({ 'X-Gateway-Auth': 'stored-secret-token' });
+  });
+
+  it('throttles repeated header-read failure warnings per stage/agent/code window and resumes after expiry', async () => {
+    mountDb();
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const harness = new IpcHarness();
+      const storedHeaders = new Map<AgentKind, Record<string, string>>([
+        ['pi', { 'X-Gateway-Auth': 'stored-pi-secret' }],
+        ['codex', { 'X-Gateway-Auth': 'stored-codex-secret' }],
+      ]);
+      let readFailure: ((agent: AgentKind) => unknown) | null = null;
+      registerProviderHandlers(harness, makeDeps({
+        readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => {
+          if (readFailure) throw readFailure(agent);
+          return storedHeaders.has(agent) ? { ...storedHeaders.get(agent)! } : null;
+        }),
+        storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+          storedHeaders.set(agent, { ...value });
+          return true;
+        }),
+        removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+          storedHeaders.delete(agent);
+          return { success: true };
+        }),
+      }));
+      const config: CustomProviderConfig = {
+        id: 'header-read-throttle',
+        name: 'Header Read Throttle',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'https://pi.example/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: 'm', name: 'M' }],
+            headers: { 'X-Gateway-Auth': 'stored-pi-secret' },
+          },
+          codex: {
+            baseUrl: 'https://codex.example/v1',
+            wireProtocol: 'openai-responses',
+            models: [{ id: 'c', name: 'C' }],
+            headers: { 'X-Gateway-Auth': 'stored-codex-secret' },
+          },
+        },
+      };
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+      const mergeUpdate = (agent: 'pi' | 'codex') =>
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: {
+            ...config.runtimes,
+            [agent]: { ...config.runtimes[agent]!, headers: { 'X-Trace': 'retry-trace' } },
+          },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: [agent] });
+
+      modelRefreshDiagnostics.mockClear();
+      readFailure = () => new Error('provider credential encryption is unavailable');
+
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      now += 1_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      now += 1_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+        },
+      ]]);
+
+      await expect(mergeUpdate('codex')).rejects.toThrow(/failed to read existing codex provider headers/);
+      readFailure = () => new Error('existing provider header credentials are unreadable');
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          runtimes: {
+            codex: { ...config.runtimes.codex!, headers: undefined },
+            pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-val' } },
+          },
+        }),
+      ).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toHaveLength(4);
+      expect(modelRefreshDiagnostics.mock.calls.slice(1)).toEqual([
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'merge-existing-headers',
+            agent: 'codex',
+            code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+          },
+        ],
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'merge-existing-headers',
+            agent: 'pi',
+            code: 'CREDENTIAL_FILE_UNREADABLE',
+          },
+        ],
+        [
+          'maker-ipc:provider',
+          'read existing custom provider headers failed',
+          {
+            operation: 'provider-headers-mutation',
+            stage: 'diff-existing-headers',
+            agent: 'pi',
+            code: 'CREDENTIAL_FILE_UNREADABLE',
+          },
+        ],
+      ]);
+
+      modelRefreshDiagnostics.mockClear();
+      readFailure = () => new Error('provider credential encryption is unavailable');
+      now += 28_000;
+      await expect(mergeUpdate('pi')).rejects.toThrow(/failed to read existing pi provider headers/);
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+          suppressed: 2,
+        },
+      ]]);
+      expect(storedHeaders.get('pi')).toEqual({ 'X-Gateway-Auth': 'stored-pi-secret' });
+      expect(storedHeaders.get('codex')).toEqual({ 'X-Gateway-Auth': 'stored-codex-secret' });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('accepts a model discovery receipt fetched with merged headers when saving with mergeExistingHeaderAgents', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'merge-discovery-source',
+      name: 'Gateway',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'a/gpt-5.5', name: 'GPT', opaqueModelId: true }],
+        },
+      },
+    };
+    await createCustomProvider(config);
+    const { fetchProviderModels } = await import('../../maker-host/provider-model-fetch');
+    let savedHeaders: Record<string, string> | null = { 'X-Gateway-Auth': 'secret', 'X-Org': 'Old' };
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      beginRouteMutation: beginProviderRouteMutation,
+      readCustomProviderHeadersForMutation: () => savedHeaders ? { ...savedHeaders } : null,
+      storeCustomProviderHeaders: (_id, _agent, value) => { savedHeaders = { ...value }; return true; },
+      removeCustomProviderHeaders: () => { savedHeaders = null; return { success: true }; },
+      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.pi!.baseUrl, modelsUrl: null }),
+      fetchModels: spec => fetchProviderModels(spec, async (_url, init) => {
+        const reqHeaders = new Headers(init?.headers);
+        if (reqHeaders.get('x-gateway-auth') !== 'secret') return new Response('{}', { status: 401 });
+        const source = `${reqHeaders.get('x-org')}:${reqHeaders.get('x-trace') ?? 'none'}`;
+        return new Response(JSON.stringify({ data: [{ id: 'a/gpt-5.5', display_name: 'GPT',
+          owned_by: source, magpie_label: `GPT · ${source}` }] }));
+      }),
+    }));
+    const fetched = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'pi',
+      baseUrl: config.runtimes.pi!.baseUrl,
+      wireProtocol: 'openai-chat',
+      savedProviderId: config.id,
+      authMethod: 'apiKey',
+      headers: { 'X-Trace': 'trace-9' },
+    }) as { ok: boolean; models: DiscoveredModel[] };
+    expect(fetched.ok).toBe(true);
+    expect(fetched.models[0].discoveredSource?.providerId).toBe('Old:trace-9');
+
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: {
+          ...config.runtimes.pi!,
+          models: mergeDiscoveredRuntimeModels(config.runtimes.pi!.models, fetched.models),
+          headers: { 'X-Trace': 'trace-9' },
+        },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] });
+    expect(savedHeaders).toEqual({
+      'X-Gateway-Auth': 'secret',
+      'X-Org': 'Old',
+      'X-Trace': 'trace-9',
+    });
+    expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old:trace-9');
   });
 
   it('clears a stored API key when an update moves the runtime to a different endpoint', async () => {
@@ -4603,6 +5594,376 @@ describe('provider:test-connection handler', () => {
     });
   });
 
+  const savedProbeRoute = { baseUrl: 'https://saved.example/v1', modelsUrl: null, authMethod: 'apiKey' as const };
+  it.each([
+    null,
+    { ...savedProbeRoute, authMethod: 'oauth' as const },
+    { ...savedProbeRoute, baseUrl: 'https://other.example/v1' },
+    { ...savedProbeRoute, modelsUrl: 'https://other.example/models' },
+  ])('does not read saved headers for an incompatible route %j', async route => {
+    const harness = new IpcHarness();
+    const deps = makeDeps({ readSavedProviderRoute: () => route });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc', savedProviderId: 'saved-1',
+      spec: { agent: 'codex', baseUrl: savedProbeRoute.baseUrl, modelId: 'm', authMethod: 'apiKey' },
+    });
+    expect(deps.readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+  });
+
+  it('backfills saved custom headers into an adhoc probe with case-insensitive explicit overrides', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({
+      'User-Agent': 'codex_cli_rs/0.118.0',
+      originator: 'codex_cli_rs',
+      'X-Tenant': 'stored',
+      Authorization: 'Bearer stale',
+      'X-API-Key': 'stale',
+      'x-goog-api-key': 'stale',
+    }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation,
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+      headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit', 'X-Trace': 'trace-probe' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).toHaveBeenCalledWith('saved-1', 'codex');
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        agent: 'codex',
+        apiKey: 'fresh-key',
+        headers: {
+          originator: 'codex_cli_rs',
+          'user-agent': 'explicit-agent',
+          'x-tenant': 'explicit',
+          'X-Trace': 'trace-probe',
+        },
+      }),
+    });
+
+    testConnection.mockClear();
+    readCustomProviderHeadersForMutation.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://other.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'X-New-Host': 'host-v2' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        agent: 'codex',
+        baseUrl: 'https://other.example/v1',
+        headers: { 'X-New-Host': 'host-v2' },
+      }),
+    });
+  });
+
+  it('retains saved credential headers on incremental adhoc probes only for header-only connections without explicit key or endpoint change', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    let savedKey: string | null | UnrecoverableProviderCredential = null;
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({
+      Authorization: 'Bearer header-only-secret',
+      'X-API-Key': 'header-only-key',
+      'X-Tenant': 'stored',
+    }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation,
+      readCustomProviderKeyForMutation: vi.fn(() => savedKey),
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-probe' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: null,
+        headers: {
+          Authorization: 'Bearer header-only-secret',
+          'X-API-Key': 'header-only-key',
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-probe',
+        },
+      }),
+    });
+
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { authorization: 'Bearer explicit-override', 'X-Trace': 'trace-2' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        headers: {
+          'X-API-Key': 'header-only-key',
+          'X-Tenant': 'stored',
+          authorization: 'Bearer explicit-override',
+          'X-Trace': 'trace-2',
+        },
+      }),
+    });
+
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'explicit-new-key',
+        headers: { 'X-Trace': 'trace-3' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: 'explicit-new-key',
+        headers: {
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-3',
+        },
+      }),
+    });
+
+    savedKey = 'existing-separate-key';
+    testConnection.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-4' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        apiKey: null,
+        headers: {
+          'X-Tenant': 'stored',
+          'X-Trace': 'trace-4',
+        },
+      }),
+    });
+
+    savedKey = null;
+    testConnection.mockClear();
+    readCustomProviderHeadersForMutation.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://moved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-5' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        baseUrl: 'https://moved.example/v1',
+        headers: { 'X-Trace': 'trace-5' },
+      }),
+    });
+  });
+
+  it('logs one throttled controlled diagnostic when Desktop probe saved-key lookup fails outside providerSecretStore', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    let keyReadImpl: () => string | null | UnrecoverableProviderCredential = () => {
+      throw new Error('provider credential encryption is unavailable');
+    };
+    const secretPayload = 'synthetic-probe-key-secret';
+    const headerSecret = 'synthetic-probe-header-secret';
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation: vi.fn(() => ({
+        Authorization: `Bearer ${headerSecret}`,
+        'X-Tenant': 'stored',
+      })),
+      readCustomProviderKeyForMutation: vi.fn(() => keyReadImpl()),
+    }));
+
+    modelRefreshDiagnostics.mockClear();
+    const invokeProbe = () => harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-err' },
+      },
+    });
+
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenLastCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        headers: { 'X-Tenant': 'stored', 'X-Trace': 'trace-err' },
+      }),
+    });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read saved custom provider key for connection probe failed',
+      {
+        operation: 'provider-connection-probe',
+        stage: 'probe-saved-key-check',
+        agent: 'codex',
+        code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+      },
+    ]]);
+
+    modelRefreshDiagnostics.mockClear();
+    keyReadImpl = () => {
+      throw new Error(`unexpected key decode failure: ${secretPayload}`);
+    };
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read saved custom provider key for connection probe failed',
+      {
+        operation: 'provider-connection-probe',
+        stage: 'probe-saved-key-check',
+        agent: 'codex',
+        code: 'CREDENTIAL_READ_FAILED',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain(secretPayload);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain(headerSecret);
+
+    modelRefreshDiagnostics.mockClear();
+    keyReadImpl = () => UNRECOVERABLE_PROVIDER_CREDENTIAL;
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    keyReadImpl = () => {
+      throw new Error('existing provider credential is unreadable');
+    };
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([]);
+  });
+
+  const unrecoverableHeaderReadCases: Array<
+    [string, () => Record<string, string> | null | UnrecoverableProviderCredential]
+  > = [
+    ['the saved headers cannot be read', () => { throw new Error('safeStorage unavailable'); }],
+    ['the saved headers are unrecoverable', () => UNRECOVERABLE_PROVIDER_CREDENTIAL],
+    ['no saved headers exist', () => null],
+  ];
+  it.each(unrecoverableHeaderReadCases)('probes with explicit headers only when %s', async (_label, readHeaders) => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation: vi.fn(readHeaders),
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'X-Explicit': '1' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({ headers: { 'X-Explicit': '1' } }),
+    });
+  });
+
+  it('rejects malformed savedProviderId on adhoc probes before reading headers', async () => {
+    const harness = new IpcHarness();
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({ 'X-Stored': '1' }));
+    const deps = makeDeps({ readCustomProviderHeadersForMutation });
+    registerProviderHandlers(harness, deps);
+    for (const savedProviderId of ['../other', 'Upper', 'with space', 42, null]) {
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+        kind: 'adhoc',
+        savedProviderId,
+        spec: {
+          agent: 'codex',
+          baseUrl: 'https://saved.example/v1',
+          modelId: 'm',
+          authMethod: 'apiKey',
+          apiKey: 'fresh-key',
+        },
+      })).rejects.toThrow(/INVALID_PARAMS/);
+    }
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(deps.testConnection).not.toHaveBeenCalled();
+  });
+
   it('accepts a Pi-native connection probe', async () => {
     const harness = new IpcHarness();
     const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 2 }));
@@ -4911,6 +6272,7 @@ describe('provider:oauth mutation ordering', () => {
     });
     const broadcastToAllWindows = vi.fn();
     const bindings = { cloudManagementExecution: () => null, subscriptionAccountKind: () => null, isCodexAccountProvider: () => false,
+      PI_GOOGLE_AI_ULTRA_PROVIDER,
       getActiveCatalog: () => catalog, storedCustomProviderId, runGenericOAuthLogin,
       broadcastToAllWindows, MAKER_PUSH, deriveModelsDiscoveryUrl, discoverGenericOAuthModels,
       getCustomProvider, mergeDiscoveredModelsIntoConfig, updateCustomProviderIfUnchanged,
@@ -5179,6 +6541,23 @@ describe('provider:oauth mutation ordering', () => {
     finishLogin({ ok: false });
     await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
   });
+  it('only permits local Pi sign-in for Ultra from its initiating window', async () => {
+    const harness = new IpcHarness();
+    const oauthLogin = vi.fn(async () => ({ ok: true }));
+    registerProviderHandlers(harness, makeDeps({ oauthLogin }));
+    const options = { method: 'local', ownerId: 'pi-import-owner' };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openai', options))
+      .rejects.toThrow(/PERMISSION_DENIED/);
+    expect(oauthLogin).not.toHaveBeenCalled();
+    await expect(harness.invokeFrom(101, MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, PI_GOOGLE_AI_ULTRA_PROVIDER, options))
+      .resolves.toEqual({ ok: true });
+    expect(oauthLogin).toHaveBeenCalledExactlyOnceWith(
+      PI_GOOGLE_AI_ULTRA_PROVIDER, expect.any(Function), expect.any(Function), 'local', expect.any(Function),
+    );
+  });
+
   it('sends browser recovery only to the owning renderer and rejects stale progress', async () => {
     const harness = new IpcHarness();
     const send = vi.fn();
@@ -5361,6 +6740,32 @@ describe('provider:oauth mutation ordering', () => {
     expect(saved.name).toBe(interleaving === 'settings-edit' ? 'Edited while logging in' : config.name);
   });
 
+  it.each([true, false])('rolls back a stale login after a successful capability commit (restored=%s)', async (restored) => {
+    const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
+    let finishCapabilityCommit!: (committed: boolean) => void;
+    const commitAccountCapabilities = vi.fn(() => new Promise<boolean>((resolve) => { finishCapabilityCommit = resolve; }));
+    const rollbackCredentials = vi.fn(() => restored);
+    const afterCommit = vi.fn(async () => {});
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: async () => ({ ok: true, rollbackCredentials, commitAccountCapabilities, afterCommit }),
+    }));
+
+    const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
+    await vi.waitFor(() => expect(commitAccountCapabilities).toHaveBeenCalledOnce());
+    ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
+    finishCapabilityCommit(true);
+
+    if (restored) await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+    else await expect(login).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(rollbackCredentials).toHaveBeenCalledOnce();
+    expect(commitRoute).toHaveBeenCalledTimes(restored ? 0 : 1);
+    expect(afterCommit).not.toHaveBeenCalled();
+  });
+
   it('does not restore an old account grant when a stale settings dialog saves after login acceptance', async () => {
     mountDb();
     const initial: CustomProviderConfig = { ...validConfig,
@@ -5448,17 +6853,25 @@ describe('provider:oauth mutation ordering', () => {
     expect(rollbackCredentials).toHaveBeenCalledTimes(cancelled ? 1 : 0);
   });
 
-  it('keeps accepted credentials when cancelled during presentation refresh', async () => {
+  it.each(['cancel', 'owner-switch'] as const)('keeps accepted credentials after %s during presentation refresh', async (action) => {
     const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
     let finishRefresh!: () => void;
     const afterCommit = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve; }));
     const rollbackCredentials = vi.fn(() => true);
-    registerProviderHandlers(harness, makeDeps({ oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })) }));
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })),
+    }));
     const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
     await vi.waitFor(() => expect(afterCommit).toHaveBeenCalledOnce());
-    await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    if (action === 'cancel') await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    else ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
     finishRefresh();
-    await expect(login).resolves.toEqual({ ok: true });
+    await expect(login).resolves.toEqual(action === 'cancel' ? { ok: true } : { ok: false, reason: 'login_cancelled' });
+    expect(commitRoute).toHaveBeenCalledOnce();
     expect(rollbackCredentials).not.toHaveBeenCalled();
   });
 
@@ -5609,6 +7022,32 @@ describe('model context limit IPC', () => {
   const primary = { providerId: 'openai', agent: 'codex' as const, modelId: 'gpt-6' };
   const related = { providerId: 'openai', agent: 'claude-code' as const, modelId: 'chatgpt/gpt-6' };
   const stamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+
+  it('validates the owner, custom model and declared capabilities before writing reasoning', async () => {
+    const harness = new IpcHarness();
+    const write = vi.fn(async () => {});
+    const provider = catalogView('custom', { codex: ['local'] });
+    provider.source = 'user';
+    const model = provider.models.codex![0]!;
+    model.userModelConfig = { id: 'local', name: 'Local' };
+    model.efforts = [];
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+      listProviders: async () => [provider],
+      writeModelReasoningOverride: write,
+    }));
+    const target = { ...primary, providerId: 'custom', modelId: 'local' };
+    const set = (value: unknown, owner = stamp) => harness.invoke(MAKER_INVOKE.MODEL_REASONING_SET, target, value, owner);
+    await expect(set('low-high')).resolves.toEqual({ ok: true });
+    expect(write).toHaveBeenCalledWith([target], 'low-high', expect.any(Function));
+    await expect(set('low-high', { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
+    await expect(set('untrusted')).rejects.toThrow();
+    model.supportsReasoning = false;
+    await expect(set('low-high')).rejects.toThrow();
+    provider.source = 'builtin';
+    await expect(set(null)).rejects.toThrow();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
 
   it('writes explicit false for all aliases and rejects stale owners, missing models and invalid values', async () => {
     const harness = new IpcHarness();
@@ -6370,6 +7809,74 @@ describe('Magpie discovery source lifecycle through real IPC and persistence', (
   const inputFor = (config: CustomProviderConfig) => ({ agent: 'pi', savedProviderId: config.id,
     baseUrl: config.runtimes.pi!.baseUrl, authMethod: 'none', wireProtocol: 'openai-chat' });
 
+  it.each([
+    ['anthropic-messages', true, true],
+    ['anthropic-messages', false, true],
+    ['anthropic-messages', true, false],
+    ['openai-responses', true, true],
+  ] as const)('saves Pi protocol %s with rediscovery=%s and Magpie=%s', async (wireProtocol, rediscover, magpie) => {
+    mountDb();
+    const config = configFor();
+    config.runtimes.pi!.models = [{ id: 'a/gpt-5.5', name: 'GPT' }];
+    await createCustomProvider(config);
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ beginRouteMutation: beginProviderRouteMutation,
+      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.pi!.baseUrl, modelsUrl: null }),
+      fetchModels: spec => fetchProviderModels(spec, async () => new Response(JSON.stringify({ data: [{
+        id: 'a/gpt-5.5', display_name: 'GPT',
+        ...(magpie ? { owned_by: 'A', magpie_label: 'GPT · Supplier A' } : {}),
+      }] }))),
+    }));
+    const save = async (current: CustomProviderConfig, protocol: typeof wireProtocol | 'openai-chat', refresh: boolean) => {
+      const runtime = current.runtimes.pi!;
+      const discovered = refresh
+        ? (await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+          ...inputFor(current), wireProtocol: protocol,
+        }) as { models: DiscoveredModel[] }).models
+        : undefined;
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...current, runtimes: { pi: {
+        ...runtime, wireProtocol: protocol,
+        models: discovered ? mergeDiscoveredRuntimeModels(runtime.models, discovered) : runtime.models,
+      } } });
+      return (await getCustomProvider(current.id))!;
+    };
+    const checkModel = (saved: CustomProviderConfig, api: string, hasSource: boolean, affinity: boolean) => {
+      const provider = buildUserProvider(saved, BUNDLED_CATALOG);
+      expect(saved.runtimes.pi!.models[0].discoveredSource?.kind).toBe(hasSource ? 'magpie' : undefined);
+      expect(provider.routing.pi?.usagePresetId).toBe(hasSource ? 'magpie' : undefined);
+      const native = buildPiNativeProvidersFromConfigs([saved], () => null, undefined, undefined,
+        { ...BUNDLED_CATALOG, providers: [provider] }).providers[0];
+      const model = native.models[0];
+      expect(model.api ?? native.api).toBe(api);
+      if (api === 'openai-completions') expect(model.compat?.supportsDeveloperRole).toBe(false);
+      expect(model.compat?.sendSessionAffinityHeaders).toBe(affinity ? true : undefined);
+      return { native, model };
+    };
+    const chat = await save(config, 'openai-chat', true);
+    checkModel(chat, 'openai-completions', magpie, magpie);
+    const switched = await save(chat, wireProtocol, rediscover);
+    const usesAffinity = magpie && rediscover && wireProtocol === 'anthropic-messages';
+    const { native, model } = checkModel(switched, wireProtocol, magpie && rediscover, usesAffinity);
+    if (usesAffinity) {
+      const fetch = vi.fn<typeof globalThis.fetch>(async (_url, _init) => new Response('{}', { status: 400 }));
+      for (const text of ['first turn', 'second turn']) {
+        await streamPiMessages({
+          ...model, name: model.name!, api: 'anthropic-messages', provider: native.id,
+          baseUrl: model.baseUrl ?? native.baseUrl!, reasoning: model.reasoning ?? false,
+          input: model.input ?? ['text'], contextWindow: 100_000, maxTokens: 1024,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }, { messages: [{ role: 'user', content: text, timestamp: 0 }] },
+        { apiKey: 'fixture', sessionId: 'fixture-session', fetch }).result();
+      }
+      expect(fetch).toHaveBeenCalledTimes(2);
+      for (const [url, init] of fetch.mock.calls) {
+        const request = new Request(url, init);
+        expect(new URL(request.url).pathname).toBe('/v1/messages');
+        expect(request.headers.get('x-session-affinity')).toBe('fixture-session');
+      }
+    }
+  });
+
   async function credentialDiscovery(kind: 'key' | 'header', extraHeader = false) {
     mountDb();
     const config = { ...configFor(), auth: { method: 'apiKey' as const } };
@@ -6949,6 +8456,17 @@ describe('Agent API connection configuration', () => {
 
   });
 
+  it('clears the missing status only for models rediscovered by a partial settings refresh', async () => {
+    setup({ fetchModels: async () => ({ ok: true, complete: false, models: [{ id: 'back', name: 'Back' }] }) });
+    const providerId = 'gateway';
+    await createCustomProvider({ id: providerId, name: 'Gateway', runtimes: { pi: { ...runtime,
+      models: ['back', 'gone'].map(id => ({ id, name: id, discoveredMetadata: {}, listedUpstream: true, missingUpstream: true })),
+    } } });
+    await manageAppModels({ operation: 'connection', change: { action: 'refreshModels', providerId, agent: 'pi' } }, async () => {});
+    const models = (await getCustomProvider(providerId))!.runtimes.pi!.models;
+    expect(models.filter(model => model.missingUpstream).map(model => model.id)).toEqual(['gone']);
+  });
+
   it('keeps an explicit name over discovery metadata, including after another refresh', async () => {
     setup({ fetchModels: vi.fn(async () => ({ ok: true, models: [{ id: 'm2', name: 'Discovered' }] })) });
     await manageAppModels(create, async () => {}, async () => 'synthetic-key');
@@ -7036,13 +8554,128 @@ describe('remote provider access writes', () => {
     await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: 'openai', enabled: true });
     expect(setRemoteProviderInvocationEnabled).toHaveBeenCalledExactlyOnceWith('openai', true);
   });
+
+  it('refuses remote access writes for local-only Google AI Ultra', async () => {
+    const harness = new IpcHarness();
+    const setRemoteProviderInvocationEnabled = vi.fn();
+    const deps = makeDeps({
+      listProviders: async () => [catalogView('google-ai-ultra', {})],
+      getRemoteProviderInvocationEnabled: () => false,
+      setRemoteProviderInvocationEnabled,
+    });
+    registerProviderHandlers(harness, deps);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: 'google-ai-ultra', enabled: true }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(setRemoteProviderInvocationEnabled).not.toHaveBeenCalled();
+  });
+});
+
+describe('remote provider access after a connection is deleted', () => {
+  function mountConnections(over: Partial<ProviderHandlerDeps> = {}) {
+    mountDb();
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      listProviders: async () => (await listCustomProviders()).map(provider => fakeView(provider.id, true)),
+      getRemoteProviderInvocationEnabled: id => remoteAccess.isRemoteProviderInvocationAllowed(id),
+      setRemoteProviderInvocationEnabled: (id, enabled) => remoteAccess.setRemoteProviderInvocationEnabled(id, enabled),
+      stageClearRemoteProviderAccess: id => remoteAccess.stageRemoteProviderAccessClear(id),
+      ...over,
+    }));
+    return harness;
+  }
+  const memberPeer = providerShareGuestPeer(
+    '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'guest-device');
+  const memberAccess = (providerId: string) => checkOwnedShareGuestAccess({
+    selfDeviceId: () => 'this-computer', remoteControlEnabled: () => true,
+    providerRemote: (id: string) => remoteAccess.isProviderShareInvocationAllowed(id, () => 'legacy-source'),
+  } as never, {
+    events: {}, unavailable: new Set(), continuity: { isUnavailable: () => false }, fetchedAt: 1, complete: true,
+    blockedMembers: new Set(), shares: [{ shareId: '11111111-1111-4111-8111-111111111111', providerId,
+      hostDeviceId: 'this-computer', members: [{ memberId: '22222222-2222-4222-8222-222222222222', status: 'active',
+        joinedAt: '2026-12-01T00:00:00Z' }] }],
+  } as never, memberPeer);
+
+  it.each([
+    ['openrouter', 'openrouter'],
+    ['xai', 'custom:xai'],
+  ])('keeps a recreated connection private until it is shared again (%s)', async (id, runtimeId) => {
+    const harness = mountConnections({
+      listProviders: async () => (await listCustomProviders()).map(() => fakeView(runtimeId, true)),
+    });
+    const config = { ...validConfig, id };
+    const add = () => id === 'xai' ? createCustomProvider(config) : harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
+    await add();
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: runtimeId, enabled: true });
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(true);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, id);
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(false);
+    await add();
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(false);
+    expect(memberAccess(runtimeId)).toEqual({ denied: 'provider-not-remote' });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: runtimeId, enabled: true });
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(true);
+    expect(memberAccess(runtimeId)).toEqual({ denied: 'provider-not-remote' });
+    await remoteAccess.confirmProviderShareSourcesWithdrawn(runtimeId, ['legacy-source']);
+    expect(memberAccess(runtimeId)).toMatchObject({ access: { providerId: runtimeId } });
+  });
+
+  it('gives access back when the deletion fails', async () => {
+    const harness = mountConnections();
+    const config = { ...validConfig, id: 'kept-connection' };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: config.id, enabled: true });
+    await remoteAccess.confirmProviderShareSourcesWithdrawn(config.id, ['legacy-source']);
+    raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, config.id)).rejects.toThrow();
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(config.id)).toBe(true);
+    expect(memberAccess(config.id)).toMatchObject({ access: { providerId: config.id } });
+  });
+
+  it('starts a new connection private even when an earlier deletion left access behind', async () => {
+    const harness = mountConnections();
+    const config = { ...validConfig, id: 'left-behind' };
+    await remoteAccess.setRemoteProviderInvocationEnabled(config.id, true);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(config.id)).toBe(false);
+    expect(remoteAccess.blockedProviderShareSources(() => ['legacy-source'])).toContainEqual({ providerId: config.id, source: 'legacy-source' });
+  });
+
+  it('leaves other access alone when there is no such connection to delete', async () => {
+    const harness = mountConnections();
+    await remoteAccess.setRemoteProviderInvocationEnabled('not-a-connection', true);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'not-a-connection');
+    expect(remoteAccess.isRemoteProviderInvocationAllowed('not-a-connection')).toBe(true);
+  });
+
+  it('reports a deletion failure whose access could not be restored', async () => {
+    const harness = mountConnections({ stageClearRemoteProviderAccess: () => () => false, removeOAuthCredentials: () => null });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, { ...validConfig, id: 'unrestored-connection' });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'unrestored-connection')).rejects.toThrow('could not be restored');
+  });
+
+  it('keeps existing sharing when a connection is renamed or gets a new key', async () => {
+    const stage = vi.fn(() => () => true);
+    const harness = mountConnections({ stageClearRemoteProviderAccess: stage });
+    const config = { ...validConfig, id: 'edited-connection' };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, { codex: 'fake-old-key' });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: config.id, enabled: true });
+    await remoteAccess.confirmProviderShareSourcesWithdrawn(config.id, ['legacy-source']);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...config, name: 'Renamed' });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...config, name: 'Renamed' }, { codex: 'fake-new-key' });
+    expect(stage).toHaveBeenCalledExactlyOnceWith(config.id);
+    expect(memberAccess(config.id)).toMatchObject({ access: { providerId: config.id } });
+  });
 });
 
 const availabilityPolicyEntered = vi.hoisted(() => vi.fn());
+const availabilityPolicyOverride = vi.hoisted(
+  () => ({ fn: null as null | (<T>(providerId: string | undefined, work: () => Promise<T>) => Promise<T>) }),
+);
 vi.mock('../../device-link/providerShareAvailabilityPolicy.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../device-link/providerShareAvailabilityPolicy.js')>();
   return { ...actual, withAvailabilityPolicyMutation: <T,>(providerId: string | undefined, work: () => Promise<T>) => {
     availabilityPolicyEntered(providerId);
+    if (availabilityPolicyOverride.fn) return availabilityPolicyOverride.fn(providerId, work);
     return actual.withAvailabilityPolicyMutation(providerId, work);
   } };
 });
@@ -7093,6 +8726,177 @@ describe('receiving-client remote provider disable', () => {
     await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId: 'xd', disabled: true });
     expect(availabilityPolicyEntered).toHaveBeenCalledExactlyOnceWith('xd');
   });
+  it('allows re-enabling, resetting, and remote device toggles when standby availability revocation fails, while keeping local disable fail-closed', async () => {
+    const harness = new IpcHarness();
+    const clearProviderDisableOverrides = vi.fn();
+    const deps = makeDeps({
+      listProviders: vi.fn(async () => [catalogView('openai', { codex: ['gpt-5'] })]),
+      listRemoteProviders: vi.fn(async () => [catalogView('openai', {})]),
+      clearProviderDisableOverrides,
+    });
+    registerProviderHandlers(harness, deps);
+    availabilityPolicyEntered.mockClear();
+    availabilityPolicyOverride.fn = async () => {
+      throw new Error('Shared standby registrations could not be read');
+    };
+    try {
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId: 'openai', disabled: true }),
+      ).rejects.toThrow('Shared standby registrations could not be read');
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+          kind: 'model',
+          providerId: 'openai',
+          modelIds: ['gpt-5'],
+          disabled: true,
+        }),
+      ).rejects.toThrow('Shared standby registrations could not be read');
+      expect(availabilityPolicyEntered).toHaveBeenCalledTimes(2);
+      expect(deps.setProviderDisabled).not.toHaveBeenCalled();
+      expect(deps.setModelsDisabled).not.toHaveBeenCalled();
+
+      availabilityPolicyEntered.mockClear();
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId: 'openai', disabled: false }),
+      ).resolves.toEqual({ ok: true });
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+          kind: 'model',
+          providerId: 'openai',
+          modelIds: ['gpt-5'],
+          disabled: false,
+        }),
+      ).resolves.toEqual({ ok: true });
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'reset', providerId: 'openai' }),
+      ).resolves.toEqual({ ok: true });
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+          kind: 'provider',
+          providerId: 'openai',
+          remoteDeviceId: 'peer',
+          disabled: true,
+        }),
+      ).resolves.toEqual({ ok: true });
+      expect(availabilityPolicyEntered).not.toHaveBeenCalled();
+      expect(deps.setProviderDisabled).toHaveBeenCalledWith('openai', false);
+      expect(deps.setModelsDisabled).toHaveBeenCalledWith('openai', ['gpt-5'], false);
+      expect(clearProviderDisableOverrides).toHaveBeenCalledWith('openai');
+      expect(deps.setProviderDisabled).toHaveBeenCalledWith(remoteProviderDisableKey('peer', 'openai'), true);
+    } finally {
+      availabilityPolicyOverride.fn = null;
+    }
+  });
+  it('does not let an in-flight local provider disable overwrite a newer enable', async () => {
+    const harness = new IpcHarness();
+    const deps = makeDeps({
+      listProviders: vi.fn(async () => [catalogView('openai', {})]),
+    });
+    registerProviderHandlers(harness, deps);
+    let releaseRevocation!: () => void;
+    let revocationStarted!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      revocationStarted = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseRevocation = resolve;
+    });
+    availabilityPolicyOverride.fn = async (_providerId, work) => {
+      revocationStarted();
+      await gate;
+      return work();
+    };
+    try {
+      const slowDisable = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+        kind: 'provider',
+        providerId: 'openai',
+        disabled: true,
+      });
+      await entered;
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+          kind: 'provider',
+          providerId: 'openai',
+          disabled: false,
+        }),
+      ).resolves.toEqual({ ok: true });
+      releaseRevocation();
+      await expect(slowDisable).resolves.toEqual({ ok: true });
+      expect(deps.setProviderDisabled).toHaveBeenCalledExactlyOnceWith('openai', false);
+    } finally {
+      availabilityPolicyOverride.fn = null;
+    }
+  });
+  it('rejects bypassed enable and reset writes when an app session boundary is pending', async () => {
+    const harness = new IpcHarness();
+    let releaseCatalog!: () => void;
+    let enteredCatalog!: () => void;
+    const catalogEntered = new Promise<void>((resolve) => {
+      enteredCatalog = resolve;
+    });
+    const catalogGate = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const clearProviderDisableOverrides = vi.fn();
+    const deps = makeDeps({
+      listProviders: vi.fn(async () => {
+        enteredCatalog();
+        await catalogGate;
+        return [catalogView('openai', { codex: ['gpt-5'] })];
+      }),
+      clearProviderDisableOverrides,
+    });
+    registerProviderHandlers(harness, deps);
+    availabilityPolicyEntered.mockClear();
+
+    const endIngressBoundary = beginAppSessionBoundary();
+    try {
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId: 'openai', disabled: false }),
+      ).rejects.toThrow(/PRECONDITION_FAILED/);
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'reset', providerId: 'openai' }),
+      ).rejects.toThrow(/PRECONDITION_FAILED/);
+      expect(availabilityPolicyEntered).not.toHaveBeenCalled();
+      expect(deps.setProviderDisabled).not.toHaveBeenCalled();
+      expect(clearProviderDisableOverrides).not.toHaveBeenCalled();
+      expect(deps.broadcastChanged).not.toHaveBeenCalled();
+    } finally {
+      endIngressBoundary();
+    }
+
+    const blockingDisable = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider',
+      providerId: 'openai',
+      disabled: true,
+    });
+    await catalogEntered;
+    const queuedEnable = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider',
+      providerId: 'openai',
+      disabled: false,
+    });
+    const queuedReset = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'reset',
+      providerId: 'openai',
+    });
+
+    const endMidQueueBoundary = beginAppSessionBoundary();
+    try {
+      const settled = Promise.all([
+        expect(blockingDisable).rejects.toThrow(/PRECONDITION_FAILED/),
+        expect(queuedEnable).rejects.toThrow(/PRECONDITION_FAILED/),
+        expect(queuedReset).rejects.toThrow(/PRECONDITION_FAILED/),
+      ]);
+      releaseCatalog();
+      await settled;
+      expect(deps.setProviderDisabled).not.toHaveBeenCalled();
+      expect(clearProviderDisableOverrides).not.toHaveBeenCalled();
+      expect(deps.broadcastChanged).not.toHaveBeenCalled();
+    } finally {
+      endMidQueueBoundary();
+    }
+  });
   it('rejects unknown remote providers but permits clearing a stale stop while offline', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listRemoteProviders: async () => [] });
@@ -7122,6 +8926,37 @@ describe('receiving-client remote provider disable', () => {
     })).rejects.toThrow(/INVALID_PARAMS/);
     expect(deps.listRemoteProviders).not.toHaveBeenCalled();
   });
+});
+
+it('exposes reasoning levels and reset through the model configuration tools', async () => {
+  const target = { providerId: 'local', agent: 'pi', modelId: 'chat' };
+  const provider = catalogView('local', { pi: ['chat'] });
+  provider.source = 'user';
+  const model = provider.models.pi![0]!;
+  model.userModelConfig = { id: 'chat', name: 'Chat' };
+  model.efforts = [];
+  configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    currentOwnerSession: () => ({ dataOwnerId: 'test-user', generation: 1 }),
+    listProviders: async () => [provider],
+    readModelImageInputOverride: () => null,
+    readModelContextLimit: () => ({ limit: null, isCustomized: false }),
+    writeModelContextLimit: () => {},
+    writeModelReasoningOverride: async (_, value) => {
+      model.reasoningOverride = value ?? undefined;
+      model.efforts = value === 'low-high' ? ['low', 'high'] : [];
+    },
+  })));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: input => manageAppModels(input, async () => {}) } },
+    { agentKind: 'pi', workingDir: '/fixture', sessionId: 'test-task' });
+  try {
+    for (const value of ['low-high', null]) {
+      const result = await server.hostTools.call('set_model_configuration', { target, change: { setting: 'reasoning', value } });
+      expect(JSON.parse((result.content as { text: string }[])[0]!.text).ok).toBe(true);
+      const read = await server.hostTools.call('get_model_configuration', { target });
+      expect(JSON.parse((read.content as { text: string }[])[0]!.text).reasoning)
+        .toMatchObject({ value, efforts: value ? ['low', 'high'] : [] });
+    }
+  } finally { await server.close(); }
 });
 
 it('reads and clears a manual route context override through the model tools', async () => {

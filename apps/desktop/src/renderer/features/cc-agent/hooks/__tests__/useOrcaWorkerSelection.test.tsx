@@ -2,6 +2,8 @@
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { ToastOptions } from '@/lib/toast';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../../shared/orca-worker-project';
@@ -15,12 +17,21 @@ import {
 
 const mocks = vi.hoisted(() => ({
   workers: [] as WorkerInfo[],
+  device: 'X',
+  writes: vi.fn(),
+  listeners: new Set<() => void>(),
   refresh: vi.fn(),
   createWorker: vi.fn<(input: Record<string, unknown>) => Promise<void>>(async () => undefined),
-  switchFocus: vi.fn(async () => undefined),
+  switchFocus: vi.fn<() => Promise<void>>(async () => undefined),
   idleWorker: vi.fn(async () => ({ ok: true as const, workerId: 'worker-b' })),
-  toastError: vi.fn(),
+  toastError: vi.fn<(message: string, options?: ToastOptions) => string>(),
+  toastDismiss: vi.fn(),
   getCapabilities: vi.fn(),
+}));
+
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  getSessionDeviceId: () => mocks.device,
+  remoteProjectsStore: { subscribe(fn: () => void) { mocks.listeners.add(fn); return () => mocks.listeners.delete(fn); } },
 }));
 
 vi.mock('../useWorkers', () => ({
@@ -38,6 +49,7 @@ vi.mock('@/lib/makerTransport', () => ({
   agentCapabilitiesForDevice: (...args: unknown[]) => mocks.getCapabilities(...args),
   orcaWorkflowsForDevice: () => ({ createWorker: mocks.createWorker }),
   orcaWorkflowsFor: () => ({
+    updateWorker: mocks.writes.bind(null, mocks.device),
     createWorker: mocks.createWorker,
     switchFocus: mocks.switchFocus,
     idleWorker: mocks.idleWorker,
@@ -45,13 +57,15 @@ vi.mock('@/lib/makerTransport', () => ({
   }),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
 vi.mock('@/lib/toast', () => ({
   toast: {
     error: mocks.toastError,
+    dismiss: mocks.toastDismiss,
   },
 }));
 
@@ -108,10 +122,209 @@ describe('useOrcaWorkerSelection', () => {
     mocks.switchFocus.mockClear();
     mocks.idleWorker.mockClear();
     mocks.idleWorker.mockResolvedValue({ ok: true, workerId: 'worker-b' });
-    mocks.toastError.mockClear();
+    mocks.toastError.mockReset().mockReturnValue('focus-error');
+    mocks.toastDismiss.mockClear();
     mocks.getCapabilities.mockReset().mockResolvedValue({ supportsOrcaWorkerProject: true, supportsOrcaWorkerModelGroup: true });
     __resetWorkerAttentionStoreForTest();
     mocks.createWorker.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('selects immediately and ignores repeated clicks until the focus request settles', async () => {
+    const rpc = Promise.withResolvers<void>();
+    mocks.switchFocus.mockReturnValueOnce(rpc.promise);
+    const { result, rerender } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });
+    expect(result.current.selectedWorkerId).toBe('worker-a');
+    act(() => result.current.handleSwitchFocus('worker-a'));
+    expect(mocks.switchFocus).not.toHaveBeenCalled();
+    act(() => result.current.handleSwitchFocus('worker-b'));
+    expect(result.current.workerSessionId).toBe('session-b');
+    expect(result.current.focusSync?.status).toBe('pending');
+    act(() => result.current.handleSwitchFocus('worker-b'));
+    expect(mocks.switchFocus).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      mocks.workers = [makeWorker('worker-a', 'session-a'), makeWorker('worker-b', 'session-b', true)];
+      rerender();
+      rpc.resolve();
+    });
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    expect(result.current.focusSync).toBeNull();
+  });
+
+  it('keeps a failed selection across an old projection and retries from the toast or capsule', async () => {
+    mocks.switchFocus.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] internal details'));
+    mocks.switchFocus.mockRejectedValueOnce(new Error('still unavailable'));
+    mocks.toastError.mockReturnValueOnce('first-focus-error').mockReturnValueOnce('second-focus-error');
+    const { result, rerender } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });
+    await act(async () => result.current.handleSwitchFocus('worker-b'));
+    expect(result.current.focusSync).toMatchObject({ workerId: 'worker-b', status: 'failed' });
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('orca.rolePill.focusSyncFailed', {
+      action: { label: 'commonUi.retry', onClick: expect.any(Function) },
+      onClose: expect.any(Function),
+    });
+    mocks.workers = mocks.workers.map(worker => ({ ...worker }));
+    rerender();
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    const { onClose, action } = mocks.toastError.mock.calls[0]![1]!;
+    const retry = action!.onClick;
+    await act(async () => { retry(); retry(); });
+    expect(mocks.switchFocus).toHaveBeenCalledTimes(2);
+    expect(mocks.toastError).toHaveBeenCalledTimes(2);
+    expect(mocks.toastDismiss).toHaveBeenCalledExactlyOnceWith('first-focus-error');
+    expect(mocks.toastDismiss.mock.invocationCallOrder[0]).toBeLessThan(mocks.toastError.mock.invocationCallOrder[1]);
+    onClose!();
+    await act(async () => {
+      result.current.handleSwitchFocus('worker-b');
+      mocks.workers = [makeWorker('worker-a', 'session-a'), makeWorker('worker-b', 'session-b', true)];
+      rerender();
+    });
+    expect(result.current.focusSync).toBeNull();
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    expect(mocks.switchFocus).toHaveBeenCalledTimes(3);
+    expect(mocks.toastDismiss.mock.calls).toEqual([['first-focus-error'], ['second-focus-error']]);
+    act(() => retry());
+    expect(mocks.switchFocus).toHaveBeenCalledTimes(3);
+  });
+
+  it('replaces the previous error when switching to another Worker and dismisses it on unmount', async () => {
+    mocks.workers.push(makeWorker('worker-c', 'session-c'));
+    mocks.switchFocus.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('still offline'));
+    mocks.toastError.mockReturnValueOnce('worker-b-error').mockReturnValueOnce('worker-c-error');
+    const { result, unmount } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });
+    await act(async () => result.current.handleSwitchFocus('worker-b'));
+    await act(async () => result.current.handleSwitchFocus('worker-c'));
+    expect(result.current.focusSync).toEqual({ workerId: 'worker-c', status: 'failed' });
+    expect(mocks.toastDismiss).toHaveBeenCalledExactlyOnceWith('worker-b-error');
+    expect(mocks.toastDismiss.mock.invocationCallOrder[0]).toBeLessThan(mocks.toastError.mock.invocationCallOrder[1]);
+    unmount();
+    expect(mocks.toastDismiss.mock.calls).toEqual([['worker-b-error'], ['worker-c-error']]);
+  });
+
+  it('uses the latest view visibility when retrying from an existing toast', async () => {
+    mocks.workers = [makeWorker('worker-a', 'session-a', true), makeWorker('worker-b', 'session-b', false, 'done')];
+    mocks.switchFocus.mockRejectedValueOnce(new Error('offline'));
+    const { result, rerender } = renderHook(
+      ({ viewVisible }) => useOrcaWorkerSelection({ leadSessionId: 'lead-1', viewVisible }),
+      { wrapper, initialProps: { viewVisible: true } },
+    );
+    await act(async () => result.current.handleSwitchFocus('worker-b'));
+    expect(result.current.focusSync?.status).toBe('failed');
+    rerender({ viewVisible: false });
+    await act(async () => mocks.toastError.mock.calls[0]![1]!.action!.onClick());
+    expect(mocks.switchFocus).toHaveBeenCalledTimes(2);
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(mocks.idleWorker).not.toHaveBeenCalled();
+  });
+
+  it('requests focus when clicking a Worker selected by a focus hint', async () => {
+    const rpc = Promise.withResolvers<void>();
+    mocks.switchFocus.mockReturnValueOnce(rpc.promise);
+    const initialProps: { focusWorkerSessionId: string | null } = { focusWorkerSessionId: 'session-b' };
+    const { result, rerender } = renderHook(
+      ({ focusWorkerSessionId }) => useOrcaWorkerSelection({
+        leadSessionId: 'lead-1', focusWorkerSessionId, focusWorkerHintRevision: 1,
+      }),
+      { wrapper, initialProps },
+    );
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    rerender({ focusWorkerSessionId: null });
+    act(() => result.current.handleSwitchFocus('worker-b'));
+    expect(mocks.switchFocus).toHaveBeenCalledExactlyOnceWith({ leadSessionId: 'lead-1', workerIdOrLabel: 'worker-b' });
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    expect(result.current.focusSync?.status).toBe('pending');
+    await act(async () => {
+      mocks.workers = [makeWorker('worker-a', 'session-a'), makeWorker('worker-b', 'session-b', true)];
+      rerender({ focusWorkerSessionId: null });
+      rpc.resolve();
+    });
+    expect(result.current.focusSync).toBeNull();
+  });
+
+  it('keeps the selected Worker if focus succeeds but projection refresh fails', async () => {
+    mocks.refresh.mockResolvedValueOnce({ status: 'failed', workers: mocks.workers });
+    const { result, rerender } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });
+    await act(async () => result.current.handleSwitchFocus('worker-b'));
+    expect(mocks.switchFocus).toHaveBeenCalledOnce();
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    expect(result.current.focusSync).toEqual({ workerId: 'worker-b', status: 'failed' });
+    expect(mocks.toastError).toHaveBeenCalledOnce();
+    mocks.workers = [makeWorker('worker-a', 'session-a'), makeWorker('worker-b', 'session-b', true)];
+    rerender();
+    expect(result.current.selectedWorkerId).toBe('worker-b');
+    expect(result.current.focusSync).toBeNull();
+    expect(mocks.toastDismiss).toHaveBeenCalledExactlyOnceWith('focus-error');
+  });
+
+  it('ignores a pending failure and its attention side effects after the account changes', async () => {
+    const rpc = Promise.withResolvers<void>();
+    mocks.switchFocus.mockReturnValueOnce(rpc.promise);
+    mocks.workers = [makeWorker('worker-a', 'session-a', true), makeWorker('worker-b', 'session-b', false, 'done')];
+    markWorkerAttention('worker-b');
+    const { result } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });
+    act(() => result.current.handleSwitchFocus('worker-b'));
+    expect(result.current.focusSync?.status).toBe('pending');
+    expect(mocks.idleWorker).not.toHaveBeenCalled();
+    act(() => setDataOwnerGeneration('next-account'));
+    expect(result.current.focusSync).toBeNull();
+    expect(result.current.selectedWorkerId).toBe('worker-a');
+    await act(async () => rpc.reject(new Error('old account')));
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.idleWorker).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(hasWorkerAttention('worker-b')).toBe(true);
+  });
+
+  it.each(['remote focus', 'archive', 'Lead', 'device', 'account'])('clears failed optimistic selection after %s changes', async (change) => {
+    mocks.switchFocus.mockRejectedValueOnce(new Error('offline'));
+    const { result, rerender } = renderHook(
+      ({ leadSessionId, deviceId }) => useOrcaWorkerSelection({ leadSessionId, deviceId }),
+      { wrapper, initialProps: { leadSessionId: 'lead-1', deviceId: 'device-a' } },
+    );
+    await act(async () => result.current.handleSwitchFocus('worker-b'));
+    expect(result.current.focusSync?.status).toBe('failed');
+    if (change === 'remote focus') {
+      mocks.workers = [makeWorker('worker-a', 'session-a'), makeWorker('worker-b', 'session-b'), makeWorker('worker-c', 'session-c', true)];
+    }
+    if (change === 'archive') mocks.workers = mocks.workers.slice(0, 1);
+    if (change === 'account') act(() => setDataOwnerGeneration('another-account'));
+    rerender({
+      leadSessionId: change === 'Lead' ? 'lead-2' : 'lead-1',
+      deviceId: change === 'device' ? 'device-b' : 'device-a',
+    });
+    expect(result.current.focusSync).toBeNull();
+    expect(result.current.selectedWorkerId).toBe(change === 'remote focus' ? 'worker-c' : 'worker-a');
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastDismiss).toHaveBeenCalledExactlyOnceWith('focus-error');
+  });
+
+  it.each(['route', 'roundtrip', 'account'])('pins the edited member across a %s change', async mode => {
+    mocks.device = 'X';
+    mocks.writes.mockClear();
+    setDataOwnerGeneration('A', 1);
+    const { result, unmount } = renderHook(() => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }), { wrapper });
+    act(() => result.current.handleOpenEditWorker('worker-a'));
+    const move = (device: string) => { mocks.device = device; for (const f of mocks.listeners) f(); };
+    act(() => {
+      if (mode === 'account') {
+        setDataOwnerGeneration('B', 2);
+        setDataOwnerGeneration('A', 3);
+      } else {
+        move('Y');
+        if (mode === 'roundtrip') move('X');
+      }
+    });
+    for (let i = 0; i < 2; i++) await act(async () => {
+      expect(await result.current.handleUpdateWorker({ label: 'edited' })).toBe(false);
+    });
+    expect(mocks.writes).not.toHaveBeenCalled();
+    act(() => result.current.handleOpenEditWorker('worker-a'));
+    await act(async () => {
+      expect(await result.current.handleUpdateWorker({ label: 'edited' })).toBe(true);
+    });
+    expect(mocks.writes.mock.calls).toEqual([[mocks.device, { leadSessionId: 'lead-1', workerId: 'worker-a', label: 'edited' }]]);
+    unmount();
+    expect(mocks.listeners.size).toBe(0);
   });
 
   it('acknowledges a done worker after switching focus and clears attention after success', async () => {
@@ -361,10 +574,7 @@ describe('useOrcaWorkerSelection', () => {
     });
 
     expect(result.current.workerSessionId).toBe('session-a');
-    expect(mocks.switchFocus).toHaveBeenCalledWith({
-      leadSessionId: 'lead-1',
-      workerIdOrLabel: 'worker-a',
-    });
+    expect(mocks.switchFocus).not.toHaveBeenCalled();
   });
 
   it('finishes a successful remote create without waiting for the Worker list refresh', async () => {

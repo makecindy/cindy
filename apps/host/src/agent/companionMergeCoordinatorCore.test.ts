@@ -8,7 +8,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import {
-  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_MERGE_LEDGER_CHANNEL,
+  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_MERGE_LEDGER_CHANNEL,
 } from '@cindy/device-link';
 import { registerCompanionCloudControl } from '../../../desktop/src/main/companion-cloud/control.js';
 import { COMPANION_MEMORY_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
@@ -70,7 +70,6 @@ async function fixture(t: TestContext, waitForSettlementRetry?: (delayMs: number
     caps: () => requesterCaps as { companionCloud: number },
     control: () => ({
       transferTargets: async () => [], transfer: async () => ({ ok: true }), flushHere: async () => ({ ok: true }),
-      async mergeCindyHere() { calls.push('old-merge'); return { ok: false, code: 'FAILED' }; },
     }),
   });
 
@@ -268,7 +267,7 @@ test('old or unverified coordinator caps forbid all merge dispatch', async t => 
   f.setCapsFailure();
   assert.deepEqual(await client.start(intent), { ok: false, code: 'HOME_OUTDATED' });
   assert.deepEqual(f.requests, Array(4).fill(COMPANION_CLOUD_CAPS_CHANNEL));
-  assert.equal(f.requests.includes(COMPANION_CLOUD_MERGE_CHANNEL), false);
+  assert.equal(f.requests.includes('maker:companion-cloud:merge'), false);
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.patches, []);
 });

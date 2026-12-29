@@ -67,8 +67,25 @@ import {
   type FilterProjects,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
+import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 
 const OWNER_ID = 'owner-a';
+
+it.each(['hidden', 'unloaded', 'missing'] as const)('reorders projects without discarding a %s remote preference prematurely', (status) => {
+  const a = 'local:/a';
+  const b = 'device:cloud:/b';
+  const c = 'local:/c';
+  const catalogs: RemoteProjectCatalogs = status === 'unloaded' ? new Map() : new Map([['cloud', [
+    { path: '/b', lastUsedAt: '', hidden: true, exists: status === 'hidden' },
+  ]]]);
+  const visible = [a, c];
+  const saved = [a, b, c];
+  const baseline = keepUnavailableOrHiddenRemoteKeys(visible, saved, 'linux', catalogs);
+  const fullOrder = normalizeManualProjectOrder(saved, baseline);
+  const reordered = applyVisibleProjectReorder(fullOrder, visible, [c, a], { collapsedScope: visible });
+  expect(reordered).toEqual(status === 'missing' ? [c, a] : [c, b, a]);
+  if (status !== 'missing') expect(normalizeManualProjectOrder(reordered, [a, b, c])).toEqual([c, b, a]);
+});
 
 function ownerKey(baseKey: string): string {
   return sidebarOwnerStorageKey(baseKey, OWNER_ID);
@@ -404,9 +421,9 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
 
-  it('defaults to time only (project icon is opt-in) when storage is empty', () => {
-    expect(loadTaskInfoFields()).toEqual(['time']);
-    expect(loadTaskInfoFields('inbox')).toEqual(['time']);
+  it('defaults to unmerged changes and time when storage is empty', () => {
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
+    expect(loadTaskInfoFields('inbox')).toEqual(['unmerged', 'time']);
   });
 
   it('空数组是合法状态（用户显式全不选），不回落默认', () => {
@@ -438,13 +455,13 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
       'remote',
     ]);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'bogus', 'time', 42, 'cost']));
-    expect(loadTaskInfoFields()).toEqual(['time', 'cost']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'cost']);
   });
 
-  it('用户在新版本显式选回「时间 + 项目图标」会按 v4 保存，重载后不被当成旧默认迁走', () => {
+  it('用户在新版本显式选回「时间 + 项目图标」会按 v5 保存，重载后不被当成旧默认迁走', () => {
     persistTaskInfoFields(['time', 'project']);
     expect(JSON.parse(localStorage.getItem(TASK_INFO_KEY) ?? 'null')).toEqual({
-      version: 4,
+      version: 5,
       fields: ['time', 'project'],
     });
     expect(loadTaskInfoFields()).toEqual(['time', 'project']);
@@ -456,17 +473,17 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
     for (const mode of ['tasks', 'inbox'] as const) {
       const key = mode === 'tasks' ? TASK_INFO_KEY : `${TASK_INFO_KEY}.inbox`;
       localStorage.setItem(key, JSON.stringify({ version: 3, fields: ['time', 'project'] }));
-      expect(loadTaskInfoFields(mode)).toEqual(['time']);
+      expect(loadTaskInfoFields(mode)).toEqual(['unmerged', 'time']);
       localStorage.setItem(key, JSON.stringify({ version: 3, fields: ['project', 'time'] }));
-      expect(loadTaskInfoFields(mode)).toEqual(['time']);
+      expect(loadTaskInfoFields(mode)).toEqual(['unmerged', 'time']);
     }
 
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: ['project'] }));
-    expect(loadTaskInfoFields()).toEqual(['project']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: ['time', 'project', 'pr'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'project', 'pr']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'project', 'pr']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: ['time', 'pr'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'pr']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'pr']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: [] }));
     expect(loadTaskInfoFields()).toEqual([]);
   });
@@ -476,20 +493,20 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
       TASK_INFO_KEY,
       JSON.stringify({ version: 2, fields: ['time', 'harness', 'project', 'teammate'] }),
     );
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(
       TASK_INFO_KEY,
       JSON.stringify({ version: 2, fields: ['teammate', 'project', 'time', 'harness'] }),
     );
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
 
     localStorage.setItem(
       TASK_INFO_KEY,
       JSON.stringify({ version: 2, fields: ['pr', 'harness', 'project', 'teammate'] }),
     );
-    expect(loadTaskInfoFields()).toEqual(['pr', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'pr', 'harness', 'project', 'teammate']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: ['time', 'project'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'project']);
 
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
     expect(loadTaskInfoFields()).toEqual([]);
@@ -497,24 +514,36 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
 
   it('legacy / v1 存量不再强行补项目图标；标签不再是任务信息项，旧 tags 静默丢弃', () => {
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['cost', 'time', 'pr']));
-    expect(loadTaskInfoFields()).toEqual(['cost', 'time', 'pr']);
+    expect(loadTaskInfoFields()).toEqual(['cost', 'unmerged', 'time', 'pr']);
     localStorage.setItem(TASK_INFO_KEY, '[]');
     expect(loadTaskInfoFields()).toEqual([]);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'tags']));
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags', 'time'] }));
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags'] }));
     expect(loadTaskInfoFields()).toEqual([]);
   });
 
+  it('升级时为已有选择补上「未合入」，之后关闭会保留，全不选不受影响', () => {
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const key = mode === 'tasks' ? TASK_INFO_KEY : `${TASK_INFO_KEY}.inbox`;
+      localStorage.setItem(key, JSON.stringify({ version: 4, fields: ['pr', 'time', 'cost'] }));
+      expect(loadTaskInfoFields(mode)).toEqual(['pr', 'unmerged', 'time', 'cost']);
+      persistTaskInfoFields(nextTaskInfoAfterToggle(loadTaskInfoFields(mode), 'unmerged'), mode);
+      expect(loadTaskInfoFields(mode)).toEqual(['pr', 'time', 'cost']);
+      localStorage.setItem(key, JSON.stringify({ version: 4, fields: [] }));
+      expect(loadTaskInfoFields(mode)).toEqual([]);
+    }
+  });
+
   it('falls back to default on broken JSON, unknown version or shape mismatch', () => {
     localStorage.setItem(TASK_INFO_KEY, '{not-json');
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ fields: ['cost'] }));
-    expect(loadTaskInfoFields()).toEqual(['time']);
-    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 5, fields: ['cost'] }));
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
+    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 6, fields: ['cost'] }));
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
   });
 
   it('nextTaskInfoAfterToggle toggles membership and allows empty', () => {
@@ -786,11 +815,13 @@ describe('removeProjectsFromFilter', () => {
     expect(removeProjectsFromFilter(prev, new Set(['/a']), 'linux')).toEqual(['local:/b']);
   });
 
-  it('matches Windows local paths case-insensitively without folding remote, device, or POSIX keys', () => {
+  it('matches Windows local and device drive paths without folding SSH or POSIX keys', () => {
     const prev: FilterProjects = [
       'local:C:/Repo',
       'remote:host-a:C:/Repo',
       'device:device-a:C:/Repo',
+      'device:device-b:C:/Repo',
+      'device:device-a:/Users/Lee/Repo',
       'local:/Users/Lee/Repo',
     ];
 
@@ -801,11 +832,17 @@ describe('removeProjectsFromFilter', () => {
           'local:c:/repo',
           'remote:host-a:c:/repo',
           'device:device-a:c:/repo',
+          'device:device-a:/users/lee/repo',
           'local:/users/lee/repo',
         ]),
         'win32',
       ),
-    ).toEqual(['remote:host-a:C:/Repo', 'device:device-a:C:/Repo', 'local:/Users/Lee/Repo']);
+    ).toEqual([
+      'remote:host-a:C:/Repo',
+      'device:device-b:C:/Repo',
+      'device:device-a:/Users/Lee/Repo',
+      'local:/Users/Lee/Repo',
+    ]);
   });
 
   it('keeps a different-cased POSIX double-slash project in the filter', () => {
@@ -1099,7 +1136,7 @@ describe('Harness filter persistence', () => {
 describe('creator filter selection and owner persistence', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
-  it('starts at all, selects one or several, and returns to all when the last choice is removed', () => {
+  it('defaults to all, migrates legacy v2 none to all, and persists explicit hide-none and selections', () => {
     expect(loadCreators(OWNER_ID)).toBe('all');
     expect(nextCreatorsAfterToggle('all', 'a')).toEqual(['a']);
     expect(nextCreatorsAfterToggle(['a'], 'b')).toEqual(['a', 'b']);
@@ -1112,6 +1149,10 @@ describe('creator filter selection and owner persistence', () => {
     expect(loadCreators(OWNER_ID)).toBe('none');
     expect(nextCreatorsAfterToggle('none', 'a')).toEqual(['a']);
     persistCreators('all', OWNER_ID);
+    expect(loadCreators(OWNER_ID)).toBe('all');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify({ version: 2, value: 'none' }));
+    expect(loadCreators(OWNER_ID)).toBe('all');
+    localStorage.setItem(ownerKey(CREATORS_KEY), JSON.stringify('none'));
     expect(loadCreators(OWNER_ID)).toBe('all');
   });
   it('recovers from an invalid saved choice', () => {

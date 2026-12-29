@@ -43,10 +43,11 @@ import type { RemotePushChannelListener } from '../device-link.ts';
 export interface FixtureOptions {
   receivedShares?: Parameters<typeof createHostProviderGroupRuntime>[0]['receivedShares'];
   pluginGroups?: Parameters<typeof createHostProviderGroupRuntime>[0]['pluginGroups'];
+  shareDirectory?: Parameters<typeof createHostProviderGroupRuntime>[0]['shareDirectory'];
   profileHold?: { held: boolean };
 }
 
-const claude = (id: string) => ({ id, name: 'Claude', source: 'builtin', auth: { method: 'oauth' }, agents: ['claude-code'], connected: true,
+export const claude = (id: string) => ({ id, name: 'Claude', source: 'builtin', auth: { method: 'oauth' }, agents: ['claude-code'], connected: true,
   models: { 'claude-code': [{ id: 'claude-fable-5-2', name: 'Fable', contextWindow: 200_000, efforts: [], defaultEffort: null }] },
   routing: { 'claude-code': {} } }) as unknown as ProviderView;
 
@@ -98,7 +99,7 @@ export function replaceAtomically(file: string, value: unknown) {
 
 export async function providerGroupFixture(context: TestContext, options: FixtureOptions = {}) {
   const t = lifoCleanup(context);
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-group-read-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-group-read-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
   const workDir = path.join(root, 'work');
@@ -236,6 +237,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     readSubscriptionPoolUsage: async () => undefined,
     usage,
     ...(options.receivedShares ? { receivedShares: options.receivedShares } : {}),
+    ...(options.shareDirectory ? { shareDirectory: options.shareDirectory } : {}),
   });
   t.after(runtime.attachDeviceLink(link));
   const desktopRuntime = () => withDesktopReaders(createProviderGroupRuntime({
@@ -249,7 +251,8 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     getRemoteLinkCloseEpoch: closeEpoch,
     readSubscriptionPoolUsage: async () => undefined,
     readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
-    getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0,
+    getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false,
+    captureCatalogAccess: null,
     listLocalProviders: async () => views, localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
     listDevices: async () => devices, deviceLinkEndpoint: () => 'https://device-link.invalid',
     prepareGroup: async () => {},

@@ -1,7 +1,8 @@
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { sidebarPinnedEntryComparisonKey } from '../../../../shared/sidebarSettings';
 import type { Session } from '@/lib/ccAgent.types';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import type { PinnedSortBy } from '../hooks/helpers/sidebarFilterCore';
 import { sessionActivityMs } from './dateSessionGrouping';
 import type { ProjectNode } from './projectGrouping';
@@ -19,9 +20,13 @@ export function pinnedProjectDisplaySessions(
   sessions: readonly Session[],
   mode: TaskListMode,
 ): Session[] {
-  return sessions.filter((session) => session.pinnedAt == null && (
-    mode !== 'inbox' || (session.status === 'active' && !isOrcaWorkerSession(session))
-  ));
+  return sessions.filter((session) => session.pinnedAt == null && isTaskListSession(session) &&
+    (mode !== 'inbox' || session.status === 'active'));
+}
+
+export function pinnedProjectRow(project: ProjectNode, mode: TaskListMode, hideEmptyProjects: boolean) {
+  const displaySessions = pinnedProjectDisplaySessions(project.sessions, mode);
+  return hideEmptyProjects && displaySessions.length === 0 ? null : { project, displaySessions };
 }
 
 export function sortPinnedSidebarEntries(
@@ -60,13 +65,13 @@ export function isPinnedProjectEntryId(entryId: string): boolean {
   return projectKeyFromPinnedEntryId(entryId) !== null;
 }
 
-export function pinnedSidebarEntryComparisonKey(entryId: string, localPlatform: string): string {
+export function pinnedSidebarEntryComparisonKey(entryId: string, localPlatform: ProjectKeyComparisonScope): string {
   return sidebarPinnedEntryComparisonKey(entryId, localPlatform);
 }
 
 export function buildPinnedSidebarRank(
   order: readonly string[],
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
 ): Map<string, number> {
   const rank = new Map<string, number>();
   order.forEach((entryId, index) => {
@@ -79,7 +84,7 @@ export function buildPinnedSidebarRank(
 export function activePinnedSidebarEntryIds(
   manualOrder: readonly string[],
   pinnedSessionIds: readonly string[],
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
 ): string[] {
   const seen = new Set<string>();
   const active: string[] = [];

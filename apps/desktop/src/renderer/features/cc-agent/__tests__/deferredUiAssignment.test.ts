@@ -8,7 +8,9 @@ vi.mock('@/lib/makerTransport', () => ({
 import {
   createDeferredUiAssignment,
   dispatchDeferredUiAssignment,
+  getRecoverableAppendedUiAssignments,
   getRecoverableDeferredUiAssignment,
+  releaseRejectedLeadInputRequirement,
   rememberDeferredUiAssignment,
   setDeferredUiAssignmentOwner,
 } from '../deferredUiAssignment';
@@ -193,6 +195,117 @@ describe('deferredUiAssignment', () => {
         remoteRouteUnavailable: false,
       }),
     ).toEqual(expect.objectContaining({ deviceId: 'device-1' }));
+  });
+
+  it('recovers a new-task assignment only from its persisted first message', () => {
+    const assignment = createDeferredUiAssignment({
+      options: { workerAgent: 'codex', delegateTask: 'Review once', deferDelegateTask: true },
+      workerSessionId: 'worker-1',
+      snapshotBeforeMs: 1_000,
+      leadMessageClientId: 'first-input',
+    });
+    rememberDeferredUiAssignment('lead-1', assignment);
+    const otherUserMessage = { role: 'user', clientId: 'later-input', createdAt: new Date(1_300).toISOString() };
+    const firstUserMessage = { role: 'user', clientId: 'first-input', createdAt: new Date(1_000).toISOString() };
+
+    expect(getRecoverableDeferredUiAssignment({
+      leadSessionId: 'lead-1', messages: [otherUserMessage], remoteRouteUnavailable: false,
+    })).toBeUndefined();
+    expect(getRecoverableDeferredUiAssignment({
+      leadSessionId: 'lead-1', messages: [firstUserMessage, otherUserMessage], remoteRouteUnavailable: false,
+    })).toEqual(assignment);
+  });
+
+  it('keeps the legacy Lead entry readable when later Workers have separate entries', () => {
+    const first = { workerSessionId: 'worker-1', initialTask: 'Review first', snapshotBeforeMs: 1_000, leadMessageClientId: 'first' };
+    const second = { ...first, workerSessionId: 'worker-2', initialTask: 'Review second' };
+    const third = { ...first, workerSessionId: 'worker-3', initialTask: 'Review third' };
+    const recovery = {
+      leadSessionId: 'lead-1',
+      messages: [{ role: 'user', clientId: 'first', createdAt: new Date(1_000).toISOString() }],
+      remoteRouteUnavailable: false,
+    };
+    const readAsLegacyRenderer = () => JSON.parse(storage.get('xdt:deferredUiAssignment:v1:owner-1')!)['lead-1'];
+    rememberDeferredUiAssignment('lead-1', first);
+    expect(getRecoverableDeferredUiAssignment(recovery)).toEqual(first);
+    expect(getRecoverableAppendedUiAssignments(recovery)).toEqual([]);
+    const originalEntry = readAsLegacyRenderer();
+    expect(originalEntry).toMatchObject({ assignment: first, state: 'pending' });
+
+    rememberDeferredUiAssignment('lead-1', second, { appended: true });
+    rememberDeferredUiAssignment('lead-1', third, { appended: true });
+
+    expect(readAsLegacyRenderer()).toEqual(originalEntry);
+    expect(getRecoverableDeferredUiAssignment(recovery)).toEqual(first);
+    expect(getRecoverableAppendedUiAssignments(recovery)).toEqual([second, third]);
+    expect(getRecoverableAppendedUiAssignments({ ...recovery, messages: [
+      { ...recovery.messages[0], isPendingPersist: true },
+      { ...recovery.messages[0], clientId: 'later' },
+    ] })).toEqual([]);
+  });
+
+  it('only relaxes pending assignments bound to the rejected input on its Lead', async () => {
+    const assignment = {
+      workerSessionId: 'first-worker', initialTask: 'Review', snapshotBeforeMs: 1_000, leadMessageClientId: 'original',
+    };
+    const appended = { ...assignment, workerSessionId: 'next-worker' };
+    const uncertain = { ...assignment, workerSessionId: 'uncertain-worker' };
+    const differentInput = { ...assignment, workerSessionId: 'other-worker', leadMessageClientId: 'other-original' };
+    rememberDeferredUiAssignment('first-lead', assignment);
+    rememberDeferredUiAssignment('first-lead', appended, { appended: true });
+    rememberDeferredUiAssignment('first-lead', uncertain, { appended: true });
+    rememberDeferredUiAssignment('first-lead', differentInput, { appended: true });
+    rememberDeferredUiAssignment('other-lead', assignment);
+    localDispatch.mockRejectedValueOnce(new Error('Assignment delivery unknown'));
+    await expect(dispatchDeferredUiAssignment('first-lead', uncertain, { appended: true })).rejects.toThrow('unknown');
+
+    const recovery = {
+      leadSessionId: 'first-lead',
+      messages: [{ role: 'user', clientId: 'manual', createdAt: new Date(2_000).toISOString() }],
+      remoteRouteUnavailable: false,
+    };
+    expect(getRecoverableDeferredUiAssignment(recovery)).toBeUndefined();
+    expect(getRecoverableAppendedUiAssignments(recovery)).toEqual([]);
+    releaseRejectedLeadInputRequirement('first-lead', 'original');
+
+    const first = getRecoverableDeferredUiAssignment(recovery);
+    expect(first).toMatchObject({ workerSessionId: 'first-worker', snapshotBeforeMs: 1_000 });
+    expect(first).not.toHaveProperty('leadMessageClientId');
+    expect(getRecoverableAppendedUiAssignments(recovery)).toEqual([
+      { workerSessionId: 'next-worker', initialTask: 'Review', snapshotBeforeMs: 1_000 },
+    ]);
+    expect(getRecoverableDeferredUiAssignment({ ...recovery, leadSessionId: 'other-lead' })).toBeUndefined();
+  });
+
+  it('deduplicates overlapping assignment recovery independently for each Worker', async () => {
+    const lead = 'lead-1';
+    const first = { workerSessionId: 'worker-1', initialTask: 'First', snapshotBeforeMs: 500 };
+    const second = { ...first, workerSessionId: 'worker-2', initialTask: 'Second' };
+    const third = { ...first, workerSessionId: 'worker-3', initialTask: 'Third' };
+    const reply = Promise.withResolvers<void>();
+    localDispatch.mockReturnValueOnce(reply.promise).mockReturnValueOnce(reply.promise).mockReturnValueOnce(reply.promise);
+    rememberDeferredUiAssignment(lead, first);
+    rememberDeferredUiAssignment(lead, second, { appended: true });
+    rememberDeferredUiAssignment(lead, third, { appended: true });
+
+    const firstSend = dispatchDeferredUiAssignment(lead, undefined);
+    const secondSend = dispatchDeferredUiAssignment(lead, second, { appended: true });
+    const thirdSend = dispatchDeferredUiAssignment(lead, third, { appended: true });
+    expect(dispatchDeferredUiAssignment(lead, second, { appended: true })).toBe(secondSend);
+    expect(dispatchDeferredUiAssignment(lead, third, { appended: true })).toBe(thirdSend);
+    expect(dispatchDeferredUiAssignment(lead, undefined)).toBe(firstSend);
+    expect(localDispatch.mock.calls).toEqual([
+      [lead, 'worker-1', 'First', 500, true],
+      [lead, 'worker-2', 'Second', 500, true],
+      [lead, 'worker-3', 'Third', 500, true],
+    ]);
+
+    reply.resolve();
+    await Promise.all([firstSend, secondSend, thirdSend]);
+    await dispatchDeferredUiAssignment(lead, second, { appended: true });
+    await dispatchDeferredUiAssignment(lead, third, { appended: true });
+    expect(localDispatch).toHaveBeenCalledTimes(3);
+    expect(storage.has('xdt:deferredUiAssignment:v1:owner-1')).toBe(false);
   });
 
   it('不恢复无 receipt 或已进入 uncertain 的派单', async () => {

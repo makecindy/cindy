@@ -6,6 +6,11 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { ChatVideoView } from '../ChatVideoView';
 import { VideoLightbox } from '../VideoLightbox';
 import { registerMedia, __resetMediaBusForTests } from '@/lib/mediaPlaybackBus';
+import {
+  buildRemoteMediaUrl,
+  parseRemoteMediaManualRetry,
+  stripRemoteMediaRetry,
+} from '../../../../shared/remoteMediaUrl';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useRemoteMediaUrl', () => ({ useRemoteMediaUrl: (url: string) => url }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -350,4 +355,26 @@ it('restores the source when React replays the release effect', () => {
   expect(video.getAttribute('src')).toBe(props.src);
   view.unmount();
   expect(video.getAttribute('src')).toBeNull();
+});
+
+it('appends a fresh manual retry token in VideoLightbox for remote media while keeping canonical save URL', async () => {
+  const saveMediaAs = vi.fn().mockResolvedValue({ canceled: false });
+  vi.stubGlobal('electronAPI', { saveMediaAs });
+  const remoteSrc = buildRemoteMediaUrl(
+    { kind: 'device', deviceId: 'dev-1' },
+    `cindy-media://blobs/${'b'.repeat(64)}.mp4`,
+  );
+  const view = render(<VideoLightbox src={remoteSrc} onClose={vi.fn()} />, {
+    wrapper: Tooltip.Provider,
+  });
+  const video = document.querySelector('video')!;
+  expect(video.getAttribute('src')).toBe(remoteSrc);
+  fireEvent.error(video);
+  fireEvent.click(view.getByRole('button', { name: 'attachmentPreview.retry' }));
+  const retriedSrc = document.querySelector('video')?.getAttribute('src') ?? '';
+  expect(parseRemoteMediaManualRetry(retriedSrc)).toBeTruthy();
+  expect(stripRemoteMediaRetry(retriedSrc)).toBe(remoteSrc);
+  fireEvent.click(view.getByRole('button', { name: 'chat.media.saveAs' }));
+  await vi.waitFor(() => expect(saveMediaAs).toHaveBeenCalledWith({ url: remoteSrc }));
+  view.unmount();
 });

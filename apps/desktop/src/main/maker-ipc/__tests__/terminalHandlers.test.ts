@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   managerCreate: vi.fn(() => ({ shellId: 'bash', shellDisplayName: 'Bash', pid: 123 })),
   managerHas: vi.fn(() => true),
   managerRead: vi.fn(() => ({ generation: 'g1', chunks: [], cursor: 0, hasMore: false, resetRequired: false, exit: null })),
+  probeAvailableShells: vi.fn(() => [{ id: 'bash', command: '/bin/bash', displayName: 'Bash', isAutoDetectTarget: true }]),
   getDefaultShellPref: vi.fn(() => 'bash' as const),
+  setDefaultShellPref: vi.fn(),
+  assertTrusted: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -23,12 +26,16 @@ vi.mock('../../terminal/terminalService.desktop.js', () => ({
 }));
 
 vi.mock('../../terminal/shellResolver.js', () => ({
-  probeAvailableShells: vi.fn(() => []),
+  probeAvailableShells: mocks.probeAvailableShells,
 }));
 
 vi.mock('../../terminal/terminalPrefsStore.js', () => ({
   getDefaultShellPref: mocks.getDefaultShellPref,
-  setDefaultShellPref: vi.fn(),
+  setDefaultShellPref: mocks.setDefaultShellPref,
+}));
+
+vi.mock('../../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: mocks.assertTrusted,
 }));
 
 import { TERMINAL_INVOKE } from '../channels';
@@ -56,7 +63,36 @@ function invokeRead(...args: unknown[]): unknown {
 describe('terminal CREATE shell preference', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.assertTrusted.mockImplementation(() => undefined);
     registerTerminalHandlers();
+  });
+
+  it('checks the sender of every terminal channel before touching a session or preference', () => {
+    mocks.assertTrusted.mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+    const handlers = new Map(mocks.ipcHandle.mock.calls.map(([channel, handler]) => [channel, handler]));
+    expect([...handlers.keys()].sort()).toEqual(Object.values(TERMINAL_INVOKE).sort());
+    const event = { sender: { isDestroyed: () => false } };
+    for (const [channel, handler] of handlers) {
+      const args = channel === TERMINAL_INVOKE.CREATE ? [{ id: 'terminal-1', cwd: '/tmp' }]
+        : channel === TERMINAL_INVOKE.SET_DEFAULT_SHELL_PREF ? ['bash'] : ['terminal-1', 80, 24];
+      expect(() => handler(event, ...args), channel).toThrow('PERMISSION_DENIED');
+      expect(mocks.assertTrusted).toHaveBeenLastCalledWith(event);
+    }
+    for (const touched of [mocks.managerCreate, mocks.managerHas, mocks.managerRead,
+      mocks.probeAvailableShells, mocks.getDefaultShellPref, mocks.setDefaultShellPref]) {
+      expect(touched).not.toHaveBeenCalled();
+    }
+  });
+
+  it('answers shell discovery and preference reads from the embedded Desktop services', () => {
+    const handlers = new Map(mocks.ipcHandle.mock.calls.map(([channel, handler]) => [channel, handler]));
+    expect(handlers.get(TERMINAL_INVOKE.LIST_AVAILABLE_SHELLS)({})).toEqual([
+      { id: 'bash', command: '/bin/bash', displayName: 'Bash', isAutoDetectTarget: true },
+    ]);
+    expect(handlers.get(TERMINAL_INVOKE.GET_DEFAULT_SHELL_PREF)({})).toBe('bash');
+    expect(mocks.probeAvailableShells).toHaveBeenCalledOnce();
+    expect(mocks.getDefaultShellPref).toHaveBeenCalledOnce();
+    expect(mocks.managerCreate).not.toHaveBeenCalled();
   });
 
   it('resolves an omitted shellPref from the persisted main-process default', () => {

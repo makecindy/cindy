@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type Dispatch, type SetStateAction } from 'react';
+import { act, useEffect, type Dispatch, type SetStateAction } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getHomeViewSession, useRetainedHomeState } from '@/session/homeViewSession';
@@ -68,4 +68,61 @@ describe('Home state handoff between page and sidebar', () => {
     await act(async () => setQuery((previous) => `${previous}!`));
     expect(getHomeViewSession().read('search.query', '')).toBe('from sidebar!');
   });
+  it('composes two task filter edits during the page and sidebar handoff', async () => {
+    function FilterProbe({ surface }: { surface: 'page' | 'sidebar' }) {
+      const [filters, setFilters] = useRetainedHomeState<{
+        hideAutomations?: boolean;
+        hideIm?: boolean;
+      }>(getHomeViewSession(), 'taskFilters', {});
+      return <button data-surface={surface} onClick={() => {
+        setFilters(current => ({
+          ...current,
+          ...(surface === 'page' ? { hideAutomations: true } : { hideIm: true }),
+        }));
+      }}>{JSON.stringify(filters)}</button>;
+    }
+    await act(async () => root.render(<><FilterProbe key="page" surface="page" /><FilterProbe key="sidebar" surface="sidebar" /></>));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-surface="page"]')!.click();
+      container.querySelector<HTMLButtonElement>('[data-surface="sidebar"]')!.click();
+      root.render(<FilterProbe key="page" surface="page" />);
+    });
+    expect(JSON.parse(container.querySelector('button')!.textContent ?? '{}'))
+      .toEqual({ hideAutomations: true, hideIm: true });
+  });
+
+  it('bases a retained functional update on a shared reset to null before the next render', async () => {
+    await act(async () => root.render(<HomeProbe />));
+    await act(async () => setDevice('previous-filter'));
+    await act(async () => {
+      getHomeViewSession().write<string | null>('selectedDeviceId', null);
+      setDevice(previous => previous === null ? 'after-reset' : previous);
+    });
+    expect(values!.device).toBe('after-reset');
+  });
+
+  it('keeps newly restored preferences when a sidebar edit arrives before rerender', async () => {
+    type Filter = { hideAutomations?: boolean; hideIm?: boolean };
+    let restore!: (value: Filter) => void;
+    const prefs = new Promise<Filter>(resolve => { restore = resolve; });
+    function Page() {
+      const [, setFilters] = useRetainedHomeState<Filter>(getHomeViewSession(), 'taskFilters', {});
+      useEffect(() => {
+        void prefs.then(value => setFilters(current => ({ ...value, ...current })));
+      }, [setFilters]);
+      return null;
+    }
+    function Sidebar() {
+      const [filters, setFilters] = useRetainedHomeState<Filter>(getHomeViewSession(), 'taskFilters', {});
+      return <button onClick={() => setFilters(current => ({ ...current, hideAutomations: true }))}>{JSON.stringify(filters)}</button>;
+    }
+    await act(async () => root.render(<><Page /><Sidebar /></>));
+    await act(async () => {
+      restore({ hideIm: true });
+      await prefs;
+      container.querySelector('button')!.click();
+    });
+    expect(JSON.parse(container.querySelector('button')!.textContent ?? '{}')).toEqual({ hideAutomations: true, hideIm: true });
+  });
+
 });

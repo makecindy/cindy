@@ -1,4 +1,5 @@
 import type { AgentEvent, Session } from '@cindy/maker-core';
+import { parseTurnInboxPolicy, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { reserveTurnErrorPersistId } from '../messagePersistBroadcaster.desktop.js';
@@ -26,17 +27,18 @@ export interface DeliverSessionEventDeps {
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly attemptBotCompactRuntimeRefresh: (session: Session, reason: string) => void;
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'captureWorkerTerminalTurn'> | null;
-  readonly agentInputCoordinatorHolder: Pick<
+  readonly agentInputCoordinatorHolder: (Pick<
     AgentInputCoordinator,
     | 'bindErrorPersistId'
     | 'onExternalTurnSettled'
+    | 'wakeSession'
     | 'isAutoResumePending'
     | 'isAutoResumeDeferred'
     | 'getProviderGroupSwitchHoldId'
-  > | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isExecutionPaused'>>) | null;
   readonly overflowSuppressedBroadcasts: Map<
     string,
-    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown }
+    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown; toolResultIsError?: boolean }
   >;
   readonly broadcastToAllWindows: (channel: string, payload: unknown) => void;
   readonly handleAgentIslandEventAfterBroadcast: (
@@ -62,6 +64,10 @@ export interface DeliverSessionEventDeps {
   readonly gatewayCodexRestartHolder?: Pick<DeferredCodexRestartService, 'onSessionSettled'> | null;
   readonly refreshRemoteCodexMcpOnTurnSettledHolder: ((sessionId: string) => void) | null;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
+  readonly recordTurnInboxPolicy: (sessionId: string, policy: TurnInboxPolicy | null) => void;
+  readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
+  readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly gitSnapshotCoordinator: Pick<GitSnapshotCoordinator, 'onTurnEnd' | 'onTurnAbort'> | null;
   readonly reportAgentCindyGatewayKeyRejected?: () => void;
   readonly turnNotificationRegistry?: Pick<TurnNotificationRegistry, 'isSilenced'> | null;
@@ -86,11 +92,17 @@ export function deliverSessionEvent(
     isGatewayProxyTokenRecovery,
   } = prepared;
   let { persistId } = stream;
-  const { resolvedContent } = stream;
+  const { resolvedContent, toolResultIsError } = stream;
   if (isGatewayProxyTokenRecovery) deps.reportAgentCindyGatewayKeyRejected?.();
   const workerTerminalCapture =
     !isContinuationBoundary && (event.type === 'done' || isTerminalTurnErrorEvent(event))
-      ? deps.orcaTeamServiceForEvents?.captureWorkerTerminalTurn(session.id)
+      ? deps.orcaTeamServiceForEvents?.captureWorkerTerminalTurn(session.id, {
+          ...(prepared.terminalDeliveredTurn !== undefined
+            ? { deliveredTurn: prepared.terminalDeliveredTurn }
+            : {}),
+          vendorTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        })
       : undefined;
   const autoResumeWouldSuppressPersist = isSessionErrorSuppressed(
     deps.agentInputCoordinatorHolder,
@@ -135,6 +147,7 @@ export function deliverSessionEvent(
       event: broadcastEvent,
       persistId,
       resolvedContent,
+      ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
     });
   } else {
     deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
@@ -142,10 +155,14 @@ export function deliverSessionEvent(
       event: broadcastEvent,
       persistId,
       resolvedContent,
+      ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
     });
     deps.handleAgentIslandEventAfterBroadcast(session, broadcastEvent);
   }
   if (shouldMarkTurnTerminalIdleAfterBroadcast) {
+    if (event.turnScope !== 'background') {
+      deps.recordTurnInboxPolicy(session.id, parseTurnInboxPolicy(attributedEvent.agentMeta?.turnInboxPolicy));
+    }
     deps.sessionTurnActivityTracker.scheduleIdleAfterTerminalBroadcast(session.id);
     deps.notifyGoalIdleAfterTurnSettled(session.id);
     noteBackgroundActivityTurnEnded(session);
@@ -158,7 +175,19 @@ export function deliverSessionEvent(
   } else if (shouldMarkTurnStatusIdleAfterBroadcast) {
     const wasInTurn = deps.sessionTurnActivityTracker.isSessionInTurn(session.id);
     deps.sessionTurnActivityTracker.scheduleIdleAfterStatusBroadcast(session.id);
-    deps.markTurnEndedAfterPersistDrain(session.id, event);
+    const holdTurnEndForAutoResume =
+      event.turnScope !== 'background' &&
+      (deps.hasPendingInMemoryAutoResumeRecovery
+        ? deps.hasPendingInMemoryAutoResumeRecovery(session.id)
+        : deps.agentInputCoordinatorHolder?.isExecutionPaused?.(session.id) !== true &&
+          (deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true ||
+            deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true));
+    if (holdTurnEndForAutoResume) {
+      deps.noteTurnEndHeldForAutoResume?.(session.id, event);
+    } else {
+      deps.clearHeldTurnEndForAutoResume?.(session.id);
+      deps.markTurnEndedAfterPersistDrain(session.id, event);
+    }
     const turnSilenced =
       deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) ??
       isEventMarkedSilentCompletion(attributedEvent);
@@ -180,8 +209,11 @@ export function deliverSessionEvent(
     syncBackgroundCommandWork(session);
     deps.notifyBackgroundTasksChanged?.(session.id);
   }
+  if (event.type === 'done' && isContinuationBoundary) {
+    deps.agentInputCoordinatorHolder?.wakeSession(session.id, 'turn-continuation-boundary');
+  }
   if (event.type === 'done' && !isContinuationBoundary) {
-    void deps.gitSnapshotCoordinator?.onTurnEnd(session.id);
+    void deps.gitSnapshotCoordinator?.onTurnEnd(session.id, session, event.sessionTurnGeneration);
   }
   if (
     (event.type === 'done' && !isContinuationBoundary) ||

@@ -1,3 +1,5 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
+
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
@@ -32,6 +34,9 @@ export function learnApiFor(contextSessionId: string | null | undefined, options
       }
       const deviceId = pinned ? pinned.deviceId : resolveDeviceId(contextSessionId);
       if (!deviceId) return Promise.resolve(local(...(args as never[])));
+      if (channel === 'learn:list-runs' && isSharedTaskPeer(deviceId)) {
+        return Promise.resolve({ ready: true, runs: [] });
+      }
       return window.electronAPI.deviceLink.invoke(deviceId, channel, args);
     };
   const localApi = window.electronAPI.learn;
@@ -65,6 +70,7 @@ export function subscribeLearnEvents(
     if (!deviceId) {
       return window.electronAPI.learn.onEvent(cb);
     }
+    if (isSharedTaskPeer(deviceId)) return () => {};
     return (
       window.electronAPI.deviceLink?.onRemotePush?.((push, localOwnerStamp) => {
         if (push.deviceId !== deviceId || push.channel !== 'learn:event') return;

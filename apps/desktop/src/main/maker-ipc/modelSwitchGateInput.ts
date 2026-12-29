@@ -45,6 +45,16 @@ export function resolveModelSwitchWindows(input: {
   return { verifiedTargetWindow, verifiedCurrentWindow };
 }
 
+export function resolveFinalPiSwitchWindow(
+  reportedWindow: number | undefined,
+  catalogWindow: number | null,
+  requireCatalogWindow: boolean,
+): number | undefined {
+  if (typeof reportedWindow !== 'number' || !Number.isFinite(reportedWindow) || reportedWindow <= 0 ||
+      (requireCatalogWindow && catalogWindow === null)) return undefined;
+  return catalogWindow === null ? reportedWindow : Math.min(reportedWindow, catalogWindow);
+}
+
 export function resolveModelSwitchContextTokens(
   runtimeStatus: { contextTokens?: number | null },
   liveContextTokens: number | undefined,
@@ -77,6 +87,8 @@ export function describeModelWindowGateFailure(input: {
   model: string;
   targetRouteProviderId: string | null | undefined;
   rebuildLiveOrcaWorker: boolean;
+  allowRuntimeTargetWindow?: boolean;
+  missingCurrentColdPiConnection?: boolean;
   piPreview: { action?: string; reason?: string } | null | undefined;
 }): { category: string; detail: string } | null {
   if (input.runtimeAgentKind !== 'pi') return null;
@@ -85,10 +97,13 @@ export function describeModelWindowGateFailure(input: {
   if (!input.contextTokensKnown) {
     missingChecks.push({ category: 'context-usage-unknown', detail: 'the task has no context usage reading' });
   }
-  if (!input.verifiedCurrentWindow) {
+  if (!input.verifiedCurrentWindow && !input.missingCurrentColdPiConnection) {
     missingChecks.push({ category: 'current-window-unverified', detail: 'the current context window could not be verified' });
   }
-  if (!input.targetContextWindow) {
+  const canReadFinalWindow = missingChecks.length === 0 && !input.missingCurrentColdPiConnection &&
+    input.allowRuntimeTargetWindow && !input.rebuildLiveOrcaWorker &&
+    (input.piPreview?.action === 'hot' || input.piPreview?.action === 'refresh');
+  if (!input.targetContextWindow && !canReadFinalWindow) {
     missingChecks.push({ category: 'target-window-unverified', detail: `target model ${route} has no verified context window` });
   }
   const firstMissingCheck = missingChecks[0];
@@ -97,6 +112,9 @@ export function describeModelWindowGateFailure(input: {
   }
   if (input.rebuildLiveOrcaWorker) {
     return { category: 'orca-worker-rebuild', detail: 'a live Orca worker would have to be rebuilt' };
+  }
+  if (input.missingCurrentColdPiConnection) {
+    return null;
   }
   const { action, reason } = input.piPreview ?? {};
   if (action === 'hot' || action === 'refresh') return null;

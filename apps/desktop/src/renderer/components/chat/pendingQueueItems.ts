@@ -8,6 +8,7 @@ export function appendPendingQueueItems(
   pending: readonly ChatMessage[],
   history: readonly ChatMessage[],
 ): RenderItem[] {
+  if (pending.length === 0) return rendered;
   const seen = new Set(history.map((message) => message.clientId));
   for (const item of rendered) if (item.type === 'message') seen.add(item.message.clientId);
   const extra: RenderItem[] = [];

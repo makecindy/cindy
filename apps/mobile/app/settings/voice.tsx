@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -29,7 +29,7 @@ import {
 import { useAuth } from '@/auth/AuthContext';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text, TextInput } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   getMobileSpeakerFilterSnapshot,
   hydrateMobileSpeakerFilter,
@@ -40,6 +40,13 @@ import {
   readCachedMobileVoiceDictionarySnapshot,
   subscribeMobileVoiceDictionaryCache,
 } from '@/session/mobileVoiceDictionaryCache';
+import {
+  beginMobileVoiceInteractionSoundRead,
+  getMobileVoiceInteractionSoundScopeEpoch,
+  hydrateMobileVoiceInteractionSounds,
+  readCachedMobileVoiceInteractionSound,
+  setMobileVoiceInteractionSound,
+} from '@/session/mobileVoiceInteractionSoundStore';
 import { buildMobileVoiceDictionaryEntryViews } from '@/session/mobileVoiceDictionaryView';
 import { useSettingsDeviceDirectory } from '@/session/settingsDeviceDirectory';
 import {
@@ -115,10 +122,10 @@ export default function VoiceSettingsScreen() {
   const { accountGeneration } = useAuth();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const billingCurrency: CindyRealtimeCurrency =
     accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';
-  const { desktopDevices } = useSettingsDeviceDirectory();
+  const { desktopDevices, loadFailure, retry } = useSettingsDeviceDirectory();
   const speakerFilter = useSyncExternalStore(
     subscribeMobileSpeakerFilter,
     getMobileSpeakerFilterSnapshot,
@@ -152,11 +159,13 @@ export default function VoiceSettingsScreen() {
   const [dictionaryRevision, setDictionaryRevision] = useState(0);
   const [cachedHostIds, setCachedHostIds] = useState<string[]>([]);
 
-  const epochRef = useRef(0);
+  const pageEpochRef = useRef(0);
+  const loadEpochRef = useRef(0);
   const savingRef = useRef(false);
 
   useEffect(() => {
     void hydrateMobileSpeakerFilter();
+    void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
     let cancelled = false;
     void hydrateAllCachedMobileVoiceDictionaries()
       .then((hosts) => {
@@ -211,9 +220,17 @@ export default function VoiceSettingsScreen() {
     }
   }, [activeDevice, selectedDeviceId]);
 
+  const directoryFailure = activeDevice ? null : loadFailure;
   const deviceId = activeDevice?.deviceId;
   const data = loadedSettings?.deviceId === deviceId ? loadedSettings?.data : undefined;
   const draftSpeechSelection = speechDraft?.deviceId === deviceId ? speechDraft?.selection : undefined;
+
+  useLayoutEffect(() => {
+    savingRef.current = false;
+    setSaving(false);
+    setSaveError(false);
+    return () => { ++pageEpochRef.current; };
+  }, [accountGeneration, deviceId, activeDevice?.online]);
 
   const loadSettings = useCallback(async () => {
     if (!activeDevice) {
@@ -225,28 +242,45 @@ export default function VoiceSettingsScreen() {
       setErrorKind('offline');
       return;
     }
-    const epoch = ++epochRef.current;
+    const pageEpoch = pageEpochRef.current;
+    const loadEpoch = ++loadEpochRef.current;
+    const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
+    const isCurrentScope = () => soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch();
+    const isCurrentLoad = () => isCurrentScope() &&
+      pageEpochRef.current === pageEpoch && loadEpochRef.current === loadEpoch;
+    const acceptSound = beginMobileVoiceInteractionSoundRead(activeDevice.deviceId);
     setLoading(true);
     setErrorKind(null);
     setSaveError(false);
     try {
       await openLink(activeDevice.deviceId);
+      if (!isCurrentLoad()) return;
       const raw = await invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
         { op: 'get-settings' },
       ]);
-      if (epochRef.current !== epoch) return;
+      if (!isCurrentScope()) return;
       const parsed = parseRemoteVoiceSettingsResult(raw);
+      if (parsed && typeof parsed.playInteractionSound === 'boolean') {
+        acceptSound(parsed.playInteractionSound);
+      }
+      if (!isCurrentLoad()) return;
       if (!parsed || !isRemoteVoiceSettingsV2(parsed)) {
         setLoadedSettings(null);
         setErrorKind('unsupported_host');
         return;
       }
-      setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
+      const cachedSound = readCachedMobileVoiceInteractionSound(activeDevice.deviceId);
+      setLoadedSettings({
+        deviceId: activeDevice.deviceId,
+        data: typeof parsed.playInteractionSound === 'boolean' && cachedSound !== undefined
+          ? { ...parsed, playInteractionSound: cachedSound }
+          : parsed,
+      });
     } catch (cause) {
-      if (epochRef.current !== epoch) return;
+      if (!isCurrentLoad()) return;
       setErrorKind(classifyRemoteVoiceSettingsError(cause));
     } finally {
-      if (epochRef.current === epoch) setLoading(false);
+      if (isCurrentLoad()) setLoading(false);
     }
   }, [activeDevice, invoke, openLink]);
 
@@ -262,8 +296,7 @@ export default function VoiceSettingsScreen() {
       setLoading(false);
       setErrorKind('offline');
     }
-    return () => { ++epochRef.current; };
-  }, [activeDevice?.deviceId, activeDevice?.online, loadSettings]);
+  }, [accountGeneration, activeDevice?.deviceId, activeDevice?.online, loadSettings]);
 
   const persistGlobal = useCallback(
     async (patch: {
@@ -280,14 +313,22 @@ export default function VoiceSettingsScreen() {
       savingRef.current = true;
       setSaving(true);
       setSaveError(false);
-      const epoch = epochRef.current;
+      const pageEpoch = pageEpochRef.current;
+      const soundScopeEpoch = getMobileVoiceInteractionSoundScopeEpoch();
+      const isCurrentScope = () => soundScopeEpoch === getMobileVoiceInteractionSoundScopeEpoch();
+      const isCurrentPage = () => isCurrentScope() && pageEpochRef.current === pageEpoch;
       try {
         await openLink(activeDevice.deviceId);
+        if (!isCurrentScope()) return;
         const raw = await invoke(activeDevice.deviceId, DL_VOICE_CALL_CHANNEL, [
           { op: 'set-settings', scope: 'global', ...patch },
         ]);
-        if (epochRef.current !== epoch) return;
+        if (!isCurrentScope()) return;
         const parsed = parseRemoteVoiceSettingsResult(raw);
+        if (parsed && typeof parsed.playInteractionSound === 'boolean') {
+          void setMobileVoiceInteractionSound(activeDevice.deviceId, parsed.playInteractionSound);
+        }
+        if (!isCurrentPage()) return;
         if (parsed && isRemoteVoiceSettingsV2(parsed)) {
           setLoadedSettings({ deviceId: activeDevice.deviceId, data: parsed });
           setCustomTierOpen(false);
@@ -302,13 +343,15 @@ export default function VoiceSettingsScreen() {
           setSaveError(true);
         }
       } catch (cause) {
-        if (epochRef.current !== epoch) return;
+        if (!isCurrentPage()) return;
         const kind = classifyRemoteVoiceSettingsError(cause);
         if (kind === 'unsupported_host') setErrorKind('unsupported_host');
         else setSaveError(true);
       } finally {
-        savingRef.current = false;
-        setSaving(false);
+        if (isCurrentPage()) {
+          savingRef.current = false;
+          setSaving(false);
+        }
       }
     },
     [activeDevice, invoke, openLink],
@@ -1314,7 +1357,7 @@ export default function VoiceSettingsScreen() {
         </SettingsGroup>
       ) : null}
 
-      {errorKind === 'offline' ? (
+      {errorKind === 'offline' && !directoryFailure ? (
         <View style={styles.banner}>
           <Text style={styles.bannerText}>
             {activeDevice
@@ -1330,13 +1373,14 @@ export default function VoiceSettingsScreen() {
             })}
           </Text>
         </View>
-      ) : errorKind === 'failed' ? (
+      ) : errorKind === 'failed' || directoryFailure ? (
         <View style={styles.banner} accessibilityRole="alert">
           <Text style={styles.errorText}>{t('message.voiceCall.settings.loadFailed')}</Text>
           <Pressable
             accessibilityRole="button"
-            onPress={() => void loadSettings()}
-            style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
+            disabled={directoryFailure?.retrying}
+            onPress={directoryFailure ? retry : () => void loadSettings()}
+            style={({ pressed }) => [styles.retryButton, (pressed || directoryFailure?.retrying) && styles.pressed]}
           >
             <Text style={styles.retryButtonLabel}>
               {t('message.voiceCall.settings.retry')}

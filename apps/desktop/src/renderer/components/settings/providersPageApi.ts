@@ -16,6 +16,7 @@ export interface ProvidersPageApi {
     | 'setModelDisable'
     | 'setPluginEnginePrefs'
     | 'setBailianQuotaConnection'
+    | 'onBailianQuotaChanged'
     | 'setQianfanQuotaConnection'
     | 'refreshBuiltinProviderModels'
     | 'rediscoverModels'

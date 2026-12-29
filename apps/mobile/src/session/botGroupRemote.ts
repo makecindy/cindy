@@ -8,6 +8,7 @@ import {
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
   isBotGroupRuntimeFailureCode,
+  normalizeBotGroupTopicTitle,
   readBotGroupRuntimeFailureReason,
   isBotGroupCapabilityNoticeCode,
   parseBotGroupQuoteView,
@@ -34,8 +35,10 @@ import {
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { isPayloadDesktopLocalMediaUrl } from '@cindy/maker-shared/payload-summary';
 import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
+import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 
 export const BOT_GROUP_TEAMMATES_COLLECTION_ID = 'teammates';
+export const BOT_GROUP_AVATAR_MEMBERS = 5;
 export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE];
 
 export function botGroupResourceRef(groupId: string): RemoteResourceRef {
@@ -64,16 +67,31 @@ export interface BotGroupMemberLink {
   label: string;
 }
 
-export function botGroupMemberLinks(item: Pick<RemoteCollectionItem, 'links'>, locale: string): BotGroupMemberLink[] {
-  const seen = new Set<string>();
-  return item.links.flatMap((link) => {
-    const target = link.target;
-    if (link.rel !== BOT_GROUP_MEMBER_LINK_REL || target.kind !== 'resource') return [];
-    if (target.ref.collectionId !== BOT_GROUP_TEAMMATES_COLLECTION_ID || target.ref.kind !== 'bot') return [];
-    if (seen.has(target.ref.id)) return [];
-    seen.add(target.ref.id);
-    return [{ botId: target.ref.id, label: link.label ? resolveRemoteText(link.label, locale) : '' }];
-  });
+export function botGroupMemberLinks(
+  item: Pick<RemoteCollectionItem, 'links'>,
+  locale: string,
+  limit = Number.POSITIVE_INFINITY,
+): BotGroupMemberLink[] {
+  const members = new Map<string, BotGroupMemberLink>();
+  for (const { rel, target, label } of item.links) {
+    if (members.size >= limit) break;
+    if (rel !== BOT_GROUP_MEMBER_LINK_REL || target.kind !== 'resource') continue;
+    if (target.ref.collectionId !== BOT_GROUP_TEAMMATES_COLLECTION_ID || target.ref.kind !== 'bot') continue;
+    if (members.has(target.ref.id)) continue;
+    members.set(target.ref.id, { botId: target.ref.id, label: label ? resolveRemoteText(label, locale) : '' });
+  }
+  return [...members.values()];
+}
+
+type BotGroupAvatarRow = Pick<HostedRemoteCollectionItem, 'item' | 'groupMembers'>;
+
+export function botGroupAvatarMembers<Identity>(
+  row: BotGroupAvatarRow,
+  locale: string,
+  identityFor: (botId: string, name: string, member?: NonNullable<BotGroupAvatarRow['groupMembers']>[number]) => Identity,
+): Identity[] {
+  return botGroupMemberLinks(row.item, locale, BOT_GROUP_AVATAR_MEMBERS).map(({ botId, label }) =>
+    identityFor(botId, label, row.groupMembers?.find(member => member.botId === botId)));
 }
 
 export function orderedBotGroups<T extends { host: { deviceId: string }; item: RemoteCollectionItem }>(
@@ -158,6 +176,8 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
   if (!record || !botId || name === null) return null;
   const actorKind = record.actorKind ?? defaultActorKind;
   const avatarUrl = parseAvatarUrl(record.avatarUrl);
+  const guestAccess = actorKind === 'bot' && (record.guestAccess === 'none' || record.guestAccess === 'chat' || record.guestAccess === 'tools')
+    ? record.guestAccess : null;
   return {
     botId,
     name,
@@ -172,6 +192,7 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
     ...(id(record.actorId) ? { actorId: id(record.actorId)! } : {}),
     ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
+    ...(guestAccess ? { guestAccess } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
     ...(id(record.homeDeviceId) ? { homeDeviceId: id(record.homeDeviceId)! } : {}),
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
@@ -255,24 +276,54 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     : null;
   const quote = parseBotGroupQuoteView(record.quote);
   const task = authorKind === 'bot' ? parseBotGroupTaskCardView(record.task) : null;
-  const liveTask = authorKind === 'bot' && record.deleted !== true ? parseBotGroupLiveTaskView(record.liveTask) : null;
-  const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
+  const parseLiveTaskItem = (raw: unknown) => {
+    const view = parseBotGroupLiveTaskView(raw);
+    if (!view) return null;
+    const item = recordOf(raw);
+    return {
+      ...view,
+      ...(item?.openable === true ? { openable: true } : {}),
+      ...(item?.here === true ? { here: true } : {}),
+    };
+  };
+  const liveTasks = authorKind === 'bot' && record.deleted !== true
+    ? Array.isArray(record.liveTasks)
+      ? record.liveTasks.slice(0, 20).flatMap(raw => {
+        const parsed = parseLiveTaskItem(raw);
+        return parsed ? [parsed] : [];
+      })
+      : (() => {
+        const single = parseLiveTaskItem(record.liveTask);
+        return single ? [single] : [];
+      })()
+    : [];
+  const liveTask = liveTasks[0] ?? null;
+  const maskAttribution = parseMaskAttribution(record.maskAttribution);
+  const process = (authorKind === 'bot' || Boolean(maskAttribution)) && record.deleted !== true
+    ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
   const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
     ? parseLocalFailureDiagnostic(record.runtimeFailureDiagnostic)
     : undefined;
+  const title = typeof record.title === 'string' ? normalizeBotGroupTopicTitle(record.title) : null;
   return {
     id: messageId,
     sequence,
     ...(typeof record.serverSequence === 'string' && /^\d{1,30}$/.test(record.serverSequence) ? { serverSequence: record.serverSequence } : {}),
     kind,
     authorKind,
-    maskAttribution: parseMaskAttribution(record.maskAttribution),
+    maskAttribution,
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
     ...(optionalId(record.threadRootId) ? { threadRootId: optionalId(record.threadRootId) } : {}),
     authorBotId: optionalId(record.authorBotId),
     authorName: text(record.authorName, MAX_NAME) ?? '',
+    ...(title ? { title } : {}),
+    ...(record.entryMode === 'standard' || record.entryMode === 'topic' ? { entryMode: record.entryMode } : {}),
+    ...(record.locked === true ? { locked: true as const } : {}),
+    ...(record.canLock === true ? { canLock: true as const } : {}),
+    ...(record.canRenameTopic === true ? { canRenameTopic: true as const } : {}),
+    ...(record.canDelete === true ? { canDelete: true as const } : {}),
     content,
     mentions: parseMentions(record.mentions),
     noticeCode,
@@ -288,7 +339,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(record.deleted === true ? { deleted: true } : {}),
     ...(quote ? { quote } : {}),
     ...(task ? { task } : {}),
-    ...(liveTask ? { liveTask } : {}),
+    ...(liveTask ? { liveTask, liveTasks } : {}),
     ...(process ? { process } : {}),
     attachments: Array.isArray(record.attachments)
       ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
@@ -453,6 +504,31 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     allowMemberMentionAll: record.allowMemberMentionAll === true,
     supportsMemberInvites: record.supportsMemberInvites === true,
     allowMemberInvites: record.allowMemberInvites === true,
+    ...(record.supportsBotReplyInThread === true ? { supportsBotReplyInThread: true, botReplyInThread: record.botReplyInThread === true } : {}),
+    ...(record.supportsTopicMode === true ? { supportsTopicMode: true } : {}),
+    ...(record.supportsMessageDelete === true ? { supportsMessageDelete: true } : {}),
+    ...(record.supportsSlowmode === true ? { supportsSlowmode: true } : {}),
+    ...(record.supportsTopicLock === true ? { supportsTopicLock: true } : {}),
+    ...(record.supportsTopicLock === true && record.supportsTopicLockManagement === true ? { supportsTopicLockManagement: true } : {}),
+    ...(record.supportsTopicRename === true ? { supportsTopicRename: true } : {}),
+    ...(record.supportsTopicRename === true && record.supportsTopicRenameManagement === true ? { supportsTopicRenameManagement: true } : {}),
+    ...(record.supportsJoinControl === true ? { supportsJoinControl: true } : {}),
+    ...(record.joinScope === 'any' || record.joinScope === 'org_only' ? { joinScope: record.joinScope } : {}),
+    ...(record.joinVerification === 'open' || record.joinVerification === 'external_approval' || record.joinVerification === 'approval_required' || record.joinVerification === 'closed'
+      ? { joinVerification: record.joinVerification } : {}),
+    ...(record.memberInvitePermission === 'managers_only' || record.memberInvitePermission === 'org_members' || record.memberInvitePermission === 'all_members'
+      ? { memberInvitePermission: record.memberInvitePermission } : {}),
+    ...(record.botInvitePermission === 'managers_only' || record.botInvitePermission === 'org_members' || record.botInvitePermission === 'all_members'
+      ? { botInvitePermission: record.botInvitePermission } : {}),
+    ...(typeof record.canInviteBots === 'boolean' ? { canInviteBots: record.canInviteBots } : {}),
+    ...(typeof record.pendingJoinRequestCount === 'number' && Number.isSafeInteger(record.pendingJoinRequestCount) && record.pendingJoinRequestCount >= 0
+      ? { pendingJoinRequestCount: record.pendingJoinRequestCount } : {}),
+    ...(recordOf(record.orgPolicyLocks) ? { orgPolicyLocks: record.orgPolicyLocks as BotGroupRemoteChatData['orgPolicyLocks'] } : {}),
+    ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),
+    ...(record.topicPostPermission === 'all' || record.topicPostPermission === 'managers' ? { topicPostPermission: record.topicPostPermission } : {}),
+    ...(typeof record.chatModeChangedSeq === 'string' && /^\d{1,30}$/.test(record.chatModeChangedSeq) ? { chatModeChangedSeq: record.chatModeChangedSeq } : {}),
+    ...(typeof record.slowmodeSeconds === 'number' && Number.isFinite(record.slowmodeSeconds) && record.slowmodeSeconds >= 0 ? { slowmodeSeconds: Math.floor(record.slowmodeSeconds) } : {}),
+    ...(typeof record.topicPostSlowmodeSeconds === 'number' && Number.isFinite(record.topicPostSlowmodeSeconds) && record.topicPostSlowmodeSeconds >= 0 ? { topicPostSlowmodeSeconds: Math.floor(record.topicPostSlowmodeSeconds) } : {}),
     supportsDivision: record.supportsDivision === true,
     archived: record.archived === true,
     dissolvedAt: text(record.dissolvedAt, 64),
@@ -487,7 +563,6 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     } : {}),
     supportsOwnBotRemoval: record.supportsOwnBotRemoval === true,
     supportsReadReceipts: record.supportsReadReceipts === true,
-    supportsFailureNoticeRead: record.supportsFailureNoticeRead === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
     supportsPersonalMask: record.supportsPersonalMask === true,
     replyMode: record.replyMode === 'mentioned' ? 'mentioned' : 'all',
@@ -539,12 +614,15 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'MEMBER_LIMIT',
   'MEMBER_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
+  'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
+  'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED',
   'PLAN_OPEN',
   'PLAN_CLOSED',
   'TURN_ALREADY_STARTED',
   'HOST_NOT_READY',
   'NOT_FOUND',
   'INVALID_PARAMS',
+  'INTERNAL',
 ];
 
 export function botGroupErrorCode(error: unknown): BotGroupErrorCode | null {
@@ -582,6 +660,7 @@ export interface BotGroupSendAttempt {
   attachmentIds: readonly string[];
   mentionSignature?: string;
   quoteMessageId?: string;
+  topicTitle?: string;
   clientId: string;
 }
 
@@ -593,15 +672,18 @@ export function nextBotGroupSendAttempt(
   attachmentIds: readonly string[] = [],
   mentions?: BotGroupMention,
   quoteMessageId?: string,
+  topicTitle?: string,
 ): BotGroupSendAttempt {
   const mentionSignature = mentions === undefined ? undefined : JSON.stringify([mentions.all, mentions.allBots === true, mentions.botIds]);
   return previous && previous.text === text && previous.division === division
     && previous.quoteMessageId === quoteMessageId
+    && previous.topicTitle === topicTitle
     && previous.mentionSignature === mentionSignature
     && previous.attachmentIds.length === attachmentIds.length
     && previous.attachmentIds.every((attachmentId, index) => attachmentId === attachmentIds[index])
     ? previous
     : { text, division, attachmentIds: [...attachmentIds], clientId: newClientId(),
       ...(mentionSignature === undefined ? {} : { mentionSignature }),
-      ...(quoteMessageId ? { quoteMessageId } : {}) };
+      ...(quoteMessageId ? { quoteMessageId } : {}),
+      ...(topicTitle ? { topicTitle } : {}) };
 }

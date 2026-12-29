@@ -49,6 +49,24 @@ export function publicToolPhase(toolName: unknown, input: unknown): WorkingPhase
       default: return 'processing';
     }
   }
+  if (parsed.kind === 'mcp' || parsed.kind === 'dynamic') {
+    const wrapped = ['call_tool', 'run_tool', 'ghost_call'].includes(parsed.tool);
+    const name = wrapped ? args.tool ?? args.name : parsed.tool;
+    if (typeof name !== 'string') return 'processing';
+    const server = (parsed.kind === 'mcp' ? parsed.server : parsed.namespace ?? '').toLowerCase();
+    const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/);
+    const has = (operations: readonly string[]) => words.some((word) => operations.includes(word));
+    if (has(['test', 'spec', 'vitest', 'jest', 'pytest'])) return 'testing';
+    if (has(['write', 'edit', 'save', 'patch', 'create', 'update', 'append', 'replace'])) return 'saving-file';
+    if (has(['delete', 'remove', 'send', 'post', 'reply', 'run', 'exec', 'deploy', 'build', 'start', 'stop', 'set'])) return 'processing';
+    const web = /browser|web|fetch|http|crawl/.test(server);
+    if (has(['search', 'find', 'query', 'grep', 'glob', 'lookup', 'browse', 'list', 'get', 'read', 'fetch', 'inspect', 'describe', 'info', 'manual', 'history', 'status'])) {
+      if (web) return has(['search', 'find', 'query']) ? 'searching' : 'reading-web';
+      return /docs|wiki|knowledge|search/.test(server) ? 'searching' : 'searching-files';
+    }
+    if (web && has(['open', 'goto', 'navigate', 'snapshot', 'screenshot', 'extract'])) return 'reading-web';
+    if (has(['lint', 'typecheck', 'verify', 'validate', 'check'])) return 'checking';
+  }
   return 'processing';
 }
 

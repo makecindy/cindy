@@ -3,6 +3,8 @@ import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
 import * as cindyMediaLedger from '../cindy-media/ledger.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { recycleRolledBackBlob } from '../cindy-media/recycler.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
 import { isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment } from '../device-link/remoteAttachment.js';
 import { removeRemote } from '../device-link/mediaTransfer.desktop.js';
@@ -29,15 +31,20 @@ export const {
   },
   cindyMediaBlobStore: {
     resolveSafe: (...args) => cindyMediaBlobStore.resolveSafe(...args),
-    deleteBlobFile: (...args) => cindyMediaBlobStore.deleteBlobFile(...args),
     mimeForExt: (...args) => cindyMediaBlobStore.mimeForExt(...args),
     supportedMime: (...args) => cindyMediaBlobStore.supportedMime(...args),
   },
   cindyMediaLedger: {
     removeRefById: (...args) => cindyMediaLedger.removeRefById(...args),
-    deleteZeroRefBlobRecord: (...args) => cindyMediaLedger.deleteZeroRefBlobRecord(...args),
   },
-  ingestMedia: (...args) => ingestMedia(...args),
+  ingestMedia: async params => {
+    const db = getDbClient().drizzle;
+    const written = await ingestMedia(params, db);
+    return { ...written, releaseStagedRef: async (refId: string) => {
+      await cindyMediaLedger.removeRefById(refId, db);
+      await recycleRolledBackBlob(written.hash, db);
+    } };
+  },
   isRemoteAttachmentRef: (value): value is string => isRemoteAttachmentRef(value),
   parseRemoteAttachmentRef: (...args) => parseRemoteAttachmentRef(...args),
   materializeRemoteAttachment: (...args) => materializeRemoteAttachment(...args),

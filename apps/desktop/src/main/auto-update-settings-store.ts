@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { parseAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
@@ -10,11 +11,16 @@ import {
 } from './maker-host/override-settings-file.js';
 
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
+import { parseScheduledRelaunch, type ScheduledRelaunchSetting } from '../shared/scheduledRelaunch.js';
 
 const log = desktopMakerLogger.child('auto-update-settings-store');
 
 function isSettingAutoUpdateWindow(value: unknown): boolean {
   return value === null || parseAutoUpdateWindow(value) !== null;
+}
+
+function isSettingScheduledRelaunch(value: unknown): boolean {
+  return value === null || parseScheduledRelaunch(value) !== null;
 }
 
 export function inspectAutoUpdateSettings() {
@@ -26,6 +32,7 @@ export function inspectAutoUpdateSettings() {
       validateOptionalSettingsFields(raw, {
         autoRelaunchOnIdle: isSettingBoolean,
         autoUpdateWindow: isSettingAutoUpdateWindow,
+        scheduledRelaunch: isSettingScheduledRelaunch,
       }),
   });
 }
@@ -33,15 +40,20 @@ export function inspectAutoUpdateSettings() {
 export interface AutoUpdateSettings {
   autoRelaunchOnIdle: boolean;
   autoUpdateWindow: AutoUpdateWindow | null;
+  scheduledRelaunch: ScheduledRelaunchSetting | null;
 }
 
 const DEFAULTS: AutoUpdateSettings = {
   autoRelaunchOnIdle: false,
   autoUpdateWindow: null,
+  scheduledRelaunch: null,
 };
 
+export const SCHEDULED_RELAUNCH_SETTING_KEY = 'scheduledRelaunch' satisfies keyof AutoUpdateSettings;
+const IDLE_AUTO_UPDATE_KEYS: readonly string[] = ['autoRelaunchOnIdle', 'autoUpdateWindow'] satisfies Array<keyof AutoUpdateSettings>;
+
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'auto-update-settings.json');
+  return path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'auto-update-settings.json');
 }
 
 function normalize(raw: unknown): AutoUpdateSettings {
@@ -57,6 +69,7 @@ function normalize(raw: unknown): AutoUpdateSettings {
         ? r.autoRelaunchOnIdle
         : DEFAULTS.autoRelaunchOnIdle,
     autoUpdateWindow,
+    scheduledRelaunch: parseScheduledRelaunch(r.scheduledRelaunch),
   };
 }
 
@@ -85,10 +98,19 @@ export function writeAutoRelaunchOnIdle(autoRelaunchOnIdle: boolean): void {
   writeAutoUpdateSettings({ autoRelaunchOnIdle });
 }
 
-export function resetAutoUpdateSettings(): AutoUpdateSettings {
-  return store.reset();
+export function isIdleAutoUpdateCustomized(state: OverrideSettingsState<AutoUpdateSettings>): boolean {
+  return state.customizedKeys.some((key) => IDLE_AUTO_UPDATE_KEYS.includes(key));
+}
+
+export function resetIdleAutoUpdateSettings(): void {
+  writeAutoUpdateSettings({
+    autoRelaunchOnIdle: DEFAULTS.autoRelaunchOnIdle,
+    autoUpdateWindow: DEFAULTS.autoUpdateWindow,
+  });
 }
 
 export const __testing = { normalize };
 
-export const autoUpdatePortableSettings = portableOverrideSettings(store);
+export const autoUpdatePortableSettings = portableOverrideSettings(store, {
+  omitKeys: [SCHEDULED_RELAUNCH_SETTING_KEY],
+});

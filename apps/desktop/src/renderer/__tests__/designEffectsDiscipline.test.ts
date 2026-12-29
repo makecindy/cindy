@@ -19,7 +19,7 @@ const SHADOW_REGISTRY: Registry = {
   'components/settings/WorkLouderCodexKeyboardLayout.tsx': { count: 1, reason: '硬件示意图的摇杆帽' },
   'features/cc-agent/lib/runningIndicatorPalette.ts': { count: 3, reason: '光球状态动画的外圈柔光（§2 Orb status palette、§6，2026-12-01 负责人要求；浅色一层、深色两层）' },
   'features/cc-agent/workdir-browse/PdfPreview.tsx': { count: 1, reason: '白色 PDF 页面与浅色底几乎同色，靠阴影分出纸张边界' },
-  'styles/globals.css': { count: 2, reason: '插件评价的五星柔光和入场起始帧（§6 与 exceptions/motion.md）' },
+  'styles/globals.css': { count: 1, reason: '插件评价的五星柔光（§6 与 exceptions/motion.md）' },
 };
 
 const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
@@ -29,6 +29,7 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'components/chat/JumpToBottomChip.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/chat/NewMessageIndicator.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/chat/PlanReviewBubble.tsx': { count: 1, reason: '折叠正文的边缘渐隐遮罩' },
+  'components/chat/SvgOriginalLightbox.tsx': { count: 4, reason: 'SVG 查看原图的透明底棋盘格，不是视觉渐变（同 ImageDiffPreview）' },
   'components/login/LoginControls.tsx': { count: 1, reason: '单色叠加悬停，不是视觉渐变' },
   'components/new-chat/PickerSubTabs.tsx': { count: 1, reason: '模型选择器二级标签单行横滑的左右边缘渐隐遮罩（§2；2026-12-01 用户裁决方案 B）' },
   'components/settings/SubscriptionCapacityStrip.tsx': { count: 1, reason: '「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
@@ -38,6 +39,7 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'features/cc-agent/CCAgentSessionView.tsx': { count: 1, reason: '输入框上方的边缘渐隐' },
   'features/cc-agent/CCAgentSidebarUpper.tsx': { count: 1, reason: '侧栏列表的边缘渐隐遮罩' },
   'features/cc-agent/sidebar/ProjectSettingsDialog.tsx': { count: 1, reason: '项目内置图标的渐变色样（DESIGN.md 渐变与环状动效例外；用户已确认）' },
+  'features/first-run-guide/cindy-3d/Cindy3DOnboarding.css': { count: 6, reason: '3D onboarding 原型的场景光晕与桌面端舞台边缘渐隐（保留同事交付的视觉层）' },
   'features/cc-agent/RolePillDropdown.tsx': { count: 2, reason: '横向滚动两端的边缘渐隐' },
   'features/plugin/plugin-detail-layout.css': { count: 1, reason: '插件图文介绍预览的边缘渐隐遮罩（§2）' },
   'features/cc-agent/lib/runningIndicatorPalette.ts': { count: 1, reason: '设置里光球颜色色块的流光预览（§2 Orb / Pixel Cat status palette，2026-12-01 负责人要求可自定义）' },

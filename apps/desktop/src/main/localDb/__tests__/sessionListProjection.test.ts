@@ -142,6 +142,22 @@ describe('session list SQL preview extract', () => {
     db.close();
   });
 
+  it('skips rewound rows when choosing the preview', () => {
+    const db = openPreviewDb();
+    try {
+      db.prepare('INSERT INTO sessions (id) VALUES (?)').run('s1');
+      const insert = db.prepare(
+        `INSERT INTO messages (id, session_id, role, content, rewind_at, created_at) VALUES (?, 's1', ?, ?, ?, ?)`,
+      );
+      insert.run('kept', 'user', JSON.stringify({ text: 'kept question' }), null, 1);
+      insert.run('rewound', 'assistant', JSON.stringify('rewound reply'), 5, 2);
+
+      expect(db.prepare(extractSql).get('s1')).toEqual({ preview: 'kept question', role: 'user' });
+    } finally {
+      db.close();
+    }
+  });
+
   it('fallback message count is the exact row total', () => {
     const db = openPreviewDb();
     db.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -310,6 +326,34 @@ describe('session list projection backfill SQL', () => {
       { id: 's1', list_preview: 'hello', list_preview_role: 'assistant', list_message_count: 2 },
       { id: 's2', list_preview: 'keep me', list_preview_role: 'user', list_message_count: 1 },
       { id: 's3', list_preview: null, list_preview_role: null, list_message_count: 7 },
+    ]);
+    db.close();
+  });
+
+  it('refreshes an emptied preview without recounting the history and counts only when the count was dropped', () => {
+    const db = openPreviewDb();
+    db.prepare(
+      `INSERT INTO sessions (id, list_preview, list_preview_role, list_message_count)
+       VALUES ('edited', NULL, NULL, 5), ('dropped', NULL, NULL, NULL)`,
+    ).run();
+    const insert = db.prepare(
+      'INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+    );
+    insert.run('e1', 'edited', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('e2', 'edited', 'assistant', JSON.stringify('answer'), 2);
+    insert.run('d1', 'dropped', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('d2', 'dropped', 'message_tombstone', 'null', 2);
+    insert.run('d3', 'dropped', 'assistant', JSON.stringify('answer'), 3);
+
+    db.prepare(SESSION_LIST_PROJECTION_BACKFILL_SQL).run(
+      JSON.stringify([{ id: 'edited' }, { id: 'dropped' }]),
+    );
+
+    expect(
+      db.prepare('SELECT id, list_preview, list_message_count FROM sessions ORDER BY id').all(),
+    ).toEqual([
+      { id: 'dropped', list_preview: 'answer', list_message_count: 3 },
+      { id: 'edited', list_preview: 'answer', list_message_count: 5 },
     ]);
     db.close();
   });

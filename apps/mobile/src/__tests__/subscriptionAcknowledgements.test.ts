@@ -291,3 +291,37 @@ it('does not share a pending release with a new generation, peer or client and r
   await expect(retry()).rejects.toThrow('offline');
   await retry(); expect(failed).toHaveBeenCalledTimes(2);
 });
+
+it('coalesces a subset topic subscription onto a matching in-flight superset ACK', async () => {
+  const scope = {};
+  let finish!: (sent: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+  const acked = new Set<Topic>();
+  const acknowledged: Topic[][] = [];
+  const superset = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => true,
+    generation: () => '1',
+    missing: () => (['sessions', 'session:a'] as Topic[]).filter((t) => !acked.has(t)),
+    send,
+    acknowledge: (topics) => {
+      for (const t of topics) acked.add(t);
+      acknowledged.push([...topics]);
+    },
+  });
+  const subset = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => true,
+    generation: () => '1',
+    missing: () => (['session:a'] as Topic[]).filter((t) => !acked.has(t)),
+    send,
+    acknowledge: (topics) => {
+      for (const t of topics) acked.add(t);
+      acknowledged.push([...topics]);
+    },
+  });
+  expect(send).toHaveBeenCalledTimes(1);
+  finish(true);
+  await Promise.all([superset, subset]);
+  expect(acknowledged).toEqual([['sessions', 'session:a']]);
+});

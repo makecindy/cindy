@@ -57,8 +57,8 @@ export function useSessionResourceCards({
   const enabled = !!deviceId && !isSharedTaskPeer(deviceId) && !!sessionId && !!source;
   const binding = JSON.stringify([owner, deviceId, sessionId, source, i18n.language]);
   const scope = useMemo(
-    () => ({ binding, connected, active, readOnly, running }),
-    [binding, connected, active, readOnly, running],
+    () => ({ binding, connected, active, readOnly }),
+    [binding, connected, active, readOnly],
   );
   const current = useRef(scope);
   current.current = scope;

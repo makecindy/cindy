@@ -1,11 +1,10 @@
+import { withDecodedProjectPaths } from '../directoryProbe.js';
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type { NormalizedMessage, ReadContext, ScanContext, SourceAdapter, SourceListResult, SourceSession } from '../types.js';
 import {
   cleanUserText,
-  decodeDashedPath,
-  dirExistsSync,
   editorGlobalStorageDirs,
   fileExists,
   fileUriToPath,
@@ -102,10 +101,9 @@ function extractBubbleMessages(bubble: Record<string, unknown>, key: string, fal
   return out;
 }
 
-async function list(ctx: ScanContext): Promise<SourceListResult> {
+async function list(ctx: ScanContext, decode: (name: string) => Promise<string | null>): Promise<SourceListResult> {
   const byId = new Map<string, SourceSession>();
   const files = await walkFiles(cursorRoot(ctx.homeDir), (name, full) => name.endsWith('.jsonl') && full.includes(`${path.sep}agent-transcripts${path.sep}`), { maxDepth: 5 });
-  const cwdCache = new Map<string, string | null>();
   let internalCount = 0;
   let unreadableCount = 0;
 
@@ -117,7 +115,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     if (f.size === 0) continue;
     const id = path.basename(f.file, '.jsonl');
     const project = projectOf(f.file);
-    if (!cwdCache.has(project)) cwdCache.set(project, project === 'empty-window' ? null : decodeDashedPath(project, dirExistsSync));
     let title = '';
     let firstAt = 0;
     for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
@@ -136,7 +133,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
       source: 'cursor',
       sourceSessionId: id,
       title,
-      cwd: cwdCache.get(project) ?? null,
+      cwd: project === 'empty-window' ? null : await decode(project),
       createdAt: firstAt || Math.floor(f.mtimeMs),
       updatedAt: Math.floor(f.mtimeMs),
       archived: false,
@@ -294,4 +291,4 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
   }
 }
 
-export const cursorAdapter: SourceAdapter = { id: 'cursor', label: 'Cursor', list, read };
+export const cursorAdapter: SourceAdapter = { id: 'cursor', label: 'Cursor', list: withDecodedProjectPaths(list), read };

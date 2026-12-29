@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 
 const mocks = vi.hoisted(() => ({
   bucket: {
@@ -28,6 +29,10 @@ vi.mock('../detachedSidebarRouting', () => ({
 vi.mock('../sidebarCommands', () => ({
   requestRightSidebarVisibility: vi.fn(),
 }));
+vi.mock('@/lib/sidebarTabWindowState', () => ({
+  ensureSidebarTabWindowsStateReady: vi.fn(async () => ({})),
+  getSidebarTabWindowsState: vi.fn(() => ({})),
+}));
 
 import { ensureSingletonTab, patchTabState, setActiveTab } from '../../store';
 import { routeSidebarCommand } from '../detachedSidebarRouting';
@@ -35,11 +40,32 @@ import { openSubagentsTab } from '../openSubagentsTab';
 import { requestRightSidebarVisibility } from '../sidebarCommands';
 
 describe('openSubagentsTab', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.bucket.tabs = [];
     mocks.bucket.activeTabId = null;
     vi.mocked(routeSidebarCommand).mockResolvedValue('attached');
+  });
+
+  it('sends both focus fields to the window hosting this session’s tab without revealing an empty sidebar', async () => {
+    const focus = vi.fn();
+    vi.stubGlobal('electronAPI', { sidebarTabWindow: { focus } });
+    mocks.bucket.tabs = [{ id: 'popped', kind: 'subagents', state: null }];
+    mocks.bucket.activeTabId = 'popped';
+    vi.mocked(getSidebarTabWindowsState).mockReturnValueOnce({
+      popped: { windowId: 'w1', sessionId: 'session-1', open: true },
+    });
+    await openSubagentsTab('session-1', { focusRunId: 'child', focusProvider: 'acp' });
+    expect(focus).toHaveBeenCalledExactlyOnceWith('popped', {
+      userInitiated: true, statePatch: { selectedRunId: 'child', selectedProvider: 'acp' },
+    });
+    expect(patchTabState).not.toHaveBeenCalled();
+    expect(setActiveTab).not.toHaveBeenCalled();
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
   });
 
   it('opens a focused singleton and carries a harness alias to the durable view', async () => {
@@ -70,6 +96,18 @@ describe('openSubagentsTab', () => {
       sessionId: 'session-1',
       userInitiated: true,
     });
+  });
+
+  it('does not send a selection to another session’s window', async () => {
+    const focus = vi.fn();
+    vi.stubGlobal('electronAPI', { sidebarTabWindow: { focus } });
+    mocks.bucket.tabs = [{ id: 'subagents', kind: 'subagents', state: null }];
+    vi.mocked(getSidebarTabWindowsState).mockReturnValueOnce({
+      subagents: { windowId: 'w2', sessionId: 'session-2', open: true },
+    });
+    await openSubagentsTab('session-1', { focusRunId: 'child', focusProvider: 'acp' });
+    expect(focus).not.toHaveBeenCalled();
+    expect(patchTabState).toHaveBeenCalledWith('session-1', 'subagents', expect.any(Function));
   });
 
   it.each([null, 'files-1'])('preserves session selection %s during silent registration', async (activeId) => {

@@ -21,6 +21,7 @@ import { CINDY_BRIDGE_EXTENSION_SOURCE } from "../cindy-bridge-source.js";
 import { CINDY_SUBAGENT_EXTENSION_SOURCE } from "../cindy-subagent-source.js";
 import { piCacheRouteKey } from '../cache-compatibility.js';
 import * as piSubagentRuns from '../pi-subagent-runs.js';
+import { Session } from "../../../session.js";
 
 const captured = vi.hoisted(() => ({
   args: [] as string[],
@@ -37,6 +38,7 @@ const captured = vi.hoisted(() => ({
     | undefined
   >,
   closes: 0,
+  closeError: undefined as Error | undefined,
   onExit: undefined as
     | undefined
     | ((info: {
@@ -47,6 +49,8 @@ const captured = vi.hoisted(() => ({
   initialModel: undefined as string | undefined,
   runtimeProvider: undefined as string | undefined,
   runtimeModel: undefined as string | undefined,
+  switchSessionProvider: undefined as string | undefined,
+  switchSessionModel: undefined as string | undefined,
   remoteModels: new Map<string, string>(),
   refreshAckMode: 'ok' as 'ok' | 'invalid',
   hasRefreshCommand: true,
@@ -184,16 +188,28 @@ vi.mock("../rpc-client.js", () => {
             !Array.isArray((response.data as { commands?: unknown } | undefined)?.commands)) {
           return { type: 'response', command: 'get_commands', success: true,
             data: { commands: captured.hasRefreshCommand
-              ? [{ name: 'cindy-native-provider-refresh', source: 'extension',
-                sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
-                  'extensions', 'cindy-native-provider-refresh.ts') } }] : [] } };
+              ? [
+                  { name: 'cindy-native-provider-refresh', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                  { name: 'cindy-runtime-settings-reload', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                ] : [] } };
+        }
+        if (response.success && command.type === "prompt"
+            && command.message === "/cindy-runtime-settings-reload") {
+          const file = path.join(String(captured.env.PI_CODING_AGENT_DIR), 'settings.json');
+          const remote = captured.remoteModels.get(file)
+            ?? [...captured.remoteModels].find(([name]) => name.endsWith('/settings.json'))?.[1];
+          this.nativeSettings = JSON.parse(remote ?? readFileSync(file, 'utf8'));
         }
         if (response.success && command.type === "set_model") {
           captured.runtimeProvider = String(command.provider);
           captured.runtimeModel = String(command.modelId);
         } else if (response.success && command.type === "switch_session") {
-          captured.runtimeProvider = captured.initialProvider;
-          captured.runtimeModel = captured.initialModel;
+          captured.runtimeProvider = captured.switchSessionProvider ?? captured.initialProvider;
+          captured.runtimeModel = captured.switchSessionModel ?? captured.initialModel;
         }
         if (response.success && command.type === "get_state") {
           const data = (response.data ?? {}) as Record<string, unknown>;
@@ -219,6 +235,7 @@ vi.mock("../rpc-client.js", () => {
       async close(): Promise<void> {
         this.isClosed = true;
         captured.closes += 1;
+        if (captured.closeError) throw captured.closeError;
       }
     },
   };
@@ -289,11 +306,14 @@ describe("Pi provider-aware model routing", () => {
     captured.onEvent = undefined;
     captured.requestOptions = [];
     captured.closes = 0;
+    captured.closeError = undefined;
     captured.onExit = undefined;
     captured.initialProvider = undefined;
     captured.initialModel = undefined;
     captured.runtimeProvider = undefined;
     captured.runtimeModel = undefined;
+    captured.switchSessionProvider = undefined;
+    captured.switchSessionModel = undefined;
     captured.remoteModels.clear();
     captured.refreshAckMode = 'ok';
     captured.hasRefreshCommand = true;
@@ -365,6 +385,80 @@ describe("Pi provider-aware model routing", () => {
     await restored.close();
   });
 
+  describe('cold subscription routing', () => {
+    const model = 'chatgpt/gpt-6.2-sol';
+    function coldAgent(route: 'missing' | 'absent' | 'failed' | 'retained' | 'alias') {
+      return new PiAgent({
+        auth: {
+          getState: async () => ({ authenticated: true }),
+          triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {},
+          getAuthEnv: async () => ({}),
+        },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+        binaryPath: path.join(agentHome, 'pi'),
+        logger: noopLogger,
+        resolvePiAgentHome: () => agentHome,
+        capabilityAdditions: { availableModels: [] },
+        resolvePiRuntimeModels: () => [],
+        resolvePiRuntimeModelDescriptor: () => route === 'retained' ? {
+          id: model, displayName: 'Retained', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low',
+        } : null,
+        resolvePiGatewayModelApi: () => 'openai-responses',
+        resolvePiNativeProviders: async () => {
+          if (route === 'failed') throw new Error('catalog read failed');
+          return {
+            providers: route === 'missing' || route === 'alias' ? [{
+              id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
+              baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
+              models: [{ id: 'native-sol' }],
+              modelIdAliases: route === 'alias' ? { [model]: 'native-sol' } : undefined,
+            }] : [],
+            env: {},
+          };
+        },
+      });
+    }
+
+    function savedTask(resume: boolean) {
+      const resumeSessionId = resume ? path.join(agentHome, 'saved.jsonl') : undefined;
+      if (resumeSessionId) writeFileSync(resumeSessionId, '{"type":"session","id":"saved"}\n');
+      return { workingDir: cwd, model, resumeSessionId, isNewMakerTask: async () => false };
+    }
+
+    it.each([
+      ['missing', undefined, false], ['missing', undefined, true],
+      ['absent', 'openai', false], ['absent', 'openai', true],
+    ] as const)('prompts before spawn for %s (source %s, resume %s)', async (route, providerId, resume) => {
+      await expect(coldAgent(route).startSession({ ...savedTask(resume), providerId }))
+        .rejects.toThrow("Choose a different model for this task.");
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps the explicit native-source rejection on resume', async () => {
+      await expect(coldAgent('missing').startSession({ ...savedTask(true), providerId: 'openai' }))
+        .rejects.toMatchObject({ message: `Model '${model}' is unavailable in the current Pi catalog.` });
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps explicit gateway selection separate from an unstored source', async () => {
+      await expect(coldAgent('absent').startSession({ ...savedTask(true), providerId: null }))
+        .rejects.toThrow('[PI_GATEWAY_PROTOCOL_UNAVAILABLE]');
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it.each([
+      ['alias', undefined], ['retained', 'openai'], ['failed', undefined], ['failed', 'openai'],
+    ] as const)('preserves %s routing on resume (source %s)', async (route, providerId) => {
+      const task = { ...savedTask(true), providerId };
+      const handle = await coldAgent(route).startSession(task);
+      expect(captured.requests).toContainEqual({ type: 'switch_session', sessionPath: task.resumeSessionId });
+      expect(captured.initialProvider).toBe(route === 'alias' ? 'openai-codex' : 'cindy');
+      expect(captured.initialModel).toBe(route === 'alias' ? 'native-sol' : model);
+      await handle.close();
+    });
+  });
+
   it('projects the upgraded subscription model into the next Pi launch', async () => {
     const oldModel = 'gpt-6.1-sol';
     const newModel = 'gpt-6.2-sol';
@@ -427,6 +521,23 @@ describe("Pi provider-aware model routing", () => {
       expect(new Set(registrations.map(call => call[1])).size).toBe(registrations.length);
     } finally { await handle.close(); }
     expect(release).toHaveBeenCalledTimes(register.mock.calls.length);
+  });
+
+  it("keeps the Pi extension transpile cache off the system temp dir", async () => {
+    const agent = new PiAgent({
+      auth: { getState: async () => ({ authenticated: true, authSource: 'api-key' as const }),
+        triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9' }, binaryPath: path.join(agentHome, 'pi'),
+      logger: noopLogger, resolvePiAgentHome: () => agentHome,
+      resolvePiNativeProviders: async () => ({ providers: [{ id: 'relay', name: 'Relay',
+        baseUrl: 'https://relay.example/v1', api: 'openai-responses' as const,
+        models: [{ id: 'private-sol', supportsFastMode: true }, { id: 'no-fast' }] }], env: {} }),
+    });
+    const handle = await agent.startSession({ sessionId: 'jiti-cache-off-temp', workingDir: cwd,
+      permissionMode: 'bypassPermissions', model: 'private-sol', providerId: 'relay' });
+    try {
+      expect(captured.env.JITI_FS_CACHE).toBe('0');
+    } finally { await handle.close(); }
   });
 
   it("keeps native Fast in the host even when a Full Access shell can rewrite old preference files", async () => {
@@ -3440,6 +3551,55 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("keeps parent-only native auth out of child routes after a live catalog refresh", async () => {
+    const providerId = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const sessionId = "subagent-refresh-native-auth";
+    const authFile = path.join(agentHome, "profile-auth.json");
+    writeFileSync(authFile, "{}", { mode: 0o600 });
+    const gatewayModel: ModelDescriptor = {
+      id: "new-gateway-model",
+      displayName: "New Gateway Model",
+      contextWindow: 200_000,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const deps = byomDeps(async () => ({
+      providers: [{
+        id: providerId,
+        name: "Native fixture",
+        baseUrl: "http://native.test",
+        nativeAuth: { file: authFile, assertCurrent: () => {}, persistSessionAuth: () => {} },
+        inheritModels: true,
+        models: [{ id: model, contextWindow: 200_000 }],
+      }],
+      env: {},
+    }), []);
+    let gatewayModels: ModelDescriptor[] = [];
+    deps.resolvePiRuntimeModels = () => gatewayModels;
+    deps.isNativeProviderSourceConnected = () => true;
+    captured.requestHandler = async (command) => ({
+      success: true,
+      data: command.type === "get_available_models"
+        ? { models: [{ provider: providerId, id: model, contextWindow: 200_000 }] }
+        : command.type === "get_state"
+          ? { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } }
+          : {},
+    });
+    const handle = await new PiAgent(deps).startSession({ sessionId, workingDir: cwd, model, providerId });
+    const readRoutes = (): Record<string, Array<{ provider: string; model: string }>> =>
+      JSON.parse(readFileSync(runtimeFileOf("subagent", sessionId), "utf8")).modelRoutes;
+
+    expect(readRoutes()[model]).toBeUndefined();
+    gatewayModels = [gatewayModel];
+    expect(await handle.previewModelSwitch?.(model, { providerId })).toMatchObject({ action: "refresh" });
+    await handle.setModel!(model, { providerId });
+    const routes = readRoutes();
+    expect(routes[gatewayModel.id]).toEqual([{ provider: "cindy", model: gatewayModel.id }]);
+    expect(routes[model]).toBeUndefined();
+    await handle.close();
+  });
+
   it("fails closed when provider-less aliases are ambiguous", async () => {
     const agent = new PiAgent(
       byomDeps(async () => ({
@@ -6047,6 +6207,89 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
+  it('reapplies the requested physical model after a resumed router selection', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-router-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'cindy-runtime-router';
+    captured.switchSessionModel = 'selected-task';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-router-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      const switchIndex = captured.requests.findIndex(request => request.type === 'switch_session');
+      const reapplyIndex = captured.requests.findIndex(request => request.type === 'set_model');
+      expect(switchIndex).toBeGreaterThanOrEqual(0);
+      expect(reapplyIndex).toBeGreaterThan(switchIndex);
+      expect(captured.requests[reapplyIndex]).toEqual({
+        type: 'set_model', provider: 'native-a', modelId: 'local-model',
+      });
+      expect(captured.runtimeProvider).toBe('native-a');
+      expect(captured.runtimeModel).toBe('local-model');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps a matching resumed physical model without rewriting its history', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-physical-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'native-a';
+    captured.switchSessionModel = 'local-model';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-physical-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      expect(captured.requests.some(request => request.type === 'switch_session')).toBe(true);
+      expect(captured.requests.some(request => request.type === 'set_model')).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps an inherited native model hot when its window relies on Pi compaction defaults', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'pi-native', sourceProviderId: 'native-account', name: 'Inherited', baseUrl: 'http://b.test',
+        inheritModels: true, modelIdAliases: { 'catalog-alias': 'catalog-model' },
+        models: [{ id: 'catalog-model', wireId: 'wire-model' }] },
+    ], env: {} }));
+    captured.requestHandler = async (command) => {
+      if (command.type === 'get_available_models') return { success: true, data: { models: [
+        { provider: 'pi-native', id: 'wire-model', contextWindow: 400_000 },
+      ] } };
+      return { success: true, data: command.type === 'get_state'
+        ? { sessionFile: '/mock/s.jsonl', model: { contextWindow: 400_000 } }
+        : {} };
+    };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'inherited-default-compaction', workingDir: cwd,
+      model: 'catalog-alias', providerId: 'native-account',
+    });
+    try {
+      const settings = JSON.parse(readFileSync(
+        path.join(captured.env.PI_CODING_AGENT_DIR!, 'settings.json'), 'utf8',
+      )) as { compaction?: { reserveTokens?: number; modelOverrides?: Record<string, unknown> } };
+      expect(settings.compaction?.reserveTokens).toBeUndefined();
+      expect(settings.compaction?.modelOverrides?.['cindy-runtime-router/selected-task']).toBeUndefined();
+      expect(await handle.previewModelSwitch?.('catalog-alias', { providerId: 'native-account' }))
+        .toMatchObject({ action: 'hot', targetContextWindow: 400_000 });
+      expect(await handle.requiresModelSwitchRebuild?.('catalog-alias', { providerId: 'native-account' }))
+        .toBe(false);
+      await handle.setModel!('catalog-alias', { providerId: 'native-account' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps a learned inherited window below a later Cindy working-window override', async () => {
     let workingWindow: number | undefined;
     const deps = byomDeps(async () => ({ providers: [
@@ -7261,6 +7504,484 @@ describe("Pi provider-aware model routing", () => {
     },
   );
 
+  it("refuses a queued extra directory after the original writer retires", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-extra-dirs", workingDir: cwd, model: "local-model", permissionMode: "ask",
+    });
+    try {
+      const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+      const previous = readFileSync(file, "utf8");
+      let active = true;
+      const assertCurrent = () => { if (!active) throw Error("writer retired"); };
+      const writes = vi.spyOn(fs, "writeFile");
+      try {
+        const update = handle.setExtraDirs!(["/refs/new"], null, undefined, { assertCurrent });
+        active = false;
+        await expect(update).rejects.toThrow("writer retired");
+        active = true;
+        const change = handle.setExtraDirs!(["/refs/rollback"], null, undefined, { rollback: true, assertCurrent });
+        const mode = handle.setPermissionMode!("auto");
+        active = false;
+        await Promise.all([change, mode].map(write => expect(write).rejects.toThrow("writer retired")));
+        expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(0);
+        expect(readFileSync(file, "utf8")).toBe(previous);
+      } finally { writes.mockRestore(); }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("restores the permission file when a lease retires during a write with a queued generation", async () => {
+    const handle = await new PiAgent({
+      ...byomDeps(async () => ({ providers: [], env: {} })),
+      spawnPiSubagentRunner: undefined,
+    }).startSession({
+      sessionId: "lease-permission-rollback", workingDir: cwd, model: "local-model", extraDirs: ["/refs/previous"],
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile").mockImplementationOnce(async (...args) => {
+      await writeFile(...args);
+      queued = expect(handle.setPermissionMode!("auto")).rejects.toThrow("writer retired");
+      active = false;
+    });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], "/refs/rejected", undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("writer retired");
+      await queued;
+      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(2);
+      expect(readFileSync(file, "utf8")).toBe(previous);
+      expect(captured.closes).toBe(0);
+      await handle.setPermissionMode!("auto");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...JSON.parse(previous), mode: "auto" });
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("rolls back to the last persisted generation even when it finished with a newer write queued", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-persisted", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        queued = expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+          assertCurrent: () => { if (!active) throw Error("writer retired"); },
+        })).rejects.toThrow("writer retired");
+      })
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      });
+    try {
+      await handle.setExtraDirs!(["/refs/previous"], "/refs/previous");
+      await queued;
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        readOnlyRoots: ["/refs/previous"], libraryRoot: "/refs/previous",
+      });
+      await handle.setPermissionMode!("auto");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        mode: "auto", readOnlyRoots: ["/refs/previous"], libraryRoot: "/refs/previous",
+      });
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it.each(["subagent publish failed", "writer retired"])("restores subagent permissions and stops owned runs on %s", async (failure) => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-subagent-permission-rollback", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(1);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-subagent-permission-rollback",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        if (failure === "subagent publish failed") throw Error(failure);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow(failure);
+      const [root, , runtimeOwnerId] = publish.mock.calls[0]!;
+      expect(publish).toHaveBeenNthCalledWith(2, root, JSON.parse(previous), runtimeOwnerId);
+      expect(stopRuns).toHaveBeenCalledWith(root, "owned-task", "stop", { runtimeOwnerId });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("closes Pi and blocks queued and future permission writes when rollback fails", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-rollback-failed", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        queued = expect(handle.setExtraDirs!(["/refs/newer"])).rejects.toThrow("Pi permission rollback failed");
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback failed",
+        errors: [new Error("writer retired"), new Error("rollback disk unavailable")],
+      });
+      await queued;
+      await expect(handle.setPermissionMode!("auto")).rejects.toThrow("Pi permission rollback failed");
+      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(2);
+      expect(existsSync(file)).toBe(false);
+      expect(captured.closes).toBe(1);
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("reports a failed Pi shutdown and unstopped subagent runs after rollback fails", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-shutdown-failed", workingDir: cwd, model: "local-model",
+    });
+    const writeFile = fs.writeFile;
+    let active = true;
+    const closeError = new Error("remote daemon session may still be running");
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    const stopRuns = vi.spyOn(piSubagentRuns, "stopPiSubagentRunsForAccountBoundary").mockResolvedValue(false);
+    captured.closeError = closeError;
+    try {
+      const failure = await handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      }).then(() => undefined, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(AggregateError);
+      if (!(failure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(failure.message).toBe("Pi permission rollback failed and shutdown did not complete");
+      expect(failure.errors).toEqual([
+        new Error("writer retired"), new Error("rollback disk unavailable"),
+        closeError, new Error("Pi subagent runs did not stop"),
+      ]);
+      expect(stopRuns).toHaveBeenCalledTimes(1);
+      await expect(handle.setPermissionMode!("auto")).rejects.toBe(failure);
+    } finally {
+      captured.closeError = undefined;
+      writes.mockRestore();
+      stopRuns.mockRestore();
+      await handle.close().catch(() => undefined);
+    }
+  });
+
+  it("reports owned subagent runs that cannot be stopped after a successful rollback", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-failed", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const stopError = new Error("subagent control unavailable");
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockRejectedValue(stopError);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-failed",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback could not stop subagent runs",
+        errors: [new Error("writer retired"), stopError],
+      });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("reports owned subagent runs that return zero stop receipts while still active", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-zero", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(0);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-zero",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback could not stop subagent runs",
+        errors: [new Error("writer retired"), new Error("Pi subagent run owned-run did not confirm stop")],
+      });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("accepts a zero stop receipt when the owned subagent run already reached a terminal state", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-terminal", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(0);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns
+          .mockResolvedValueOnce([{
+            version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-terminal",
+            runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+          }])
+          .mockResolvedValueOnce([{
+            version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-terminal",
+            runtimeOwnerId, runnerInstanceId: "runner", state: "completed", startedAt: 1, updatedAt: 2, tasks: [],
+          }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("writer retired");
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("isolates local successor permission files when a retiring handle deletes its own file on rollback failure", async () => {
+    const start = () => new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-successor", workingDir: cwd, model: "local-model",
+    });
+    const retiring = await start();
+    const retiringFile = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const successor = await start();
+    const successorFile = captured.env.CINDY_PI_PERMISSION_FILE!;
+    expect(successorFile).not.toBe(retiringFile);
+    const successorContent = readFileSync(successorFile, "utf8");
+    const writeFile = fs.writeFile;
+    let active = true;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    try {
+      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("Pi permission rollback failed");
+      expect(existsSync(retiringFile)).toBe(false);
+      expect(readFileSync(successorFile, "utf8")).toBe(successorContent);
+      expect(captured.closes).toBe(1);
+    } finally {
+      writes.mockRestore();
+      await successor.close();
+      await retiring.close();
+    }
+  });
+
+  it("uses a deterministic remote permission file path and atomic CAS rollback/delete so retiring handles never touch a successor", async () => {
+    const files = new Map<string, string>();
+    const removed: string[] = [];
+    const remoteEnvs: Array<Record<string, string | undefined>> = [];
+    const remoteStub: import("../transport.js").PiTransport = {
+      writeLine: async () => {}, onLine: () => () => {}, onStderr: () => () => {}, onClose: () => () => {},
+      close: async () => {}, pid: 4321, isClosed: () => false, remoteBinaryPath: "/remote/pi",
+      killRemoteSession: async () => {},
+    };
+    let afterPermissionWrite: ((file: string, content: string, expectedWriter?: string) => Promise<void> | void) | undefined;
+    let failPermissionWrite: ((file: string, content: string, expectedWriter?: string) => Error | undefined) | undefined;
+    let failPermissionRm: ((file: string, expectedWriter: string) => Error | undefined) | undefined;
+    const readWriter = (file: string): unknown => {
+      const raw = files.get(file);
+      if (raw === undefined) return undefined;
+      try {
+        return (JSON.parse(raw) as { _writer?: unknown })._writer;
+      } catch {
+        return undefined;
+      }
+    };
+    const fileOps = {
+      mkdirp: async () => {},
+      writeFile: async (file: string, content: string) => {
+        files.set(file, content);
+      },
+      writeFileAtomic: async (file: string, content: string, opts?: { mode?: number; expectedWriter?: string }) => {
+        const writeError = failPermissionWrite?.(file, content, opts?.expectedWriter);
+        if (writeError) throw writeError;
+        if (opts?.expectedWriter !== undefined && readWriter(file) !== opts.expectedWriter) {
+          return false;
+        }
+        files.set(file, content);
+        await afterPermissionWrite?.(file, content, opts?.expectedWriter);
+        return true;
+      },
+      rmFileIfWriterMatches: async (file: string, expectedWriter: string) => {
+        const rmError = failPermissionRm?.(file, expectedWriter);
+        if (rmError) throw rmError;
+        if (readWriter(file) !== expectedWriter) return false;
+        removed.push(file);
+        files.delete(file);
+        return true;
+      },
+      stat: async (file: string) => file.includes("/perm-") ? (files.has(file) ? { isFile: true } : null) : { isFile: true },
+      rm: async (file: string) => {
+        removed.push(file);
+        files.delete(file);
+      },
+      listDir: async () => [],
+      readFile: async (file: string) => {
+        const content = files.get(file);
+        if (content === undefined) throw new Error(`missing ${file}`);
+        return content;
+      },
+      sha256File: async () => { throw new Error("Unexpected remote file hash"); },
+    };
+    const base = byomDeps(async () => ({ providers: [], env: {} }));
+    const start = () => new PiAgent({
+      ...base,
+      runtimeConfig: { ...base.runtimeConfig, remoteEndpoint: "https://gateway.example.test" },
+      resolveRemotePiBinaryPath: async () => "/remote/pi",
+      getRemotePiTransport: async (_hostId, opts) => {
+        remoteEnvs.push({ ...(opts.env ?? {}) });
+        return remoteStub;
+      },
+      getRemotePiFileOps: () => fileOps,
+    }).startSession({
+      sessionId: "remote-permission-owner", workingDir: cwd, model: "local-model",
+      permissionMode: "auto", remoteHostId: "remote-host",
+    });
+    const retiring = await start();
+    const retiringFile = remoteEnvs[0]!.CINDY_PI_PERMISSION_FILE!;
+    const successorHandle = await start();
+    const successorFile = remoteEnvs[1]!.CINDY_PI_PERMISSION_FILE!;
+    expect(successorFile).toBe(retiringFile);
+    expect(remoteEnvs[1]).toEqual(remoteEnvs[0]);
+    expect(retiringFile).toContain(remoteEnvs[0]!.CINDY_PI_PERMISSION_HASH!);
+    let active = true;
+    const retire = { assertCurrent: () => { if (!active) throw Error("writer retired"); } };
+    let tightenedSuccessor = "";
+    afterPermissionWrite = async (target, _content, expectedWriter) => {
+      if (target !== retiringFile || expectedWriter !== undefined) return;
+      afterPermissionWrite = undefined;
+      await successorHandle.setPermissionMode!("ask");
+      tightenedSuccessor = files.get(successorFile)!;
+      active = false;
+    };
+    try {
+      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, retire)).rejects.toThrow("writer retired");
+      expect(JSON.parse(tightenedSuccessor).mode).toBe("ask");
+      expect(files.get(successorFile)).toBe(tightenedSuccessor);
+      expect(removed).not.toContain(successorFile);
+
+      active = true;
+      const rollbackWriteError = new Error("remote rollback write failed");
+      afterPermissionWrite = async (target, _content, expectedWriter) => {
+        if (target !== retiringFile || expectedWriter !== undefined) return;
+        afterPermissionWrite = undefined;
+        await successorHandle.setPermissionMode!("ask");
+        tightenedSuccessor = files.get(successorFile)!;
+        active = false;
+      };
+      failPermissionWrite = (target, _content, expectedWriter) => (
+        target === retiringFile && expectedWriter !== undefined ? rollbackWriteError : undefined
+      );
+      const successorSafeFailure = await retiring.setExtraDirs!(["/refs/rejected-2"], null, undefined, retire)
+        .then(() => undefined, (error: unknown) => error);
+      expect(successorSafeFailure).toBeInstanceOf(AggregateError);
+      if (!(successorSafeFailure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(successorSafeFailure.message).toBe("Pi permission rollback failed");
+      expect(successorSafeFailure.errors).toEqual([new Error("writer retired"), rollbackWriteError]);
+      expect(files.get(successorFile)).toBe(tightenedSuccessor);
+      expect(removed).not.toContain(successorFile);
+      await successorHandle.close();
+
+      const solo = await start();
+      let soloActive = true;
+      const soloRetire = { assertCurrent: () => { if (!soloActive) throw Error("writer retired"); } };
+      const rmError = new Error("remote rm failed (exit 1)");
+      afterPermissionWrite = (target, _content, expectedWriter) => {
+        if (target === retiringFile && expectedWriter === undefined) soloActive = false;
+      };
+      failPermissionWrite = (target, _content, expectedWriter) => (
+        target === retiringFile && expectedWriter !== undefined ? rollbackWriteError : undefined
+      );
+      failPermissionRm = (target) => target === retiringFile ? rmError : undefined;
+      const rmFailure = await solo.setExtraDirs!(["/refs/rejected-3"], null, undefined, soloRetire)
+        .then(() => undefined, (error: unknown) => error);
+      expect(rmFailure).toBeInstanceOf(AggregateError);
+      if (!(rmFailure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(rmFailure.message).toBe("Pi permission rollback failed and shutdown did not complete");
+      expect(rmFailure.errors).toEqual([new Error("writer retired"), rollbackWriteError, rmError]);
+      await solo.close();
+    } finally {
+      afterPermissionWrite = undefined;
+      failPermissionWrite = undefined;
+      failPermissionRm = undefined;
+      await retiring.close();
+    }
+  });
+
   it("projects only the persisted task library grant into native read context", async () => {
     const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
       sessionId: "library-native-context", workingDir: cwd, model: "local-model", permissionMode: "ask",
@@ -7540,7 +8261,7 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  it.each(['413', 'gateway-400', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
+  it.each(['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'item-limit-cindy-output', 'item-limit-cindy-mismatch', 'item-limit-responses-output', 'item-limit-output', 'item-limit-other-400', 'item-limit-nothing-to-compact', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
     'prepares an identity-bound Pi retry without duplicating accepted input: %s', async mode => {
       let navigated = false;
       const controller = new AbortController();
@@ -7557,8 +8278,15 @@ describe("Pi provider-aware model routing", () => {
             { entry: { id: 'accepted', parentId: 'parent', type: 'message', message: { role: 'user' } }, children: [
               { entry: { id: 'failure', parentId: 'accepted', type: 'message', message: {
                 role: 'assistant', stopReason: 'error',
-                content: mode === 'output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                content: mode === 'output' || mode === 'item-limit-output' || mode === 'item-limit-responses-output' || mode === 'item-limit-cindy-output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                ...(mode.startsWith('item-limit-cindy') ? { provider: mode === 'item-limit-cindy-mismatch' ? 'native-a' : 'cindy' } : {}),
                 errorMessage: mode === 'other-error' ? 'network error'
+                : mode.startsWith('item-limit-cindy') ? 'cindy API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-json' || mode === 'item-limit-output' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1","param":"","type":"BadRequest"}'
+                : mode === 'item-limit-text' || mode === 'item-limit-nothing-to-compact' ? 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1'
+                : mode === 'item-limit-responses' || mode === 'item-limit-responses-output' ? 'OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-azure' ? 'Azure OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-other-400' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: expected string","type":"BadRequest"}'
                 : mode === 'gateway-400' ? '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216","type":"BadRequest.TooLarge"}}'
                 : '413 length limit exceeded',
               } }, children: mode === 'settings-changed' ? [{
@@ -7588,7 +8316,7 @@ describe("Pi provider-aware model routing", () => {
         if (command.type === 'compact' && mode === 'cancelled-after-compaction') {
           controller.abort();
         }
-        if (command.type === 'compact' && mode === 'nothing-to-compact') {
+        if (command.type === 'compact' && (mode === 'nothing-to-compact' || mode === 'item-limit-nothing-to-compact')) {
           return { success: false, error: 'Nothing to compact' };
         }
         return { success: true, data: {} };
@@ -7599,9 +8327,9 @@ describe("Pi provider-aware model routing", () => {
       const promise = handle.send({ type: 'user', content: 'same input' }, {
         retryTranscriptUserEntryId: 'accepted', signal: controller.signal,
       });
-      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact'].includes(mode);
+      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact', 'item-limit-nothing-to-compact'].includes(mode);
       const cancelled = ['compaction-cancelled', 'cancelled-after-compaction'].includes(mode);
-      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'oversized-after-tree'].includes(mode);
+      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'item-limit-output', 'item-limit-responses-output', 'item-limit-cindy-output', 'oversized-after-tree'].includes(mode);
       if (mode === 'oversized-after-tree') await expect(promise).rejects.toThrow('RPC response exceeded 16 MiB and was discarded.');
       else if (needsRollover) await expect(promise).rejects.toThrow('PI_REQUEST_BODY_RECOVERY_EXHAUSTED');
       else if (cancelled) await expect(promise).rejects.toThrow('cancelled before acceptance');
@@ -7609,7 +8337,7 @@ describe("Pi provider-aware model routing", () => {
       else await promise;
       expect(captured.requests.filter(r => r.type === 'prompt' && r.message === 'same input')).toHaveLength(blocked ? 0 : 1);
       expect(captured.requests.filter(r => r.type === 'compact')).toHaveLength(
-        needsRollover || cancelled || ['413', 'gateway-400', 'settings-changed'].includes(mode) ? 1 : 0,
+        needsRollover || cancelled || ['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'settings-changed'].includes(mode) ? 1 : 0,
       );
       expect(handle.getUsageSnapshot?.().needsRollover === true).toBe(
         needsRollover,
@@ -7803,6 +8531,36 @@ describe("Pi provider-aware model routing", () => {
     expect(handle.getExecutionPlanMode!()).toBe(false);
     expect(captured.requests.some((request) => request.message === "/plan")).toBe(false);
     await handle.close();
+  });
+
+  it.each(["armed", "snapshot"])("distinguishes a completed Pi plan turn from the next selection (%s)", async source => {
+    installPlanModeExtension();
+    const agent = new PiAgent(byomDeps(async () => ({ providers: [], env: {} })));
+    const handle = await agent.startSession({ sessionId: "plan-settled", workingDir: cwd, model: "local-model" });
+    const session = new Session({ id: "plan-settled", agentKind: "pi", workDir: cwd, handle,
+      capabilities: agent.capabilities, logger: noopLogger, turnStallMs: 0 });
+    try {
+      await session.setPlanMode(true);
+      if (source === "snapshot") await session.setPlanMode(false);
+      await session.send("plan this", source === "snapshot" ? { planMode: true } : undefined);
+      captured.onEvent?.({ type: "agent_start" });
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_end", messages: [] });
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_settled" });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal().kind).toBe("done"));
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(true);
+      await session.send("next message");
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+    } finally {
+      await session.close();
+    }
   });
 
   it("keeps a consumed plan snapshot active when a late checkbox clear arrives", async () => {

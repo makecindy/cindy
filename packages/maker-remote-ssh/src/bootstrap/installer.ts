@@ -8,6 +8,7 @@ import {
   SELECT_DOWNLOADER_SH,
   BUNDLED_NODE_VERSION,
   NODE_DIST_BASE_URL_DEFAULT,
+  NPM_RENAME_CONFLICT,
   PROBE_BUNDLED_NODE_SH,
   VERIFY_CODEX_LAYOUT_SH,
   REMOTE_SERVER_SCHEMA_VERSION,
@@ -38,6 +39,7 @@ export interface InstallResult extends ProbeResult {
 }
 
 export interface RemoteAgentInstallOptions {
+  automaticClaudeInstall?: boolean;
   copyCodexLogin?: boolean;
   missingCodexOnly?: boolean;
 }
@@ -76,6 +78,9 @@ export type InstallProgressEvent =
 
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
+const claudeRenameConflicts = new WeakMap<Pick<RemoteHost, 'exec'>, {
+  retryAt: number; installDir: string; nodeVersion: string | null; message: string;
+}>();
 
 const PI_PROBE_SH = String.raw`#!/usr/bin/env bash
 set -u
@@ -153,6 +158,15 @@ printf 'INSTALL_LOG sha256 ok\n'
 rm -rf "$TMP/extract"
 mkdir -p "$TMP/extract"
 tar xzf "$TMP/pi.tgz" -C "$TMP/extract" || { printf 'ERROR extract failed\n'; rm -rf "$TMP"; exit 7; }
+CANDIDATE="$TMP/extract/pi/pi"
+if ! chmod +x "$CANDIDATE" || ! V="$("$CANDIDATE" --version 2>/dev/null)"; then
+  printf 'ERROR pi startup failed\n'; rm -rf "$TMP"; exit 7
+fi
+V="$(printf '%s\n' "$V" | head -1)"
+V_LAST="${'$'}{V##* }"
+if [ "$V_LAST" != "$PI_VERSION" ] && [ "$V_LAST" != "v$PI_VERSION" ]; then
+  printf 'ERROR unexpected pi version\n'; rm -rf "$TMP"; exit 7
+fi
 # 原子换位(轮 42 P1 codex-connector):先删旧再 mv 会在 mv 失败时把正在用的
 # 旧版删掉, 远端 Pi 会话全挂。旧目录先改名保留(同 FS 瞬时), 新目录就位
 # 失败则回滚 —— 任何一步失败旧版都完好。
@@ -162,9 +176,7 @@ fi
 mv "$TMP/extract/pi" "$INSTALL_DIR/pi" || { printf 'ERROR move failed\n'; rm -rf "$TMP"; [ -d "$INSTALL_DIR/pi.old-$$" ] && mv "$INSTALL_DIR/pi.old-$$" "$INSTALL_DIR/pi"; exit 7; }
 rm -rf "$INSTALL_DIR/pi.old-$$"
 rm -rf "$TMP"
-chmod +x "$INSTALL_DIR/pi/pi"
 touch "$INSTALL_DIR/.installed-pi"
-V="$("$INSTALL_DIR/pi/pi" --version 2>/dev/null | head -1 || true)"
 printf 'INSTALL_DONE\n'
 printf 'READY %s\n' "$V"
 exit 0
@@ -275,11 +287,20 @@ export async function installRemoteAgent(
   getProxySetup?: () => Promise<string>,
   options?: RemoteAgentInstallOptions,
 ): Promise<InstallResult> {
-  if (getProxySetup) {
+  const conflict = agentKind === 'claude-code' && options?.automaticClaudeInstall
+    ? claudeRenameConflicts.get(host) : undefined;
+  const coolingDown = conflict && Date.now() < conflict.retryAt;
+  if (getProxySetup || coolingDown) {
     const probe = await probeRemoteAgent(host, agentKind);
     if (probe.installed && probe.installedVersion) {
+      if (agentKind === 'claude-code') claudeRenameConflicts.delete(host);
       onEvent({ kind: 'ready', version: probe.installedVersion });
       return { ...probe, ready: true };
+    }
+    if (coolingDown && !probe.error && probe.nodeReady && probe.installDir === conflict.installDir &&
+        probe.nodeVersion === conflict.nodeVersion) {
+      onEvent({ kind: 'error', message: conflict.message });
+      return { ...probe, ready: false, error: conflict.message };
     }
   }
   const proxySetup = await getProxySetup?.() ?? '';
@@ -311,6 +332,17 @@ export async function installRemoteAgent(
   }
 
   const ready = result.exitCode === 0 && state.installed;
+  if (agentKind === 'claude-code') {
+    const message = state.error;
+    if (result.exitCode === 4 && message &&
+        /^npm install failed \(exit \d{1,3}\): (.+)$/.exec(message)?.[1] === NPM_RENAME_CONFLICT) {
+      claudeRenameConflicts.set(host, {
+        retryAt: Date.now() + 60_000, installDir: state.installDir, nodeVersion: state.nodeVersion, message,
+      });
+    } else {
+      claudeRenameConflicts.delete(host);
+    }
+  }
   if (!ready && !state.error) {
     state.error = result.stderr.trim() || `install exited ${result.exitCode}`;
     onEvent({ kind: 'error', message: state.error });
@@ -322,7 +354,7 @@ export async function installRemoteAgent(
 }
 
 export async function uninstallRemoteAgent(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   agentKind: RemoteAgentKind,
 ): Promise<void> {
   const kind: RemoteAgentKind = agentKind === 'codex' ? 'codex' : agentKind === 'pi' ? 'pi' : 'claude-code';
@@ -458,7 +490,7 @@ export interface CodexAuthState {
   remoteMtime: string | null;
 }
 
-export async function checkRemoteCodexAuth(host: RemoteHost): Promise<CodexAuthState> {
+export async function checkRemoteCodexAuth(host: Pick<RemoteHost, 'exec'>): Promise<CodexAuthState> {
   const script = String.raw`#!/usr/bin/env bash
 set -u
 F="$HOME/.xdt-server/v1/codex-home/auth.json"
@@ -487,7 +519,7 @@ printf 'EXISTS %s\n' "$M"
 }
 
 export async function pushRemoteCodexAuth(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   authJsonContent: string,
 ): Promise<void> {
   if (!authJsonContent.trim()) {
@@ -500,9 +532,11 @@ F="$DIR/auth.json"
 mkdir -p "$DIR"
 chmod 700 "$DIR" 2>/dev/null || true
 # Atomic write via tmp + rename — never have a half-written auth.json on disk.
-TMP="$F.xdt-tmp-$$"
+umask 077
+TMP=$(mktemp "$DIR/.auth.XXXXXXXX")
+trap 'rm -f "$TMP"' EXIT
 cat > "$TMP"
-chmod 600 "$TMP"
+[ "$(wc -c < "$TMP")" -eq ${Buffer.byteLength(authJsonContent, 'utf8')} ]
 mv "$TMP" "$F"
 printf 'OK\n'
 `;

@@ -12,6 +12,7 @@ import {
   localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
+  precheckDescription,
   scheduleFailureDetails,
   type ScheduleMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
@@ -88,20 +89,23 @@ function FailedScheduleNotice({
   if (dismissedRun && compareFailedScheduleRuns(dismissedRun, latestFailedRun) >= 0) return null;
 
   const dismiss = () => {
+    setDismissedRun(latestFailedRun);
     try {
       if (prefix) dismissScheduleFailure(prefix, latestFailedRun);
     } catch {
+      return;
     }
-    setDismissedRun(latestFailedRun);
   };
 
   const missingPlugin = latestFailedRun.failureKind === 'precheck' ? latestFailedRun.missingPlugin : undefined;
   const key = scheduleFailureMessageKey(latestFailedRun);
   const messageKey = key === 'precheck' && latestFailedRun.preRunBlocked === true ? 'preRunBlocked' : key;
   const subscriptionMessage = localizeScheduleSubscriptionError(latestFailedRun, t, locale);
-  const message = subscriptionMessage ?? t(`chat.unreadFailedScheduleBanner.${messageKey}`,
-    scheduleFailureMessageParams(latestFailedRun, locale));
+  const message = subscriptionMessage ?? (messageKey === 'modelAccessDenied'
+    ? t('chat.errorBanner.modelAccessDenied')
+    : t(`chat.unreadFailedScheduleBanner.${messageKey}`, scheduleFailureMessageParams(latestFailedRun, locale)));
 
+  const description = precheckDescription(latestFailedRun, failures => t('chat.unreadFailedScheduleBanner.checkStreak', { failures }));
   const canResolveWithAi =
     allowAiResolve && inRouter && !remote && !missingPlugin && Boolean(latestFailedRun.errorMsg || latestFailedRun.scheduleId);
 
@@ -112,6 +116,7 @@ function FailedScheduleNotice({
       data-testid="unread-failed-schedule-banner"
       data-banner-kind="unread-failed-schedule"
       message={message}
+      description={description && <span className="whitespace-pre-line break-words">{description}</span>}
       actions={
         missingPlugin && !remote ? (
           <MissingPluginAction plugin={missingPlugin} onReady={dismiss} />
@@ -147,7 +152,10 @@ function ResolveWithAiAction({
     openAutomationAiResolve({
       failures: [
         {
+          deviceId: null,
           scheduleId: latestFailedRun.scheduleId,
+          scheduleName: latestFailedRun.scheduleName,
+          precheckContext: latestFailedRun.precheckContext,
           runId: latestFailedRun.runId,
           firedAt: latestFailedRun.firedAt,
           finishedAt: latestFailedRun.finishedAt,

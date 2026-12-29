@@ -32,23 +32,30 @@ export interface SchedulerMcpSessionCtx {
   workingDir: string;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
   sessionId?: string;
+  sessionInstanceId?: string;
   vendorOptions?: Record<string, unknown>;
   hostCaller?: LiziMcpSessionContext['hostCaller'];
 }
 
-const D_LIST_TOOLS =
+const SCHEDULER_LOCAL_ONLY =
+  '定时任务工具仅作用于本机：当前宿主尚不支持作为发起端查询或操作其它电脑上的定时任务，重连或升级其它电脑均无效';
+
+const describeListTools = (crossDevice: boolean): string =>
   '只读查询 cindy_scheduler 的工具元数据，不创建或运行调度、不发送通知。工具发现本身不需要创建调度的授权。' +
-  '定时任务保存在各自的电脑上：工具默认只作用于本机，查询与管理其它电脑上的定时任务须传 device。' +
+  (crossDevice
+    ? '定时任务保存在各自的电脑上：工具默认只作用于本机，查询与管理其它电脑上的定时任务须传 device。'
+    : `${SCHEDULER_LOCAL_ONLY}。`) +
   '不传 category → 返回类目、用途与作用范围、工具数量。' +
   '传 category=scheduler → 返回该类目下每个工具的名称和简介。' +
   '获取工具名后用 call_tool({name, args}) 执行；用 list_tools({name}) 可读取完整参数 schema。';
 
-const D_CALL_TOOL =
+const describeCallTool = (crossDevice: boolean): string =>
   '调用 cindy_scheduler 中的某个具体工具。先用 list_tools 拿工具名 + 简介，再用本工具执行。' +
   '错误码：' +
   '`SCHEDULER_NOT_READY` = scheduler 未启动（用户登出或切账号窗口期），可重试或提示用户登录；' +
   '`NOT_FOUND` = 指定 schedule id 在所查的电脑上不存在；' +
-  '`REMOTE_*` / `DEVICE_*` = 目标电脑离线、未开启远程控制、版本不支持或超时，按 code 如实报告；`REMOTE_TIMEOUT` / `REMOTE_RESULT_UNKNOWN` 的写操作可能已生效，先查询再决定是否重试；' +
+  (crossDevice ? '`REMOTE_*` / `DEVICE_*` = 目标电脑离线、未开启远程控制、版本不支持或超时，按 code 如实报告；`REMOTE_TIMEOUT` / `REMOTE_RESULT_UNKNOWN` 的写操作可能已生效，先查询再决定是否重试；'
+    : '`REMOTE_UNSUPPORTED` = 当前宿主尚不支持作为发起端操作其它电脑，重连或升级目标电脑均无效；') +
   '`INVALID_PARAMS` = 参数格式错（cron / timezone / 字段缺失等），按 message 修正；' +
   '`INVALID_ARGS` = zod schema 校验失败（首次返回参数 schema）；' +
   '`INTERNAL` = 其他底层错。';
@@ -62,13 +69,14 @@ export const SCHEDULER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[numb
 
 function registerListToolsEntry(
   server: McpServer,
-  registry: SchedulerToolRegistry,
+  getRegistry: () => SchedulerToolRegistry,
   access: AccountDataAccess | undefined,
   getSessionContext: () => LiziMcpSessionContext,
+  crossDevice: boolean,
 ): void {
   server.tool(
     'list_tools',
-    D_LIST_TOOLS,
+    describeListTools(crossDevice),
     {
       name: z.string().optional().describe('已发现的工具名；只读返回完整参数 schema，不执行操作。'),
       category: z
@@ -79,14 +87,14 @@ function registerListToolsEntry(
     { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async ({ category, name }) => withAccountDataAccess(access, getSessionContext().sessionId, async () => {
       if (name) {
-        const tool = registry.get(name);
+        const tool = getRegistry().get(name);
         const value = tool ? { ok: true, tool: { name: tool.name, description: tool.description,
           inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape), { io: 'input' }) } }
           : { ok: false, errorCode: 'UNKNOWN_TOOL' };
         return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
       }
       if (category) {
-        const tools = registry.list(category);
+        const tools = getRegistry().list(category);
         return {
           content: [
             {
@@ -105,7 +113,7 @@ function registerListToolsEntry(
         };
       }
       const counts: Record<string, number> = {};
-      for (const t of registry.list()) {
+      for (const t of getRegistry().list()) {
         counts[t.category] = (counts[t.category] ?? 0) + 1;
       }
       return {
@@ -114,10 +122,10 @@ function registerListToolsEntry(
             type: 'text' as const,
             text: JSON.stringify({
               ok: true,
-              categories: registry.listCategories().map((c) => ({
+              categories: getRegistry().listCategories().map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
-                description: SCHEDULER_CATEGORY_DESCRIPTIONS[c],
+                description: (crossDevice ? '' : `【仅本机】${SCHEDULER_LOCAL_ONLY}。`) + SCHEDULER_CATEGORY_DESCRIPTIONS[c],
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -129,7 +137,7 @@ function registerListToolsEntry(
 }
 
 function createSchedulerCallHandler(
-  registry: SchedulerToolRegistry,
+  getRegistry: () => SchedulerToolRegistry,
   access: AccountDataAccess | undefined,
   getSessionContext: () => LiziMcpSessionContext,
   authorizeCall: ToolCallAuthorizer | undefined,
@@ -141,7 +149,7 @@ function createSchedulerCallHandler(
       authorizeCall,
       { sessionId, server: 'cindy_scheduler', tool: name, args,
         ...(context.hostCaller ? { caller: context.hostCaller } : {}) },
-      () => withAccountDataAccess(access, sessionId, () => registry.call(name, args)),
+      () => withAccountDataAccess(access, sessionId, () => getRegistry().call(name, args)),
     );
   };
 }
@@ -149,10 +157,11 @@ function createSchedulerCallHandler(
 function registerCallToolEntry(
   server: McpServer,
   call: HostToolRuntime['call'],
+  crossDevice: boolean,
 ): void {
   server.tool(
     'call_tool',
-    D_CALL_TOOL,
+    describeCallTool(crossDevice),
     {
       name: z
         .string()
@@ -167,7 +176,7 @@ function createSchedulerCore(
   deps: SchedulerMcpDeps,
   sessionCtx?: SchedulerMcpSessionCtx,
 ): {
-  registry: SchedulerToolRegistry;
+  getRegistry: () => SchedulerToolRegistry;
   getSessionContext: () => LiziMcpSessionContext;
   call: HostToolRuntime['call'];
 } {
@@ -178,42 +187,48 @@ function createSchedulerCore(
   const getSessionContext = (): LiziMcpSessionContext =>
     resolveLiziMcpSessionContext(fallbackCtx);
 
-  const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
+  let cached: SchedulerToolRegistry | undefined;
+  const getRegistry = () => {
+    if (cached) return cached;
+    const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
 
-  registerScheduleListTool(registry, deps);
-  registerScheduleGetTool(registry, deps);
-  registerScheduleWebhookTools(registry, deps);
-  registerScheduleListEventSourcesTool(registry, deps);
-  registerScheduleListRunsTool(registry, deps);
-  registerScheduleListModelsTool(registry, deps);
-  registerScheduleCreateTool(registry, deps, getSessionContext);
-  registerScheduleUpdateTool(registry, deps, getSessionContext);
-  registerScheduleSetPreRunHookTool(registry, deps);
-  registerSchedulePauseTool(registry, deps, getSessionContext);
-  registerScheduleResumeTool(registry, deps);
-  registerScheduleRunNowTool(registry, deps);
-  registerScheduleSilenceCurrentRunTool(registry, deps, getSessionContext);
-  registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
-  registerScheduleDeleteTool(registry, deps, getSessionContext);
+    registerScheduleListTool(registry, deps, getSessionContext);
+    registerScheduleGetTool(registry, deps);
+    registerScheduleWebhookTools(registry, deps);
+    registerScheduleListEventSourcesTool(registry, deps);
+    registerScheduleListRunsTool(registry, deps);
+    registerScheduleListModelsTool(registry, deps);
+    registerScheduleCreateTool(registry, deps, getSessionContext);
+    registerScheduleUpdateTool(registry, deps, getSessionContext);
+    registerScheduleSetPreRunHookTool(registry, deps);
+    registerSchedulePauseTool(registry, deps, getSessionContext);
+    registerScheduleResumeTool(registry, deps);
+    registerScheduleRunNowTool(registry, deps);
+    registerScheduleSilenceCurrentRunTool(registry, deps, getSessionContext);
+    registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
+    registerScheduleDeleteTool(registry, deps, getSessionContext);
+    cached = registry;
+    return registry;
+  };
 
   const call = createSchedulerCallHandler(
-    registry,
+    getRegistry,
     deps.withAccountDataAccess,
     getSessionContext,
     deps.authorizeCall,
   );
-  return { registry, getSessionContext, call };
+  return { getRegistry, getSessionContext, call };
 }
 
 function buildSchedulerHostTools(
-  registry: SchedulerToolRegistry,
+  getRegistry: () => SchedulerToolRegistry,
   call: HostToolRuntime['call'],
   close: () => Promise<void>,
 ): HostToolRuntime {
   return {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    list: () => getRegistry().list().map(({ name, category }) => ({ name, category })),
     describe: (name: string) => {
-      const tool = registry.get(name);
+      const tool = getRegistry().get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
     call,
@@ -225,8 +240,8 @@ export function createSchedulerHostTools(
   deps: SchedulerMcpDeps,
   sessionCtx?: SchedulerMcpSessionCtx,
 ): HostToolRuntime {
-  const { registry, call } = createSchedulerCore(deps, sessionCtx);
-  return buildSchedulerHostTools(registry, call, async () => {});
+  const { getRegistry, call } = createSchedulerCore(deps, sessionCtx);
+  return buildSchedulerHostTools(getRegistry, call, async () => {});
 }
 
 export function createSchedulerMcpServer(
@@ -237,10 +252,10 @@ export function createSchedulerMcpServer(
     name: 'cindy_scheduler',
     version: '1.0.0',
   });
-  const { registry, getSessionContext, call } = createSchedulerCore(deps, sessionCtx);
+  const { getRegistry, getSessionContext, call } = createSchedulerCore(deps, sessionCtx);
 
-  registerListToolsEntry(server, registry, deps.withAccountDataAccess, getSessionContext);
-  registerCallToolEntry(server, call);
+  registerListToolsEntry(server, getRegistry, deps.withAccountDataAccess, getSessionContext, !!deps.remote);
+  registerCallToolEntry(server, call, !!deps.remote);
 
-  return Object.assign(server, { hostTools: buildSchedulerHostTools(registry, call, () => server.close()) });
+  return Object.assign(server, { hostTools: buildSchedulerHostTools(getRegistry, call, () => server.close()) });
 }

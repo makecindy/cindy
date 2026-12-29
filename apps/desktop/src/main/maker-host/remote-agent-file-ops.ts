@@ -23,6 +23,27 @@ const REMOTE_STAT_TARGET_NAMES = new Set([
   'AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD', 'SKILL.md', '.git',
 ]);
 
+const REMOTE_PERMISSION_WRITER_RE = /^[A-Za-z0-9:_-]{1,64}$/;
+
+function expandRemoteHomeVar(varName: string, file: string): string {
+  return `${varName}=${shellQuote(file)}\ncase "$${varName}" in '$HOME'/*) H=$(printf '%s' "$HOME"); [ "\${${varName}#\\\$HOME}" != "$${varName}" ] && ${varName}="\${H}\${${varName}#\\\$HOME}";; esac`;
+}
+
+function acquireRemoteFileLockLines(allowMissingParent: boolean): string[] {
+  return [
+    ...(allowMissingParent ? ['if [ ! -e "$(dirname "$P")" ]; then printf \'SKIPPED\\n\'; exit 0; fi'] : []),
+    'LOCK="${P}.lock.guard"',
+    'umask 077',
+    '[ ! -L "$LOCK" ] && { [ -f "$LOCK" ] || [ ! -e "$LOCK" ]; } || exit 1',
+    'exec 9>>"$LOCK" || exit 1',
+    'case "$(uname -s 9>&-)" in',
+    '  Linux) flock -w 5 9 || exit 1 ;;',
+    '  Darwin) lockf -s -t 5 9 || exit 1 ;;',
+    '  *) printf \'remote file locking is unsupported\\n\' >&2; exit 1 ;;',
+    'esac',
+  ];
+}
+
 export function createRemoteAgentFileOps(remoteHost: RemoteHost, assertCurrent?: () => void): PiRemoteFileOps {
   const exec = async (...args: Parameters<RemoteHost['exec']>) => {
     assertCurrent?.();
@@ -125,6 +146,108 @@ fi
       }
     },
 
+    async writeFileAtomic(
+      file: string,
+      content: string,
+      opts?: { mode?: number; expectedWriter?: string },
+    ): Promise<boolean> {
+      const expectedWriter = opts?.expectedWriter;
+      if (expectedWriter !== undefined && !REMOTE_PERMISSION_WRITER_RE.test(expectedWriter)) {
+        throw new Error('remote atomic write rejected invalid expectedWriter');
+      }
+      if (opts?.mode !== undefined && (!Number.isInteger(opts.mode) || opts.mode < 0 || opts.mode > 0o777)) {
+        throw new Error('remote atomic write rejected invalid file mode');
+      }
+      const script = [
+        expandRemoteHomeVar('P', file),
+        'mkdir -p "$(dirname "$P")" || exit 1',
+        'TMP=$(mktemp "${P}.tmp.XXXXXXXX") || exit 1',
+        'trap \'if [ -n "$TMP" ]; then rm -f "$TMP"; fi\' EXIT',
+        'trap \'exit 1\' INT TERM HUP',
+        'cat > "$TMP" || exit 1',
+        ...(opts?.mode !== undefined ? [`chmod ${opts.mode.toString(8)} "$TMP" || exit 1`] : []),
+        ...acquireRemoteFileLockLines(false),
+        ...(expectedWriter !== undefined
+          ? [
+              `EXPECTED=${shellQuote(expectedWriter)}`,
+              'if [ -L "$P" ] || [ ! -f "$P" ]; then',
+              "  printf 'SKIPPED\\n'",
+              '  exit 0',
+              'fi',
+              'if ! CUR=$(<"$P"); then',
+              '  exit 1',
+              'fi',
+              'case "$CUR" in',
+              `  *',"_writer":"'"$EXPECTED"'"}' | '{"_writer":"'"$EXPECTED"'"}') ;;`,
+              '  *)',
+              "    printf 'SKIPPED\\n'",
+              '    exit 0',
+              '    ;;',
+              'esac',
+            ]
+          : []),
+        'mv -f "$TMP" "$P" || exit 1',
+        'TMP=""',
+        "printf 'APPLIED\\n'",
+      ].join('\n');
+      const result = await exec(`bash -c ${shellQuote(script)}`, {
+        input: content,
+        timeoutMs: 30_000,
+        label: 'pi-remote-write-file-atomic',
+      });
+      if (result.exitCode !== 0) {
+        const msg = result.stderr.trim().slice(0, 200);
+        throw new Error(
+          msg ? `remote write failed (exit ${result.exitCode}): ${msg}` : `remote write failed (exit ${result.exitCode})`,
+        );
+      }
+      const status = result.stdout.trim();
+      if (status === 'APPLIED') return true;
+      if (status === 'SKIPPED') return false;
+      throw new Error('remote atomic write returned an invalid response');
+    },
+
+    async rmFileIfWriterMatches(file: string, expectedWriter: string): Promise<boolean> {
+      if (!REMOTE_PERMISSION_WRITER_RE.test(expectedWriter)) {
+        throw new Error('remote conditional rm rejected invalid expectedWriter');
+      }
+      const script = [
+        expandRemoteHomeVar('P', file),
+        ...acquireRemoteFileLockLines(true),
+        `EXPECTED=${shellQuote(expectedWriter)}`,
+        'if [ -L "$P" ] || [ ! -f "$P" ]; then',
+        "  printf 'SKIPPED\\n'",
+        '  exit 0',
+        'fi',
+        'if ! CUR=$(<"$P"); then',
+        '  exit 1',
+        'fi',
+        'case "$CUR" in',
+        `  *',"_writer":"'"$EXPECTED"'"}' | '{"_writer":"'"$EXPECTED"'"}') ;;`,
+        '  *)',
+        "    printf 'SKIPPED\\n'",
+        '    exit 0',
+        '    ;;',
+        'esac',
+        'rm -f "$P" || exit 1',
+        "printf 'REMOVED\\n'",
+      ].join('\n');
+      const result = await exec(`bash -c ${shellQuote(script)}`, {
+        timeoutMs: 15_000,
+        label: 'pi-remote-rm-file-cas',
+      });
+      if (result.exitCode !== 0) {
+        const msg = result.stderr.trim().slice(0, 200);
+        throw new Error(
+          msg ? `remote rm failed (exit ${result.exitCode}): ${msg}` : `remote rm failed (exit ${result.exitCode})`,
+        );
+      }
+      const status = result.stdout.trim();
+      if (status === 'REMOVED') return true;
+      if (status === 'SKIPPED') return false;
+      throw new Error('remote conditional rm returned an invalid response');
+    },
+
     async stat(file: string): Promise<{ isFile: boolean } | null> {
       const kind = await inspectPath(file, 'stat');
       if (kind === 'MISSING' || kind === 'SYMLINK') return null;
@@ -167,7 +290,9 @@ fi
       });
       if (result.exitCode !== 0) {
         const msg = result.stderr.trim().slice(0, 200);
-        if (msg) throw new Error(`remote rm failed (exit ${result.exitCode}): ${msg}`);
+        throw new Error(
+          msg ? `remote rm failed (exit ${result.exitCode}): ${msg}` : `remote rm failed (exit ${result.exitCode})`,
+        );
       }
     },
 

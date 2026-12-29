@@ -8,7 +8,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import type { AddressInfo } from 'node:net';
-import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL } from '@cindy/device-link';
+import { COMPANION_CLOUD_CAPS_CHANNEL } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { registerCompanionCloudControl } from '../../../desktop/src/main/companion-cloud/control.js';
 import { DEFAULT_MEMORY_CONFIG, MemoryStorage } from '@cindy/maker-core';
@@ -478,30 +478,23 @@ test('parent profile data cold reads before and after an isolated partial import
   assert.equal(fs.existsSync(f.dir), false);
 });
 
-test('the Host launch surfaces offer no merge contract and refuse merge on the peer control handler', async t => {
-  const calls: Array<[string | undefined, string | undefined]> = [];
-  const upstream = await listen(t, (request, response) => {
-    calls.push([request.method, request.url]);
-    response.writeHead(500).end();
-  });
-  assert.equal(findHostIpcEntry('maker:companion-cloud:merge-cindy'), undefined);
+test('retired peer commands have no handlers and preserve previous merge intents', t => {
+  const f = fixture(t);
+  const { store, database } = f.open();
+  store.initialize();
+  const id = store.begin({ ...selection, intentId: 'before-retirement' });
+  database.close();
+  const original = f.bytes();
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   registerCompanionCloudControl({ handle: (channel, handler) => { handlers.set(channel, handler); } }, {
-    caps: () => ({ companionCloud: 1, companionCloudReceive: 1 }),
-    mergeSupported: false,
-    control: () => ({
-      transferTargets: async () => [],
-      transfer: async () => ({ ok: false, code: 'NOT_ENABLED' }),
-      flushHere: async () => ({ ok: false, code: 'NOT_ENABLED' }),
-      async mergeCindyHere() {
-        await fetch(upstream.url + '/actors/source', { method: 'PATCH' });
-        return { ok: false, code: 'FAILED' };
-      },
-    }),
+    caps: () => ({ companionCloud: 1, companionCloudReceive: 1 }), control: () => null,
   });
-  assert.equal('companionCloudMerge' in (handlers.get(COMPANION_CLOUD_CAPS_CHANNEL)!(undefined) as object), false);
-  assert.deepEqual(await handlers.get(COMPANION_CLOUD_MERGE_CHANNEL)!(undefined, keep.actorId, [source.actorId]),
-    { ok: false, code: 'HOME_OUTDATED' });
-  await upstream.drain();
-  assert.deepEqual(calls, []);
+  for (const channel of ['maker:companion-cloud:merge', 'maker:companion-cloud:merge-cindy']) {
+    assert.equal(findHostIpcEntry(channel), undefined);
+    assert.equal(handlers.has(channel), false);
+  }
+  assert.equal(handlers.has('maker:companion-cloud:merge-ledger:v1'), false);
+  assert.deepEqual(handlers.get(COMPANION_CLOUD_CAPS_CHANNEL)!(undefined), { companionCloud: 1, companionCloudReceive: 1 });
+  assert.deepEqual(f.open(true).store.find(selection), [{ id, intentId: 'before-retirement' }]);
+  assert.deepEqual(f.bytes(), original);
 });

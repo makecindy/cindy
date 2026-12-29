@@ -87,6 +87,7 @@ export const MOBILE_EFFORT_LABELS: Record<string, string> = {
   xhigh: '超高',
   max: '最高',
   ultra: '极致',
+  persistent: '持久',
 };
 
 const ENGLISH_COMPACT_EFFORT_LABELS: Record<string, string> = {
@@ -102,6 +103,7 @@ const ENGLISH_COMPACT_EFFORT_LABELS: Record<string, string> = {
   minimal: 'Minimal',
   none: 'Off',
   off: 'Off',
+  persistent: 'Persistent',
   standard: 'Standard',
   ultra: 'Ultra',
   xhigh: 'Extra',
@@ -382,6 +384,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 export type FastMode = boolean | 'ultrafast';
+
+export const MODEL_SPEEDS = ['standard', 'fast', 'ultrafast'] as const;
+export type ModelSpeed = (typeof MODEL_SPEEDS)[number];
+
+export function normalizeModelSpeeds(value: unknown): ModelSpeed[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const speeds = MODEL_SPEEDS.filter((speed) => value.includes(speed));
+  return speeds.some((speed) => speed !== 'standard') ? speeds : undefined;
+}
+
+export function modelSpeedOf(value: unknown): ModelSpeed {
+  return value === 'ultrafast' ? 'ultrafast' : value === true ? 'fast' : 'standard';
+}
+
+export function fastModeOfSpeed(speed: ModelSpeed): FastMode {
+  return speed === 'ultrafast' ? 'ultrafast' : speed === 'fast';
+}
+
+export function offersFastMode(speeds: readonly ModelSpeed[] | null | undefined, value: unknown): boolean {
+  const speed = modelSpeedOf(value);
+  return speeds?.length ? speeds.includes(speed) : speed === 'standard';
+}
+
+export function convergeFastMode(speeds: readonly ModelSpeed[] | null | undefined, value: unknown): FastMode {
+  if (offersFastMode(speeds, value)) return fastModeOfSpeed(modelSpeedOf(value));
+  return fastModeOfSpeed(speeds?.[0] ?? 'standard');
+}
 
 export function fastModeToStorage(value: unknown): number {
   return value === 'ultrafast' || value === 2 ? 2 : value === true || value === 1 ? 1 : 0;

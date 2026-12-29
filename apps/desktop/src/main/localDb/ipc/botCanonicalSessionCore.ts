@@ -158,9 +158,10 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     const workspace = await privateBotWorkspace(botId, readBotProjectMode(config), {
       ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertWritable,
     });
+    const routeFields = botSessionRouteFields(config, primaryRoute);
     const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
       assertWritable: owner.assertWritable,
-      body: { title: profile.displayName, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
+      body: { title: profile.displayName, ...workspace, ...routeFields },
     }, async (insertRow, assertCurrent) => {
       await beforeCommit?.();
       assertCurrent();
@@ -192,6 +193,9 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       .limit(1);
     owner.assertCurrent();
     if (!canonical) throwIpcError('NOT_FOUND', 'Bot 主任务不存在');
+    if (canonical.status !== 'active' || canonical.source !== 'bot') {
+      throwIpcError('PRECONDITION_FAILED', 'Bot 主任务不可用，请刷新后重试');
+    }
     ports.onChanged(botId);
     return {
       created,

@@ -16,6 +16,14 @@ describe('toMessageAutomationOrigin', () => {
     });
   });
 
+  it('keeps the system follow-up label without turning it into an automatic Worker report', () => {
+    const origin = toMessageAutomationOrigin({ kind: 'orca', senderLabel: '系统转发 · QA 的跟进',
+      senderSessionId: 'worker-1', followUpEvent: true, autoBridge: true });
+    expect(orcaMessageSender('worker', origin)).toEqual({
+      kind: 'worker', sessionId: 'worker-1', role: '系统转发 · QA 的跟进',
+    });
+  });
+
   it('keeps scheduler origins unchanged', () => {
     const origin = { kind: 'scheduler', scheduleId: 's1', scheduleName: 'Nightly', runId: 'r1' };
     expect(toMessageAutomationOrigin(origin)).toBe(origin);
@@ -157,7 +165,7 @@ describe('hook scheduler origins', () => {
     expect(isHookSchedulerOrigin(undefined)).toBe(false);
   });
 
-  it('does not treat hook turns as real automations (no 3-line collapse / short tick)', () => {
+  it('does not treat hook turns as real automations', () => {
     expect(isRealAutomationOrigin(hook)).toBe(false);
     expect(isRealAutomationOrigin({ kind: 'scheduler', scheduleId: 'nightly' })).toBe(true);
     expect(isRealAutomationOrigin({ kind: 'session', senderSessionId: 's' })).toBe(false);

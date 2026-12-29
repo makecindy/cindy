@@ -63,6 +63,11 @@ describe('paged Host reads', () => {
       expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...counts, ...change } })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, customSourceCounts: [{ name: 'other', count: 1 }] })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...page.counts, all: 12 } })).toThrow('INVALID_RESPONSE');
+    const publicCounts = { all: 3, public: 2, organization: 0, personal: 0, custom: 1 };
+    expect(parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted: 2 } }).counts)
+      .toEqual({ ...publicCounts, organizationAdopted: 2 });
+    for (const organizationAdopted of [-1, 1.5, 3])
+      expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted } })).toThrow('INVALID_RESPONSE');
   });
 });
 describe('remote project response boundaries', () => {
@@ -70,6 +75,17 @@ describe('remote project response boundaries', () => {
     expect(parsePluginManagementSnapshot(snapshot).localShares).toBeUndefined();
     expect(parsePluginManagementSnapshot({ ...snapshot, localShares: true }).localShares).toBe(true);
     expect(() => parsePluginManagementSnapshot({ ...snapshot, localShares: 'true' })).toThrow('INVALID_RESPONSE');
+  });
+  it('keeps a recognized reconnect location and drops anything else without rejecting the snapshot', () => {
+    const ghost = { instanceKey: 'jira', enabled: true, approval: { state: 'approved', revision: 'r1' }, manifest: {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'jira', name: 'Jira', version: '1.0.0', kind: 'chip', entry: 'main.js' } };
+    const read = (fields: object) => parsePluginManagementSnapshot({ ...snapshot, ghosts: [{ ...ghost, ...fields }] }).ghosts;
+    expect(read({ accountReconnect: 'here' })).toEqual([{ ...ghost, accountReconnect: 'here' }]);
+    expect(read({ accountReconnect: 'source' })).toEqual([{ ...ghost, accountReconnect: 'source' }]);
+    expect(read({})).toEqual([ghost]);
+    for (const accountReconnect of [null, 'elsewhere', { sourcePluginName: 'Private source' }]) {
+      expect(read({ accountReconnect })).toEqual([ghost]);
+    }
   });
   it('distinguishes old Host capability absence from a supported empty project catalogue', () => {
     expect(parsePluginManagementSnapshot(snapshot).projects).toBeUndefined();

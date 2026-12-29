@@ -28,6 +28,7 @@ export interface ModelMetadata {
   defaultEffort?: ModelEffort | null;
   supportsFastMode?: boolean;
   supportsImageInput?: boolean;
+  supportsAudioInput?: boolean;
   supportsToolCalls?: boolean;
   supportsReasoning?: boolean;
   reasoningOffEffort?: "none";
@@ -54,6 +55,7 @@ export const MODEL_METADATA_FIELDS = [
   "defaultEffort",
   "supportsFastMode",
   "supportsImageInput",
+  "supportsAudioInput",
   "supportsToolCalls",
   "supportsReasoning",
   "reasoningOffEffort",
@@ -67,92 +69,110 @@ const efforts = new Set([
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ]);
 export function validModelMetadata(value: unknown): value is ModelMetadata {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  return Object.entries(value).every(([key, v]) => {
-    if (!(MODEL_METADATA_FIELDS as readonly string[]).includes(key))
-      return false;
-    if (key === 'nativeApi') return v === null ||
-      (MODEL_NATIVE_APIS as readonly unknown[]).includes(v);
-    if (key === "mode")
-      return typeof v === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(v);
-    if (key === "modalities") {
-      if (!v || typeof v !== "object" || Array.isArray(v)) return false;
-      const m = v as Record<string, unknown>;
-      return (
-        Object.keys(m).every((k) => k === "input" || k === "output") &&
-        [m.input, m.output].every(
-          (list) =>
-            Array.isArray(list) &&
-            list.length <= 16 &&
-            list.every(
-              (item) =>
-                typeof item === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(item),
-            ) &&
-            new Set(list).size === list.length,
-        )
-      );
-    }
-    if (key === "officialDocs") {
-      if (typeof v !== "string" || v.length > 2048) return false;
-      try {
-        const url = new URL(v);
-        return url.protocol === "https:" && !url.username && !url.password;
-      } catch {
-        return false;
-      }
-    }
-    if (["name", "description", "group"].includes(key)) {
-      const maxLength = key === "name" ? 256 : key === "group" ? 128 : 2000;
-      return (
-        typeof v === "string" && v.trim().length > 0 && v.length <= maxLength
-      );
-    }
-    if (["contextWindow", "contextWindowMax", "maxOutputTokens"].includes(key))
-      return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
-    if (key === "efforts")
-      return (
-        Array.isArray(v) &&
-        v.every((e) => efforts.has(e)) &&
-        new Set(v).size === v.length
-      );
-    if (key === "reasoningOffEffort") return v === "none";
-    if (key === "defaultEffort") return v === null || efforts.has(v as string);
-    return typeof v === "boolean";
-  });
+  return Object.entries(value).every(([key, field]) =>
+    (MODEL_METADATA_FIELDS as readonly string[]).includes(key) && validModelMetadataField(key, field),
+  );
 }
+
+function validModelMetadataField(key: string, v: unknown): boolean {
+  if (key === 'nativeApi') return v === null ||
+    (MODEL_NATIVE_APIS as readonly unknown[]).includes(v);
+  if (key === "mode")
+    return typeof v === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(v);
+  if (key === "modalities") {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    const m = v as Record<string, unknown>;
+    return (
+      Object.keys(m).every((k) => k === "input" || k === "output") &&
+      [m.input, m.output].every(
+        (list) =>
+          Array.isArray(list) &&
+          list.length <= 16 &&
+          list.every(
+            (item) =>
+              typeof item === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(item),
+          ) &&
+          new Set(list).size === list.length,
+      )
+    );
+  }
+  if (key === "officialDocs") {
+    if (typeof v !== "string" || v.length > 2048) return false;
+    try {
+      const url = new URL(v);
+      return url.protocol === "https:" && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }
+  if (key === "name" || key === "description" || key === "group") {
+    const maxLength = key === "name" ? 256 : key === "group" ? 128 : 2000;
+    return (
+      typeof v === "string" && v.trim().length > 0 && v.length <= maxLength
+    );
+  }
+  if (key === "contextWindow" || key === "contextWindowMax" || key === "maxOutputTokens")
+    return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+  if (key === "efforts")
+    return (
+      Array.isArray(v) &&
+      v.every((e) => efforts.has(e)) &&
+      new Set(v).size === v.length
+    );
+  if (key === "reasoningOffEffort") return v === "none";
+  if (key === "defaultEffort") return v === null || efforts.has(v as string);
+  return typeof v === "boolean";
+}
+
 export function pickModelMetadata(value: object | undefined): ModelMetadata {
   const result: Record<string, unknown> = {};
+  if (value === undefined) return result;
   for (const key of MODEL_METADATA_FIELDS) {
     const v = (value as Record<string, unknown> | undefined)?.[key];
-    if (v !== undefined && validModelMetadata({ [key]: v })) result[key] = v;
+    if (v !== undefined && validModelMetadataField(key, v)) result[key] = v;
   }
   return result as ModelMetadata;
 }
+const MODALITY_FLAG_FIELDS = [
+  ['supportsImageInput', 'image'],
+  ['supportsAudioInput', 'audio'],
+] as const;
+
 export function mergeModelMetadata(
   ...layers: (ModelMetadata | undefined)[]
 ): ModelMetadata {
   const result: ModelMetadata = {};
-  for (const layer of layers) {
-    const fields = pickModelMetadata(layer);
-    Object.assign(result, fields);
-    if (fields.supportsImageInput === false && fields.modalities === undefined &&
-        result.modalities?.input.includes('image')) {
-      result.modalities = {
-        ...result.modalities,
-        input: result.modalities.input.filter((modality) => modality !== 'image'),
-      };
-    }
-    if (fields.supportsImageInput === true && fields.modalities === undefined &&
-        result.modalities && !result.modalities.input.includes('image')) {
-      result.modalities = {
-        ...result.modalities,
-        input: [...result.modalities.input, 'image'],
-      };
+  for (const layer of layers) mergeModelMetadataLayer(result, layer);
+  return result;
+}
+
+export function mergeModelMetadataLayer(result: ModelMetadata, layer: ModelMetadata | undefined): void {
+  if (layer === undefined) return;
+  const fields = pickModelMetadata(layer);
+  Object.assign(result, fields);
+  for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
+    const flag = fields[flagKey];
+    if (flag !== undefined && fields.modalities === undefined && result.modalities) {
+      const hasModality = result.modalities.input.includes(modality);
+      if (flag === false && hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: result.modalities.input.filter((item) => item !== modality),
+        };
+      } else if (flag === true && !hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: [...result.modalities.input, modality],
+        };
+      }
+    } else if (fields.modalities !== undefined && flag === undefined && result[flagKey] !== undefined) {
+      result[flagKey] = fields.modalities.input.includes(modality);
     }
   }
-  return result;
 }
 export function findBaseModel(
   registry: ModelRegistry | undefined,
@@ -219,6 +239,9 @@ export function resolveModelMetadata(
           .map((route) => ({ entry, route })),
       ) ?? [],
   )[0];
+  const catalogDefaults = matched && registry
+    ? registryEntryDefaults(registry, matched.entry, matched.route, agent)
+    : findBaseModel(registry, modelId)?.defaults;
   const defaults =
     matched && registry
       ? registryEntryDefaults(
@@ -229,7 +252,7 @@ export function resolveModelMetadata(
           providerDefaults,
         )
       : mergeModelMetadata(
-          findBaseModel(registry, modelId)?.defaults,
+          catalogDefaults,
           providerDefaults,
         );
   const familyDefaults = generationDefaults ?? mergeModelMetadata(
@@ -243,7 +266,14 @@ export function resolveModelMetadata(
       .map(({ entry, route }) => generationCapabilities(registryEntryDefaults(registry!, entry, route, agent))),
   );
   const inheritedLiveWindow = live?.[inheritedContextWindow] === true;
-  const currentLive = inheritedLiveWindow ? { ...live, contextWindow: undefined } : live;
+  const useCatalogEfforts = !!catalogDefaults?.efforts?.length &&
+    live?.reasoningOffEffort === "none" && live.efforts?.length === 0 &&
+    live.supportsReasoning === undefined;
+  const currentLive = inheritedLiveWindow || useCatalogEfforts ? {
+    ...live,
+    ...(inheritedLiveWindow ? { contextWindow: undefined } : {}),
+    ...(useCatalogEfforts ? { efforts: undefined, defaultEffort: undefined, reasoningOffEffort: undefined } : {}),
+  } : live;
   const result: ResolvedModelMetadata = mergeModelMetadata(
     familyDefaults,
     inheritedLiveWindow ? { contextWindow: live?.contextWindow } : undefined,
@@ -358,7 +388,7 @@ export function expandedRegistryEntries(
             }),
           )
         : undefined;
-      const { defaultEffort, supportsImageInput, ...fields } = metadata;
+      const { defaultEffort, supportsImageInput, supportsAudioInput, ...fields } = metadata;
       const expanded = {
         ...entry,
         ...fields,
@@ -367,7 +397,8 @@ export function expandedRegistryEntries(
       };
       if (defaultEffort === null || runtimeClear) delete expanded.defaultEffort;
       delete expanded.supportsImageInput;
-      const key = JSON.stringify(
+      delete expanded.supportsAudioInput;
+      const key = entry.routes.length === 1 ? "" : JSON.stringify(
         { ...expanded, routes: undefined },
         (_key, value) =>
           value && typeof value === "object" && !Array.isArray(value)
@@ -456,6 +487,7 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
+  openRouterTextOnly?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -466,10 +498,28 @@ export interface DiscoveredModel {
   discoveredCost?: import("./types.js").ModelCost;
   discoveredMetadata?: ModelMetadata;
 }
+
+export function mergeDiscoveredModelMetadata(
+  previous: ModelMetadata | undefined,
+  incoming: ModelMetadata,
+  source: { openRouterCatalog: boolean; openRouterTextOnly?: true },
+): ModelMetadata {
+  const merged = mergeModelMetadata(previous, incoming);
+  if (previous?.mode === 'image_generation' && incoming.mode === undefined) {
+    if (source.openRouterTextOnly) delete merged.mode;
+    else if (source.openRouterCatalog && previous.modalities?.output.includes('image') &&
+        incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
+      merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
+    }
+  }
+  return merged;
+}
+
 export function mergeDiscoveredRuntimeModels(
   existing: readonly import("./types.js").ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   hideNew = false,
+  openRouterCatalog = false,
 ) {
   const models = existing.map((model) => ({ ...model }));
   const added: import("./types.js").ProviderRuntimeModelConfig[] = [];
@@ -483,7 +533,9 @@ export function mergeDiscoveredRuntimeModels(
       ? { supportsUltrafastMode: model.supportsUltrafastMode === true } : {};
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
-    const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
+    const discoveredMetadata = mergeDiscoveredModelMetadata(previousMetadata, incomingMetadata, {
+      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly,
+    });
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }
@@ -511,7 +563,7 @@ export function mergeDiscoveredRuntimeModels(
         ...(hideNew ? { defaultEnabled: false } : {}),
       });
     else {
-      const { discoveredCost: _staleCost, ...existingModel } = models[index];
+      const { discoveredCost: _staleCost, missingUpstream: _missing, ...existingModel } = models[index];
       models[index] = {
         ...existingModel,
         ...accountCapabilities,
@@ -539,6 +591,9 @@ export function runtimeUserModelMetadata(
       : {}),
     ...(m.supportsImageInput !== undefined
       ? { supportsImageInput: m.supportsImageInput }
+      : {}),
+    ...(m.supportsAudioInput !== undefined
+      ? { supportsAudioInput: m.supportsAudioInput }
       : {}),
     ...(m.reasoning === false ? { efforts: [] }
       : m.reasoningEfforts !== undefined ? { efforts: m.reasoningEfforts } : {}),

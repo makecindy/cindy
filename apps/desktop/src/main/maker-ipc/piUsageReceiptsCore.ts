@@ -1,3 +1,4 @@
+import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { mayRecordTurnUsage, turnUsageAdmission } from '../usage/turnUsageAdmission.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { localDayKey } from '../localDb/dailySpend.js';
@@ -72,9 +73,12 @@ export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload,
   trackPiUsageWrite(persistPiUsageReceipts(owner, sessionId, usage, context, execution));
 }
 
+const RECOVERY_YIELD_INTERVAL = 25;
+
 async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, usage: PiReceiptPayload, context: TurnUsageContext, execution: 'local' | 'ssh' | 'peer',
   recovery?: { day: string; current: () => boolean;
     pricing: Awaited<ReturnType<typeof getGatewayModelPricing>>;
+    readReferencePricing: () => ReturnType<typeof getReferenceModelPricing>;
     changed: (hasCost: boolean) => void }): Promise<void> {
   const { db, scope, contexts } = owner;
   const tokenCurrency = confirmedOwnerCurrency(owner) ?? LEDGER_CURRENCY_FALLBACK;
@@ -85,7 +89,7 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
   const subscriptionCurrencyFor = (model: string) => {
     if (initialReferencePricing === undefined) {
       try {
-        initialReferencePricing = getReferenceModelPricing();
+        initialReferencePricing = recovery ? recovery.readReferencePricing() : getReferenceModelPricing();
       } catch {
         initialReferencePricing = null;
       }
@@ -143,9 +147,13 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
   if (!mayRecordTurnUsage() || (recovery && !recovery.current())) return;
   if (owner.account?.()) owner = { ...owner, db: getDbClient(), scope: captureDataOwnerBroadcastScope() };
   const currency = confirmedOwnerCurrency(owner);
-  const referencePricing = getReferenceModelPricing();
+  const priceable = receipts.filter(r => r.needsPricing && (r.route !== 'xd-gateway' || currency));
+  const needsReferencePricing = priceable.some(r => r.route !== 'xd-gateway');
+  const referencePricing = needsReferencePricing
+    ? (recovery ? recovery.readReferencePricing() : (initialReferencePricing ?? getReferenceModelPricing()))
+    : null;
   const piOpaqueModelIds = context.opaqueModelIdsByAgent?.pi;
-  const priced = receipts.filter(r => r.needsPricing && (r.route !== 'xd-gateway' || currency)).map(({ row, segment, model, route, subscription, unpriced }) => {
+  const priced = priceable.map(({ row, segment, model, route, subscription, unpriced }) => {
     const pricing = route === 'xd-gateway' ? gatewayPricing : referencePricing;
     const segments = unpriced ? [] : [{ ...segment,
       priceVariant: segment.priceVariant ?? (segment.id?.startsWith('pi:') && context.piFastMode ? 'priority' : 'standard'),
@@ -222,6 +230,8 @@ export function retryPendingPiUsageReceipts(): Promise<void> {
     do {
       state.again = false;
       let cursor = 0;
+      let passReferencePricing: ReturnType<typeof getReferenceModelPricing> | undefined;
+      const readReferencePricing = () => (passReferencePricing ??= getReferenceModelPricing());
       while (current()) {
         const rows = await owner.db.query<{ rowId: number; sessionId: string; settlementId: string; receiptId: string; payload: string }>(
           `SELECT rowid AS rowId, session_id AS sessionId, settlement_id AS settlementId,
@@ -232,6 +242,7 @@ export function retryPendingPiUsageReceipts(): Promise<void> {
         if (!current()) return;
         const changedSessions = new Set<string>();
         let changed = false;
+        let processedInBatch = 0;
         for (const row of rows) {
           if (!current()) return;
           cursor = row.rowId;
@@ -244,10 +255,16 @@ export function retryPendingPiUsageReceipts(): Promise<void> {
               { settlementId: row.settlementId, receipts: [saved.receipt] }, saved.context, 'peer', {
                 day: saved.day, current,
                 pricing: gatewayPricing,
+                readReferencePricing,
                 changed: hasCost => { changed = true; if (hasCost) changedSessions.add(row.sessionId); },
               });
           } catch (error) {
             log.warn('Pi pending usage recovery failed', { message: String(error) });
+          } finally {
+            processedInBatch += 1;
+            if (processedInBatch % RECOVERY_YIELD_INTERVAL === 0) {
+              await yieldImmediate();
+            }
           }
         }
         if (current() && changed) {

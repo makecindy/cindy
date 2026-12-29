@@ -11,7 +11,7 @@ import { createHostCodexRuntime } from './codex-runtime.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
+import { createHostGroupStorage } from '../assembly/provider-group-storage.ts';
 import { withParentReasoningEffort } from '../../../desktop/src/main/maker-host/codex-smart-subagent-routing.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -57,7 +57,7 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
   const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
-    availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {} });
+    groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   t.after(() => runtime.close());
 
   const registered = [];
@@ -85,4 +85,9 @@ test('the Host registers smart subagent routes with the parent reasoning effort,
   assert.deepEqual(registered[0][3].smartSubagentRoutes, [{ ...routes[0], reasoningEffort: 'xhigh' }]);
   assert.equal(registered[1][3].smartSubagentRoutes.some(route => 'reasoningEffort' in route), false, 'no effort is stamped when none was selected');
   assert.equal(registered[2][3].smartSubagentRoutes.some(route => 'reasoningEffort' in route), false, 'an empty choice is not replaced by a default');
+
+  const reviewers = [];
+  runtime.proxy.registerReviewerRouteContext = (...args) => { reviewers.push(args); return true; };
+  runtime.deps.registerCodexReviewerRouteContext({ sessionId: 'session-review', threadId: 'thread-review', model: 'gpt-review' });
+  assert.deepEqual(reviewers, [['session-review', 'thread-review', 'gpt-review']], 'the Host registers the Guardian reviewer model, as on the desktop');
 });

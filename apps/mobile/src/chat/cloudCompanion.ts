@@ -2,7 +2,7 @@ import { deviceDisplayName } from '@/device-link/deviceName';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { RemoteResourceAvatar } from '@cindy/device-link';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
-import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
+import { botGroupPictureAvatar, type BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { chatCursor, chatMessageAttachments, chatMessageText, type ChatActor, type ChatMessage, type ChatSetHomeResult } from './chatServerClient';
 
 export const CLOUD_SWITCH_TIMEOUT_MS = 90_000;
@@ -20,21 +20,28 @@ export const CLOUD_ROW_REVISION = 'cloud';
 function cloudAvatar(actor: ChatActor): RemoteResourceAvatar {
   const fallbackText = Array.from(actor.name.trim())[0] ?? 'C';
   const value = actor.avatar ?? '';
+  const picture = botGroupPictureAvatar(actor.name, value);
+  if (picture) return picture;
   const kind = value.startsWith('cindy://avatar/') ? 'asset' : value && !/^https?:/.test(value) ? 'emoji' : 'text';
   return { kind, value: kind === 'text' ? fallbackText : value, fallbackText };
 }
 
 export function cloudCompanionRows(items: readonly HostedRemoteCollectionItem[], actors: readonly ChatActor[],
-  deviceNames: ReadonlyMap<string, string> = new Map()): HostedRemoteCollectionItem[] {
+  deviceNames: ReadonlyMap<string, string> = new Map(), retiredBotIds?: ReadonlySet<string>): HostedRemoteCollectionItem[] {
   const homes = new Map<string, ChatActor>();
   for (const actor of actors) if (actor.kind === 'bot' && actor.externalId && actor.homeDeviceId) homes.set(actor.externalId, actor);
+  const listedHomes = new Set<string>();
   const listed = items.filter(row => {
-    const home = row.item.ref.kind === 'bot' ? homes.get(row.item.ref.id)?.homeDeviceId : undefined;
-    return !home || home === row.host.deviceId;
+    if (row.item.ref.kind !== 'bot') return true;
+    const home = homes.get(row.item.ref.id)?.homeDeviceId;
+    if (!home && retiredBotIds?.has(row.item.ref.id)) return false;
+    if (home && home !== row.host.deviceId) return false;
+    if (home) listedHomes.add(row.item.ref.id);
+    return true;
   });
   const added = [...homes.values()].flatMap((actor): HostedRemoteCollectionItem[] => {
     const deviceId = actor.homeDeviceId!;
-    if (listed.some(row => row.item.ref.kind === 'bot' && row.item.ref.id === actor.externalId && row.host.deviceId === deviceId)) return [];
+    if (listedHomes.has(actor.externalId)) return [];
     const ref = { collectionId: TEAMMATES, kind: 'bot', id: actor.externalId };
     return [{ key: JSON.stringify([deviceId, ref.collectionId, ref.kind, ref.id]), host: { deviceId, deviceName: deviceDisplayName(deviceId, deviceNames.get(deviceId)) },
       item: { ref, display: { title: actor.name, avatar: cloudAvatar(actor) }, links: [], revision: CLOUD_ROW_REVISION } }];
@@ -61,27 +68,34 @@ export interface CloudMessage { id: string; fromCompanion: boolean; text: string
 const PRIVATE_IMAGE = /!\[[^\]\n]*\]\((?:cindy-media|xdt-image|xdt-video|file):\/\/[^)\s]*\)/gi;
 
 export function stripPrivateImageLinks(text: string): string {
+  if (!text.includes('![')) return text;
   const parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/);
   const cleaned = parts.map((part, index) => (index % 2 ? part : part.replace(PRIVATE_IMAGE, ''))).join('');
   return cleaned === text ? text : cleaned.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
 }
 
 export function cloudCompanionMessages(messages: readonly ChatMessage[], actorId: string): CloudMessage[] {
-  const unique = [...new Map(messages.map(message => [message.id, message])).values()]
-    .filter(message => !message.deleted && !message.threadRootId && message.origin !== 'system');
+  const byId = new Map<string, ChatMessage>();
+  for (const message of messages) byId.set(message.id, message);
+  const unique: { message: ChatMessage; createdAt: number; sequence?: bigint }[] = [];
+  for (const message of byId.values()) {
+    if (message.deleted || message.threadRootId || message.origin === 'system') continue;
+    unique.push({ message, createdAt: Date.parse(message.createdAt) });
+  }
   unique.sort((a, b) => {
-    const time = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+    const time = a.createdAt - b.createdAt;
     if (Number.isFinite(time) && time !== 0) return time;
-    const left = BigInt(chatCursor(a.seq)); const right = BigInt(chatCursor(b.seq));
+    const left = a.sequence ??= BigInt(chatCursor(a.message.seq));
+    const right = b.sequence ??= BigInt(chatCursor(b.message.seq));
     return left < right ? -1 : left > right ? 1 : 0;
   });
-  return unique.flatMap(message => {
+  return unique.flatMap(({ message, createdAt }) => {
     const fromCompanion = message.authorId === actorId;
     const raw = chatMessageText(message);
     const text = (fromCompanion ? stripPrivateImageLinks(raw) : raw).trim();
     const attachments = chatMessageAttachments(message);
     return text || attachments.length
-      ? [{ id: message.id, fromCompanion, text, attachments, createdAt: Date.parse(message.createdAt) }] : [];
+      ? [{ id: message.id, fromCompanion, text, attachments, createdAt }] : [];
   });
 }
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -27,6 +27,7 @@ import { PermissionSelector } from '../components/new-chat/PermissionSelector';
 afterEach(() => {
   mockPermissionModes = PERMISSION_MODES;
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -292,4 +293,111 @@ describe('PermissionSelector triggerVariant', () => {
       expect(option.getAttribute('aria-description')).toBe(mode.description);
     }
   });
+});
+
+describe('PermissionSelector shortcut highlight', () => {
+  it('briefly highlights the chip trigger on highlightSignal increments and resets timer on rapid presses', () => {
+    vi.useFakeTimers();
+    const { onChange, rerender } = renderSelector({ highlightSignal: 0 });
+    const trigger = () => getTrigger();
+    expect(trigger().getAttribute('data-shortcut-highlighted')).toBeNull();
+    expect(trigger().className).not.toContain('ring-[var(--focus-ring)]');
+
+    rerender(
+      <PermissionSelector
+        permissionMode="auto"
+        onPermissionModeChange={onChange}
+        highlightSignal={1}
+      />,
+    );
+    const autoTrigger = () => screen.getByRole('button', { name: /自动审批|完全访问/ });
+    expect(autoTrigger().getAttribute('data-shortcut-highlighted')).toBe('true');
+    expect(autoTrigger().className).toContain('ring-inset');
+    expect(autoTrigger().className).toContain('ring-[var(--focus-ring)]');
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(autoTrigger().getAttribute('data-shortcut-highlighted')).toBe('true');
+
+    rerender(
+      <PermissionSelector
+        permissionMode="bypassPermissions"
+        onPermissionModeChange={onChange}
+        highlightSignal={2}
+      />,
+    );
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(autoTrigger().getAttribute('data-shortcut-highlighted')).toBe('true');
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(autoTrigger().getAttribute('data-shortcut-highlighted')).toBeNull();
+    expect(autoTrigger().className).not.toContain('ring-[var(--focus-ring)]');
+  });
+
+  it('clears highlight immediately when highlightSignal resets and supports iconOnly pills', () => {
+    vi.useFakeTimers();
+    const { onChange, rerender } = renderSelector({ iconOnly: true, highlightSignal: 0 });
+    rerender(
+      <PermissionSelector
+        permissionMode="bypassPermissions"
+        onPermissionModeChange={onChange}
+        iconOnly
+        highlightSignal={1}
+      />,
+    );
+    expect(getTrigger().getAttribute('data-shortcut-highlighted')).toBe('true');
+    expect(getTrigger().className).toContain('ring-inset');
+
+    rerender(
+      <PermissionSelector
+        permissionMode="bypassPermissions"
+        onPermissionModeChange={onChange}
+        iconOnly
+        highlightSignal={0}
+      />,
+    );
+    expect(getTrigger().getAttribute('data-shortcut-highlighted')).toBeNull();
+    expect(getTrigger().className).not.toContain('ring-[var(--focus-ring)]');
+  });
+
+  it('does not apply shortcut highlight styling to the field trigger variant', () => {
+    vi.useFakeTimers();
+    const { onChange, rerender } = renderSelector({ triggerVariant: 'field', highlightSignal: 0 });
+    rerender(
+      <PermissionSelector
+        permissionMode="bypassPermissions"
+        onPermissionModeChange={onChange}
+        triggerVariant="field"
+        highlightSignal={1}
+      />,
+    );
+    const trigger = getTrigger();
+    expect(trigger.getAttribute('data-shortcut-highlighted')).toBeNull();
+    expect(trigger.className).not.toContain('ring-[var(--focus-ring)]');
+  });
+});
+
+it('shows the snapshot limits while allowing permission changes and clears them after checkout', async () => {
+  const { onChange, rerender } = renderSelector({ permissionMode: 'bypassPermissions', readOnlySnapshot: true });
+  const status = 'newChat.permissionSelector.readOnlySnapshot';
+  const description = 'newChat.permissionSelector.readOnlySnapshotDescription';
+  expect(screen.getByText(status)).toBeTruthy();
+
+  fireEvent.click(getTrigger());
+  await screen.findByRole('listbox');
+  expect(screen.getByText(description)).toBeTruthy();
+  fireEvent.click(screen.getByRole('option', { name: '默认权限' }));
+  expect(onChange).toHaveBeenCalledWith('ask');
+  expect(screen.getByText(status)).toBeTruthy();
+
+  rerender(<PermissionSelector permissionMode="ask" onPermissionModeChange={onChange} />);
+  expect(screen.queryByText(status)).toBeNull();
+  fireEvent.click(getTrigger());
+  await screen.findByRole('listbox');
+  expect(screen.queryByText(description)).toBeNull();
 });

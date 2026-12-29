@@ -1,22 +1,9 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
-import { promisify } from 'node:util';
 import { ipcMain } from 'electron';
-import { eq, inArray, isNotNull, and } from 'drizzle-orm';
 import {
   isDirectoryArchiveAllowed,
-  listAllFiles,
-  listDir,
-  loadIgnoreMatcher,
-  readFile,
-  writeFile,
-  createFile,
-  createFolder,
-  renameEntry,
-  deleteEntry,
   statEntry,
-  RipgrepSearcher,
   type SearchEvent,
   type SearchMatch,
 } from '@cindy/file-browser-core';
@@ -31,25 +18,36 @@ import { FileServiceRpcError, WorkdirWatchManager } from '@cindy/remote-file-ser
 import type { FsRpcMethods } from '@cindy/remote-file-service/protocol';
 
 import { createLogger } from '../logger.js';
-import { getDbClient } from '../localDb/client/current.js';
-import { sessions } from '../localDb/schema.js';
-import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import {
   checkRemoteWorkingDir,
   remoteWorkingDirRejectionToIpcError,
-  type RemoteWorkingDirCheckResult,
 } from '../device-link/remote-workdir-guard.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { uploadLocalFile } from '../device-link/mediaTransfer.desktop.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { agentNetMediaCacheScope } from '../device-link/agentNetMediaRouting.js';
+import { resolveCompatMp4ForFile } from '../device-link/videoCompatCacheCore.js';
+import { createFileExports, type FileExportScope } from './exportUploadCacheCore.js';
 import { pushToTopicSubscribers } from '../device-link/dispatch.desktop.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { sharedTaskFileOperation } from '../device-link/sharedTaskDispatch.js';
 import { assertSharedTaskWorkdir } from '../device-link/sharedTaskFileAccess.js';
+import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import * as subscriptions from '../device-link/subscriptions.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
-import { generateFileThumbnail } from './thumbnail.js';
+import {
+  admitGuestFileOp,
+  bad,
+  decodeWriteContent,
+  encodeReadFileResult,
+  resolveRequestedWorkdir,
+  resolveWorkdirExecution,
+  runLocalFileOp,
+  SEARCH_COLLECT_MAX_MATCHES,
+  type RemoteOpArgs,
+} from './deviceOpLocalCore.js';
 import {
   createDirExportDeps,
   getDirExportStatus,
@@ -59,155 +57,12 @@ import {
 
 const log = createLogger('file-browser/device-op');
 
-const DEVICE_READ_MAX_JSON_BYTES = 1_800_000;
-
-function exceedsFrameBudget(content: string): boolean {
-  return Buffer.byteLength(JSON.stringify(content), 'utf8') > DEVICE_READ_MAX_JSON_BYTES;
-}
-
-const gzipAsync = promisify(gzipCb);
-const gunzipAsync = promisify(gunzipCb);
-
-const CONTENT_GZ_MAX_DECODED_BYTES = 4 * 1024 * 1024;
-
-async function encodeReadFileResult(
-  data: { relPath: string; content: string; size: number; mtimeMs: number; truncated?: boolean },
-  acceptGzip: boolean | undefined,
-): Promise<unknown> {
-  if (!exceedsFrameBudget(data.content)) {
-    return { ok: true as const, data };
-  }
-  if (acceptGzip === true) {
-    const gzB64 = (await gzipAsync(Buffer.from(data.content, 'utf8'))).toString('base64');
-    if (!exceedsFrameBudget(gzB64)) {
-      return {
-        ok: true as const,
-        data: { ...data, content: gzB64, contentEncoding: 'gzip' as const },
-      };
-    }
-  }
-  return {
-    ok: false as const,
-    code: 'OVERSIZE' as const,
-    stat: { relPath: data.relPath, type: 'file' as const, size: data.size, mtimeMs: data.mtimeMs },
-  };
-}
-
-const SEARCH_COLLECT_MAX_MATCHES = 500;
 const SEARCH_COLLECT_TIMEOUT_MS = 20_000;
 
-interface RemoteOpArgs {
-  expectedResolvedPath?: string;
-  op: string;
-  workdir: string;
-  relPath?: string;
-  fromRel?: string;
-  toRel?: string;
-  content?: string;
-  contentGz?: string;
-  acceptGzip?: boolean;
-  hideMetaFiles?: boolean;
-  includeIgnored?: boolean;
-  maxEntries?: number;
-  docMode?: boolean;
-  showIgnoredDirs?: boolean;
-  cap?: number;
-  query?: string;
-  caseSensitive?: boolean;
-  maxMatches?: number;
-  transferId?: string;
-  maxBytes?: number;
-  name?: unknown;
-  file?: unknown;
-}
-
-type WorkdirExecution =
-  | { kind: 'local' }
-  | { kind: 'ssh'; hostId: string }
-  | { kind: 'ambiguous'; reason: string }
-  | { kind: 'unavailable'; reason: 'unavailable' | 'timeout' };
-
-async function resolveWorkdirExecution(
-  workdir: string,
-  localProbe: RemoteWorkingDirCheckResult,
-): Promise<WorkdirExecution> {
-  const isLocalDir = localProbe.allowed;
-  const normalizedWorkdir = normalizeWorkingDirForStorage(workdir);
-  if (!normalizedWorkdir) return { kind: 'local' };
-  const expandedWorkdir =
-    localProbe.allowed && localProbe.workingDir
-      ? normalizeWorkingDirForStorage(localProbe.workingDir)
-      : null;
-  const lookupDirs =
-    expandedWorkdir && expandedWorkdir !== normalizedWorkdir
-      ? [normalizedWorkdir, expandedWorkdir]
-      : [normalizedWorkdir];
-  let sshHosts: string[] = [];
-  try {
-    const db = getDbClient().drizzle;
-    const workdirCondition =
-      lookupDirs.length === 1
-        ? eq(sessions.workingDir, normalizedWorkdir)
-        : inArray(sessions.workingDir, lookupDirs);
-    const rows = await db
-      .selectDistinct({ remoteHostId: sessions.remoteHostId })
-      .from(sessions)
-      .where(and(workdirCondition, isNotNull(sessions.remoteHostId)));
-    sshHosts = rows.map((r) => r.remoteHostId).filter((h): h is string => !!h);
-  } catch (err) {
-    log.warn('workdir execution lookup failed', { error: String(err) });
-    if (
-      !localProbe.allowed &&
-      (localProbe.reason === 'timeout' || localProbe.reason === 'unavailable')
-    ) {
-      return { kind: 'unavailable', reason: localProbe.reason };
-    }
-    return { kind: 'local' };
-  }
-  if (isLocalDir && sshHosts.length > 0) {
-    return {
-      kind: 'ambiguous',
-      reason: `workdir exists locally and belongs to SSH session(s) [${sshHosts.join(', ')}]`,
-    };
-  }
-  if (sshHosts.length > 1) {
-    return {
-      kind: 'ambiguous',
-      reason: `workdir belongs to multiple SSH hosts [${sshHosts.join(', ')}]`,
-    };
-  }
-  if (isLocalDir) return { kind: 'local' };
-  if (sshHosts.length === 1) return { kind: 'ssh', hostId: sshHosts[0] };
-  if (
-    !localProbe.allowed &&
-    (localProbe.reason === 'timeout' || localProbe.reason === 'unavailable')
-  ) {
-    return { kind: 'unavailable', reason: localProbe.reason };
-  }
-  return { kind: 'local' };
-}
-
-function bad(message: string): { ok: false; message: string } {
-  return { ok: false, message };
-}
-
-interface ExportJob {
-  state: 'uploading' | 'done' | 'error';
-  key?: string;
-  message?: string;
-  size: number;
-  uploaded: number;
-}
-const exportJobs = new Map<string, ExportJob>();
+const fileExports = createFileExports<FileExportScope & { controllerDeviceId: string | null }>(
+  (transferId, err) => log.warn('exportFile upload failed', { transferId }, err),
+);
 let dirExportDeps: DirExportDeps | undefined;
-
-const EXPORT_JOB_LINGER_MS = 10 * 60 * 1000;
-
-function setExportJobTerminal(transferId: string, job: ExportJob): void {
-  exportJobs.set(transferId, job);
-  const timer = setTimeout(() => exportJobs.delete(transferId), EXPORT_JOB_LINGER_MS);
-  timer.unref?.();
-}
 
 async function sshSearchCollect(
   hostId: string,
@@ -292,38 +147,6 @@ async function sshSearchCollect(
   });
 }
 
-function localSearchCollect(q: {
-  workdir: string;
-  query: string;
-  caseSensitive: boolean;
-  maxMatches: number;
-}): Promise<{
-  matches: SearchMatch[];
-  truncated: boolean;
-  totalMatches: number;
-  totalFiles: number;
-}> {
-  const searcher = new RipgrepSearcher({ rgPath: getRipgrepBinaryPath(), logger: log });
-  const matches: SearchMatch[] = [];
-  return new Promise((resolve, reject) => {
-    searcher.on('event', (evt: SearchEvent) => {
-      if (evt.type === 'match') {
-        matches.push(evt);
-      } else if (evt.type === 'end') {
-        resolve({
-          matches,
-          truncated: evt.truncated,
-          totalMatches: evt.totalMatches,
-          totalFiles: evt.totalFiles,
-        });
-      } else {
-        reject(new Error(evt.message));
-      }
-    });
-    searcher.start(q);
-  });
-}
-
 async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
   if (!args || typeof args.op !== 'string' || typeof args.workdir !== 'string' || !args.workdir) {
     return bad('invalid remote-op args');
@@ -346,54 +169,14 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       folderAttachment: !sharedTask,
     };
   }
-  const guardResult = await checkRemoteWorkingDir(args.workdir);
-  if (!guardResult.allowed && guardResult.reason === 'invalid') {
-    const rejection = remoteWorkingDirRejectionToIpcError(guardResult.reason);
-    throwIpcError(rejection.code, rejection.message);
-  }
+  const { exec, workdir } = await resolveRequestedWorkdir(args, sharedTaskEndpoint, log);
 
-  const exec: WorkdirExecution = sharedTaskEndpoint
-    ? sharedTaskEndpoint.remoteHostId
-      ? { kind: 'ssh', hostId: sharedTaskEndpoint.remoteHostId }
-      : { kind: 'local' }
-    : await resolveWorkdirExecution(args.workdir, guardResult);
-  const workdir =
-    exec.kind === 'local' && guardResult.allowed && guardResult.workingDir
-      ? guardResult.workingDir
-      : args.workdir;
+  const decoded = await decodeWriteContent(args, log);
+  if (!decoded.ok) return bad('invalid contentGz');
+  const writeContent = decoded.content;
 
-  if (exec.kind === 'unavailable') {
-    const rejection = remoteWorkingDirRejectionToIpcError(exec.reason);
-    throwIpcError(rejection.code, rejection.message);
-  }
-  if (exec.kind === 'ambiguous') {
-    log.warn('remote-op workdir endpoint ambiguous', { op: args.op, workdir, reason: exec.reason });
-    throwIpcError('INVALID_PARAMS', 'Remote working directory endpoint is ambiguous.');
-  }
-  if (exec.kind === 'local' && !guardResult.allowed) {
-    log.warn('remote-op workdir rejected by guard', {
-      op: args.op,
-      workdir: args.workdir,
-      reason: guardResult.reason,
-    });
-    const rejection = remoteWorkingDirRejectionToIpcError(guardResult.reason);
-    throwIpcError(rejection.code, rejection.message);
-  }
-
-  let writeContent = args.content;
-  if (typeof args.contentGz === 'string') {
-    try {
-      writeContent = (
-        await gunzipAsync(Buffer.from(args.contentGz, 'base64'), {
-          maxOutputLength: CONTENT_GZ_MAX_DECODED_BYTES,
-        })
-      ).toString('utf8');
-    } catch (err) {
-      log.warn('remote-op contentGz decode failed', { op: args.op, error: String(err) });
-      return bad('invalid contentGz');
-    }
-  }
-
+  const guestLimits = sharedTask && exec.kind === 'local'
+    ? await admitGuestFileOp(await openSharedTaskPathScope(workdir), args, sharedTaskOperation === 'file.write') : {};
   if (sharedTask && sharedTaskEndpoint) {
     const current = await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation!);
     if (current.remoteHostId !== sharedTaskEndpoint.remoteHostId)
@@ -466,6 +249,9 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
           ) {
             return bad('FILE_TARGET_CHANGED');
           }
+          if (err instanceof FileServiceRpcError && err.message.startsWith('FILE_NOT_UTF8:')) {
+            return bad(err.message);
+          }
           throw err;
         }
       }
@@ -536,139 +322,43 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       url.searchParams.set('maxBytes', String(Math.max(1, st.size)));
       return { ok: true, url: url.toString(), size: st.size, mtimeMs: st.mtimeMs };
     }
-    case 'listDir': {
-      const matcher =
-        args.includeIgnored === true
-          ? null
-          : await loadIgnoreMatcher(workdir, {
-              hideMetaFiles: args.hideMetaFiles ?? true,
-              honorVcsIgnore: false,
-              showIgnoredDirs: args.showIgnoredDirs === true,
-            });
-      return listDir(workdir, args.relPath ?? '', matcher, {
-        docMode: args.includeIgnored === true ? false : args.docMode,
-        maxEntries: args.maxEntries,
-      });
-    }
-    case 'readFile': {
-      try {
-        const data = await readFile(workdir, args.relPath ?? '');
-        return await encodeReadFileResult(data, args.acceptGzip);
-      } catch (err) {
-        const code = (err as Error & { code?: string }).code;
-        if (code === 'BINARY_FILE') return { ok: false as const, code: 'BINARY_FILE' as const };
-        return { ok: false as const, code: 'READ_FAILED' as const, message: String(err) };
-      }
-    }
-    case 'stat':
-      return statEntry(workdir, args.relPath ?? '');
-    case 'writeFile': {
-      try {
-        const r = await writeFile(workdir, args.relPath ?? '', writeContent ?? '', args.expectedResolvedPath);
-        return { ok: true as const, ...r };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'createFile': {
-      try {
-        return { ok: true as const, stat: await createFile(workdir, args.relPath ?? '') };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'createFolder': {
-      try {
-        return { ok: true as const, stat: await createFolder(workdir, args.relPath ?? '') };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'renameEntry': {
-      try {
-        return {
-          ok: true as const,
-          stat: await renameEntry(workdir, args.fromRel ?? '', args.toRel ?? ''),
-        };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'deleteEntry': {
-      try {
-        await deleteEntry(workdir, args.relPath ?? '');
-        return { ok: true as const };
-      } catch (err) {
-        return bad(String(err));
-      }
-    }
-    case 'listAllFiles': {
-      try {
-        return await listAllFiles({ workdir, rgPath: getRipgrepBinaryPath(), cap: args.cap });
-      } catch (err) {
-        return { files: [] as string[], truncated: false, elapsedMs: 0, error: String(err) };
-      }
-    }
     case 'exportFileStart': {
-      try {
-        const relPath = args.relPath ?? '';
-        const st = await statEntry(workdir, relPath);
-        if (args.maxBytes !== undefined && st.size > args.maxBytes) {
-          return bad('REMOTE_FILE_TOO_LARGE');
-        }
-        const abs = path.resolve(workdir, relPath);
-        const realAbs = await fsp.realpath(abs);
-        const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
-          return bad(`path escapes workdir: ${relPath}`);
-        }
-        const transferId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        exportJobs.set(transferId, { state: 'uploading', size: st.size, uploaded: 0 });
-        void uploadLocalFile(realAbs, {
-          ...(args.maxBytes !== undefined ? { maxBytes: args.maxBytes } : {}),
-          onProgress: (uploadedBytes) => {
-            const j = exportJobs.get(transferId);
-            if (j && j.state === 'uploading') j.uploaded = uploadedBytes;
-          },
-        })
-          .then((up) => {
-            setExportJobTerminal(transferId, {
-              state: 'done',
-              key: up.key,
-              size: up.size,
-              uploaded: up.size,
-            });
-          })
-          .catch((err) => {
-            const message = err instanceof Error ? err.message || err.name : String(err);
-            log.warn('exportFile upload failed', { transferId }, err);
-            setExportJobTerminal(transferId, {
-              state: 'error',
-              message,
-              size: st.size,
-              uploaded: 0,
-            });
-          });
-        return { ok: true as const, transferId, size: st.size, mtimeMs: st.mtimeMs };
-      } catch (err) {
-        return bad(String(err));
-      }
+      const ctx = getDeviceLinkInvokeContext();
+      const controllerDeviceId = ctx?.controllerDeviceId ?? null;
+      const ownerScope = activeOwnerScopeKey();
+      return fileExports.start(workdir, args, () => ({
+        controllerDeviceId,
+        ownerScope,
+        dedupScope: [
+          controllerDeviceId ?? '',
+          agentNetMediaCacheScope() ?? '',
+          ctx?.sharedTask?.author.sharedTaskId ?? '',
+        ],
+        assertCurrent: () => {
+          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) {
+            throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+          }
+        },
+        resolveCompat: (filePath) => resolveCompatMp4ForFile(filePath, undefined),
+        upload: (filePath, opts) => uploadLocalFile(filePath, opts),
+      }));
     }
     case 'exportFileStatus': {
-      const job = exportJobs.get(args.transferId ?? '');
-      if (!job) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
-      return {
-        ok: true as const,
-        state: job.state,
-        key: job.key,
-        message: job.message,
-        size: job.size,
-        uploaded: job.uploaded,
-      };
+      const controllerDeviceId = getDeviceLinkInvokeContext()?.controllerDeviceId ?? null;
+      return fileExports.status(
+        args.transferId,
+        (scope) =>
+          scope.controllerDeviceId === controllerDeviceId &&
+          !isAppSessionBoundaryPending() &&
+          scope.ownerScope === activeOwnerScopeKey(),
+      );
     }
     case 'exportDirStart': {
       const ctx = getDeviceLinkInvokeContext();
       if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');
+      const ownerScope = activeOwnerScopeKey();
+      const isCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScope;
+      if (!isCurrent()) return bad('DEVICE_LINK_SCOPE_CHANGED');
       try {
         const relPath = args.relPath ?? '';
         if (relPath && (await statEntry(workdir, relPath)).type !== 'directory') {
@@ -686,51 +376,37 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
         if (!isDirectoryArchiveAllowed(realAbs)) {
           return bad('FORBIDDEN: path is not allowed');
         }
+        if (!isCurrent()) return bad('DEVICE_LINK_SCOPE_CHANGED');
         dirExportDeps ??= createDirExportDeps();
         return {
           ok: true as const,
-          transferId: startDirExport(realAbs, ctx.controllerDeviceId, dirExportDeps),
+          transferId: startDirExport(realAbs, ctx.controllerDeviceId, dirExportDeps, {
+            ownerScope,
+            isCurrent,
+          }),
         };
       } catch (err) {
         return bad(String(err));
       }
     }
     case 'exportDirStatus': {
-      const status = getDirExportStatus(args.transferId ?? '');
+      const ctx = getDeviceLinkInvokeContext();
+      if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');
+      if (isAppSessionBoundaryPending()) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
+      const status = getDirExportStatus(args.transferId ?? '', {
+        controller: ctx.controllerDeviceId,
+        ownerScope: activeOwnerScopeKey(),
+      });
       if (!status) return bad(`unknown transfer: ${args.transferId ?? '<none>'}`);
       return { ok: true as const, ...status };
     }
-    case 'searchCollect':
-      return localSearchCollect({
-        workdir,
-        query: args.query ?? '',
-        caseSensitive: args.caseSensitive === true,
-        maxMatches: Math.min(
-          args.maxMatches ?? SEARCH_COLLECT_MAX_MATCHES,
-          SEARCH_COLLECT_MAX_MATCHES,
-        ),
-      });
-    case 'thumbnail': {
-      try {
-        const relPath = args.relPath ?? '';
-        const st = await statEntry(workdir, relPath);
-        if (st.type !== 'file')
-          return { ok: false as const, code: 'THUMB_FAILED' as const, message: 'not a file' };
-        const abs = path.resolve(workdir, relPath);
-        const realAbs = await fsp.realpath(abs);
-        const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
-          return bad(`path escapes workdir: ${relPath}`);
-        }
-        const thumb = await generateFileThumbnail(realAbs);
-        if (!thumb.ok) return thumb;
-        return { ...thumb, size: st.size, mtimeMs: st.mtimeMs };
-      } catch (err) {
-        return { ok: false as const, code: 'THUMB_FAILED' as const, message: String(err) };
-      }
-    }
     default:
-      return bad(`unknown op: ${args.op}`);
+      return runLocalFileOp(workdir, args, writeContent, {
+        rgPath: getRipgrepBinaryPath,
+        logger: log,
+        ...guestLimits,
+        preserveAccessAcl: true,
+      });
   }
 }
 
@@ -805,7 +481,7 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
     log.warn('fs-watch subscribe rejected by guard', { workdir, reason: guardResult.reason });
     return;
   }
-  const exec = await resolveWorkdirExecution(workdir, guardResult);
+  const exec = await resolveWorkdirExecution(workdir, guardResult, log);
   if (!isFsWatchStartCurrent(workdir, token)) return;
   if (exec.kind === 'unavailable') {
     log.warn('device fs-watch skipped: workdir unavailable', { workdir, reason: exec.reason });

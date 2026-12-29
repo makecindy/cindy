@@ -100,10 +100,23 @@ describe('provider share insights', () => {
     state.visibility = { quota: false, usage: false, revision: 0 };
     const budget = vi.fn(async () => ({ state: 'recorded' as const, enabled: true, windowStart: '2026-10-22', windowEnd: '2026-10-28', nextWindowAt: 2000, totalTokens: 100, recommendedModel: 'terra',
       rules: [{ id: 'premium', models: ['provider-model'], tokens: 20, usedPercent: 20, limitPercent: 30, wouldBlock: false, blocked: false }] }));
-    const read = createProviderShareInsightsReader({ ...deps, budget });
+    const tokenLimit = vi.fn(async () => ({
+      state: 'recorded' as const,
+      enabled: true,
+      windowStart: '2026-09-29',
+      windowEnd: '2026-10-28',
+      nextWindowAt: 2000,
+      usedTokens: 120_000,
+      limitTokens: 100_000,
+      wouldBlock: true,
+      blocked: true,
+    }));
+    const read = createProviderShareInsightsReader({ ...deps, budget, tokenLimit });
     const result = parseProviderShareInsights(await read('peer', { version: 1, includeUsage: false }));
     expect(budget).toHaveBeenCalledWith('provider', 'member');
+    expect(tokenLimit).toHaveBeenCalledWith('provider', 'member');
     expect(result?.memberBudget?.rules[0].usedPercent).toBe(20);
+    expect(result?.memberTokenLimit).toMatchObject({ enabled: true, usedTokens: 120_000, limitTokens: 100_000, blocked: true });
     expect(result?.quota).toBeNull();
     expect(result?.usage).toBeNull();
     expect(deps.quota).not.toHaveBeenCalled();
@@ -185,6 +198,84 @@ describe('provider share insights', () => {
       /private-|Secret Computer|Other Computer|deleted|memberId|deviceId|memberKey|providerId/,
     );
     expect(parseProviderShareInsights(view)).toEqual(view);
+  });
+  it('aggregates members across sibling shares of the same provider and host while isolating other providers and hosts', async () => {
+    const { deps, history } = fixture();
+    const legacyShare = deps.shares()[0];
+    const agentNetShare: ProviderShareOwned = {
+      ...legacyShare,
+      shareId: 'agent-net-share',
+      members: [
+        { ...legacyShare.members[0], memberId: 'qa-member', displayName: 'zhangdanyu' },
+        { ...legacyShare.members[0], memberId: 'member', displayName: 'Alice (New Share)' },
+        { ...legacyShare.members[0], memberId: 'paused-member', displayName: 'Paused User', status: 'paused' },
+      ],
+    };
+    const otherProviderShare: ProviderShareOwned = {
+      ...legacyShare,
+      shareId: 'other-provider-share',
+      providerId: 'other-provider',
+      members: [{ ...legacyShare.members[0], memberId: 'foreign-provider', displayName: 'Foreign Provider' }],
+    };
+    const otherHostShare: ProviderShareOwned = {
+      ...legacyShare,
+      shareId: 'other-host-share',
+      hostDeviceId: 'private-other-host',
+      members: [{ ...legacyShare.members[0], memberId: 'foreign-host', displayName: 'Foreign Host' }],
+    };
+    history.members.push(
+      { shareId: 'agent-net-share', memberId: 'qa-member', lastUsedAt: 5, days: [{ ...day, inputTokens: 42 }] },
+      { shareId: 'agent-net-share', memberId: 'member', lastUsedAt: 6, days: [{ ...day, inputTokens: 88 }] },
+      { shareId: 'agent-net-share', memberId: 'deleted-new', lastUsedAt: 7, days: [{ ...day, inputTokens: 99 }] },
+      { shareId: 'other-provider-share', memberId: 'foreign-provider', lastUsedAt: 8, days: [{ ...day, inputTokens: 111 }] },
+      { shareId: 'other-host-share', memberId: 'foreign-host', lastUsedAt: 9, days: [{ ...day, inputTokens: 222 }] },
+    );
+    const read = createProviderShareInsightsReader({
+      ...deps,
+      access: (peer) =>
+        peer === 'new-peer'
+          ? { shareId: 'agent-net-share', memberId: 'qa-member', providerId: 'provider' }
+          : deps.access(),
+      shares: () => [agentNetShare, legacyShare, otherProviderShare, otherHostShare],
+    });
+    const view = await read('peer', request);
+    expect(
+      view.usage?.parties.map((party) => ({
+        name: party.isRelay ? 'relay' : party.displayName,
+        isYou: party.isYou,
+        isOwner: party.isOwner,
+        lastUsedAt: party.lastUsedAt,
+        inputTokens: party.days[0]?.inputTokens,
+      })),
+    ).toEqual([
+      { name: 'Owner', isYou: false, isOwner: true, lastUsedAt: 1, inputTokens: 10 },
+      { name: 'zhangdanyu', isYou: false, isOwner: false, lastUsedAt: 5, inputTokens: 42 },
+      { name: 'Alice (New Share)', isYou: false, isOwner: false, lastUsedAt: 6, inputTokens: 88 },
+      { name: 'Paused User', isYou: false, isOwner: false, lastUsedAt: null, inputTokens: undefined },
+      { name: 'Alice', isYou: true, isOwner: false, lastUsedAt: 2, inputTokens: 10 },
+      { name: 'relay', isYou: false, isOwner: false, lastUsedAt: 4, inputTokens: 20 },
+    ]);
+    const keys = view.usage!.parties.map((party) => party.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(JSON.stringify(view)).not.toMatch(/agent-net-share|qa-member|paused-member|paused|Foreign|deleted-new|private-/);
+    expect(parseProviderShareInsights(view)).toEqual(view);
+
+    const siblingView = await read('new-peer', request);
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(
+      siblingView.usage?.parties.map((party) => [
+        party.isRelay ? 'relay' : party.displayName,
+        party.isYou,
+      ]),
+    ).toEqual([
+      ['Owner', false],
+      ['zhangdanyu', true],
+      ['Alice (New Share)', false],
+      ['Paused User', false],
+      ['Alice', false],
+      ['relay', false],
+    ]);
+    expect(parseProviderShareInsights(siblingView)).toEqual(siblingView);
   });
   it.each(['quota', 'usage'] as const)('keeps the other capability when %s fails', async (key) => {
     const { deps, read } = fixture();

@@ -10,7 +10,7 @@ import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore'
 import { list as listLocalSessions } from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import type { ImportCandidate } from '../../../shared/sessionImport';
+import { canQuickImport, type ImportCandidate } from '../../../shared/sessionImport';
 
 const PREVIEW_LIMIT = 3;
 const DISMISS_KEY_PREFIX = 'cindy.homeEmptyImport.dismissed.';
@@ -92,7 +92,7 @@ export function HomeEmptyImportCard({
         if (cancelled || !result) return;
         scannedOwnerRef.current = ownerId;
         const items = result.candidates
-          .filter((c) => !c.hidden && !c.missingDir && !c.unsupportedVersion)
+          .filter(canQuickImport)
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .slice(0, PREVIEW_LIMIT);
         setRecent(items);

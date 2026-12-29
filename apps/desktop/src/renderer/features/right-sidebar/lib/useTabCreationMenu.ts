@@ -5,7 +5,7 @@ import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/p
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
-import { findBotProfileForSession } from '@/features/bots/botSessionOwners';
+import { canonicalBotSession, findBotProfileForSession } from '@/features/bots/botSessionOwners';
 import { DetachedBotMenuOwnerContext } from '../botMenuOwnerContext';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
@@ -13,6 +13,7 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { listTabKindMenuMetas, useTabKindRegistryVersion } from '../registry';
 import type { TabKindId, TabKindMenuMeta } from '../types';
+import { supersedeDmThreadOpen } from './dmThreadOpenIntent';
 import { canOpenSideChat, openSideChatTab, type SideChatTabPlacement } from './openSideChatTab';
 import {
   addGlobalPluginTab, globalTabTitleForGhost, isGlobalTabCapableGhost,
@@ -39,7 +40,7 @@ export interface TabCreationSelectionOptions {
 
 export interface TabCreationMenu {
   items: Array<TabKindMenuMeta & {
-    disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
+    navIconDataUrl?: string; navIconStaticDataUrl?: string; disabled: boolean; busy: boolean; group?: 'plugins'; alreadyOpen?: boolean; shortcut?: string;
   }>;
   select: (kind: TabKindId, options?: TabCreationSelectionOptions) => void;
 }
@@ -94,6 +95,11 @@ export function useTabCreationMenu({
   );
   const remoteSessions = useRemoteProjectSessions();
   const session = remoteSessions.find(row => row.id === sessionId) ?? localSession;
+  const canonical = bot && canonicalBotSession(bot);
+  const companionSession = bot?.status === 'active' && !bot.hiddenAt && canonical && canonical.id === sessionId
+    ? { source: 'bot' as const, status: canonical.status, companion: { id: bot.id, role: 'canonical' } }
+    : null;
+  const sideChatSession = session ?? companionSession;
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const pending = useRef<string | null>(null);
   const isGroupSession = isBotGroupSidebarSessionId(sessionId);
@@ -103,7 +109,7 @@ export function useTabCreationMenu({
     if (item.kind === 'group-thread-list') return false;
     if (item.kind === 'subagents' && !subagentsAvailable) return false;
     if (item.kind === 'review' && !reviewAvailable) return false;
-    if (item.kind === 'side-chat' && (isBotSession || !canOpenSideChat(session))) return false;
+    if (item.kind === 'side-chat' && (!canOpenSideChat(sideChatSession) || (isBotSession && sideChatSession?.source !== 'bot'))) return false;
     return !isBotSession || !BOT_SECONDARY_KINDS.has(item.kind);
   }).map(item => {
     const busy = item.kind === 'side-chat' && !!sessionId && openingSessionId === sessionId;
@@ -125,6 +131,7 @@ export function useTabCreationMenu({
         ghost: plugin.ghost,
       });
       if (tab) {
+        supersedeDmThreadOpen();
         options?.onGlobalTabSelected?.(tab.id, plugin.open);
         setActiveGlobalTabId(tab.id);
         acceptPluginViewIntent(capturePluginViewIntent(plugin.instanceId, 'panel'), plugin.ghost);
@@ -134,6 +141,7 @@ export function useTabCreationMenu({
     if (!sessionId || !items.some(item => item.kind === kind && !item.disabled)) return;
     if (kind === 'side-chat') {
       if (pending.current === sessionId) return;
+      supersedeDmThreadOpen();
       pending.current = sessionId;
       setOpeningSessionId(sessionId);
       const opening = openSideChatTab(sessionId, {
@@ -145,6 +153,7 @@ export function useTabCreationMenu({
       });
       return;
     }
+    supersedeDmThreadOpen();
     onSelect(kind);
   };
 
@@ -152,7 +161,7 @@ export function useTabCreationMenu({
     ...items.filter(item => item.enabled),
     ...pluginEntries.map(entry => ({
       kind: entry.kind, labelKey: 'rightSidebar.tabs.menu.pluginsLabel', labelText: entry.title,
-      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, order: 0,
+      descriptionKey: 'rightSidebar.tabs.menu.pluginsLabel', icon: entry.icon, navIconDataUrl: entry.ghost.navIconDataUrl, navIconStaticDataUrl: entry.ghost.navIconStaticDataUrl, order: 0,
       enabled: true, disabled: false, busy: false, group: 'plugins' as const, alreadyOpen: entry.open,
     })),
     ...items.filter(item => !item.enabled),

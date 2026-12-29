@@ -4,8 +4,8 @@ import Darwin
 @main
 struct ClipboardSizeTests {
   static func main() throws {
-    precondition(RemoteClipboardSize.acceptsImage(width: 2000, height: 2000))
-    precondition(!RemoteClipboardSize.acceptsImage(width: 2001, height: 2000))
+    precondition(RemoteClipboardSize.acceptsImage(width: 6000, height: 4000))
+    precondition(!RemoteClipboardSize.acceptsImage(width: 6001, height: 4000))
     precondition(!RemoteClipboardSize.acceptsImage(width: 8000, height: 8000))
     precondition(!RemoteClipboardSize.acceptsImage(width: 0, height: 2000))
     precondition(!RemoteClipboardSize.acceptsImage(width: .infinity, height: 1))

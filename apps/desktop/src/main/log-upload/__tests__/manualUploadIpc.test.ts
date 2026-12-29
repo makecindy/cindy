@@ -195,6 +195,15 @@ describe('manual log upload IPC', () => {
     expect(JSON.parse(readFileSync(consentFile(), 'utf8'))).toBe(LEGAL_TERMS_VERSION);
   });
 
+  it('keeps pending markers when resetting cannot read the channel default', async () => {
+    writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: true }));
+    writeFileSync(join(mocks.userData, 'update-channel-settings.json'), '{corrupt');
+    await expect(mocks.handlers.get('log-upload:reset-crash-auto')!({})).rejects.toThrow(
+      '[INTERNAL] failed to read log upload settings',
+    );
+    expect(mocks.clearAllMarkers).not.toHaveBeenCalled();
+  });
+
   it('uploads without an explicit policy version when consent is already saved', async () => {
     mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
     mocks.readAnalyticsConsent.mockResolvedValue(true);

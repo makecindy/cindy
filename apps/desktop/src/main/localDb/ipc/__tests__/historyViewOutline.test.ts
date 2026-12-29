@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
+import { historyViewLeaves, projectHistoryView, historyWorkSummaries, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
   const db = new DatabaseSync(':memory:');
@@ -98,6 +100,40 @@ describe('SQLite history outline', () => {
     const result = withHistoryArtifacts({ id: '1', clientId: '1', role: 'tool_use', content, createdAt: '2026-09-25T00:00:00Z' });
     expect(result.historyArtifacts).toMatchObject([{ path: '/work/report.md', source: 'tool' }]);
   });
+  it('keeps generated pictures at web and xdt image addresses outside reopened folded work', () => {
+    const at = (id: number) => new Date(1_700_000_000_000 + id * 1000).toISOString();
+    const step = (id: number, toolName: string, url: string): HistoryMessageSource[] => [
+      { id: String(id), clientId: `c${id}`, role: 'tool_use', createdAt: at(id),
+        content: outline('tool_use', { toolName, toolUseId: `t${id}`, acpKind: 'other', input: {} }) },
+      { id: String(id + 1), clientId: `c${id + 1}`, role: 'tool_result', createdAt: at(id + 1), toolUseId: `t${id}`,
+        content: outline('tool_result', withToolProcessMedia('Done', [{ kind: 'image', url }])) },
+      { id: String(id + 2), clientId: `c${id + 2}`, role: 'assistant', createdAt: at(id + 2), content: `after ${toolName}` },
+    ];
+    const rows = [
+      { id: '0', clientId: 'c0', role: 'user', createdAt: at(0), content: 'Draw a poster' },
+      ...step(1, 'Read', 'https://images.example/screen.png'),
+      ...step(4, 'generate_image', 'https://images.example/poster.png'),
+      ...step(7, 'generate_image', 'xdt-image://fixture/poster.png'),
+      { id: '10', clientId: 'c10', role: 'assistant', createdAt: at(10), content: 'Done', agentMeta: { turnCompleted: true } },
+    ].map(withHistoryArtifacts);
+    const shown = historyViewLeaves(projectHistoryView(rows, false, true))
+      .flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []);
+    expect(shown).toEqual(expect.arrayContaining(['5', '8']));
+    expect(shown).not.toContain('2');
+  });
+
+  it('lists the images a command wrote on the reopened folded work', () => {
+    const row = (id: number, role: string, content: unknown): HistoryMessageSource => ({
+      id: String(id), clientId: `c${id}`, role, content, createdAt: new Date(1_700_000_000_000 + id * 1000).toISOString(),
+    });
+    const images = [{ kind: 'image' as const, url: `cindy-media://blobs/${'a'.repeat(64)}.png`, source: 'command' as const }];
+    const rows = [row(0, 'user', 'Draw'),
+      row(1, 'tool_use', outline('tool_use', { toolName: 'Bash', toolUseId: 't', input: { command: 'python draw.py' } })),
+      { ...row(2, 'tool_result', outline('tool_result', withToolProcessMedia('ok', images))), toolUseId: 't' },
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }].map(withHistoryArtifacts);
+    expect(historyWorkSummaries(projectHistoryView(rows, false, true)).map((summary) => summary.images)).toEqual([images]);
+  });
+
   it('folds plain-text tool output while keeping artifact candidates and failures', () => {
     const body = 'Checking original UI image catalogs: 55\n'.repeat(50000);
     expect(outline('tool_result', body, null, true)).toBe('');
@@ -146,6 +182,20 @@ describe('SQLite history outline', () => {
     expect(outline('tool_result', `"target_session_id" "wake_kind" ${'x'.repeat(17_000)}`, null, true)).toBe('');
   });
 
+  it('finds markers after multibyte text and measures receipt limits in characters', () => {
+    const label = '完成😀'.repeat(3000);
+    const receipt = { target_session_id: 's', wake_kind: 'created', title: label };
+    expect(outline('tool_result', receipt)).toEqual(receipt);
+    expect(outline('tool_result', { ...receipt, title: label.repeat(2) })).toBe('');
+    for (const token of ['xdt_image_url', 'xdt-file://file', 'cindy-media://asset', 'cindy_process_media']) {
+      expect(outline('tool_result', label + token)).toBe(label + token);
+    }
+    expect(outline('tool_result', label + '<tool_use_error>')).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + '<tool_use_error>', { toolResultIsError: false })).toBe('');
+    expect(outline('tool_result', label + '<tool_use_error>', null, true)).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + 'cindy-media://asset', null, true)).toBe(label + 'cindy-media://asset');
+  });
+
   it('keeps document delivery metadata and file suppression without edit bodies', () => {
     const delivery = { toolName: 'cindy_mcp_call_tool', input: { server: 'documents', tool: 'render_pdf', args: { outPath: '/work/report.pdf', htmlPath: '/work/source.html' } } };
     expect(outline('tool_use', delivery)).toEqual(delivery);
@@ -157,6 +207,45 @@ describe('SQLite history outline', () => {
 });
 
 describe('history artifact inference cache (#5503)', () => {
+  it('returns large output-bearing inputs intact without retaining them in the outline cache', async () => {
+    const { toolUseOutlineCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
+    resetCommandArtifactCache();
+    const input = { command: 'echo ok > /work/report.txt', outPath: '/work/report.txt', args: { data: '大'.repeat(8192) } };
+    const content = outline('tool_use', { toolName: 'Bash', input });
+    const row = { id: 'large', clientId: '1', role: 'tool_use' as const, content, createdAt: '2026-09-25T00:00:00Z' };
+    const first = withHistoryArtifacts(row);
+    expect(first.content).toMatchObject({ input });
+    expect(first.historyArtifacts).toMatchObject([{ path: input.outPath }]);
+    (first.content as { input: typeof input }).input.args.data = 'changed';
+    expect(withHistoryArtifacts(row).content).toMatchObject({ input });
+    expect(toolUseOutlineCacheSize()).toBe(0);
+  });
+
+  it('returns every output path without caching oversized path lists in either cache', async () => {
+    const { commandArtifactCacheSize, toolUseOutlineCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
+    resetCommandArtifactCache();
+    const paths = Array.from({ length: 12 }, (_, i) => `/work/${'a'.repeat(220)}-${i}.txt`);
+    const command = paths.map(path => `echo ok > ${path}`).join(' ; ');
+    const row = { id: 'many', clientId: '1', role: 'tool_use' as const, createdAt: '2026-09-25T00:00:00Z',
+      content: { toolName: 'Bash', input: { command } } };
+    expect(withHistoryArtifacts(row).historyArtifacts?.map(item => item.path)).toEqual(paths);
+    expect(commandArtifactCacheSize()).toBe(0);
+    expect(toolUseOutlineCacheSize()).toBe(0);
+  });
+
+  it('keeps long command previews cacheable and preserves split UTF-16 pairs', async () => {
+    const { toolUseOutlineCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
+    resetCommandArtifactCache();
+    const command = 'x'.repeat(255) + '🚀'.repeat(4096);
+    const row = { id: 'flat', clientId: '1', role: 'tool_use' as const, createdAt: '2026-09-25T00:00:00Z',
+      content: { toolName: 'Bash', input: { command, displayCommand: command } } };
+    const preview = command.slice(0, 256);
+    for (let i = 0; i < 2; i++) {
+      expect(withHistoryArtifacts(row).content.input).toEqual({ command: preview, displayCommand: preview });
+    }
+    expect(toolUseOutlineCacheSize()).toBe(1);
+  });
+
   it('infers command artifacts once per immutable row and keys on command text', async () => {
     const { commandArtifactCacheSize, resetCommandArtifactCache } = await import('../historyViewOutline');
     resetCommandArtifactCache();

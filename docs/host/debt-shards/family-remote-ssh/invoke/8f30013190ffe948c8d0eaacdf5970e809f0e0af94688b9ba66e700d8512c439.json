@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:remote-ssh:cc-mgr-force-upgrade",
+  "row": "| `maker:remote-ssh:cc-mgr-force-upgrade` | invoke | contract | — | 0 | `remote-ssh/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -18,4 +18,16 @@
     android:scaleType="fitXY"
     android:visibility="gone"
     android:importantForAccessibility="yes" />
+  <FrameLayout
+    android:id="@+id/cindy_usage_widget_page_hit"
+    android:layout_width="56dp"
+    android:layout_height="24dp"
+    android:layout_gravity="top|end"
+    android:layout_marginTop="6dp"
+    android:layout_marginEnd="6dp"
+    android:background="@android:color/transparent"
+    android:clickable="true"
+    android:focusable="false"
+    android:importantForAccessibility="yes"
+    android:visibility="gone" />
 </FrameLayout>

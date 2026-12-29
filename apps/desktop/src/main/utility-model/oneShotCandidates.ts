@@ -14,7 +14,7 @@ import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js
 import { reportAuxiliaryChainOutcome } from './auxiliaryChainOutcomeSink.js';
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
-import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
+import { acquireSubscriptionAccount, readLegacySubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
 import { accountProviderId } from '../subscription-accounts/placement.js';
 import {
   isAuxiliaryModelTemporarilyUnavailable,
@@ -29,6 +29,7 @@ export type {
   UtilityTextCapability,
   UtilityTextDispatchRoute,
   UtilityTextRequestOptions,
+  UtilityTextUsageObserver,
 } from './oneShotCandidatesCore.js';
 
 const desktopOneShot = createOneShotCandidates({
@@ -43,6 +44,7 @@ const desktopOneShot = createOneShotCandidates({
         throw new Error('The selected subscription account changed providers');
     } };
   },
+  readLegacySubscriptionBelowReserve: (...args) => readLegacySubscriptionBelowReserve(...args),
   createUsageRecorder: createAuxiliaryUsageRecorder,
   readClaudeApiKey: (...args) => readClaudeApiKey(...args),
   getChatgptBridgeAuth: (...args) => getChatgptBridgeAuth(...args),

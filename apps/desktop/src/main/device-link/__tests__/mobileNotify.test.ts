@@ -95,6 +95,16 @@ describe('buildSessionNotifyPayload', () => {
     expect(long.title).toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
   });
 
+  it('opens a topic reply at that topic and falls back to the task when the link is too long', () => {
+    const threadRoot = { rootSessionId: 'chat/1', rootClientId: 'root 1' };
+    const topic = { ...base, teammateBotId: 'bot-1', linkToTeammate: false, threadRoot };
+    expect(buildSessionNotifyPayload(topic).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd&resourceCollectionId=teammates&resourceId=bot-1&resourceKind=bot'
+      + '&resourceThreadRootSessionId=chat%2F1&resourceThreadRootClientId=root%201');
+    expect(buildSessionNotifyPayload({ ...topic, threadRoot: undefined }).deepLink).toBe('/sessions/session-1234?deviceId=desktop-abcd');
+    expect(buildSessionNotifyPayload({ ...topic, threadRoot: { ...threadRoot, rootClientId: 'x'.repeat(NOTIFY_DEEP_LINK_MAX_LENGTH) } }).deepLink)
+      .toBe('/sessions/session-1234?deviceId=desktop-abcd');
+  });
+
   it('opens a teammate main chat as that teammate, with the same params the roster uses', () => {
     const payload = buildSessionNotifyPayload({ ...base, teammateBotId: 'bot/1' });
     expect(payload.deepLink).toBe(
@@ -155,6 +165,18 @@ describe('MobileNotifyDeduper', () => {
     expect(deduper.shouldSend('session', 'done', 1_001)).toBe(false);
     expect(deduper.shouldSend('session', 'done', 6_000)).toBe(true);
   });
+
+  it('bounds tracked event and anonymous dedup entries to avoid unbounded growth', () => {
+    const deduper = new MobileNotifyDeduper(5_000);
+    for (let i = 0; i < 2100; i += 1) {
+      deduper.recordSent(`s-${i}`, 'done', i * 10, `evt-${i}`);
+      deduper.recordSent(`anon-${i}`, 'done', i * 10);
+    }
+    expect(deduper.shouldSend('s-2099', 'done', 30_000, 'evt-2099')).toBe(false);
+    expect(deduper.shouldSend('s-0', 'done', 30_000, 'evt-0')).toBe(true);
+    expect(deduper.shouldSend('anon-2099', 'done', 20_995, 'turn:100:200')).toBe(false);
+    expect(deduper.shouldSend('anon-0', 'done', 30_000, 'turn:0:0')).toBe(true);
+  });
 });
 
 it('uses final-message identity for completed replies, allowing distinct replies within five seconds', () => {
@@ -180,6 +202,7 @@ describe('buildBotGroupNotifyPayload', () => {
       title: '官网介绍页',
       body: '咪咪做完了「策划」，等你继续',
       selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
     });
     expect(payload).toMatchObject({
       category: 'session-needs-reply',
@@ -188,9 +211,52 @@ describe('buildBotGroupNotifyPayload', () => {
       deepLink: '/companions/groups/g%201?deviceId=desk-1',
     });
     expect(payload.collapseId).toBe(createHash('sha256').update('desk-1:bot-group:g 1').digest('hex').slice(0, 32));
-    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: ' ', body: 'x', selfDeviceId: 'd' }).title).toBe('g');
-    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd' }).title)
+    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: ' ', body: 'x', selfDeviceId: 'd', eventId: 'step-1' }).title).toBe('g');
+    expect(buildBotGroupNotifyPayload({ groupId: 'g', title: 'x'.repeat(500), body: 'y', selfDeviceId: 'd', eventId: 'step-1' }).title)
       .toHaveLength(NOTIFY_TITLE_MAX_LENGTH);
+  });
+
+  it('gives each step event its own notification tag while keeping group collapse and sender stable', () => {
+    const opts = {
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '小满完成了本轮任务',
+      selfDeviceId: 'desk-1',
+      teammateBotId: 'xiaoman',
+      eventId: 'plan-1:0:failed:1000',
+    };
+    const failed = buildBotGroupNotifyPayload(opts);
+    const retried = buildBotGroupNotifyPayload({ ...opts, eventId: 'plan-1:0:done:2000' });
+    const nextStep = buildBotGroupNotifyPayload({ ...opts, eventId: 'plan-1:1:done:3000' });
+    const ids = [failed.notificationId, retried.notificationId, nextStep.notificationId];
+    for (const id of ids) expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(new Set(ids).size).toBe(3);
+    expect(buildBotGroupNotifyPayload(opts).notificationId).toBe(failed.notificationId);
+    expect(retried).toMatchObject({ collapseId: failed.collapseId, deepLink: failed.deepLink, sender: failed.sender });
+    expect(nextStep).toMatchObject({ collapseId: failed.collapseId, deepLink: failed.deepLink, sender: failed.sender });
+  });
+
+  it('attaches sender identity and avatar when acting companion is provided', () => {
+    const payload = buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '小满做完了「设计」，等你继续',
+      selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
+      teammateBotId: 'xiaoman',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(payload.sender).toEqual({
+      id: createHash('sha256').update('desk-1:bot:xiaoman').digest('hex'),
+      avatar: { kind: 'preset', value: 'cindy' },
+    });
+    expect(buildBotGroupNotifyPayload({
+      groupId: 'g-2',
+      title: '设计评审群',
+      body: '完成',
+      selfDeviceId: 'desk-1',
+      eventId: 'plan-1:0:done:1000',
+    }).sender).toBeUndefined();
   });
 });
 
@@ -225,6 +291,28 @@ describe('buildPermissionAlert', () => {
     ['请求标识超出协议上限', request('Bash', { command: 'ls' }, { requestId: 'r'.repeat(129) })],
   ])('不提供批准:%s', (_label, input) => {
     expect(buildPermissionAlert(input, question)).toBeUndefined();
+  });
+
+  it('多文件改动放得下就全部写出,放不下就不带操作内容', () => {
+    const changes = (diff: string) => [
+      { path: 'README.md', kind: { type: 'update' }, diff },
+      { path: 'backup.sql', kind: { type: 'delete' } },
+    ];
+    expect(buildPermissionAlert(request('file_change', { changes: changes('+1') }), question)?.body)
+      .toBe('Q:file-write\nupdate README.md\n+1\ndelete backup.sql');
+    expect(buildPermissionAlert(request('file_change', { changes: changes('+1'.repeat(NOTIFY_BODY_MAX_LENGTH)) }), question))
+      .toBeUndefined();
+  });
+
+  it.each([
+    ['apply_patch', { path: 'a.ts' }, 'a.ts'],
+    ['patch', { path: 'a.ts' }, 'a.ts'],
+    ['apply_patch', { changes: [{ path: 'a.ts', kind: 'update' }] }, 'update a.ts'],
+  ])('%s %j 的补丁正文放得下就全部写出,放不下就不能在通知里批准', (toolName, target, shown) => {
+    const head = `Q:file-write\n${shown}\n`;
+    const fits = '+'.repeat(NOTIFY_BODY_MAX_LENGTH - head.length);
+    expect(buildPermissionAlert(request(toolName, { ...target, patch: fits }), question)?.body).toBe(`${head}${fits}`);
+    expect(buildPermissionAlert(request(toolName, { ...target, patch: `${fits}+` }), question)).toBeUndefined();
   });
 
   it('正文恰好占满通知上限时仍可批准,多一个字符就不行', () => {

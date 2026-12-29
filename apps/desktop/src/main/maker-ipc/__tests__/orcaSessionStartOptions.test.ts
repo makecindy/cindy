@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import { AgentInputCoordinator } from '../agent-input-coordinator';
 import type { AgentInputCreateOpts } from '../../../shared/agentInputQueue';
 import { knownNonOrcaSessionIds } from '../orcaMcpHydrationCache';
-import { appendOrcaDiscoveryPrompt, applyLeadVendorOptions, createAcpLeadBriefingHandoff, createAcpOrcaDiscoveryHandoff, ORCA_DIRECT_TASK_CREATE, prepareAcpRoleBriefingForStart, preparePersistedOrcaSessionStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions';
+import { appendOrcaDiscoveryPrompt, applyLeadVendorOptions, createAcpLeadBriefingHandoff, createAcpOrcaDiscoveryHandoff, ORCA_DIRECT_TASK_CREATE, prepareAcpRoleBriefingForStart, preparePersistedOrcaSessionStart, reconcileOrcaRemoteWorkerBeforePublish, renderOrcaRoleInstructions } from '../orcaSessionStartOptions';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
@@ -93,7 +94,8 @@ describe('persisted Orca session start options', () => {
     });
     expect(opts.vendorOptions).toMatchObject({ orcaRemoteWorker: true, orcaRemoteLead: lead });
     expect(opts.orcaRole).toBeUndefined();
-    expect(opts.userPrompt).toBeUndefined();
+    expect(opts.userPrompt?.match(/never open or manage user question cards/g)).toHaveLength(1);
+    expect(opts.userPrompt).toContain('latest Bridge note');
     expect(knownNonOrcaSessionIds.has('remote-session')).toBe(false);
   });
 
@@ -114,6 +116,44 @@ describe('persisted Orca session start options', () => {
       expect(opts.orcaRole).toBeUndefined();
     },
   );
+
+  it('drops the runtime guard when a persisted remote Worker was released during startup', async () => {
+    const opts = baseOpts('remote-starting');
+    const lead = { leadDeviceId: 'pc', leadDeviceName: 'PC', leadSessionId: 'lead-1',
+      leadTitle: 'Lead', workerLabel: 'tester' };
+    await preparePersistedOrcaSessionStart('remote-starting', opts, {
+      getSessionRole: async () => null, getRemoteLead: async () => lead, getWorkerLink: vi.fn(), warn: vi.fn(),
+    });
+    const handle = { setVendorOptions: vi.fn(async (_patch: Record<string, unknown>) => {}) };
+    await reconcileOrcaRemoteWorkerBeforePublish('remote-starting', opts, handle, async () => lead);
+    expect(handle.setVendorOptions).not.toHaveBeenCalled();
+    await reconcileOrcaRemoteWorkerBeforePublish('remote-starting', opts, handle, async () => ({ ...lead, releasedAt: 0 }));
+    expect(handle.setVendorOptions).toHaveBeenCalledExactlyOnceWith({ orcaRemoteWorker: false, orcaRemoteLead: null });
+    expect(opts.vendorOptions).toMatchObject({ orcaRemoteWorker: false, orcaRemoteLead: null });
+    expect(opts.orcaRole).toBeUndefined();
+  });
+
+  it('rebuilds only the injected remote Worker text when preparing the same options again', async () => {
+    const original = 'Keep the user preferences exactly.';
+    const opts: MakerSessionCreateOpts = { ...baseOpts('remote-repeat'), agentKind: 'acp',
+      userPrompt: original, pluginEngineBriefing: 'User briefing' };
+    let lead = { leadDeviceId: 'pc', leadDeviceName: 'PC', leadSessionId: 'lead-1',
+      leadTitle: 'Lead', workerLabel: 'tester', releasedAt: undefined as number | undefined };
+    const deps = { getSessionRole: async () => null, getWorkerLink: vi.fn(), getRemoteLead: async () => lead, warn: vi.fn() };
+    await preparePersistedOrcaSessionStart('remote-repeat', opts, deps);
+    await preparePersistedOrcaSessionStart('remote-repeat', opts, deps);
+    expect(opts.userPrompt?.match(/never open or manage user question cards/g)).toHaveLength(1);
+    expect(opts.userPrompt).toContain('actual worker_id in your latest Bridge note');
+    expect(opts.userPrompt).not.toMatch(/worker_id[=:]|lead-1|remote-repeat/);
+    expect(opts.pluginEngineBriefing).toContain('send_to_lead');
+    opts.userPrompt += '\n\nKeep an appended preference too.';
+    lead = { ...lead, releasedAt: 42 };
+    await preparePersistedOrcaSessionStart('remote-repeat', opts, deps);
+    expect(opts.userPrompt).toBe(original + '\n\nKeep an appended preference too.');
+    expect(opts.pluginEngineBriefing).toBe('User briefing');
+    expect(opts.pluginEngineTrustedCaller).toBeUndefined();
+    expect(opts.vendorOptions?.orcaRemoteWorker).toBeUndefined();
+  });
 
   it('reconstructs persisted Lead vendor options and instructions', async () => {
     const opts = baseOpts('lead-session');
@@ -420,6 +460,7 @@ describe('ordinary Orca discovery at session startup', () => {
       let dispatchFailed!: (error: unknown) => void;
       const completion = new Promise<void>((resolve, reject) => { dispatched = resolve; dispatchFailed = reject; });
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         async sendToAgent(id, message, createOpts) {
           try {
             const stored = readRow.get(id) as Pick<SessionRowSnapshot, 'userSendAt' | 'sdkSessionId'>;
@@ -513,7 +554,10 @@ describe('ordinary Orca discovery at session startup', () => {
         expect(mcpNames.includes('cindy_orca')).toBe(canUseHttp);
         if (scenario === 'rebuild with failed row lookup') {
           await session.send({ type: 'user', content: 'first write while row unavailable' });
-          expect(prompts[0]).toEqual([{ type: 'text', text: 'first write while row unavailable' }]);
+          expect(prompts[0]).toEqual([
+            { type: 'text', text: RESTRICTED_DIRECTORY_REFRESH },
+            { type: 'text', text: 'first write while row unavailable' },
+          ]);
           await session.close();
           appendOrcaDiscoveryPrompt(next, { ...row, sdkSessionId: nativeId }, isEnabled, managed, next.id, discoveryHandoff);
           session = await engine.startSession(next);
@@ -528,10 +572,17 @@ describe('ordinary Orca discovery at session startup', () => {
         'rebuild after CLI slash', 'rebuild after write failure'].includes(scenario);
       expect(text.split(sharedText)).toHaveLength(wantsDiscovery || scenario === 'rebuild after success' ? 2 : 1);
       const ordinary = prompts[ordinaryIndex];
-      if (scenario === 'review') expect(ordinary).toEqual([{ type: 'text', text: 'ordinary request' }]);
-      if (wantsDiscovery) expect(ordinary).toEqual([
-        { type: 'text', text: sharedText }, { type: 'text', text: 'ordinary request' },
-      ]);
+      const resumesNativeHistory = rebuilt || scenario === 'native resume';
+      if (resumesNativeHistory || wantsDiscovery || scenario === 'review') {
+        const expectedBriefing = [
+          wantsDiscovery ? sharedText : '',
+          resumesNativeHistory ? RESTRICTED_DIRECTORY_REFRESH : '',
+        ].filter(Boolean).join('\n\n');
+        expect(ordinary).toEqual([
+          ...(expectedBriefing ? [{ type: 'text', text: expectedBriefing }] : []),
+          { type: 'text', text: 'ordinary request' },
+        ]);
+      }
       if (roleText) expect(ordinary?.[0]?.text).toBe(roleText);
       expect(prompts.at(-1)).toEqual([{ type: 'text', text: 'next request' }]);
     } finally {

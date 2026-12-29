@@ -9,7 +9,7 @@ export type OrcaWorkerPermissionConfirmDecision =
   | { confirmed: true }
   | {
       confirmed: false;
-      reason: 'cancelled' | 'timeout' | 'session_closed' | 'session_aborted';
+      reason: 'cancelled' | 'timeout' | 'session_closed' | 'session_aborted' | 'team_ended';
     };
 
 export interface OrcaWorkerPermissionConfirmCopy {
@@ -24,7 +24,16 @@ export interface OrcaWorkerPermissionConfirmBridgeDeps {
   logger?: { warn: (...args: unknown[]) => void };
 }
 
+interface BatchConfirmation {
+  batchId: string;
+  teamId?: string;
+  signal?: AbortSignal;
+}
+
 interface PendingConfirmEntry {
+  batch?: BatchConfirmation;
+  scoped: boolean;
+  removeAbortListener?: () => void;
   sessionId: string;
   isCurrentOwner?: () => boolean;
   request: Extract<InteractionRequest, { kind: 'permission' }>;
@@ -43,10 +52,13 @@ export class OrcaWorkerPermissionConfirmBridge {
     sessionId: string,
     copy: OrcaWorkerPermissionConfirmCopy,
     isCurrentOwner?: () => boolean,
+    batch?: BatchConfirmation,
   ): Promise<OrcaWorkerPermissionConfirmDecision> {
+    if (batch?.signal?.aborted) return Promise.resolve({ confirmed: false, reason: 'session_aborted' });
+    const scoped = Boolean(copy.action || batch);
     const existingRequestId = this.pendingRequestIdBySession.get(sessionId);
     const existing = existingRequestId ? this.pending.get(existingRequestId) : undefined;
-    if (existing) return copy.action
+    if (existing) return scoped || existing.scoped
       ? Promise.resolve({ confirmed: false, reason: 'cancelled' })
       : existing.promise;
 
@@ -67,7 +79,13 @@ export class OrcaWorkerPermissionConfirmBridge {
     const timeoutId = setTimeout(() => {
       this.settle(requestId, { confirmed: false, reason: 'timeout' }, 'timeout');
     }, this.deps.timeoutMs ?? HOST_CONFIRM_TIMEOUT_MS);
+    const signal = batch?.signal;
+    const abort = () => this.settle(requestId, { confirmed: false, reason: 'session_aborted' }, 'session_aborted');
+    signal?.addEventListener('abort', abort, { once: true });
     this.pending.set(requestId, {
+      batch,
+      scoped,
+      removeAbortListener: signal ? () => signal.removeEventListener('abort', abort) : undefined,
       sessionId,
       isCurrentOwner,
       request,
@@ -128,11 +146,35 @@ export class OrcaWorkerPermissionConfirmBridge {
     return this.resolve(requestId, rawDecision);
   }
 
-  cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): void {
-    for (const [requestId, entry] of Array.from(this.pending.entries())) {
-      if (entry.sessionId !== sessionId) continue;
-      this.settle(requestId, { confirmed: false, reason }, reason);
+  cleanupForTeam(teamId: string): void {
+    for (const [requestId, entry] of this.pending) {
+      if (entry.batch?.teamId === teamId)
+        this.settle(requestId, { confirmed: false, reason: 'team_ended' }, 'session_closed');
     }
+  }
+
+  captureCleanupForReplacedTeam(sessionId: string): (activeTeamId: string) => void {
+    const requestId = this.pendingRequestIdBySession.get(sessionId);
+    const entry = requestId ? this.pending.get(requestId) : undefined;
+    return activeTeamId => {
+      if (requestId && entry?.batch && entry.batch.teamId !== activeTeamId)
+        this.settle(requestId, { confirmed: false, reason: 'team_ended' }, 'session_closed');
+    };
+  }
+
+  cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted', preserveTeamBatches = false): void {
+    this.captureCleanupForSession(sessionId, reason, preserveTeamBatches)();
+  }
+
+  captureCleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted', preserveTeamBatches = false): () => void {
+    const entries = Array.from(this.pending.entries()).filter(([, entry]) =>
+      entry.sessionId === sessionId && !(preserveTeamBatches && entry.batch?.teamId));
+    return () => {
+      for (const [requestId, entry] of entries) {
+        if (this.pending.get(requestId) !== entry) continue;
+        this.settle(requestId, { confirmed: false, reason }, reason);
+      }
+    };
   }
 
   private settle(
@@ -161,6 +203,7 @@ export class OrcaWorkerPermissionConfirmBridge {
       this.pendingRequestIdBySession.delete(entry.sessionId);
     }
     clearTimeout(entry.timeoutId);
+    entry.removeAbortListener?.();
     entry.resolve(decision);
   }
 }

@@ -1,17 +1,35 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  PLUGIN_COLLECTION,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
+  REMOTE_RESOURCE_GET_CHANNEL,
+  REMOTE_RESOURCE_INVOKE_CHANNEL,
+} from '@cindy/device-link';
 
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
+const sidebar = vi.hoisted(() => ({
+  open: vi.fn<typeof import('@/features/right-sidebar/lib/openInSidebarBrowser').openPluginPreviewInSidebar>()
+    .mockResolvedValue('opened'),
+}));
+vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openPluginPreviewInSidebar: sidebar.open }));
 
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getToastSnapshot, toast } from '@/lib/toast';
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
-import { __resetGhostCardActionsForTest, dispatchGhostCardAction } from '../ghostCardActions';
+import { __resetGhostCardActionsForTest, answerRemoteCardConfirm, dispatchGhostCardAction, getRemoteCardPrompt } from '../ghostCardActions';
+import { readRemoteCardIdentity } from '../useRemoteCardIdentity';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
 
 function stubApi() {
   let push: (payload: { deviceId: string; channel: string; payload: unknown }, stamp?: unknown) => void = () => {};
+  const hiddenListeners = new Set<(hidden: boolean) => void>();
   const api = {
+    onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+      hiddenListeners.add(listener);
+      return () => { hiddenListeners.delete(listener); };
+    },
     ghosts: {
       getRemoteCard: vi.fn(async (_device: string, _session: string, callId: string) => ({
         card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
@@ -21,7 +39,7 @@ function stubApi() {
     deviceLink: {
       onRemotePush: vi.fn((cb: typeof push) => { push = cb; return () => {}; }),
       listDevices: vi.fn(async () => ({ devices: [{ deviceId: 'controller', isSelf: true }, { deviceId: 'host', isSelf: false }] })),
-      invoke: vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+      invoke: vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<unknown> => {
         const request = args[0] as { collectionId: string; actionId: string };
         if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'open-interaction') return { effects: [], result: { pageId: 'page-1' } };
         if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'poll') return { effects: [], result: { events: [], confirms: [], notifications: [] } };
@@ -30,13 +48,27 @@ function stubApi() {
     },
   };
   vi.stubGlobal('window', { electronAPI: api });
-  return { api, push: (...args: Parameters<typeof push>) => push(...args) };
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', documentElement: { hasAttribute: () => false } }));
+  return {
+    api,
+    push: (...args: Parameters<typeof push>) => push(...args),
+    setWindowHidden: (hidden: boolean) => hiddenListeners.forEach(listener => listener(hidden)),
+  };
 }
 
 describe('remote plugin cards', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
+    toast.dismissAll();
+    vi.advanceTimersByTime(500);
+    vi.useRealTimers();
     __resetGhostCardStoreForTest();
     __resetGhostCardActionsForTest();
+  });
+  afterEach(() => {
+    __resetGhostCardActionsForTest();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('reads cards through the task computer, follows its change notices and asks an older host once', async () => {
@@ -175,5 +207,487 @@ describe('remote plugin cards', () => {
     expect(await dispatchGhostCardAction('local-call', 'merge', { prompt: 'now' })).toEqual({ ok: true });
     expect(api.ghosts.dispatchCardAction).toHaveBeenCalledWith('local-call', 'merge', 'now');
     expect(api.deviceLink.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'http://127.0.0.1:4310/_mv/wall.html#/game',
+    'https://localhost:4310/_mv/wall.html#/game',
+  ])('opens %s from the task computer in its sidebar and keeps the page alive', async (url) => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    setDataOwnerGeneration('preview-owner', 3);
+    const { api } = stubApi();
+    const intent = { id: 'intent-1', kind: 'preview', pluginId: 'taptap-play', ghostName: 'TapTap Play', url };
+    const poll = vi.fn(() => ({ effects: [], result: { events: [], confirms: [], notifications: [], intents: [intent] } }));
+    const openRemotePreview = vi.fn(async () => ({ ok: true as const, url: 'http://127.0.0.1:5555/token/' }));
+    Object.assign(api.ghosts, { openRemotePreview });
+    api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'TapTap Play' }, blocks: [] };
+      const request = args[0] as { collectionId: string; actionId: string };
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'open-interaction') return { effects: [], result: { pageId: 'page-1' } };
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'poll') return poll();
+      return { effects: [] };
+    });
+
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('preview-card', 'open_wall')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(openRemotePreview).toHaveBeenCalledTimes(1);
+    expect(openRemotePreview).toHaveBeenCalledWith({ deviceId: 'host', pluginId: 'cindy-github', pageId: 'page-1', intentId: 'intent-1', url: intent.url });
+    expect(sidebar.open).toHaveBeenCalledTimes(1);
+    expect(sidebar.open).toHaveBeenCalledWith('session', 'http://127.0.0.1:5555/token/', {
+      instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
+      remoteCard: 'relay',
+    }, { isCurrent: expect.any(Function) });
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ variant: 'info', source: { name: 'TapTap Play' } })]);
+
+    const polls = poll.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(poll.mock.calls.length).toBeGreaterThan(polls + 30);
+    release();
+    await vi.advanceTimersByTimeAsync(6_000);
+    const pausedPolls = poll.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(poll).toHaveBeenCalledTimes(pausedPolls);
+    retainRemoteCardSession('host', 'session');
+    expect(await dispatchGhostCardAction('preview-card', 'refresh_status')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(poll.mock.calls.length).toBeGreaterThan(pausedPolls);
+    expect(openRemotePreview).toHaveBeenCalledTimes(1);
+    expect(sidebar.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a pending preview in the task that requested it after another task uses the same plugin', async () => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    const { api } = stubApi();
+    const url = 'https://preview.example.test/game';
+    const intent = { id: 'first-preview', kind: 'preview', ghostName: 'Preview', url };
+    let pages = 0;
+    const actionPages: string[] = [];
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [raw]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'Preview' } };
+      const { actionId, input } = raw as { actionId: string; input: { pageId: string } };
+      if (actionId === 'open-interaction') return { result: { pageId: `page-${++pages}` } };
+      if (actionId === 'poll') return { result: { intents: input.pageId === 'page-1' ? [intent] : [] } };
+      if (actionId === 'open' || actionId === 'refresh_status') actionPages.push(input.pageId);
+      return { effects: [] };
+    });
+
+    retainRemoteCardSession('host', 'task-a');
+    retainRemoteCardSession('host', 'task-b');
+    ensureRemoteCard('host', 'task-a', 'card-a');
+    ensureRemoteCard('host', 'task-b', 'card-b');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('card-a', 'open')).toEqual({ ok: true });
+    expect(await dispatchGhostCardAction('card-b', 'refresh_status')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(actionPages).toEqual(['page-1', 'page-2']);
+    expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('task-a', url,
+      expect.objectContaining({ remoteCard: 'external' }), { isCurrent: expect.any(Function) });
+  });
+
+  it.each([
+    { inactive: 'hidden', relayActive: false },
+    { inactive: 'unmounted', relayActive: false },
+    { inactive: 'hidden', relayActive: true },
+    { inactive: 'unmounted', relayActive: true },
+  ])('opens a fresh interaction after being $inactive, with relay active: $relayActive', async ({ inactive, relayActive }) => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    setDataOwnerGeneration('preview-owner', 3);
+    const { api, setWindowHidden } = stubApi();
+    const pages = new Map<string, number>();
+    const cardActionPages: string[] = [];
+    let pageNumber = 0;
+    const intent = { id: 'intent-1', kind: 'preview', url: 'http://127.0.0.1:4310/fixture.html' };
+    const openRemotePreview = vi.fn(async () => ({ url: 'http://127.0.0.1:5555/token/' }));
+    Object.assign(api.ghosts, { openRemotePreview });
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [raw]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'TapTap Play' } };
+      const { actionId, input } = raw as { actionId: string; input: { pageId: string } };
+      if (actionId === 'open-interaction') {
+        const pageId = `page-${++pageNumber}`;
+        pages.set(pageId, Date.now());
+        return { result: { pageId } };
+      }
+      if (actionId === 'close') {
+        pages.delete(input.pageId);
+        return { effects: [] };
+      }
+      if (actionId === 'open' || actionId === 'refresh_status') cardActionPages.push(input.pageId);
+      if (Date.now() - (pages.get(input.pageId) ?? -Infinity) > 120_000)
+        throw new Error('Expired interaction page');
+      pages.set(input.pageId, Date.now());
+      return actionId === 'poll'
+        ? { result: { intents: input.pageId === 'page-1' ? [intent] : [] } }
+        : { effects: [] };
+    });
+
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('preview-card', 'open')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(openRemotePreview).toHaveBeenCalledTimes(1);
+
+    if (inactive === 'unmounted') release();
+    else setWindowHidden(true);
+    await vi.advanceTimersByTimeAsync(95_000);
+    const fetchPreview = () => api.deviceLink.invoke('host', REMOTE_RESOURCE_INVOKE_CHANNEL, [
+      { actionId: 'preview:fetch', input: { pageId: 'page-1' } },
+    ]);
+    if (relayActive) await expect(fetchPreview()).resolves.toBeDefined();
+    await vi.advanceTimersByTimeAsync(35_000);
+    if (inactive === 'unmounted') retainRemoteCardSession('host', 'session');
+    else setWindowHidden(false);
+    expect(await dispatchGhostCardAction('preview-card', 'refresh_status')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(cardActionPages).toEqual(['page-1', 'page-2']);
+    expect(openRemotePreview).toHaveBeenCalledTimes(1);
+    if (relayActive) await expect(fetchPreview()).resolves.toBeDefined();
+    else await expect(fetchPreview()).rejects.toThrow('Expired interaction page');
+  });
+
+  it('acknowledges a public HTTPS preview and surfaces a failed HTTPS loopback relay without opening it locally', async () => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    setDataOwnerGeneration('preview-owner', 3);
+    const { api } = stubApi();
+    const intents = [
+      { id: 'web', kind: 'preview', pluginId: 'p', ghostName: 'Deploy', url: 'https://demo.example.dev/build' },
+      { id: 'local', kind: 'preview', pluginId: 'p', ghostName: 'Deploy', url: 'https://localhost:3000/' },
+      { id: 'other', kind: 'task', pluginId: 'p', ghostName: 'Deploy', taskId: 't' },
+    ];
+    const acks: string[] = [];
+    let served = 0;
+    Object.assign(api.ghosts, { openRemotePreview: vi.fn(async () => { throw new Error('offline'); }) });
+    api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'Deploy' }, blocks: [] };
+      const request = args[0] as { collectionId: string; actionId: string; input: { intentId?: string } };
+      if (request.actionId === 'open-interaction') return { effects: [], result: { pageId: 'page-1' } };
+      if (request.actionId === 'intent:ack') acks.push(String(request.input.intentId));
+      if (request.actionId === 'poll') {
+        const remaining = intents.filter((item) => !acks.includes(item.id) && (served > 0 || item.id !== 'local'));
+        served += 1;
+        return { effects: [], result: { events: [], confirms: [], notifications: [], intents: remaining } };
+      }
+      return { effects: [] };
+    });
+
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'deploy-card');
+    await vi.advanceTimersByTimeAsync(0);
+    await dispatchGhostCardAction('deploy-card', 'open');
+    await vi.advanceTimersByTimeAsync(4_000);
+
+    expect(sidebar.open).toHaveBeenCalledWith('session', 'https://demo.example.dev/build', {
+      instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
+      remoteCard: 'external',
+    }, { isCurrent: expect.any(Function) });
+    expect(sidebar.open).toHaveBeenCalledTimes(1);
+    expect(acks).toEqual(['web', 'local']);
+    expect(getToastSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({ variant: 'error' })]));
+  });
+
+  it('marks a late relay as canceled for sidebar delivery', async () => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    const { api } = stubApi();
+    const url = 'http://127.0.0.1:5555/token/';
+    const pending = Promise.withResolvers<{ url: string }>();
+    const openRemotePreview = vi.fn(() => pending.promise);
+    sidebar.open.mockResolvedValueOnce('stale-context');
+    Object.assign(api.ghosts, { openRemotePreview });
+    const invoke = api.deviceLink.invoke.getMockImplementation()!;
+    api.deviceLink.invoke.mockImplementation(async (device, channel, args) => {
+      const request = args[0] as { actionId: string };
+      if (request.actionId === 'poll') return { result: { intents: [
+        { id: 'loopback-1', kind: 'preview', ghostName: 'Preview', url: 'http://localhost:3000/' },
+      ] } };
+      return invoke(device, channel, args);
+    });
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    await dispatchGhostCardAction('preview-card', 'open');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(openRemotePreview).toHaveBeenCalledOnce();
+    release();
+    pending.resolve({ url });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('session', url,
+      expect.objectContaining({ remoteCard: 'relay' }), { isCurrent: expect.any(Function) });
+    expect(sidebar.open.mock.calls[0][3]?.isCurrent?.()).toBe(false);
+    expect(getToastSnapshot()).toEqual([]);
+  });
+
+  it.each(['failed', 'routed', 'stale-context'] as const)('does not announce success for a %s sidebar open', async (outcome) => {
+    vi.useFakeTimers();
+    sidebar.open.mockClear();
+    sidebar.open.mockResolvedValueOnce(outcome);
+    const { api } = stubApi();
+    const intent = { id: 'loopback-1', kind: 'preview', pluginId: 'cindy-github', ghostName: 'Preview', url: 'http://localhost:3000/' };
+    const url = 'http://127.0.0.1:5555/token/';
+    Object.assign(api.ghosts, { openRemotePreview: vi.fn(async () => ({ url })) });
+    const invoke = api.deviceLink.invoke.getMockImplementation()!;
+    api.deviceLink.invoke.mockImplementation(async (device, channel, args) => {
+      const request = args[0] as { actionId: string; input: { intentId?: string } };
+      if (request.actionId === 'poll') return { result: { intents: [intent] } };
+      return invoke(device, channel, args);
+    });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'preview-card');
+    await vi.advanceTimersByTimeAsync(0);
+    await dispatchGhostCardAction('preview-card', 'open');
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(sidebar.open).toHaveBeenCalledTimes(1);
+    expect(getToastSnapshot()).toEqual([]);
+  });
+
+  it('displays plugin notifications from remote card polls with resolved identity and deduplication', async () => {
+    vi.useFakeTimers();
+    const { api } = stubApi();
+    const iconUrl = 'data:image/png;base64,iVBORw0KGgo=';
+    let pollCount = 0;
+    let retried = false;
+    api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) {
+        return {
+          display: { title: 'GitHub' },
+          blocks: [{ id: 'icon', data: { url: iconUrl } }],
+        };
+      }
+      const request = args[0] as { collectionId: string; actionId: string };
+      if (request.actionId === 'pr:retry') retried = true;
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-1' } };
+      }
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'poll') {
+        pollCount += 1;
+        return {
+          effects: [],
+          result: {
+            events: [],
+            confirms: [],
+            notifications: retried ? [{ id: 'n-retry', text: 'Tried again' }]
+              : pollCount <= 2
+                ? [{ id: 'n-expired', text: '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作' }]
+                : [{ id: 'n-warn', text: 'Rate limited', tone: 'warning' }],
+          },
+        };
+      }
+      return { effects: [] };
+    });
+
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'expired-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('expired-card', 'pr:publish')).toEqual({ ok: true });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getToastSnapshot()).toEqual([
+      expect.objectContaining({
+        variant: 'info',
+        message: '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作',
+        duration: 6000,
+        source: { name: 'GitHub', iconDataUrl: iconUrl },
+      }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(getToastSnapshot()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(getToastSnapshot()).toHaveLength(2);
+    expect(getToastSnapshot()[0]).toMatchObject({
+      variant: 'warning',
+      message: 'Rate limited',
+      duration: 3000,
+      source: { name: 'GitHub', iconDataUrl: iconUrl },
+    });
+
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(await dispatchGhostCardAction('expired-card', 'pr:retry')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ message: 'Tried again' })]);
+  });
+
+  it.each(['expiry', 'unmount', 'hidden'] as const)('receives late notices and stops polling on %s', async (stop) => {
+    vi.useFakeTimers();
+    const { api, setWindowHidden } = stubApi();
+    const noticeAt = Date.now() + 22_000;
+    const poll = vi.fn(() => ({ result: { notifications: Date.now() >= noticeAt ? [{ id: 'late', text: 'Finished' }] : [] } }));
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [rawRequest]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return { display: { title: 'GitHub' } };
+      const request = rawRequest as { actionId: string };
+      if (request.actionId === 'open-interaction') return { result: { pageId: 'page-1' } };
+      if (request.actionId === 'poll') return poll();
+      return { effects: [] };
+    });
+    const release = retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'late-notice-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('late-notice-card', 'pr:publish')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(26_000);
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ message: 'Finished' })]);
+    if (stop === 'expiry') await vi.advanceTimersByTimeAsync(64_000);
+    if (stop === 'unmount') release();
+    if (stop === 'hidden') setWindowHidden(true);
+    const count = poll.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(poll).toHaveBeenCalledTimes(count);
+    if (stop === 'hidden') {
+      await vi.advanceTimersByTimeAsync(54_000);
+      setWindowHidden(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(poll).toHaveBeenCalledTimes(count);
+    }
+  });
+
+  it.each(['poll', 'identity'] as const)('keeps the prompt answerable and delivers a drained notice after hiding during %s', async (stage) => {
+    vi.useFakeTimers();
+    const { api, setWindowHidden } = stubApi();
+    const confirm = { id: 'confirm-1', expiresAt: Date.now() + 30_000 };
+    const reply = { result: { confirms: [confirm], notifications: [{ id: 'notice-1', text: 'Please confirm' }] } };
+    let finish!: () => void;
+    const pending = (value: unknown) => new Promise(resolve => { finish = () => resolve(value); });
+    const poll = vi.fn().mockReturnValue({ result: { confirms: [confirm] } });
+    poll.mockImplementationOnce(() => stage === 'poll' ? pending(reply) : reply);
+    const answer = vi.fn();
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [rawRequest]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) {
+        const identity = { display: { title: 'GitHub' } };
+        return stage === 'identity' ? pending(identity) : identity;
+      }
+      const request = rawRequest as { actionId: string; input?: unknown };
+      if (request.actionId === 'open-interaction') return { result: { pageId: 'page-1' } };
+      if (request.actionId === 'poll') return poll();
+      if (request.actionId === 'answer') answer(request.input);
+      return { effects: [] };
+    });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'hide-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('hide-card', 'pr:publish')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    const existingPrompt = getRemoteCardPrompt('hide-card');
+    if (stage === 'identity') {
+      expect(existingPrompt).toMatchObject({ kind: 'confirm', confirm });
+      setWindowHidden(true);
+    } else {
+      Object.assign(document, { visibilityState: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    finish();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(getToastSnapshot()).toEqual([]);
+    if (stage === 'identity') setWindowHidden(false);
+    else {
+      Object.assign(document, { visibilityState: 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ message: 'Please confirm', source: { name: 'GitHub' } })]);
+    const prompt = getRemoteCardPrompt('hide-card');
+    if (existingPrompt) expect(prompt).toBe(existingPrompt);
+    expect(prompt?.kind === 'confirm' && await answerRemoteCardConfirm(prompt, true)).toBe(true);
+    expect(answer).toHaveBeenCalledWith({ pageId: 'page-1', confirmId: 'confirm-1', confirmed: true });
+  });
+
+  it('bounds cached identities and does not restore a previous owner’s in-flight result', async () => {
+    const { api } = stubApi();
+    let resolveOld!: (value: unknown) => void;
+    api.deviceLink.invoke.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    api.deviceLink.invoke.mockResolvedValue({ display: { title: 'GitHub' } });
+    const read = (pluginId: string, locale = 'en') => readRemoteCardIdentity('host', 'session', pluginId, locale);
+    const old = read('scoped');
+    expect(read('scoped')).toBe(old);
+    setDataOwnerGeneration('new-owner');
+    const fresh = read('scoped');
+    expect(fresh).not.toBe(old);
+    resolveOld({ display: { title: 'Old identity' } });
+    await old;
+    expect(read('scoped')).toBe(fresh);
+    expect(await fresh).toEqual({ name: 'GitHub', icon: null });
+    expect(read('scoped', 'zh-Hans')).not.toBe(fresh);
+    expect(readRemoteCardIdentity('host', 'other-session', 'scoped', 'en')).not.toBe(fresh);
+    const reads = Array.from({ length: 64 }, (_, index) => read(String(index)));
+    await Promise.all(reads);
+    expect(read('scoped')).not.toBe(fresh);
+    expect(read('63')).toBe(reads.at(-1));
+    setDataOwnerGeneration('another-owner');
+    expect(read('63')).not.toBe(reads.at(-1));
+  });
+
+  it('falls back to logical plugin id when remote identity is unavailable and drops stale-owner notices', async () => {
+    vi.useFakeTimers();
+    const { api } = stubApi();
+    let resolveIdentity!: (value: unknown) => void;
+    api.deviceLink.invoke.mockImplementation((_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) {
+        return new Promise((resolve) => { resolveIdentity = resolve; });
+      }
+      const request = args[0] as { collectionId: string; actionId: string };
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'open-interaction') {
+        return Promise.resolve({ effects: [], result: { pageId: 'page-1' } });
+      }
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'poll') {
+        return Promise.resolve({
+          effects: [],
+          result: {
+            events: [],
+            confirms: [],
+            notifications: [{ id: 'n-stale', text: 'Card expired' }],
+          },
+        });
+      }
+      return Promise.resolve({ effects: [] });
+    });
+
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'owner-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('owner-card', 'pr:publish')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    setDataOwnerGeneration('owner-2');
+    resolveIdentity(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getToastSnapshot()).toEqual([]);
+
+    api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_GET_CHANNEL) return null;
+      const request = args[0] as { collectionId: string; actionId: string };
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'open-interaction') {
+        return { effects: [], result: { pageId: 'page-2' } };
+      }
+      if (request.collectionId === PLUGIN_COLLECTION && request.actionId === 'poll') {
+        return {
+          effects: [],
+          result: { events: [], confirms: [], notifications: [{ id: 'n-fallback', text: 'Expired' }] },
+        };
+      }
+      return { effects: [] };
+    });
+
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'fallback-card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await dispatchGhostCardAction('fallback-card', 'pr:publish')).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getToastSnapshot()).toEqual([
+      expect.objectContaining({
+        variant: 'info',
+        message: 'Expired',
+        source: { name: 'cindy-github' },
+      }),
+    ]);
   });
 });

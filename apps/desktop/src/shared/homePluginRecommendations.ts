@@ -5,6 +5,7 @@ export interface HomePluginRecommendationSource {
   name: string;
   enabled: boolean;
   items?: GhostRecommendation[];
+  updatedAt?: number;
 }
 
 export interface HomePluginRecommendationsSnapshot {

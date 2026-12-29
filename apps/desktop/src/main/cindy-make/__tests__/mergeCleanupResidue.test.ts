@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { removeMergeWorktreeResidue } from '../mergeCleanupResidue';
+import { removeMergeWorktreeResidue, unlinkIgnoredWorkspaceLinks } from '../mergeCleanupResidue';
 
 const fs = vi.hoisted(() => ({
   lstat: vi.fn(),
@@ -113,5 +113,85 @@ it('preserves a replacement path installed while cleanup was inspecting the pare
   });
   expect(await removeMergeWorktreeResidue(root, () => true)).toBe(false);
   expect(nodes.has(link)).toBe(true);
+  expect(fs.unlink).not.toHaveBeenCalled();
+});
+
+const ignoredModules = async () => '? node_modules/\0';
+
+it('unlinks only workspace dependencies inside ignored package roots before Git removal', async () => {
+  const scope = path.join(modules, '@workspace');
+  const scoped = path.join(scope, 'package');
+  const keep = path.join(modules, 'keep.txt');
+  const unrelated = path.join(root, 'unrelated');
+  add(scope, 'directory');
+  add(scoped, 'link');
+  add(keep, 'file');
+  add(unrelated, 'link');
+  expect(await unlinkIgnoredWorkspaceLinks(root, ignoredModules, () => true)).toBe(true);
+  expect(fs.unlink.mock.calls.map(([target]) => target)).toEqual([link, scoped]);
+  expect(fs.readdir).not.toHaveBeenCalledWith(link);
+  expect(fs.realpath).not.toHaveBeenCalledWith(scoped);
+  expect(fs.rmdir).not.toHaveBeenCalled();
+  expect(nodes.has(keep)).toBe(true);
+  expect(nodes.has(unrelated)).toBe(true);
+});
+
+it('leaves dependency links alone outside ignored untracked directories', async () => {
+  expect(
+    await unlinkIgnoredWorkspaceLinks(
+      root,
+      async () => '',
+      () => true,
+    ),
+  ).toBe(true);
+  expect(fs.readdir).not.toHaveBeenCalled();
+  expect(fs.unlink).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['traversal', '? ../node_modules/\0'],
+  ['metadata', '? .git/node_modules/\0'],
+  ['truncation', '? node_modules/'],
+])('rejects an unsafe or incomplete Git directory list %s', async (_reason, listing) => {
+  expect(
+    await unlinkIgnoredWorkspaceLinks(
+      root,
+      async () => listing,
+      () => true,
+    ),
+  ).toBe(false);
+  expect(fs.readdir).not.toHaveBeenCalled();
+  expect(fs.unlink).not.toHaveBeenCalled();
+});
+
+it.each(['owner', 'parent', 'link'] as const)(
+  'rechecks the %s before unlinking an ignored dependency',
+  async (changed) => {
+    let current = true;
+    const original = fs.lstat.getMockImplementation()!;
+    fs.lstat.mockImplementation(async (target: string) => {
+      const identity = await original(target);
+      if (target === link) {
+        if (changed === 'owner') current = false;
+        if (changed === 'parent') fs.realpath.mockResolvedValue(path.resolve('outside'));
+        if (changed === 'link') add(link, 'link');
+      }
+      return identity;
+    });
+    expect(await unlinkIgnoredWorkspaceLinks(root, ignoredModules, () => current)).toBe(false);
+    expect(fs.unlink).not.toHaveBeenCalled();
+  },
+);
+
+it('distinguishes replaced junctions whose file IDs round to the same number', async () => {
+  const original = fs.lstat.getMockImplementation()!;
+  let fileId = 2n ** 53n;
+  fs.lstat.mockImplementation(async (target: string, options?: { bigint?: boolean }) => {
+    const identity = await original(target);
+    if (target !== link) return identity;
+    const ino = fileId++;
+    return { ...identity, ino: options?.bigint ? ino : Number(ino) };
+  });
+  expect(await unlinkIgnoredWorkspaceLinks(root, ignoredModules, () => true)).toBe(false);
   expect(fs.unlink).not.toHaveBeenCalled();
 });

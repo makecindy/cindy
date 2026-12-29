@@ -1,17 +1,22 @@
 import type { AuthRegion } from '@cindy/auth-client';
 import { reconcileHostSkillProjectionOwner } from '../agent/skill-projection-owner.ts';
 
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import { LOCAL_PROFILE_DATA_OWNER_ID, readHostStartupMode } from './local-mode.ts';
+
 export interface StartupResolvedUser {
   readonly id: string;
 }
 
 export type StartupOwnerResolution<U extends StartupResolvedUser = StartupResolvedUser> =
+  | { readonly mode: 'local'; readonly ownerId: typeof LOCAL_PROFILE_DATA_OWNER_ID }
   | { readonly mode: 'explicit'; readonly ownerId: string }
   | { readonly mode: 'signed-out'; readonly realm: AuthRegion | null; readonly reason: string }
   | { readonly mode: 'blocked'; readonly realm: AuthRegion | null; readonly desktops: number[]; readonly scanErrorCode?: string }
   | { readonly mode: 'session'; readonly ownerId: string; readonly user: U; readonly realm: AuthRegion | null };
 
 export async function resolveHostStartupOwner<U extends StartupResolvedUser>(deps: {
+  readonly localAdmission?: Pick<AdmissionLease, 'profile' | 'assertCurrent'>;
   readonly explicitOwner?: string | null;
   readonly userDataDir: string;
   readonly readAdoptedSessionState: () => Promise<{ authenticated: boolean; realm: AuthRegion | null }>;
@@ -22,6 +27,15 @@ export async function resolveHostStartupOwner<U extends StartupResolvedUser>(dep
   readonly reconcileOwner?: (input: { userDataDir: string; ownerId: string }) => Promise<{ reconciled: boolean }>;
 }): Promise<StartupOwnerResolution<U>> {
   const explicit = deps.explicitOwner?.trim();
+  if (deps.localAdmission) {
+    const mode = readHostStartupMode(deps.userDataDir, deps.localAdmission);
+    if (mode === 'local') {
+      if (explicit && explicit !== LOCAL_PROFILE_DATA_OWNER_ID) throw new Error('Conflicting local profile owner');
+      return { mode, ownerId: LOCAL_PROFILE_DATA_OWNER_ID };
+    }
+    if (mode === 'signed-out') return { mode, realm: null, reason: 'no signed-in session' };
+  }
+  if (explicit === LOCAL_PROFILE_DATA_OWNER_ID) throw new Error('Reserved local profile owner');
   if (explicit) {
     return { mode: 'explicit', ownerId: explicit };
   }
@@ -48,7 +62,7 @@ export async function resolveHostStartupOwner<U extends StartupResolvedUser>(dep
   }
 
   const user = await deps.resolveAccountUser(null);
-  if (!user) {
+  if (!user?.id || user.id === LOCAL_PROFILE_DATA_OWNER_ID) {
     return { mode: 'signed-out', realm: state.realm, reason: 'owner is unknown' };
   }
 

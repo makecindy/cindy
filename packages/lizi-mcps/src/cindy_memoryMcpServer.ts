@@ -38,7 +38,7 @@ const D_CALL_TOOL =
 
 const CATEGORY_ENUM = ['read', 'write', 'maintain', 'search'] as const;
 
-function registerListToolsEntry(server: McpServer, registry: MemoryToolRegistry, deps: MemoryMcpDeps): void {
+function registerListToolsEntry(server: McpServer, getRegistry: () => MemoryToolRegistry, deps: MemoryMcpDeps): void {
   server.tool(
     'list_tools',
     D_LIST_TOOLS,
@@ -47,7 +47,7 @@ function registerListToolsEntry(server: McpServer, registry: MemoryToolRegistry,
     },
     async ({ category }) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async () => {
       if (category) {
-        const tools = registry.list(category);
+        const tools = getRegistry().list(category);
         return {
           content: [
             {
@@ -63,7 +63,7 @@ function registerListToolsEntry(server: McpServer, registry: MemoryToolRegistry,
         };
       }
       const counts: Record<string, number> = {};
-      for (const t of registry.list()) {
+      for (const t of getRegistry().list()) {
         counts[t.category] = (counts[t.category] ?? 0) + 1;
       }
       return {
@@ -72,7 +72,7 @@ function registerListToolsEntry(server: McpServer, registry: MemoryToolRegistry,
             type: 'text' as const,
             text: JSON.stringify({
               ok: true,
-              categories: registry.listCategories().map((c) => ({
+              categories: getRegistry().listCategories().map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
               })),
@@ -85,7 +85,7 @@ function registerListToolsEntry(server: McpServer, registry: MemoryToolRegistry,
   );
 }
 
-function registerCallToolEntry(server: McpServer, registry: MemoryToolRegistry, deps: MemoryMcpDeps): void {
+function registerCallToolEntry(server: McpServer, getRegistry: () => MemoryToolRegistry, deps: MemoryMcpDeps): void {
   server.tool(
     'call_tool',
     D_CALL_TOOL,
@@ -93,7 +93,7 @@ function registerCallToolEntry(server: McpServer, registry: MemoryToolRegistry, 
       name: z.string().describe('工具名 (e.g. memory_read / memory_search / memory_write); 其它的从 list_tools 获取'),
       args: jsonObjectArg('工具参数 JSON; 不确定 schema 可先传 {} 触发反馈'),
     },
-    async ({ name, args }) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async () => registry.call(name, args)),
+    async ({ name, args }) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async () => getRegistry().call(name, args)),
   );
 }
 
@@ -103,20 +103,26 @@ export function createCindyMemoryMcpServer(deps: MemoryMcpDeps): McpServer {
     version: '1.0.0',
   });
 
-  const registry = new MemoryToolRegistry(new InvalidArgsFeedback(deps.getSessionContext));
+  let cached: MemoryToolRegistry | undefined;
+  const getRegistry = () => {
+    if (cached) return cached;
+    const registry = new MemoryToolRegistry(new InvalidArgsFeedback(deps.getSessionContext));
 
-  registerMemoryListTool(registry, deps);
-  registerMemoryScopesTool(registry, deps);
-  registerMemoryReadTool(registry, deps);
-  registerMemorySearchTool(registry, deps);
-  registerSessionSearchTool(registry, deps);
-  registerMemoryWriteTool(registry, deps);
-  registerMemoryDeleteTool(registry, deps);
-  registerMemoryConsolidateTool(registry, deps);
-  registerMemoryReviewTool(registry, deps);
+    registerMemoryListTool(registry, deps);
+    registerMemoryScopesTool(registry, deps);
+    registerMemoryReadTool(registry, deps);
+    registerMemorySearchTool(registry, deps);
+    registerSessionSearchTool(registry, deps);
+    registerMemoryWriteTool(registry, deps);
+    registerMemoryDeleteTool(registry, deps);
+    registerMemoryConsolidateTool(registry, deps);
+    registerMemoryReviewTool(registry, deps);
+    cached = registry;
+    return registry;
+  };
 
-  registerListToolsEntry(server, registry, deps);
-  registerCallToolEntry(server, registry, deps);
+  registerListToolsEntry(server, getRegistry, deps);
+  registerCallToolEntry(server, getRegistry, deps);
 
   return server;
 }

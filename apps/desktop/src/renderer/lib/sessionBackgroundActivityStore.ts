@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react';
+import { subscribeDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 
 type MakerApi = NonNullable<NonNullable<Window['electronAPI']>['maker']>;
 type FlipPayload = { sessionId: string; active: boolean };
 
 interface SessionIdSetSource {
-  onChanged: (api: MakerApi) => ((cb: (payload: FlipPayload) => void) => unknown) | undefined;
+  onChanged: (api: MakerApi) => ((cb: (payload: FlipPayload) => void) => () => void) | undefined;
   list: (api: MakerApi) => (() => Promise<{ sessionIds: string[] }>) | undefined;
 }
 
@@ -12,7 +13,9 @@ function createSessionIdSetStore(source: SessionIdSetSource) {
   const listeners = new Set<() => void>();
   const activeIds = new Set<string>();
   let snapshot: ReadonlySet<string> = new Set();
-  let initialized = false;
+  let unsubscribePush: (() => void) | undefined;
+  let unsubscribeOwner: (() => void) | undefined;
+  let updatedDuringList: Set<string> | undefined;
 
   function emit(): void {
     snapshot = new Set(activeIds);
@@ -27,29 +30,43 @@ function createSessionIdSetStore(source: SessionIdSetSource) {
     emit();
   }
 
+  async function initializeList(api: MakerApi): Promise<void> {
+    const list = source.list(api);
+    if (!list) {
+      updatedDuringList = undefined;
+      return;
+    }
+    const updated = new Set<string>();
+    updatedDuringList = updated;
+    try {
+      const { sessionIds } = await list();
+      if (updatedDuringList !== updated) return;
+      const previousSize = activeIds.size;
+      for (const id of sessionIds) {
+        if (!updated.has(id)) activeIds.add(id);
+      }
+      if (activeIds.size !== previousSize) emit();
+    } finally {
+      if (updatedDuringList === updated) updatedDuringList = undefined;
+    }
+  }
+
   function ensureInitialized(): void {
-    if (initialized || typeof window === 'undefined') return;
+    if (unsubscribeOwner || typeof window === 'undefined') return;
     const api = window.electronAPI?.maker;
     const onChanged = api ? source.onChanged(api) : undefined;
     if (!api || !onChanged) return;
-    initialized = true;
-    onChanged((payload) => {
+    const refreshList = () => void initializeList(api).catch(() => {});
+    unsubscribePush = onChanged((payload) => {
+      updatedDuringList?.add(payload.sessionId);
       applyChange(payload.sessionId, payload.active);
     });
-    void source
-      .list(api)?.()
-      .then(({ sessionIds }) => {
-        let changed = false;
-        for (const id of sessionIds) {
-          if (!activeIds.has(id)) {
-            activeIds.add(id);
-            changed = true;
-          }
-        }
-        if (changed) emit();
-      })
-      .catch(() => {
-      });
+    unsubscribeOwner = subscribeDataOwnerGeneration(() => {
+      activeIds.clear();
+      refreshList();
+      emit();
+    });
+    refreshList();
   }
 
   return {
@@ -63,7 +80,11 @@ function createSessionIdSetStore(source: SessionIdSetSource) {
       activeIds.clear();
       snapshot = new Set();
       listeners.clear();
-      initialized = false;
+      updatedDuringList = undefined;
+      unsubscribePush?.();
+      unsubscribeOwner?.();
+      unsubscribePush = undefined;
+      unsubscribeOwner = undefined;
     },
   };
 }

@@ -404,7 +404,16 @@ function resolveTargetDir(
   return { finalDir };
 }
 
-export async function ensureSymlinkToShared(linkPath: string, target: string): Promise<void> {
+export async function ensureSymlinkToShared(linkPath: string, target: string, check?: () => void): Promise<void> {
+  if (check) {
+    const stat = fs.lstatSync(linkPath, { throwIfNoEntry: false });
+    if (stat && (!stat.isSymbolicLink() || path.resolve(path.dirname(linkPath), fs.readlinkSync(linkPath)) === path.normalize(target))) return;
+    check();
+    if (stat) fs.unlinkSync(linkPath);
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+    fs.symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    return;
+  }
   try {
     const stat = await fs.promises.lstat(linkPath);
     if (stat.isSymbolicLink()) {

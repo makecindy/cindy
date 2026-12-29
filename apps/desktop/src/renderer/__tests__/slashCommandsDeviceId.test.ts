@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadAllCommands } from '@/lib/slashCommands';
+import { loadAllCommands, type UnifiedCommand } from '@/lib/slashCommands';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 beforeEach(() => {
@@ -277,6 +277,65 @@ describe('loadAllCommands deviceId', () => {
     expect(cmds.some((x) => x.name === 'host-extension-cmd')).toBe(true);
     expect(cmds.some((x) => x.name === 'compact')).toBe(false);
     expect(onPiRuntimeStatus).toHaveBeenCalledWith('loaded');
+  });
+
+  it('reuses a warm remote slash command cache and bypasses it on forceReload', async () => {
+    const s = stubElectron();
+    const first = await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session' },
+      'dev-1',
+    );
+    const second = await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session' },
+      'dev-1',
+    );
+    expect(first.map((x) => x.name)).toEqual(second.map((x) => x.name));
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-commands')).toHaveLength(1);
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-skills')).toHaveLength(1);
+
+    await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session', forceReload: true },
+      'dev-1',
+    );
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-commands')).toHaveLength(2);
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-skills')).toHaveLength(2);
+  });
+
+  it('deduplicates concurrent desktop, agent-builtin, and skill IPCs for the same task switch while keeping review checks uncached', async () => {
+    const s = stubElectron();
+    let releaseDesktop!: (value: { success: boolean; commands: UnifiedCommand[] }) => void;
+    let releaseBuiltin!: (value: { success: boolean; commands: UnifiedCommand[] }) => void;
+    let releaseSkills!: (value: { success: boolean; skills: UnifiedCommand[] }) => void;
+    s.listDesktopCommands.mockImplementationOnce(() => new Promise((resolve) => { releaseDesktop = resolve; }));
+    s.listAgentCommands.mockImplementationOnce(() => new Promise((resolve) => { releaseBuiltin = resolve; }));
+    s.listAgentSkills.mockImplementationOnce(() => new Promise((resolve) => { releaseSkills = resolve; }));
+
+    const opts = { sessionId: 'dedup-all-three', allowManagedPiPackagePreview: true };
+    const fromSessionView = loadAllCommands('claude-code', '/w', opts);
+    const fromChatInput = loadAllCommands('claude-code', '/w', opts);
+    expect(s.listDesktopCommands).toHaveBeenCalledTimes(1);
+    expect(s.listAgentCommands).toHaveBeenCalledTimes(1);
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(1);
+
+    const reviewCheck = loadAllCommands('claude-code', '/w', {
+      sessionId: 'dedup-all-three',
+      requireReviewAvailability: true,
+    });
+    expect(s.listDesktopCommands).toHaveBeenCalledTimes(2);
+
+    releaseDesktop({ success: true, commands: [c('help', 'desktop')] });
+    releaseBuiltin({ success: true, commands: [c('compact', 'agent-builtin')] });
+    releaseSkills({ success: true, skills: [c('localskill', 'agent-skill')] });
+
+    const [r1, r2, r3] = await Promise.all([fromSessionView, fromChatInput, reviewCheck]);
+    expect(r1.map((x) => x.name)).toEqual(r2.map((x) => x.name));
+    expect(r3.some((x) => x.name === 'help')).toBe(true);
   });
 });
 

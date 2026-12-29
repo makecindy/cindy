@@ -18,8 +18,9 @@ vi.mock('../../ownerContext.js', async (importOriginal) => {
   return { ...actual, ownerScopedPath: () => paths.file };
 });
 
+import { modelGroupSourceKey } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
-import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
+import { readModelGroupsConfig, readStoredModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
 import { configureModelSettingsActions, manageAppModels } from '../models.js';
 
 afterEach(() => {
@@ -160,6 +161,22 @@ describe('manageAppModels customRoutes editing', () => {
   const call = (change: Record<string, unknown>, sources: Parameters<typeof manageAppModels>[4] = { refresh, pluginEngines: () => [engine] }) =>
     manageAppModels({ operation: 'customRoutes', change } as Parameters<typeof manageAppModels>[0], async () => {}, undefined, undefined, sources) as Promise<Record<string, any>>;
   const stored = () => readModelGroupsConfig().routes.filter((route) => !route.parent);
+
+  it('only adds hosted plugin routes with a usable local provider and a catalog model', async () => {
+    setup();
+    const sources = { refresh, pluginEngines: () => [{ ...engine, hostModelRouting: { protocols: ['openai-responses' as const] } }] };
+    const create = (id: string, agentDeviceId?: string) => call({
+      action: 'create', name: 'Hosted', candidates: [{ agent: 'acp', providerId: engine.providerId + '@' + id, model: 'gpt-5.4-mini', agentDeviceId }],
+    }, sources);
+    providers.push({ ...openai('custom:connected', 'Connected'), source: 'user' });
+    for (const id of ['custom:deleted', 'openai']) {
+      expect(await create(id)).toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AVAILABLE' });
+    }
+    expect(await create('custom:connected', 'mac-2')).toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AVAILABLE' });
+    expect(stored()).toHaveLength(0);
+    expect(await create('custom:connected')).toMatchObject({ created: true, route: { available: true } });
+    expect(broadcastChanged).toHaveBeenCalledTimes(1);
+  });
 
   it('creates a route with the settings defaults and rejects sources the settings page could not add', async () => {
     setup();
@@ -320,6 +337,23 @@ describe('manageAppModels customRoutes editing', () => {
     });
     expect(await call({ action: 'deleteMerged', routeId: mine.route.id })).toMatchObject({ deleted: true });
     expect(readModelGroupsConfig().sourceRoutes?.some((route) => route.id === mine.route.id)).toBe(false);
+  });
+
+  it('keeps row preferences on rename and clears them when replacing merged members', async () => {
+    setup();
+    const a = { providerId: 'openai', accountId: 'acct-a' };
+    const b = { providerId: 'openai', accountId: 'acct-b' };
+    const route = { id: 'pool-route', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'openai' }],
+      accountSettings: [{ ...b, off: true }], sourceOrder: [b, a].map(modelGroupSourceKey) };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    setModelGroupSourceCatalog({ views: providers, agents: ['codex'], available: () => true,
+      localAccounts: new Map([['openai', [a, b].map(source => ({ id: source.accountId, label: source.accountId }))]]) });
+    const update = { action: 'updateMerged' as const, routeId: route.id };
+    expect(await call({ ...update, name: 'Renamed' })).toMatchObject({ updated: true });
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...b, off: true }, a]);
+    expect(await call({ ...update, sources: [a, b] })).toMatchObject({ updated: true });
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]).toEqual({ id: route.id, name: 'Renamed', strategy: 'order', sources: [a, b] });
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([a, b]);
   });
 
   it('keeps a whole-provider member stored when editing other routes while one of its accounts is paused', async () => {

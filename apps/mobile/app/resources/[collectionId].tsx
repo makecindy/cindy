@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import {
   resolveRemoteText,
 } from '@cindy/device-link';
+import { resolveChatRowPreview } from '@/chat/chatServerClient';
 
 import { Text } from '@/components/AppText';
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
@@ -30,6 +31,7 @@ import {
   isMobileRemoteCollectionSupported,
   parseRemoteResourceTargets,
 } from '@/device-link/remoteResources';
+import { formatShortMonthDayTime } from '@/i18n/dateFormatters';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -37,14 +39,9 @@ import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScal
 
 type HostedResourceItem = HostedRemoteCollectionItem;
 
-function timestampLabel(value: number | undefined, locale: string): string | null {
+function timestampLabel(value: number | undefined, language: string): string | null {
   if (!value || !Number.isFinite(value) || !Number.isFinite(new Date(value).getTime())) return null;
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(value));
+  return formatShortMonthDayTime(new Date(value), language);
 }
 
 export default function RemoteCollectionScreen() {
@@ -149,8 +146,8 @@ function RemoteCollectionScreenContent() {
           renderItem={({ item: hosted }) => {
             const display = hosted.item.display;
             const titleText = resolveRemoteText(display.title, i18n.language);
-            const subtitle = display.preview
-              ? resolveRemoteText(display.preview, i18n.language)
+            const subtitle = display.preview || hosted.chatPreview
+              ? resolveChatRowPreview(hosted, i18n.language)
               : display.subtitle
                 ? resolveRemoteText(display.subtitle, i18n.language)
                 : '';

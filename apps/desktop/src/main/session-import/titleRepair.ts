@@ -39,7 +39,7 @@ export function repairImportedSessionTitles(db: Database.Database): number {
     SELECT s.id, s.title, i.source
     FROM sessions s
     JOIN session_imports i ON i.session_id = s.id
-    WHERE s.status != 'deleted'
+    WHERE s.status != 'deleted' AND i.source != 'shared'
       AND (s.title LIKE '<system-reminder%' OR (i.source = 'workbuddy' AND s.title GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'))
   `).all() as CandidateRow[]).filter(needsRepair);
   if (candidates.length === 0) return 0;

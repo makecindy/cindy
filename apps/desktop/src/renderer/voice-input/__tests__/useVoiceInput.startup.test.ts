@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Schema } from '@tiptap/pm/model';
-import { EditorState } from '@tiptap/pm/state';
+import { EditorState, type Transaction } from '@tiptap/pm/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PcmChunk } from '../WebMicAudioEngine';
 import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
@@ -20,15 +20,26 @@ const mocks = vi.hoisted(() => ({
   startEngine: vi.fn<() => Promise<void>>(),
   stopEngine: vi.fn(),
   drainEngine: vi.fn(),
-  engines: [] as Array<{ emit: (chunk: PcmChunk) => void; keepAlive: boolean }>,
+  engines: [] as Array<{
+    emit: (chunk: PcmChunk) => void;
+    keepAlive: boolean;
+    options: {
+      keepAlive: boolean;
+      onStateChange?: (event: string, details?: Record<string, unknown>) => void;
+      onInterrupted?: (message: string) => void;
+    };
+  }>,
   prepareMicrophone: vi.fn(),
   releasePreparation: vi.fn(),
+  logDebug: vi.fn(),
+  logInfo: vi.fn(),
+  logWarn: vi.fn(),
   prewarmAudio: vi.fn().mockResolvedValue(undefined),
   promptExpired: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.translate }) }));
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
+  createLogger: () => ({ debug: mocks.logDebug, info: mocks.logInfo, warn: mocks.logWarn }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
@@ -116,7 +127,7 @@ function chunk(index: number, amplitude = 512): PcmChunk {
   };
 }
 
-function mount() {
+function mount(options: { shouldApplyToEditor?: () => boolean } = {}) {
   const connection = deferred<{ ok: true; runId: string }>();
   const mute = deferred<{ ok: true }>();
   const permissionRequired = vi.fn();
@@ -140,10 +151,13 @@ function mount() {
   const schema = new Schema({
     nodes: { doc: { content: 'paragraph+' }, paragraph: { content: 'text*' }, text: {} },
   });
-  const state = EditorState.create({ doc: schema.node('doc', null, [schema.node('paragraph')]) });
+  let state = EditorState.create({ doc: schema.node('doc', null, [schema.node('paragraph')]) });
   const editor = {
-    state,
-    view: { state },
+    get state() { return state; },
+    view: {
+      get state() { return state; },
+      dispatch: (transaction: Transaction) => { state = state.apply(transaction); },
+    },
     isDestroyed: false,
     isEditable: true,
     commands: { focus: vi.fn() },
@@ -151,9 +165,9 @@ function mount() {
     off: vi.fn(),
   } as unknown as Editor;
   const hook = renderHook(() =>
-    useVoiceInput(editor, false, undefined, { onMicrophonePermissionRequired: permissionRequired }),
+    useVoiceInput(editor, false, undefined, { onMicrophonePermissionRequired: permissionRequired, ...options }),
   );
-  return { ...hook, api, connection, mute, permissionRequired };
+  return { ...hook, api, connection, mute, permissionRequired, editorText: () => state.doc.textContent };
 }
 
 beforeEach(() => {
@@ -167,6 +181,9 @@ beforeEach(() => {
   mocks.prewarmAudio.mockReset().mockResolvedValue(undefined);
   mocks.releasePreparation.mockReset();
   mocks.prepareMicrophone.mockReset().mockReturnValue(mocks.releasePreparation);
+  mocks.logDebug.mockClear();
+  mocks.logInfo.mockClear();
+  mocks.logWarn.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -556,6 +573,156 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.result.current.state).toBe('done');
   });
 
+  it('prompts to check the microphone after nine seconds of sent silence stops without recognition', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'long-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBe('voiceInputOverlay.noSoundDetectedCheckMicrophone');
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'long-silence' });
+    expect(h.api.restoreSystemAudio).toHaveBeenCalled();
+    expect(endCue).toHaveBeenCalledOnce();
+    expect(mocks.logWarn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        stage: 'stop',
+        reason: 'long_silent_recording',
+        silentAudioMs: 9000,
+        promptShown: true,
+      }),
+    );
+  });
+
+  it('does not prompt to check the microphone after a short silent press', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'short-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 25; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'short-silence' });
+    expect(endCue).toHaveBeenCalledOnce();
+    expect(mocks.logInfo).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        stage: 'stop',
+        reason: 'silent_recording',
+        silentAudioMs: 1000,
+        promptShown: false,
+      }),
+    );
+  });
+
+  it('does not prompt to check the microphone when stopped before any frame arrives', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'no-frames' });
+      await h.result.current.start();
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'no-frames' });
+    expect(endCue).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt to check the microphone on an explicit cancel after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'cancelled-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.cancel();
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'cancelled-silence' });
+  });
+
+  it('does not prompt to check the microphone when sound arrived after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'late-sound' });
+      await h.result.current.start();
+      for (let i = 0; i < 224; i += 1) mocks.engines[0].emit(chunk(i, 0));
+      mocks.engines[0].emit(chunk(224, 512));
+    });
+    let stopping!: Promise<void>;
+    await act(async () => {
+      stopping = h.result.current.stop();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+      await stopping;
+    });
+    expect(h.api.stop).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+    expect(h.result.current.lastError).toBeNull();
+  });
+
+  it('does not prompt to check the microphone when recognition text arrived after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'late-text' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    act(() =>
+      h.api.onEvent.mock.calls.at(-1)![0]({
+        type: 'draft',
+        runId: 'late-text',
+        text: '你好',
+        source: 'partial',
+        segment: {
+          id: 'segment',
+          source: 'mic',
+          status: 'draft',
+          text: '你好',
+          updatedAt: 0,
+        },
+      }),
+    );
+    let stopping!: Promise<void>;
+    await act(async () => {
+      stopping = h.result.current.stop();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+      await stopping;
+    });
+    expect(h.api.stop).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+    expect(h.result.current.lastError).toBeNull();
+  });
+
   it('preserves quiet sound present only in the final drained sub-chunk', async () => {
     const h = mount();
     await act(async () => {
@@ -886,5 +1053,233 @@ describe('local voice capture independent of startup checks and cloud', () => {
     fieldHook.result.current.prepare();
     expect(mocks.prewarmAudio).toHaveBeenCalledOnce();
     expect(h.api.prewarm).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels an already-started ASR run immediately when silent stop runs while capture is still starting', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'stalled-capture-run' });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await h.result.current.stop();
+    });
+
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'stalled-capture-run' });
+    expect(mocks.stopEngine).toHaveBeenCalled();
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a late-resolving ASR run immediately after cancel without waiting for capture start', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      await h.result.current.cancel();
+    });
+    expect(h.api.cancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.connection.resolve({ ok: true, runId: 'late-asr-run' });
+    });
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'late-asr-run' });
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels an already-started ASR run immediately on unmount while capture is still starting', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'unmount-stalled-run' });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+
+    h.unmount();
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'unmount-stalled-run' });
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs capture failures at warn with controlled fields and still reports the interruption', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'capture-failed-run' });
+      h.result.current.start();
+    });
+    const callbacks = mocks.engines[0].options;
+    act(() => {
+      callbacks.onStateChange?.('audio_frame_stalled', {
+        elapsedMs: 2250,
+        contextState: 'suspended',
+        tracks: [
+          {
+            label: 'USB headset',
+            enabled: true,
+            muted: false,
+            readyState: 'live',
+            settings: { deviceId: 'secret-device' },
+          },
+        ],
+        error: 'raw error',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledWith('microphone capture failed', {
+      event: 'audio_frame_stalled',
+      elapsedMs: 2250,
+      contextState: 'suspended',
+      tracks: [{ enabled: true, muted: false, readyState: 'live' }],
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toMatch(/USB headset|secret-device|raw error/);
+
+    act(() => {
+      callbacks.onStateChange?.('track_ended', {
+        label: 'USB headset',
+        enabled: false,
+        muted: true,
+        readyState: 'ended',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenLastCalledWith('microphone capture failed', {
+      event: 'track_ended',
+      track: { enabled: false, muted: true, readyState: 'ended' },
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('USB headset');
+
+    act(() => {
+      callbacks.onStateChange?.('track_muted', {
+        label: 'USB headset',
+        enabled: true,
+        muted: true,
+        readyState: 'live',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledTimes(2);
+    expect(mocks.logDebug).toHaveBeenCalledWith(
+      'microphone engine',
+      'track_muted',
+      expect.objectContaining({ label: 'USB headset' }),
+    );
+
+    act(() => {
+      callbacks.onStateChange?.('context_state_changed', { state: 'interrupted', sampleRate: 48000 });
+    });
+    expect(mocks.logWarn).toHaveBeenLastCalledWith('microphone capture failed', {
+      event: 'context_state_changed',
+      contextState: 'interrupted',
+      sampleRate: 48000,
+    });
+    act(() => {
+      callbacks.onStateChange?.('context_state_changed', { state: 'running', sampleRate: 48000 });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledTimes(3);
+    expect(mocks.logDebug).toHaveBeenLastCalledWith(
+      'microphone engine',
+      'context_state_changed',
+      expect.objectContaining({ state: 'running' }),
+    );
+
+    await act(async () => {
+      callbacks.onInterrupted?.('Microphone input stopped unexpectedly. Please try again.');
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(h.result.current.state).toBe('error');
+    expect(h.result.current.lastError).toBe('Microphone input stopped unexpectedly. Please try again.');
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'capture-failed-run' });
+  });
+});
+
+describe('system interruption while dictating', () => {
+  const INTERRUPTED = 'Microphone input stopped unexpectedly. Please try again.';
+  const RECOGNIZED = 'First point. Second point is';
+  const segment = { id: 'segment', source: 'mic' as const, status: 'draft' as const, text: RECOGNIZED, updatedAt: 0 };
+
+  async function listen(options?: Parameters<typeof mount>[0]) {
+    const h = mount(options);
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'interrupted-run' });
+      h.result.current.start();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const receive = (event: VoiceInputRendererEvent) => act(() => h.api.onEvent.mock.calls.at(-1)![0](event));
+    const interrupt = () => act(async () => {
+      mocks.engines[0].options.onInterrupted?.(INTERRUPTED);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const recognize = () => receive({ type: 'draft', runId: 'interrupted-run', text: RECOGNIZED, segment, source: 'partial' });
+    return { ...h, receive, recognize, interrupt };
+  }
+
+  it('keeps the recognized text in the composer without submitting or sending it', async () => {
+    const h = await listen();
+    h.recognize();
+    await h.interrupt();
+    expect(h.editorText()).toBe(RECOGNIZED);
+    expect(h.result.current.state).toBe('error');
+    expect(h.result.current.draftText).toBe('');
+    expect(h.result.current.lastError).toBe('voiceInputOverlay.transcriptKept');
+    expect(h.result.current.canRetryRecognition).toBe(false);
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'interrupted-run' });
+    expect(h.api.stop).not.toHaveBeenCalled();
+  });
+
+  it('still discards the recognized text when the user cancels', async () => {
+    const h = await listen();
+    h.recognize();
+    await act(async () => { await h.result.current.cancel(); });
+    await h.interrupt();
+    expect(h.editorText()).toBe('');
+  });
+
+  it('keeps the original notice when nothing was recognized', async () => {
+    const h = await listen();
+    await h.interrupt();
+    expect(h.editorText()).toBe('');
+    expect(h.result.current.lastError).toBe(INTERRUPTED);
+  });
+
+  it('does not write into a composer that no longer owns the recording', async () => {
+    let owns = true;
+    const h = await listen({ shouldApplyToEditor: () => owns });
+    h.recognize();
+    owns = false;
+    await h.interrupt();
+    expect(h.editorText()).toBe('');
+    expect(h.result.current.lastError).toBe(INTERRUPTED);
+  });
+
+  it('does not insert already submitted text a second time', async () => {
+    const h = await listen();
+    h.recognize();
+    h.receive({ type: 'submitted', runId: 'interrupted-run', text: RECOGNIZED, segment: { ...segment, status: 'submitted' } });
+    await h.interrupt();
+    expect(h.editorText()).toBe(RECOGNIZED);
   });
 });

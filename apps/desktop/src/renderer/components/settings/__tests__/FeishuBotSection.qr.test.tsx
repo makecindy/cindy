@@ -98,7 +98,7 @@ describe('Feishu bot authorization', () => {
     api.getState.mockResolvedValueOnce({
       service: 'feishu',
       status: 'connected',
-      appId: 'cli_test_authorized',
+      appId: 'cli_0123456789abcdef',
       appSecret: null,
       hasSecret: true,
       ownerOpenId: 'ou_test_owner',
@@ -108,13 +108,42 @@ describe('Feishu bot authorization', () => {
       emit({
         status: 'success',
         runId: 7,
-        appId: 'cli_test_authorized',
+        appId: 'cli_0123456789abcdef',
         ownerOpenId: 'ou_test_owner',
         verdict: 'connected',
       });
     });
     expect(screen.getByText('settings.feishuBot.connected.heading')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.feishuBot.qr.openLink' })).toBeNull();
+    for (const [key, suffix] of [
+      ['permission', 'auth'],
+      ['callback', 'event?tab=callback'],
+      ['version', 'version'],
+    ]) {
+      fireEvent.click(screen.getByRole('button', { name: `settings.feishuBot.cardSetup.${key}` }));
+      expect(openExternal).toHaveBeenLastCalledWith(`https://open.feishu.cn/app/cli_0123456789abcdef/${suffix}`);
+    }
+    fireEvent.click(screen.getByText('settings.feishuBot.cardSetup.guide'));
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.cardSetup.copyJson' }));
+      });
+      expect(JSON.parse(String(writeText.mock.calls[0]?.[0]))).toEqual({
+        scopes: {
+          tenant: ['im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:send_as_bot',
+            'cardkit:card:write', 'im:chat:readonly'],
+          user: [],
+        },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'settings.feishuBot.cardSetup.historyLink' }));
+      expect(openExternal).toHaveBeenLastCalledWith(
+        'https://open.feishu.cn/app/cli_0123456789abcdef/auth?q=im%3Amessage.group_msg&op_from=openapi&token_type=tenant',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
     expect(api.registrationCancel).not.toHaveBeenCalled();
   });
 

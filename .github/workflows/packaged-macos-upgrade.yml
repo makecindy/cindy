@@ -1,0 +1,82 @@
+name: Packaged macOS upgrade
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Candidate build commit (40 hex digits)
+        required: true
+      baseline_sha:
+        description: Retained baseline build commit (40 hex digits)
+        required: true
+      baseline_artifact:
+        description: Retained baseline artifact ID
+        required: true
+      candidate_artifact:
+        description: Retained candidate artifact ID
+        required: true
+permissions: {}
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          READY: ${{ vars.CINDY_MAC_UPGRADE_READY }}
+          TRUSTED: ${{ github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          BASELINE: ${{ inputs.baseline_sha }}
+          OLD_ID: ${{ inputs.baseline_artifact }}
+          NEW_ID: ${{ inputs.candidate_artifact }}
+        run: |
+          [[ "$TRUSTED" == true && "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASELINE" =~ ^[0-9a-f]{40}$ && "$BASELINE" != "$CANDIDATE" ]]
+          [[ "$OLD_ID" =~ ^[1-9][0-9]*$ && "$NEW_ID" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$READY" != 1 ]]; then
+            echo '{"result":{"status":"blocked","reason":"dedicated-runner-or-inputs-unavailable"}}' > blocked.json
+            echo 'blocked — dedicated macOS VM or retained inputs unavailable' >> "$GITHUB_STEP_SUMMARY"
+            exit 4
+          fi
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: preflight
+          path: blocked.json
+          if-no-files-found: ignore
+  native:
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
+    runs-on:
+      group: cindy-isolated-macos-upgrade
+      labels: macOS
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        round: [safe, continuity, updater-retry, manual-reopen]
+    steps:
+      - name: Exercise one pristine offline guest
+        env:
+          ROUND: ${{ matrix.round }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          BASELINE: ${{ inputs.baseline_sha }}
+          OLD_ID: ${{ inputs.baseline_artifact }}
+          NEW_ID: ${{ inputs.candidate_artifact }}
+          CINDY_DEDICATED_VM_RUNNER: '1'
+        run: |
+          out="$RUNNER_TEMP/upgrade-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ROUND.json"
+          test ! -e "$out"
+          if [[ ! -x /usr/local/libexec/cindy-upgrade-vm ]]; then
+            echo '{"result":{"status":"blocked","reason":"dedicated-supervisor-missing"}}' > "$out"
+            echo 'blocked — dedicated supervisor unavailable' >> "$GITHUB_STEP_SUMMARY"
+            exit 4
+          fi
+          /usr/local/libexec/cindy-upgrade-vm "$ROUND" "$CANDIDATE" "$BASELINE" "$OLD_ID" "$NEW_ID" "$GITHUB_SHA" "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: receipt-${{ matrix.round }}
+          path: ${{ runner.temp }}/upgrade-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}.json
+          if-no-files-found: error

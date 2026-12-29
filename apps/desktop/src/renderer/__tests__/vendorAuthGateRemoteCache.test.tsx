@@ -7,6 +7,11 @@ import type { ProviderView } from '@cindy/model-providers';
 const confirm = vi.fn(async () => true);
 const navigate = vi.fn();
 const revalidate = vi.fn();
+const directory = vi.hoisted(() => vi.fn());
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>()),
+  getCachedDeviceLinkDeviceList: directory,
+}));
 const cachedProviders = vi.fn<(deviceId: string) => unknown>(() => null);
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
@@ -71,6 +76,7 @@ beforeEach(() => {
 
 afterEach(() => {
   realReadiness = false;
+  directory.mockReset();
   providersSnapshotTesting.reset();
   vi.unstubAllGlobals();
   invoke.mockClear();
@@ -82,6 +88,27 @@ afterEach(() => {
 });
 
 describe('useVendorAuthGate device-link 来源快照复用', () => {
+  it('probes the confirmed replacement for an existing local task without skipping the auth gate', async () => {
+    const cloudComputerRestoredModel = vi.fn(async () => ({ deviceId: 'restored' }));
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke, cloudComputerRestoredModel } });
+    const peer = { deviceId: 'restored', online: true, controlEnabled: true, remoteControlEnabled: true };
+    directory.mockReturnValue({ authoritative: true, devices: [peer] });
+    const { result } = renderHook(() => useVendorAuthGate());
+    const options = { existingSessionRoute: true, checkRestoredModel: true, deviceId: 'retired' };
+    expect(await result.current.checkAndConfirm('codex', options)).toEqual({ proceed: true });
+    expect(cloudComputerRestoredModel).toHaveBeenCalledWith('retired');
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['restored', 'restored']);
+    invoke.mockClear();
+    directory.mockReturnValue({ authoritative: true, devices: [{ ...peer, controlEnabled: false }] });
+    await result.current.checkAndConfirm('codex', options);
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['retired', 'retired']);
+    directory.mockReturnValue({ authoritative: true, devices: [peer, { ...peer, deviceId: 'retired' }] });
+    await result.current.checkAndConfirm('codex', options);
+    await result.current.checkAndConfirm('codex', { deviceId: 'another' });
+    await result.current.checkAndConfirm('codex', { existingSessionRoute: true, deviceId: 'unassigned' });
+    expect(cloudComputerRestoredModel).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['cc', 'claude-code', 'self-a'],
     ['codex', 'codex', 'self-a'],
@@ -184,22 +211,32 @@ describe('useVendorAuthGate device-link 来源快照复用', () => {
     expect(sourceRead).not.toHaveBeenCalled();
   });
 
-  it('rejects a fresh-window continuity provider snapshot when live share status fails offline', async () => {
-    invoke.mockImplementation(async (_device, channel) => (
-      channel === 'maker:agent:status'
-        ? Promise.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] owner offline'))
-        : {
-            providers: [provider({ agents: ['pi'], routing: { pi: {} } as ProviderView['routing'], models: { pi: [] } })],
-            providerContinuity: { stale: false, remainingMs: 12_000 },
-          }
-    ));
+  it.each([true, false])('queues a temporarily offline share only if its continuity snapshot shows a usable source (usable=%s)', async sourceReady => {
+    invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:agent:status' || args.length > 0) {
+        throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] share device offline');
+      }
+      return {
+        providers: [provider({ connected: sourceReady, agents: ['pi'], routing: { pi: {} } as ProviderView['routing'], models: { pi: [] } })],
+        providerContinuity: { stale: false, remainingMs: 12_000 },
+      };
+    });
     const { result } = renderHook(() => useVendorAuthGate());
     await expect(result.current.checkAndConfirm('pi', { deviceId: 'share:b-only' }))
-      .resolves.toEqual({ proceed: false });
-    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      title: 'logic.confirm.remoteModelUnavailableTitle',
-      description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
-    }));
+      .resolves.toEqual({ proceed: sourceReady });
+    expect(invoke.mock.calls).toEqual([
+      ['share:b-only', 'maker:agent:status', ['pi']],
+      ['share:b-only', 'maker:provider:list', []],
+      ['share:b-only', 'maker:provider:list', [{ liveShareCatalog: true }]],
+    ]);
+    if (sourceReady) {
+      expect(confirm).not.toHaveBeenCalled();
+    } else {
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        title: 'logic.confirm.remoteModelUnavailableTitle',
+        description: 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE',
+      }));
+    }
   });
 
   it('blocks a failed host read even when the controller is ready', async () => {

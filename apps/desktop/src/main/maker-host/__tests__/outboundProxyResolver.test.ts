@@ -177,6 +177,45 @@ describe('resolveDesktopOutboundProxy', () => {
     expect(electronState.resolveProxy).toHaveBeenCalledTimes(2);
   });
 
+  it('coalesces concurrent system proxy lookups for the same upstream URL', async () => {
+    let resolvePending!: (value: string) => void;
+    electronState.resolveProxy.mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolvePending = resolve; }),
+    );
+
+    const calls = Promise.all([
+      resolveDesktopOutboundProxy('https://chatgpt.com:443'),
+      resolveDesktopOutboundProxy('https://chatgpt.com:443'),
+      resolveDesktopOutboundProxy('https://chatgpt.com:443'),
+    ]);
+    await vi.waitFor(() => expect(electronState.resolveProxy).toHaveBeenCalledTimes(1));
+
+    resolvePending('PROXY 127.0.0.1:7890');
+    await expect(calls).resolves.toEqual([
+      'http://127.0.0.1:7890',
+      'http://127.0.0.1:7890',
+      'http://127.0.0.1:7890',
+    ]);
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not populate stale cache after reset while a lookup is in flight', async () => {
+    let resolveStale!: (value: string) => void;
+    electronState.resolveProxy
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { resolveStale = resolve; }))
+      .mockResolvedValueOnce('DIRECT');
+
+    const staleCall = resolveDesktopOutboundProxy('https://chatgpt.com:443');
+    await vi.waitFor(() => expect(electronState.resolveProxy).toHaveBeenCalledTimes(1));
+
+    resetOutboundProxyResolverStateForTest();
+    resolveStale('PROXY 127.0.0.1:7890');
+    await expect(staleCall).resolves.toBe('http://127.0.0.1:7890');
+
+    await expect(resolveDesktopOutboundProxy('https://chatgpt.com:443')).resolves.toBe(null);
+    expect(electronState.resolveProxy).toHaveBeenCalledTimes(2);
+  });
+
   it('fails open to direct when system resolution throws or app is not ready', async () => {
     electronState.resolveProxy.mockRejectedValue(new Error('boom'));
     await expect(resolveDesktopOutboundProxy('https://chatgpt.com:443')).resolves.toBe(null);

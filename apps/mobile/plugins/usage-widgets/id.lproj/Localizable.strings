@@ -2,11 +2,16 @@
 "Choose which computer this widget shows." = "Pilih komputer yang ingin kamu tampilkan di widget ini.";
 "Computer" = "Komputer";
 "Automatic" = "Otomatis";
-"The computer that answered last" = "Komputer yang terakhir merespons";
+"Automatic · %@" = "Otomatis · %@";
+"The computer you use most" = "Komputer yang paling sering Anda gunakan";
+"Can't reach %@ right now" = "%@ belum dapat dihubungi saat ini";
 "Account" = "Akun";
 "Choose which computer this widget shows, which accounts come first and which to hide. Other accounts, including ones added later, follow in that computer's order." = "Pilih komputer yang ingin kamu tampilkan di widget ini, akun mana yang didahulukan, dan akun mana yang disembunyikan. Akun lain, termasuk yang ditambahkan nanti, mengikuti urutan di komputer tersebut.";
 "Accounts first" = "Akun yang didahulukan";
 "Hidden accounts" = "Akun tersembunyi";
+"All subscriptions" = "Semua langganan";
+"Choose which computer this widget shows, which accounts come first and which to hide, and whether to list every subscription instead of the combined summary. Other accounts, including ones added later, follow in that computer's order." = "Pilih komputer yang ditampilkan widget ini, akun yang tampil lebih dulu, akun yang disembunyikan, dan apakah setiap langganan ditampilkan satu per satu alih-alih ringkasan gabungan. Akun lain, termasuk yang ditambahkan nanti, mengikuti urutan komputer tersebut.";
+"Page" = "Halaman";
 "activity.waitingForUpdate" = "Menunggu pembaruan";
 "activity.lastUpdated" = "Terakhir diperbarui";
 "activity.toReview" = "Perlu ditinjau";

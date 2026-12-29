@@ -11,7 +11,7 @@ import type {
   AgentKind,
   CustomProviderConfig,
   OAuthProviderDescriptor,
-  PiReasoningEffort,
+  Effort,
   ProviderRuntimeModelConfig,
   ProviderView,
   ProviderPreset,
@@ -29,6 +29,7 @@ import {
 import {
   adaptCustomProviderModelEfforts,
   configuredPresetAgents,
+  isReasoningEffortForAgent,
 } from '../../shared/piRuntimeInitialization.js';
 import { presetConnectionRuntime } from '../../shared/presetConnectionRuntime.js';
 import type {
@@ -59,14 +60,6 @@ const PROTOCOLS: readonly ProviderWireProtocol[] = [
   'openai-chat',
   'google-generative-ai',
 ];
-const PI_EFFORTS: readonly PiReasoningEffort[] = [
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-];
 function normalizeOAuthParamKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
@@ -86,7 +79,7 @@ const FORBIDDEN_OAUTH_IMPORT_PARAM_KEYS = new Set(
   ].map(normalizeOAuthParamKey),
 );
 
-type ProviderImportScope = { dataOwnerId: string | null; generation: number };
+export type ProviderImportScope = { dataOwnerId: string | null; generation: number };
 
 export type ProviderImportDraft =
   | { kind: 'builtin'; provider: ProviderSecretId; apiKey: string }
@@ -241,7 +234,7 @@ function parseHttpHeaders(value: unknown, label: string): Record<string, string>
   return headers;
 }
 
-function parseModel(value: unknown, label: string): ProviderRuntimeModelConfig {
+function parseModel(value: unknown, label: string, allowCodexEfforts = false): ProviderRuntimeModelConfig {
   if (typeof value === 'string') {
     const id = boundedString(value, label, 256);
     return { id, name: id };
@@ -298,19 +291,19 @@ function parseModel(value: unknown, label: string): ProviderRuntimeModelConfig {
       fail(`${label}.reasoningEfforts is required when reasoning is enabled`);
     }
     const efforts = model.reasoningEfforts?.map((effort) => {
-      if (typeof effort !== 'string' || !PI_EFFORTS.includes(effort as PiReasoningEffort)) {
+      if (!isReasoningEffortForAgent('pi', effort) && !(allowCodexEfforts && isReasoningEffortForAgent('codex', effort))) {
         fail(`${label}.reasoningEfforts contains an unsupported value`);
       }
-      return effort as PiReasoningEffort;
+      return effort;
     });
     if (efforts && new Set(efforts).size !== efforts.length)
       fail(`${label}.reasoningEfforts contains duplicates`);
     result.reasoning = true;
     if (efforts) result.reasoningEfforts = efforts;
     if (model.reasoningDefaultEffort !== undefined) {
-      if (!efforts?.includes(model.reasoningDefaultEffort as PiReasoningEffort))
+      if (!efforts?.includes(model.reasoningDefaultEffort as Effort))
         fail(`${label}.reasoningDefaultEffort is unsupported`);
-      result.reasoningDefaultEffort = model.reasoningDefaultEffort as PiReasoningEffort;
+      result.reasoningDefaultEffort = model.reasoningDefaultEffort as Effort;
     }
   } else if (model.reasoningEfforts !== undefined || model.reasoningDefaultEffort !== undefined) {
     fail(`${label}.reasoningEfforts requires reasoning=true`);
@@ -375,8 +368,9 @@ function parseEndpoint(value: unknown, index: number, maxModels: number): Parsed
   if (!Array.isArray(modelsRaw) || modelsRaw.length > maxModels) {
     fail(`${label}.models must be a bounded array`);
   }
+  const allowCodexEfforts = targets === undefined || targets.includes('codex');
   const models = modelsRaw.map((model, modelIndex) =>
-    parseModel(model, `${label}.models[${modelIndex}]`),
+    parseModel(model, `${label}.models[${modelIndex}]`, allowCodexEfforts),
   );
   if (new Set(models.map((model) => model.id)).size !== models.length)
     fail(`${label}.models contains duplicate ids`);
@@ -1042,7 +1036,9 @@ export function finishProviderImportConfirm(importId: string, succeeded: boolean
   else record.confirming = false;
 }
 
-export function cancelProviderImport(importId: unknown): void {
+export function cancelProviderImport(importId: unknown, scope?: ProviderImportScope): void {
+  const original = typeof importId === 'string' ? drafts.get(importId)?.scope : undefined;
+  if (scope && original && !sameScope(original, scope)) return;
   if (typeof importId === 'string' && !drafts.get(importId)?.confirming) drafts.delete(importId);
 }
 
@@ -1092,6 +1088,7 @@ function rebuildLocalDraft(record: DraftRecord): void {
     const draft = parsePayload(
       {
         kind: 'custom',
+        id: previousId,
         name: local.entry.name,
         auth: { method: 'apiKey' },
         endpoints: local.entry.endpoints.map(({ agent, ...e }) => ({ ...e, targets: [agent] })),
@@ -1139,6 +1136,12 @@ export function createLocalProviderImport(
 export function isLocalProviderImport(id: unknown): boolean {
   return typeof id === 'string' && !!drafts.get(id)?.local;
 }
+export function pendingProviderDestination(id: string, scope: ProviderImportScope): string | undefined {
+  const record = requireRecord(id);
+  if (!record.scope || !sameScope(record.scope, scope)) fail('the active account changed');
+  return record.local?.needsDestinationConsent ? new URL(record.local.entry.endpoints[0].baseUrl).href : undefined;
+}
+
 export function needsLocalProviderDestinationConsent(id: unknown): boolean {
   const local = typeof id === 'string' ? drafts.get(id)?.local : undefined;
   return local?.needsDestinationConsent === true && !local.completed;

@@ -36,7 +36,7 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const github = handlerBlock(source, 'ghosts:install-github-release');
     expect(github).toContain('installLocalFile(event.sender, owner, file,');
     expect(github.indexOf('captureGhostMutationOwner()')).toBeGreaterThan(-1);
-    expect(github.indexOf('captureGhostMutationOwner()')).toBeLessThan(github.indexOf('await '));
+    expect(github.indexOf('captureGhostMutationOwner()')).toBeLessThan(github.indexOf('return installGithubPluginRelease('));
     const start = source.indexOf('const installLocalFile = async (');
     expect(start).toBeGreaterThan(-1);
     expect(source.slice(start, source.indexOf('\n  };', start))).toContain('beginGhostMutation(mutationOwner)');
@@ -68,8 +68,9 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const lease = fn.indexOf('beginGhostMutation(captureGhostMutationOwner())');
     expect(lease).toBeGreaterThan(-1);
     expect(lease).toBeLessThan(fn.indexOf('await '));
-    expect(fn).toContain('return setPluginEnabled(');
-    expect(fn).toContain('manager.setEnabled(relId, next, approval, checkBeforeWrite, async () => {');
+    expect(fn).toContain('return await manager.runExclusiveMutation(mutation => setPluginEnabled(');
+    expect(fn).toContain('mutation.setEnabled(relId, next, approval, checkBeforeWrite, async () => {');
+    expect(fn).toMatch(/finally\s*\{\s*releaseMutation\(\)/);
     const service = fs.readFileSync(path.join(__dirname, '..', 'pluginEnableService.ts'), 'utf8');
     expect(service.indexOf('ports.acquire(storagePart)')).toBeLessThan(service.indexOf('await ports.stop'));
     expect(service).toContain('installedGhostPhysicalRelId(target)');
@@ -83,7 +84,16 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const outerStart = source.indexOf('export async function uninstallGhostAndCleanup');
     expect(outerStart).toBeGreaterThan(-1);
     const outer = source.slice(outerStart, source.indexOf('\n}', outerStart));
-    expect(outer).toContain('withGhostInstallLock(identity.ghostId');
+    expect(outer).toContain('return runGhostUninstall(');
+    expect(outer).toContain('withInstallLock: withGhostInstallLock');
+    expect(outer).toContain('beginMutation: beginGhostMutation');
+    expect(outer).toContain('uninstallLocked: uninstallGhostAndCleanupLocked');
+    const core = fs.readFileSync(path.join(__dirname, '..', 'ghostUninstallCore.ts'), 'utf8');
+    const coreStart = core.indexOf('export async function runGhostUninstall(');
+    expect(coreStart).toBeGreaterThan(-1);
+    const run = core.slice(coreStart, core.indexOf('\n}', coreStart));
+    expect(run).toContain('return ports.withInstallLock(identity.ghostId, async () => {');
+    expect(run).toMatch(/const release = ports\.beginMutation\(\);\s*try\s*\{\s*await ports\.uninstallLocked\([^\n]+\);\s*\}\s*finally\s*\{\s*release\(\);\s*\}/);
     const start = source.indexOf('async function uninstallGhostAndCleanupLocked');
     expect(start).toBeGreaterThan(-1);
     const fn = source.slice(start, source.indexOf('\n}', start));

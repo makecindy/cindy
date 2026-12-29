@@ -68,23 +68,27 @@ it('accepts a same-model choice once through a host that declares the operation'
   expect(profiles.get()).not.toHaveProperty('acceptModelSelection');
 });
 
-it('rereads a version conflict even when a concurrent refresh was discarded during the first save', async () => {
+it('recovers a version conflict before draining the requested refresh', async () => {
   const { target, profiles } = create([...ALL_OPS, 'profile.acceptModelSelection']);
   host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
   await profiles.load();
   let finish!: (result: unknown) => void;
   host.invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   const saving = target.profile.update('bot-1', { acceptModelSelection: true });
-  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 2 }) }));
-  await profiles.refresh();
+  const refreshing = profiles.refresh();
+  expect(host.invoke).toHaveBeenCalledTimes(2);
   expect(profiles.get()?.currentVersion).toBe(1);
-  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 2 }) }));
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 2 }) }))
+    .mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 3 }) }));
   finish(refused('PRECONDITION_FAILED', 'Profile changed'));
   await expect(saving).rejects.toSatisfy(error => extractIpcError(error)?.code === 'PRECONDITION_FAILED');
-  expect(profiles.get()?.currentVersion).toBe(2);
-  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 3 }) }));
+  expect(sent(2).input.op).toBe('profile.get');
+  await expect(refreshing).resolves.toMatchObject({ currentVersion: 3 });
+  expect(sent(3).input.op).toBe('profile.get');
+  expect(profiles.get()?.currentVersion).toBe(3);
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 4 }) }));
   await target.profile.update('bot-1', { acceptModelSelection: true });
-  expect(sent(4).input).toMatchObject({ op: 'profile.acceptModelSelection', args: { expectedVersion: 2 } });
+  expect(sent(4).input).toMatchObject({ op: 'profile.acceptModelSelection', args: { expectedVersion: 3 } });
 });
 
 it('keeps actual model changes usable on older hosts but refuses unsupported same-model acceptance', async () => {
@@ -157,6 +161,178 @@ it('ignores a read that was overtaken by a write', async () => {
   release(ok({ profile: profile() }));
   await stale;
   expect(profiles.get()?.name).toBe('Renamed');
+});
+
+it('combines refresh requests into one read after the last pending save', async () => {
+  const { target, profiles } = create();
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
+  await profiles.load();
+  const firstWrite = Promise.withResolvers<ReturnType<typeof ok>>();
+  const secondWrite = Promise.withResolvers<ReturnType<typeof ok>>();
+  const read = Promise.withResolvers<ReturnType<typeof ok>>();
+  host.invoke.mockReturnValueOnce(firstWrite.promise).mockReturnValueOnce(secondWrite.promise).mockReturnValueOnce(read.promise);
+  const versions: Array<number | undefined> = [];
+  const unsubscribe = profiles.subscribe(() => versions.push(profiles.get()?.currentVersion));
+  const firstSave = target.profile.update('bot-1', { name: 'First local edit' });
+  const firstRefresh = profiles.refresh();
+  const secondSave = target.profile.update('bot-1', { name: 'Second local edit' });
+  const secondRefresh = profiles.refresh();
+  expect(host.invoke).toHaveBeenCalledTimes(3);
+
+  secondWrite.resolve(ok({ profile: profile({ name: 'Second local edit', currentVersion: 3 }) }));
+  await secondSave;
+  expect(host.invoke).toHaveBeenCalledTimes(3);
+  firstWrite.resolve(ok({ profile: profile({ name: 'First local edit', currentVersion: 2 }) }));
+  await firstSave;
+  await vi.waitFor(() => expect(host.invoke).toHaveBeenCalledTimes(4));
+  expect(sent(3).input.op).toBe('profile.get');
+  expect(profiles.get()).toMatchObject({ name: 'Second local edit', currentVersion: 3 });
+
+  const recovered = { name: 'Changed on host', currentVersion: 4 };
+  read.resolve(ok({ profile: profile(recovered) }));
+  await expect(firstRefresh).resolves.toMatchObject(recovered);
+  await expect(secondRefresh).resolves.toMatchObject(recovered);
+  expect(profiles.get()).toMatchObject(recovered);
+  expect(versions.at(-1)).toBe(4);
+  expect(host.invoke).toHaveBeenCalledTimes(4);
+  unsubscribe();
+});
+
+it('retries a deferred read that was overtaken by a newer save', async () => {
+  const { target, profiles } = create();
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
+  await profiles.load();
+  const firstWrite = Promise.withResolvers<ReturnType<typeof ok>>();
+  const olderRead = Promise.withResolvers<ReturnType<typeof ok>>();
+  const newerWrite = Promise.withResolvers<ReturnType<typeof ok>>();
+  const latest = { name: 'Latest host edit', currentVersion: 4 };
+  host.invoke.mockReturnValueOnce(firstWrite.promise).mockReturnValueOnce(olderRead.promise)
+    .mockReturnValueOnce(newerWrite.promise).mockResolvedValueOnce(ok({ profile: profile(latest) }));
+
+  const firstSave = target.profile.update('bot-1', { name: 'First local edit' });
+  const refreshing = profiles.refresh();
+  firstWrite.resolve(ok({ profile: profile({ name: 'First local edit', currentVersion: 2 }) }));
+  await firstSave;
+  await vi.waitFor(() => expect(host.invoke).toHaveBeenCalledTimes(3));
+  expect(sent(2).input.op).toBe('profile.get');
+
+  const newerSave = target.profile.update('bot-1', { name: 'Newer local edit' });
+  newerWrite.resolve(ok({ profile: profile({ name: 'Newer local edit', currentVersion: 3 }) }));
+  await newerSave;
+  olderRead.resolve(ok({ profile: profile({ name: 'Stale read', currentVersion: 2 }) }));
+
+  await expect(refreshing).resolves.toMatchObject(latest);
+  expect(profiles.get()).toMatchObject(latest);
+  expect(host.invoke).toHaveBeenCalledTimes(5);
+  expect(sent(4).input.op).toBe('profile.get');
+});
+
+function stubAvatarEncoding() {
+  vi.stubGlobal('Image', class { async decode() {} });
+  vi.stubGlobal('document', { createElement: () => ({
+    getContext: () => ({ drawImage() {} }),
+    toDataURL: () => 'data:image/jpeg;base64,YWJj',
+  }) });
+}
+
+it.each(['portrait', 'black cat'])('uses the host version after replacing a cloud fallback with %s', async kind => {
+  stubAvatarEncoding();
+  const { target, profiles } = create([...ALL_OPS, 'profile.acceptModelSelection']);
+  const original = profile();
+  const avatar = kind === 'portrait' ? 'cindy-media://blobs/' + 'c'.repeat(64) + '.png' : 'cindy://avatar/live/blackcat';
+  const updated = profile({ currentVersion: 2, avatar, identitySource: 'Host identity' });
+  host.invoke.mockResolvedValueOnce(ok({ profile: original })).mockResolvedValue(ok({ profile: updated }));
+  await profiles.load();
+  const saved = kind === 'portrait' ? await target.profile.chooseAvatar('bot-1', 'YWJj')
+    : await target.profile.update('bot-1', { avatar });
+  const cached = profiles.get();
+  await target.profile.update('bot-1', { acceptModelSelection: true });
+  expect(sent(2).input).toMatchObject({ op: 'profile.acceptModelSelection', args: { expectedVersion: 2 } });
+  const snapshot = { currentVersion: 2, avatar, identitySource: updated.identitySource };
+  expect(saved).toMatchObject(snapshot);
+  expect(cached).toMatchObject(snapshot);
+});
+
+it('accepts same-version host details when the avatar save was uncontested', async () => {
+  const { target, profiles } = create();
+  profiles.adopt({ profile: profile() });
+  const snapshot = { currentVersion: 1, avatar: 'cindy://avatar/live/blackcat', description: 'From host' };
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile(snapshot) }));
+  await expect(target.profile.update('bot-1', { avatar: snapshot.avatar })).resolves.toMatchObject(snapshot);
+  expect(profiles.get()).toMatchObject(snapshot);
+});
+
+it.each(['avatar first', 'rename first', 'rename failed', 'older avatar last'] as const)(
+  'keeps the configuration paired with its version across overlapping avatar and profile saves (%s)', async order => {
+    const { target, profiles } = create([...ALL_OPS, 'profile.acceptModelSelection']);
+    const avatar = 'cindy://avatar/live/blackcat';
+    const olderAvatar = order === 'older avatar last';
+    const latest = {
+      currentVersion: 3, name: 'Host name', identitySource: 'Latest identity',
+      avatar: olderAvatar ? 'cindy-media://blobs/' + 'd'.repeat(64) + '.png' : avatar,
+    };
+    const older = { currentVersion: 2, name: 'Earlier name', identitySource: 'Earlier identity' };
+    const avatarResult = Promise.withResolvers<unknown>();
+    const renameResult = Promise.withResolvers<unknown>();
+    profiles.adopt({ profile: profile() });
+    host.invoke.mockReturnValueOnce(avatarResult.promise).mockReturnValueOnce(renameResult.promise)
+      .mockResolvedValue(ok({ profile: profile(latest) }));
+    const choosing = target.profile.update('bot-1', { avatar });
+    const renaming = target.profile.update('bot-1', { name: 'Local edit' });
+    const confirmAvatar = async () => {
+      avatarResult.resolve(ok({ profile: profile(olderAvatar ? { ...older, avatar } : latest) }));
+      await expect(choosing).resolves.toMatchObject(latest);
+    };
+    const confirmRename = async () => {
+      if (order === 'rename failed') {
+        renameResult.resolve(refused('INVALID_PARAMS', 'Rejected'));
+        await expect(renaming).rejects.toSatisfy(error => extractIpcError(error)?.code === 'INVALID_PARAMS');
+      } else {
+        renameResult.resolve(ok({ profile: profile(olderAvatar ? latest : older) }));
+        await expect(renaming).resolves.toMatchObject(order === 'rename first' ? older : latest);
+      }
+    };
+    if (order === 'rename first' || olderAvatar) {
+      await confirmRename();
+      await confirmAvatar();
+    } else {
+      await confirmAvatar();
+      await confirmRename();
+    }
+    expect(profiles.get()).toMatchObject(latest);
+    await target.profile.update('bot-1', { acceptModelSelection: true });
+    expect(sent(2).input).toMatchObject({ op: 'profile.acceptModelSelection', args: { expectedVersion: 3 } });
+  },
+);
+
+it.each(['success', 'failure'] as const)('preserves a confirmed same-version avatar after a delayed profile %s', async (outcome) => {
+  stubAvatarEncoding();
+  const { target, profiles } = create();
+  const original = profile();
+  host.invoke.mockResolvedValueOnce(ok({ profile: original }));
+  await profiles.load();
+  const delayed = Promise.withResolvers<unknown>();
+  host.invoke.mockReturnValueOnce(delayed.promise);
+  const pending = target.profile.update('bot-1', { name: 'Renamed' });
+  const renameResult = outcome === 'success'
+    ? expect(pending).resolves.toMatchObject({ name: 'Renamed', description: 'From host', avatar: '🦊', avatarColor: 'blue' })
+    : expect(pending).rejects.toSatisfy((error) => extractIpcError(error)?.code === 'INVALID_PARAMS');
+  const confirmed = { ...original, avatar: '🦊', avatarColor: 'blue' };
+  host.invoke.mockResolvedValueOnce(ok({ profile: confirmed }));
+  await target.profile.chooseAvatar('bot-1', 'YWJj');
+  delayed.resolve(outcome === 'success'
+    ? ok({ profile: { ...original, name: 'Renamed', description: 'From host' } })
+    : refused('INVALID_PARAMS', 'Synthetic failure'));
+  await renameResult;
+  expect(profiles.get()).toMatchObject({
+    avatar: confirmed.avatar, avatarColor: confirmed.avatarColor, currentVersion: original.currentVersion,
+    ...(outcome === 'success' ? { name: 'Renamed', description: 'From host' } : { name: original.name }),
+  });
+
+  const fresh = { ...confirmed, avatar: '🐱', avatarColor: 'violet' };
+  host.invoke.mockResolvedValueOnce(ok({ profile: fresh }));
+  await profiles.refresh();
+  expect(profiles.get()).toMatchObject({ avatar: fresh.avatar, avatarColor: fresh.avatarColor, currentVersion: original.currentVersion });
 });
 
 it('sends long personality and user text as separate requests so none exceeds the invoke input limit', async () => {

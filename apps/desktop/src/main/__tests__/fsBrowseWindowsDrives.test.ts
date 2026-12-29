@@ -45,7 +45,7 @@ describe('buildDriveOptions(Windows 路径语义)', () => {
 describe('createWindowsDriveRootLister', () => {
   it('调用 PowerShell 的 GetLogicalDrives,隐藏窗口且带超时', async () => {
     const run = vi.fn().mockResolvedValue({ stdout: 'C:\\\r\nD:\\\r\n' });
-    const list = createWindowsDriveRootLister({ run });
+    const list = createWindowsDriveRootLister({ listNativeDrives: () => null, run });
     expect(await list()).toEqual(['C:\\', 'D:\\']);
     const [file, args, options] = run.mock.calls[0]!;
     expect(file).toMatch(/powershell\.exe$/i);
@@ -55,7 +55,7 @@ describe('createWindowsDriveRootLister', () => {
 
   it('缓存期内不重复起进程;并发调用合并为一次', async () => {
     const run = vi.fn().mockResolvedValue({ stdout: 'C:\\\r\n' });
-    const list = createWindowsDriveRootLister({ run, now: () => 0 });
+    const list = createWindowsDriveRootLister({ listNativeDrives: () => null, run, now: () => 0 });
     await Promise.all([list(), list()]);
     await list();
     expect(run).toHaveBeenCalledTimes(1);
@@ -66,7 +66,7 @@ describe('createWindowsDriveRootLister', () => {
     const run = vi.fn()
       .mockResolvedValueOnce({ stdout: 'C:\\\r\n' })
       .mockResolvedValueOnce({ stdout: 'C:\\\r\nF:\\\r\n' });
-    const list = createWindowsDriveRootLister({ run, now: () => clock });
+    const list = createWindowsDriveRootLister({ listNativeDrives: () => null, run, now: () => clock });
     expect(await list()).toEqual(['C:\\']);
     clock = 60_000;
     expect(await list()).toEqual(['C:\\']);
@@ -77,7 +77,7 @@ describe('createWindowsDriveRootLister', () => {
 
   it('PowerShell 失败 / 超时 → 空列表,不 reject', async () => {
     const run = vi.fn().mockRejectedValue(Object.assign(new Error('timeout'), { killed: true }));
-    const list = createWindowsDriveRootLister({ run });
+    const list = createWindowsDriveRootLister({ listNativeDrives: () => null, run });
     await expect(list()).resolves.toEqual([]);
   });
 });

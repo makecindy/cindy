@@ -9,16 +9,21 @@ import { isInSystemTemporaryDirectory } from '../../../desktop/src/main/worktree
 import { hasReadableGitHead } from '../../../desktop/src/main/git-context/headReader.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { CreateWorktreeReq, CreateWorktreeResp, WorktreeError, WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
+import { isValidWorktreeSparseProfileId } from '../../../desktop/src/shared/worktreeSparseProfile.js';
 import type { WorktreeProvisioningProgress } from '../../../desktop/src/shared/worktreeProvisioning.js';
 import { captureHostWorktreeWrite, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import type { HostCreatedWorktreeMeta } from '../agent/worktree-read-scope.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 
 export interface HostWorktreeWritePorts extends HostTaskWriteAdmissionDeps {
   getLifecycle(): HostWorktreeLifecycle;
   hasLiveSession(sessionId: string): boolean;
+  onProfileWritable?(listener: () => void): void;
   publishProgress?(payload: { sessionId: string; progress: WorktreeProvisioningProgress; document: string },
     owner: HostIpcHandlerContext['owner']): void;
+  isWorktreePathBusy?(sessionId: string, worktreePath: string): boolean | Promise<boolean>;
+  publishWorktreeChanged?(sessionId: string, owner: HostIpcHandlerContext['owner']): void;
 }
 
 const discardResult = { result: { discarded: 'required', branchDeleted: 'optional' } } as const;
@@ -26,9 +31,20 @@ const discardResult = { result: { discarded: 'required', branchDeleted: 'optiona
 const worktreeMetaFields = {
   sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
   sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
-  quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', multibox: 'optional',
+  quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional',
   multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
-} as const satisfies ResultFields<WorktreeMeta>;
+} as const satisfies ResultFields<HostCreatedWorktreeMeta>;
+
+function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMeta {
+  const {
+    activatingBranch: _activatingBranch,
+    longPathRecovery: _longPathRecovery,
+    checkoutTimeoutRecovery: _checkoutTimeoutRecovery,
+    baseStale: _baseStale,
+    ...wire
+  } = meta;
+  return wire;
+}
 const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;
 const ownerStampFields = { dataOwnerId: 'required' } as const;
 
@@ -52,6 +68,22 @@ export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
 } satisfies HostIpcResultFields;
 
 const PROGRESS_INTERVAL_MS = 500;
+
+export function hostPrimaryRepository<T>(ports: HostWorktreeWritePorts, request: CreateWorktreeReq, ctx: HostIpcHandlerContext,
+  run: (root: string) => Promise<T>): Promise<T> {
+  const { withRepository, authorizeGitDir } = gitWorktreeRepositoryAccess({
+    getWorktree: () => ports.getLifecycle(),
+    assertWritable: () => ports.assertWritable(),
+    profileHoldGeneration: () => ports.profileHoldGeneration(),
+  });
+  return withRepository([request], ctx, async (repo, input) => {
+    if (repo.gitDir !== repo.commonDir || !(await hasReadableGitHead(repo.root, async dir =>
+      dir === repo.gitDir && authorizeGitDir(input.scope)(dir)))) {
+      throwIpcError('PERMISSION_DENIED', 'The primary repository could not be verified');
+    }
+    return run(repo.root);
+  }, { allowRegisteredProjects: true });
+}
 
 export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWritePorts }): Record<string, HostIpcBinding> {
   const write = async <T,>(ctx: HostIpcHandlerContext, committed: (result: T) => boolean, run: (
@@ -94,25 +126,17 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
       const key = request.recoveryKey;
       if ((request.name.trim() && validateWorktreeName(request.name)) || request.sourceBranch.startsWith('-')
         || /[\x00-\x1f]/.test(request.sourceBranch) || /[\x00-\x1f]/.test(request.sessionId)
-        || (key !== undefined && !/^[A-Za-z0-9_-]{16,256}$/.test(key))) {
+        || (key !== undefined && !/^[A-Za-z0-9_-]{16,256}$/.test(key))
+        || (request.sparseProfile !== undefined && !isValidWorktreeSparseProfileId(request.sparseProfile))) {
         throwIpcError('INVALID_PARAMS', 'Invalid worktree creation parameters');
       }
       const lifecycle = ports.getLifecycle();
-      const { withRepository, authorizeGitDir } = gitWorktreeRepositoryAccess({
-        getWorktree: () => lifecycle,
-        assertWritable: () => ports.assertWritable(),
-        profileHoldGeneration: () => ports.profileHoldGeneration(),
-      });
-      return withRepository(args, ctx, async (repo, input) => {
-        if (repo.gitDir !== repo.commonDir || !(await hasReadableGitHead(repo.root, async dir =>
-          dir === repo.gitDir && authorizeGitDir(input.scope)(dir)))) {
-          throwIpcError('PERMISSION_DENIED', 'The primary repository could not be verified');
-        }
+      return hostPrimaryRepository(ports, request, ctx, async root => {
         scope.assertWriteAllowed();
         const document = ctx.callerDocument;
         const publish = ports.publishProgress;
         let last: { at: number; phase: WorktreeProvisioningProgress['phase']; percent?: number } | undefined;
-        const result = await lifecycle.createWorktree({ ...request, baseRepo: repo.root }, {
+        const result = await lifecycle.createWorktree({ ...request, baseRepo: root }, {
           awaitFullCheckout: true,
           refreshDefaultSource: true,
           signal: ctx.signal,
@@ -128,10 +152,17 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         });
         if (!result.ok) {
           const { rawStderr: _raw, ...error } = result.error;
-          return { ok: false, error, ...(result.recoverable ? { recoverable: true, meta: result.meta } : {}) };
+          return {
+            ok: false,
+            error,
+            ...(result.recoverable
+              ? { recoverable: true, ...(result.meta ? { meta: sanitizeCreatedWorktreeMeta(result.meta) } : {}) }
+              : {}),
+          };
         }
-        return await isInSystemTemporaryDirectory(repo.root) ? { ...result, temporaryLocation: true } : result;
-      }, { allowRegisteredProjects: true });
+        const sanitized = { ...result, meta: sanitizeCreatedWorktreeMeta(result.meta) };
+        return await isInSystemTemporaryDirectory(root) ? { ...sanitized, temporaryLocation: true } : sanitized;
+      });
     }),
     'worktree:cancel-precreated': ([raw], ctx) => compensate('worktree:cancel-precreated', raw, ctx),
     'worktree:discard-precreated': ([raw], ctx) => compensate('worktree:discard-precreated', raw, ctx),

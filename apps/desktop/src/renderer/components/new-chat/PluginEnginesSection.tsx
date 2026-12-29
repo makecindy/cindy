@@ -3,6 +3,7 @@ import {
   pluginEngineHarnessIconDataUrl,
   pluginEngineHarnessName,
 } from '@cindy/maker-shared/branding';
+import { convergeFastMode, modelSpeedOf, type FastMode } from '@cindy/maker-shared/agent-capabilities';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
@@ -14,6 +15,7 @@ import {
   type PluginEngineQuotaOverview,
   type PluginEngineQuotaPool,
 } from '@cindy/maker-shared/plugin-engine-quota';
+import { buildPluginEngineUsagePresentation } from '@cindy/maker-shared/plugin-engine-usage';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { SlidersHorizontal, Star } from 'lucide-react';
@@ -21,14 +23,21 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKe
 import { useTranslation } from 'react-i18next';
 
 import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
-import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
+import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton, type EffortQuickMenuSpeed } from './EffortQuickMenu';
+import { SpeedIcon } from './SpeedIcon';
+import {
+  useEffortQuickMenuState,
+  type EffortScrubOutcome,
+  type EffortWriteResult,
+} from './useEffortScrubGesture';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { ModelPickerAccountProvider, useAccountPoolPreview, usePluginAccountPreview } from './ModelPickerAccount';
 import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { toast } from '@/lib/toast';
@@ -60,6 +69,7 @@ import {
   isSamePluginEngineChoice,
   pluginEngineChoiceKey,
   pluginEngineModelRows,
+  pluginEngineSpeedField,
   resolvePluginEngineEffort,
   type PluginEngineChoice,
   type PluginEngineModelRow,
@@ -81,9 +91,11 @@ export interface PluginEnginesPickerProps {
   engines: readonly PluginEngineChoice[];
   active: PluginEngineSelection | null;
   running?: PluginEngineSelection | null;
+  speedConfigurable?: boolean;
   onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
   onSelectMerged?(selection: PluginEngineSelection, sourceRouteId: string): void | boolean | Promise<boolean>;
   onSelectEffort?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  onSelectSpeed?(fastMode: FastMode): void | boolean | Promise<boolean>;
   readCatalogue?(): void;
 }
 
@@ -93,11 +105,18 @@ export interface PluginEngineSessionPickerProps {
   engine: PluginEngineChoice | null;
   engineName: string;
   modelId: string;
+  modelName?: string | null;
+  iconDataUrl?: string | null;
+  resolvedEffort?: PluginEngineEffort | null;
   effort?: string | null;
+  fastMode?: FastMode;
+  speedConfigurable?: boolean;
   readCatalogue?(): void;
   catalogueUnknown?: boolean;
-  onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  bindingRemoved?: boolean;
+  onSelectModel(modelId: string, effort?: PluginEngineEffort, fastMode?: FastMode): void | boolean | Promise<void | boolean>;
   onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  onSelectSpeed?(fastMode: FastMode): void | boolean | Promise<void | boolean>;
 }
 
 export interface PluginEnginePendingSelection {
@@ -106,6 +125,22 @@ export interface PluginEnginePendingSelection {
   engineName: string;
   modelId: string;
   effort?: string | null;
+  fastMode?: FastMode;
+}
+
+export function pluginEngineQuickSpeed(
+  row: Pick<PluginEngineModelRow, 'speeds'> | null | undefined,
+  value: FastMode | null | undefined,
+  onChange: EffortQuickMenuSpeed['onChange'],
+): EffortQuickMenuSpeed | null {
+  return row?.speeds && row.speeds.length > 1
+    ? { value: convergeFastMode(row.speeds, value), ultrafast: row.speeds.includes('ultrafast'), options: row.speeds, onChange }
+    : null;
+}
+
+export function usePluginEngineSpeedLabel(): (value: FastMode) => string {
+  const { t } = useTranslation();
+  return (value) => t(`newChat.modelSelector.speed.${modelSpeedOf(value)}`);
 }
 
 export function usePluginEngineEffortLabel(): (effort: PluginEngineEffort) => string {
@@ -169,12 +204,19 @@ export interface PluginEngineFavoritesController {
     modelId: string,
     effort: PluginEngineEffort | null,
     flashKey: string,
+    fastMode?: FastMode,
   ): void;
   removeFavorite(uid: string): void;
   updateFavoriteEffort(resolved: ResolvedPluginEngineFavorite, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  updateFavoriteSpeed?(resolved: ResolvedPluginEngineFavorite, fastMode: FastMode): void | boolean | Promise<void | boolean>;
   justFavoritedKey: string | null;
   configurationEnabled: boolean;
   interactionDisabled: boolean;
+}
+
+interface PluginEngineRowConfig {
+  effort?: PluginEngineEffort;
+  fastMode?: FastMode;
 }
 
 interface EngineBlockProps {
@@ -183,12 +225,17 @@ interface EngineBlockProps {
   activeModelId: string | null;
   onChoose(modelId: string): void;
   effortOf(row: PluginEngineModelRow): PluginEngineEffort | null;
-  onChooseEffort(modelId: string, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  speedOf(row: PluginEngineModelRow): FastMode;
+  onConfigure(modelId: string, config: PluginEngineRowConfig): void | boolean | Promise<void | boolean>;
   favorites?: PluginEngineFavoritesController;
+  configurationEnabled?: boolean;
+  interactionDisabled?: boolean;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
   usageScope?: ProviderUsageScope | null;
   showsSourceRow?: boolean;
+  previewAccounts?: boolean;
+  sharedAccount?: ReturnType<typeof usePluginAccountPreview>;
 }
 
 function pluginUsageClockKey(
@@ -208,39 +255,36 @@ function pluginUsageClockKey(
     .join('|');
 }
 
-function usePluginEngineUsage(
-  engine: PluginEngineChoice,
-  usageScope: ProviderUsageScope | null | undefined,
+function pickerQuotaUsage(engine: PluginEngineChoice, usage: GhostHarnessUsage | null) {
+  if (!usage?.windows?.some((row) => row.models?.length)) return usage;
+  if (engine.defaultModelAllowed === false && !engine.disabledModels?.length) return usage;
+  const catalog = new Map<string, string | null>();
+  for (const { id } of engine.models) {
+    const key = id.toLowerCase();
+    if (!catalog.has(key)) catalog.set(key, id);
+    else if (catalog.get(key) !== id) catalog.set(key, null);
+  }
+  for (const { id } of engine.disabledModels ?? []) catalog.set(id.toLowerCase(), null);
+  let changed = false;
+  const windows = usage.windows.map((row) => {
+    if (!row.models?.length) return row;
+    const models = row.models.map((id) => catalog.get(id.toLowerCase()) ?? id);
+    if (models.every((id, index) => id === row.models?.[index])) return row;
+    changed = true;
+    return { ...row, models };
+  });
+  return changed ? { ...usage, windows } : usage;
+}
+
+function usePluginUsageNow(
+  usage: GhostHarnessUsage | null,
   disabled = false,
-): { usage: GhostHarnessUsage | null; now: number } {
+): number {
   const { t } = useTranslation();
   const contextNow = useModelSourceNow();
-  const selfDeviceId = useOptionalAuthDeviceId();
-  const scopedDeviceId = engine.deviceId ?? usageScope?.deviceId ?? null;
-  const targetDeviceId = scopedDeviceId && scopedDeviceId === selfDeviceId ? null : scopedDeviceId;
-  const enabled =
-    !disabled &&
-    isPluginEngineSelectable(engine) &&
-    !!engine.reportsUsage &&
-    usageScope !== null &&
-    !isProviderShareAgentDeviceId(targetDeviceId);
-  const targetKey = enabled ? `${targetDeviceId ?? ''}:${engine.key}` : '';
-  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(null);
   const [localNow, setLocalNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!enabled) return;
-    const owner = getDataOwnerGeneration();
-    let active = true;
-    void readPluginEngineUsage(owner, targetDeviceId, engine.key).result.then((usage) => {
-      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
-      setReading(usage ? { targetKey, usage } : null);
-      setLocalNow(Date.now());
-    });
-    return () => { active = false; };
-  }, [enabled, engine.key, targetDeviceId, targetKey]);
-  const usage = enabled && reading?.targetKey === targetKey ? reading.usage : null;
   const now = contextNow || localNow;
-  const hasTimedWindow = !!usage?.windows?.some(
+  const hasTimedWindow = !disabled && !!usage?.windows?.some(
     (row) => typeof row.resetsAt === 'number' && row.resetsAt > now,
   );
   const clockSnapshot = useRef({ usage, now: localNow, t });
@@ -259,6 +303,7 @@ function usePluginEngineUsage(
         setLocalNow(nextNow);
       }
     };
+    syncClock();
     const timer = window.setInterval(syncClock, 1000);
     const onVisibility = () => {
       if (!document.hidden) syncClock();
@@ -273,7 +318,45 @@ function usePluginEngineUsage(
       }
     };
   }, [hasTimedWindow, contextNow]);
-  return { usage, now };
+  return now;
+}
+
+function usePluginEngineUsage(
+  engine: PluginEngineChoice,
+  usageScope: ProviderUsageScope | null | undefined,
+  disabled = false,
+): GhostHarnessUsage | null {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const scopedDeviceId = engine.deviceId ?? usageScope?.deviceId ?? null;
+  const targetDeviceId = scopedDeviceId && scopedDeviceId === selfDeviceId ? null : scopedDeviceId;
+  const enabled =
+    !disabled &&
+    isPluginEngineSelectable(engine) &&
+    !!engine.reportsUsage &&
+    usageScope !== null &&
+    !isProviderShareAgentDeviceId(targetDeviceId);
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = enabled ? `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${targetDeviceId ?? ''}:${engine.key}` : '';
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
+    if (!enabled) return null;
+    const cached = peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key);
+    return cached ? { targetKey, usage: cached } : null;
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    const owner = getDataOwnerGeneration();
+    let active = true;
+    void readPluginEngineUsage(owner, targetDeviceId, engine.key).result.then((usage) => {
+      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+      setReading(usage ? { targetKey, usage } : null);
+    });
+    return () => { active = false; };
+  }, [enabled, engine.key, targetDeviceId, targetKey]);
+  return enabled
+    ? (reading?.targetKey === targetKey
+        ? reading.usage
+        : peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key))
+    : null;
 }
 
 function formatPluginQuotaExhaustedLine(
@@ -331,7 +414,14 @@ function PluginEngineGroupQuota({
       />
     );
   }
-  const overview = pickPluginEngineWeeklyQuota(usage, now);
+  const modelId = activeModelId?.trim();
+  const focusedUsage = modelId && modelId !== 'default' && usage.windows?.some((window) => window.models?.length)
+    ? {
+        ...usage,
+        windows: selectPluginWindowsForModel(usage.windows, { id: modelId }, now, { strictModelMatch: true }).windows,
+      }
+    : usage;
+  const overview = pickPluginEngineWeeklyQuota(focusedUsage, now);
   const balances = pluginEngineUsageBalances(usage, i18n.language, t);
   if (!overview.primary && !balances.length) return null;
   const liveWindows = overview.liveWindows;
@@ -393,11 +483,12 @@ function PluginEngineGroupQuota({
       )}
     </div>
   );
+  const group = buildPluginEngineUsagePresentation(focusedUsage, now).groups[0];
   const ariaLabel = exhaustedLine
     ? [exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
     : usableRemaining !== null
       ? [
-          overview.primary?.label,
+          group?.rawName ? group.shortLabel || group.rawName : overview.primary?.label,
           `${usableRemaining}%`,
           cycleRemainingNote,
           shortLowLabel,
@@ -715,42 +806,74 @@ function PluginEngineModelSourceDetails({
   );
 }
 
-function EngineBlock({
+function EngineBlock(props: EngineBlockProps) {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const deviceId = props.engine.deviceId ?? props.usageScope?.deviceId ?? null;
+  const target = deviceId === selfDeviceId ? null : deviceId;
+  const preview = !!props.previewAccounts && !!props.engine.accounts && !!props.engine.reportsUsage &&
+    isPluginEngineSelectable(props.engine) && props.usageScope !== null && !isProviderShareAgentDeviceId(target);
+  const shared = usePluginAccountPreview(props.engine.providerId, target);
+  if (!preview) return <EngineBlockContent {...props} previewAccounts={false} sharedAccount={undefined} />;
+  if (shared !== undefined) return <EngineBlockContent {...props} previewAccounts sharedAccount={shared} />;
+  return (
+    <ModelPickerAccountProvider enabled deviceId={target} providerIds={[props.engine.providerId]}>
+      <EngineBlockContent {...props} previewAccounts />
+    </ModelPickerAccountProvider>
+  );
+}
+
+function EngineBlockContent({
   engine,
   rows,
   activeModelId,
   onChoose,
   effortOf,
-  onChooseEffort,
+  speedOf,
+  onConfigure,
   favorites,
+  configurationEnabled: configurationEnabledProp,
+  interactionDisabled: interactionDisabledProp,
   panelElement = null,
   overlayClassName,
   usageScope,
   showsSourceRow = true,
+  previewAccounts = false,
+  sharedAccount,
 }: EngineBlockProps) {
   const { t } = useTranslation();
   const labelOf = usePluginEngineModelLabel();
   const effortLabel = usePluginEngineEffortLabel();
+  const speedLabel = usePluginEngineSpeedLabel();
   const engineLabel = usePluginEngineChoiceLabel()(engine);
   const harnessName = pluginEngineHarnessName(engine);
   const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
   const showHarness = harnessName !== engine.name;
   const mixed = useMixedBalanceLookup()(engine.providerId);
-  const { usage, now } = usePluginEngineUsage(engine, usageScope);
+  const localAccount = useAccountPoolPreview(engine.providerId, engine.deviceId ?? usageScope?.deviceId);
+  const account = sharedAccount === undefined ? localAccount : sharedAccount;
+  const defaultUsage = usePluginEngineUsage(engine, usageScope, previewAccounts && !!account);
+  const members = account?.members;
+  const rawUsage = previewAccounts && account
+    ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
+    : defaultUsage;
+  const usage = pickerQuotaUsage(engine, rawUsage);
+  const selectable = isPluginEngineSelectable(engine);
+  const now = usePluginUsageNow(selectable && engine.reportsUsage ? usage : null);
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
+  const quickMenu = useEffortQuickMenuState<string>((a, b) => a === b, {
+    onBeforeOpen: () => setFlyout(null),
+  });
   const openFlyout = (rowId: string, anchor: HTMLElement, toggle = false) => {
-    setQuickMenu(null);
+    quickMenu.close();
     setFlyout((current) => (toggle && current?.rowId === rowId ? null : { rowId, anchor }));
   };
   const flyoutRow = flyout ? rows.find((row) => row.id === flyout.rowId) : undefined;
-  const [quickMenu, setQuickMenu] = useState<{ rowId: string; element: HTMLElement } | null>(null);
-  const quickMenuRow = quickMenu ? rows.find((row) => row.id === quickMenu.rowId) : undefined;
-  const selectable = isPluginEngineSelectable(engine);
+  const quickMenuRow = quickMenu.active ? rows.find((row) => row.id === quickMenu.active!.key) : undefined;
   const usesMixedBalance = !!mixed && !engine.deviceId;
   const quotaPools = selectable && engine.reportsUsage ? pickPluginEngineQuotaPools(usage, now) : null;
-  const configurationEnabled = favorites?.configurationEnabled ?? true;
-  const interactionDisabled = favorites?.interactionDisabled ?? false;
+  const configurationEnabled = configurationEnabledProp ?? favorites?.configurationEnabled ?? true;
+  const interactionDisabled = interactionDisabledProp ?? favorites?.interactionDisabled ?? false;
   const hint = selectable
     ? undefined
     : engine.availability.message?.trim() || t('newChat.pluginEngines.unavailable');
@@ -815,9 +938,14 @@ function EngineBlock({
         };
         const rowEffort = selectable ? effortOf(row) : null;
         const canFavoriteRow = selectable && !!favorites?.canFavorite(engine, row.id);
-        const adjustable = selectable && configurationEnabled && row.efforts.length > 1;
+        const speedAdjustable = (row.speeds?.length ?? 0) > 1;
+        const rowFast = selectable && row.speeds ? speedOf(row) : false;
+        const adjustable = selectable && configurationEnabled && (row.efforts.length > 1 || speedAdjustable);
+        const showsMeta = configurationEnabled && selectable && (!!rowEffort || !!row.speeds);
+        const metaLabel = [rowEffort ? effortLabel(rowEffort) : null, rowFast || !rowEffort ? speedLabel(rowFast) : null]
+          .filter(Boolean).join(' · ');
         const open = flyout?.rowId === row.id;
-        const quickOpen = quickMenu?.rowId === row.id;
+        const quickOpen = quickMenu.isOpen(row.id);
         const flashKey = pluginEngineModelFlashKey(engine, row.id);
         const flashed = favorites?.justFavoritedKey === flashKey;
         const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -825,7 +953,9 @@ function EngineBlock({
           if (event.key === 'ArrowLeft' && adjustable) {
             event.preventDefault();
             openFlyout(row.id, event.currentTarget);
-            requestAnimationFrame(() => flyoutRef.current?.querySelector<HTMLElement>('[role="slider"]')?.focus());
+            requestAnimationFrame(() => flyoutRef.current?.querySelector<HTMLElement>(
+              row.efforts.length > 1 ? '[role="slider"]' : '[role="radio"][aria-checked="true"]',
+            )?.focus());
             return;
           }
           if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -875,7 +1005,7 @@ function EngineBlock({
                   disabled={interactionDisabled}
                   onClick={(event) => {
                     event.stopPropagation();
-                    favorites.addFavorite(engine, row.id, rowEffort, flashKey);
+                    favorites.addFavorite(engine, row.id, rowEffort, flashKey, ...(row.speeds ? [rowFast] : []));
                   }}
                   onKeyDown={(event) => event.stopPropagation()}
                   title={t('newChat.modelSelector.unified.addFavorite')}
@@ -914,31 +1044,41 @@ function EngineBlock({
                   <SlidersHorizontal size={14} />
                 </button>
               )}
-              {configurationEnabled && rowEffort && (
+              {showsMeta && (
                 <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
                   {adjustable ? (
                     <RowQuickConfigButton
                       open={quickOpen}
-                      data-plugin-engine-effort={rowEffort}
-                      title={effortLabel(rowEffort)}
-                      aria-label={`${t('newChat.modelSelector.effortLabel')} · ${effortLabel(rowEffort)}`}
+                      data-plugin-engine-effort={rowEffort ?? undefined}
+                      title={metaLabel}
+                      aria-label={`${t(rowEffort ? 'newChat.modelSelector.effortLabel' : 'newChat.modelSelector.speed.label')} · ${metaLabel}`}
                       disabled={interactionDisabled}
+                      effortScrub={{
+                        efforts: row.efforts,
+                        effort: rowEffort,
+                        recommended: row.defaultEffort ?? null,
+                        onEffortChange: (level) => (isPluginEngineEffort(level) ? onConfigure(row.id, { effort: level }) : false),
+                        onScrubStart: (element, initialPos) => quickMenu.openForScrub(row.id, element, initialPos),
+                        onScrubMove: quickMenu.updateScrubPos,
+                        onScrubEnd: (outcome) => quickMenu.endScrub(row.id, outcome),
+                      }}
                       onClick={(event) => {
                         event.stopPropagation();
-                        const element = event.currentTarget;
-                        setFlyout(null);
-                        setQuickMenu((current) => (current?.rowId === row.id ? null : { rowId: row.id, element }));
+                        quickMenu.toggle(row.id, event.currentTarget);
                       }}
                     >
-                      <span className="truncate">{effortLabel(rowEffort)}</span>
+                      {({ displayEffort }) => {
+                        const shown = displayEffort && isPluginEngineEffort(displayEffort) ? displayEffort : rowEffort;
+                        return <PluginEngineRowMeta effort={shown} fastMode={rowFast} />;
+                      }}
                     </RowQuickConfigButton>
                   ) : (
                     <span
-                      data-plugin-engine-effort={rowEffort}
-                      title={effortLabel(rowEffort)}
-                      className="max-w-[118px] shrink-0 truncate text-12 font-normal text-[var(--text-tertiary)]"
+                      data-plugin-engine-effort={rowEffort ?? undefined}
+                      title={metaLabel}
+                      className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
                     >
-                      {effortLabel(rowEffort)}
+                      <PluginEngineRowMeta effort={rowEffort} fastMode={rowFast} />
                     </span>
                   )}
                 </span>
@@ -981,12 +1121,16 @@ function EngineBlock({
           </div>
         );
       })}
-      {quickMenu && quickMenuRow && (
+      {quickMenu.active && quickMenuRow && (
         <EffortQuickMenuPopover
-          anchor={quickMenu.element}
+          anchor={quickMenu.active.element}
           label={`${labelOf(quickMenuRow)} ${t('newChat.modelSelector.options')}`}
           className={overlayClassName}
-          onClose={() => setQuickMenu(null)}
+          scrubbing={quickMenu.active.scrubbing}
+          scrubbingRef={quickMenu.scrubbingRef}
+          onClose={() => {
+            if (quickMenu.active) quickMenu.closeIf(quickMenu.active.key);
+          }}
         >
           <EffortQuickMenu
             efforts={quickMenuRow.efforts}
@@ -994,10 +1138,12 @@ function EngineBlock({
             recommended={quickMenuRow.defaultEffort ?? null}
             labelOf={(level) => (isPluginEngineEffort(level) ? effortLabel(level) : level)}
             onEffortChange={(level) => isPluginEngineEffort(level)
-              ? onChooseEffort(quickMenuRow.id, level)
+              ? onConfigure(quickMenuRow.id, { effort: level })
               : false}
-            speed={null}
+            speed={pluginEngineQuickSpeed(quickMenuRow, speedOf(quickMenuRow),
+              (fastMode) => onConfigure(quickMenuRow.id, { fastMode }))}
             disabled={interactionDisabled}
+            externalDragChannel={quickMenu.dragChannel}
           />
         </EffortQuickMenuPopover>
       )}
@@ -1013,10 +1159,14 @@ function EngineBlock({
           {(() => {
             const currentEffort = effortOf(flyoutRow);
             const canFavoriteFlyout = selectable && !!favorites?.canFavorite(engine, flyoutRow.id);
-            const customized =
+            const currentFast = speedOf(flyoutRow);
+            const defaultFast = convergeFastMode(flyoutRow.speeds, false);
+            const effortCustomized =
               currentEffort !== null &&
               flyoutRow.defaultEffort != null &&
               currentEffort !== flyoutRow.defaultEffort;
+            const speedCustomized = !!flyoutRow.speeds && currentFast !== defaultFast;
+            const customized = effortCustomized || speedCustomized;
             const flashKey = pluginEngineModelFlashKey(engine, flyoutRow.id);
             return (
               <PluginEngineModelConfig
@@ -1029,15 +1179,22 @@ function EngineBlock({
                 canFavorite={canFavoriteFlyout}
                 justFavorited={favorites?.justFavoritedKey === flashKey}
                 disabled={interactionDisabled}
-                onChange={(effort) => onChooseEffort(flyoutRow.id, effort)}
+                onChange={(effort) => onConfigure(flyoutRow.id, { effort })}
+                fastMode={currentFast}
+                onSpeedChange={(fastMode) => onConfigure(flyoutRow.id, { fastMode })}
                 {...(canFavoriteFlyout && favorites
                   ? {
                       onAddFavorite: () =>
-                        favorites.addFavorite(engine, flyoutRow.id, currentEffort, flashKey),
+                        favorites.addFavorite(engine, flyoutRow.id, currentEffort, flashKey, ...(flyoutRow.speeds ? [currentFast] : [])),
                     }
                   : {})}
-                {...(customized && flyoutRow.defaultEffort
-                  ? { onResetToRecommended: () => onChooseEffort(flyoutRow.id, flyoutRow.defaultEffort!) }
+                {...(customized
+                  ? {
+                      onResetToRecommended: () => onConfigure(flyoutRow.id, {
+                        ...(effortCustomized ? { effort: flyoutRow.defaultEffort! } : {}),
+                        ...(speedCustomized ? { fastMode: defaultFast } : {}),
+                      }),
+                    }
                   : {})}
               />
             );
@@ -1048,6 +1205,21 @@ function EngineBlock({
   );
 }
 
+function PluginEngineRowMeta({ effort, fastMode }: { effort: PluginEngineEffort | null; fastMode: FastMode }) {
+  const effortLabel = usePluginEngineEffortLabel();
+  const speedLabel = usePluginEngineSpeedLabel();
+  return (
+    <>
+      {fastMode && (
+        <span data-plugin-engine-speed={modelSpeedOf(fastMode)} className="inline-flex shrink-0">
+          <SpeedIcon mode={fastMode} size={11} />
+        </span>
+      )}
+      <span className="truncate">{effort ? effortLabel(effort) : speedLabel(fastMode)}</span>
+    </>
+  );
+}
+
 export function PluginEngineModelConfig({
   engine,
   row,
@@ -1055,6 +1227,8 @@ export function PluginEngineModelConfig({
   effort,
   effortLabel,
   onChange,
+  fastMode = false,
+  onSpeedChange,
   state = 'recommended',
   canFavorite = false,
   justFavorited = false,
@@ -1069,6 +1243,8 @@ export function PluginEngineModelConfig({
   effort: PluginEngineEffort | null;
   effortLabel: (effort: PluginEngineEffort) => string;
   onChange(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  fastMode?: FastMode | undefined;
+  onSpeedChange?(fastMode: FastMode): void | boolean | Promise<void | boolean>;
   state?: 'recommended' | 'customized' | 'favorite';
   canFavorite?: boolean;
   justFavorited?: boolean;
@@ -1085,6 +1261,7 @@ export function PluginEngineModelConfig({
   const starred = state === 'favorite' || justFavorited;
   const showStar = state === 'favorite' ? !!onRemoveFavorite : canFavorite && !!onAddFavorite;
   const showFooter = state === 'favorite' || canFavorite || !!onResetToRecommended;
+  const speed = onSpeedChange ? pluginEngineQuickSpeed(row, fastMode, onSpeedChange) : null;
   return (
     <div role="group" aria-label={`${label} ${t('newChat.modelSelector.options')}`} data-plugin-engine-config className="flex flex-col">
       <div className="flex items-start gap-2">
@@ -1133,7 +1310,7 @@ export function PluginEngineModelConfig({
           </>
         )}
       </div>
-      {row.efforts.length > 1 && (
+      {(row.efforts.length > 1 || speed) && (
         <EffortQuickMenu
           className="w-full pt-3.5"
           efforts={row.efforts}
@@ -1141,7 +1318,7 @@ export function PluginEngineModelConfig({
           recommended={row.defaultEffort ?? null}
           labelOf={(level) => effortLabel(level as PluginEngineEffort)}
           onEffortChange={(next) => onChange(next as PluginEngineEffort)}
-          speed={null}
+          speed={speed}
           disabled={disabled}
         />
       )}
@@ -1199,6 +1376,7 @@ export function PluginEngineFavoriteRow({
   onRevealForKeyboard,
   onQuickConfig,
   quickConfigOpen = false,
+  quickEffortScrub,
 }: {
   resolved: ResolvedPluginEngineFavorite;
   anchor: UnifiedAnchor;
@@ -1215,14 +1393,36 @@ export function PluginEngineFavoriteRow({
   onRevealForKeyboard(anchor: UnifiedAnchor, element: HTMLElement): void;
   onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   quickConfigOpen?: boolean;
+  quickEffortScrub?: {
+    onEffortChange: (effort: PluginEngineEffort) => EffortWriteResult;
+    onScrubStart: (anchor: UnifiedAnchor, element: HTMLElement, initialPos: number) => void;
+    onScrubMove: (pos: number) => void;
+    onScrubEnd: (anchor: UnifiedAnchor, outcome: EffortScrubOutcome) => void;
+  };
 }) {
   const { t } = useTranslation();
   const labelOf = usePluginEngineModelLabel();
   const effortLabel = usePluginEngineEffortLabel();
+  const speedLabel = usePluginEngineSpeedLabel();
   const engineLabel = usePluginEngineChoiceLabel()(resolved.engine);
-  const { usage, now } = usePluginEngineUsage(resolved.engine, usageScope, measurementOnly);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const scopedDevice = resolved.engine.deviceId ?? usageScope?.deviceId ?? null;
+  const targetDevice = scopedDevice === selfDeviceId ? null : scopedDevice;
+  const account = usePluginAccountPreview(resolved.engine.providerId, targetDevice);
+  const pooled = !!resolved.engine.accounts;
+  const defaultUsage = usePluginEngineUsage(resolved.engine, usageScope,
+    measurementOnly || (pooled && account !== null));
+  const members = account?.members;
+  const rawUsage = pooled && account
+    ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
+    : defaultUsage;
+  const usage = pickerQuotaUsage(resolved.engine, rawUsage);
+  const now = usePluginUsageNow(usage, measurementOnly || !resolved.engine.reportsUsage);
   const label = labelOf(resolved.row);
-  const adjustable = configurationEnabled && resolved.row.efforts.length > 1;
+  const adjustable = configurationEnabled && (resolved.row.efforts.length > 1 || (resolved.row.speeds?.length ?? 0) > 1);
+  const fastMode = resolved.fastMode ?? false;
+  const metaLabel = [resolved.effort ? effortLabel(resolved.effort) : null, fastMode || !resolved.effort ? speedLabel(fastMode) : null]
+    .filter(Boolean).join(' · ');
   const rootProps = measurementOnly
     ? {}
     : {
@@ -1339,30 +1539,42 @@ export function PluginEngineFavoriteRow({
             </button>
           )
         )}
-        {configurationEnabled && resolved.effort && (
+        {configurationEnabled && (resolved.effort || resolved.row.speeds) && (
           <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
             {adjustable && onQuickConfig && !measurementOnly ? (
               <RowQuickConfigButton
                 open={quickConfigOpen}
                 tabIndex={tabIndex}
-                data-plugin-engine-effort={resolved.effort}
-                title={effortLabel(resolved.effort)}
-                aria-label={`${t('newChat.modelSelector.effortLabel')} · ${effortLabel(resolved.effort)}`}
+                data-plugin-engine-effort={resolved.effort ?? undefined}
+                title={metaLabel}
+                aria-label={`${t(resolved.effort ? 'newChat.modelSelector.effortLabel' : 'newChat.modelSelector.speed.label')} · ${metaLabel}`}
                 disabled={interactionDisabled}
+                effortScrub={quickEffortScrub ? {
+                  efforts: resolved.row.efforts,
+                  effort: resolved.effort,
+                  recommended: resolved.row.defaultEffort ?? null,
+                  onEffortChange: (level) => (isPluginEngineEffort(level) ? quickEffortScrub.onEffortChange(level) : false),
+                  onScrubStart: (element, initialPos) => quickEffortScrub.onScrubStart(anchor, element, initialPos),
+                  onScrubMove: quickEffortScrub.onScrubMove,
+                  onScrubEnd: (outcome) => quickEffortScrub.onScrubEnd(anchor, outcome),
+                } : null}
                 onClick={(event) => {
                   event.stopPropagation();
                   onQuickConfig(anchor, event.currentTarget);
                 }}
               >
-                <span className="truncate">{effortLabel(resolved.effort)}</span>
+                {({ displayEffort }) => {
+                  const shown = displayEffort && isPluginEngineEffort(displayEffort) ? displayEffort : resolved.effort;
+                  return <PluginEngineRowMeta effort={shown} fastMode={fastMode} />;
+                }}
               </RowQuickConfigButton>
             ) : (
               <span
-                data-plugin-engine-effort={resolved.effort}
-                title={effortLabel(resolved.effort)}
-                className="max-w-[118px] shrink-0 truncate text-12 font-normal text-[var(--text-tertiary)]"
+                data-plugin-engine-effort={resolved.effort ?? undefined}
+                title={metaLabel}
+                className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
               >
-                {effortLabel(resolved.effort)}
+                <PluginEngineRowMeta effort={resolved.effort} fastMode={fastMode} />
               </span>
             )}
           </span>
@@ -1389,11 +1601,17 @@ export function PluginEngineFavoriteRow({
   );
 }
 
+function speedAwareRows(rows: PluginEngineModelRow[], speedConfigurable: boolean | undefined): PluginEngineModelRow[] {
+  return speedConfigurable ? rows : rows.map((row) => ({ ...row, speeds: undefined }));
+}
+
 export function PluginEnginesSection({
   picker,
   query,
   onPicked,
   favorites,
+  configurationEnabled,
+  interactionDisabled,
   panelElement,
   overlayClassName,
   usageScope,
@@ -1403,6 +1621,8 @@ export function PluginEnginesSection({
   query: string;
   onPicked(): void;
   favorites?: PluginEngineFavoritesController;
+  configurationEnabled?: boolean;
+  interactionDisabled?: boolean;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
   usageScope?: ProviderUsageScope | null;
@@ -1411,12 +1631,13 @@ export function PluginEnginesSection({
   const { t } = useTranslation();
   const sectionRef = useRef<HTMLDivElement>(null);
   const selectionInFlight = useRef(false);
-  const choose = async (selection: PluginEngineSelection, dismiss: boolean): Promise<boolean> => {
+  const choose = (selection: PluginEngineSelection, dismiss: boolean): Promise<boolean> =>
+    apply(() => (!dismiss && picker.onSelectEffort ? picker.onSelectEffort : picker.onSelect)(selection), dismiss);
+  const apply = async (select: () => ReturnType<PluginEnginesPickerProps['onSelect']>, dismiss: boolean): Promise<boolean> => {
     if (selectionInFlight.current) return false;
     selectionInFlight.current = true;
     try {
-      const handler = !dismiss && picker.onSelectEffort ? picker.onSelectEffort : picker.onSelect;
-      const selectionResult = handler(selection);
+      const selectionResult = select();
       const applied = typeof selectionResult === 'object' ? await selectionResult : selectionResult;
       if (applied !== false && dismiss && sectionRef.current) onPicked();
       return applied !== false;
@@ -1433,13 +1654,17 @@ export function PluginEnginesSection({
       const activeModelId = activePluginEngineModelId(picker.active, engine);
       const running = isSamePluginEngineChoice(picker.running, engine) ? picker.running : null;
       const effort = activeModelId !== null ? (picker.active?.effort ?? running?.effort) : running?.effort;
+      const fastMode = activeModelId !== null ? (picker.active?.fastMode ?? running?.fastMode) : running?.fastMode;
       const purpose = running ? 'session' as const : 'new-task' as const;
       return {
         engine,
         activeModelId,
         purpose,
         effort,
-        rows: engineMatches(engine, pluginEngineModelRows(engine, activeModelId, purpose), needle, defaultLabel),
+        fastMode,
+        rows: engineMatches(engine, speedAwareRows(
+          pluginEngineModelRows(engine, activeModelId, purpose), picker.speedConfigurable,
+        ), needle, defaultLabel),
       };
     })
     .filter((block) => block.rows.length > 0);
@@ -1447,7 +1672,7 @@ export function PluginEnginesSection({
   const label = t('newChat.pluginEngines.group');
   return (
     <div ref={sectionRef} role="group" aria-label={label} data-plugin-engines-section>
-      {blocks.map(({ engine, rows, activeModelId, purpose, effort }) => (
+      {blocks.map(({ engine, rows, activeModelId, purpose, effort, fastMode }) => (
         <EngineBlock
           key={pluginEngineChoiceKey(engine)}
           engine={engine}
@@ -1455,16 +1680,32 @@ export function PluginEnginesSection({
           activeModelId={activeModelId}
           onChoose={(modelId) => { void choose({
             providerId: engine.providerId, modelId, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+            ...pluginEngineSpeedField(rows.find((row) => row.id === modelId), fastMode),
           }, true); }}
           effortOf={(row) => resolvePluginEngineEffort(
             engine, row.id, effort, purpose)}
-          onChooseEffort={(modelId, effort) => choose({
-            providerId: engine.providerId, modelId, effort, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
-          }, false)}
+          speedOf={(row) => convergeFastMode(row.speeds, fastMode)}
+          onConfigure={(modelId, config) => {
+            const speedOnly = config.effort === undefined && config.fastMode !== undefined;
+            if (speedOnly && picker.onSelectSpeed && modelId === activeModelId) {
+              return apply(() => picker.onSelectSpeed!(config.fastMode!), false);
+            }
+            const nextEffort = config.effort ?? (effort ? resolvePluginEngineEffort(engine, modelId, effort, purpose) : null);
+            return choose({
+              providerId: engine.providerId,
+              modelId,
+              ...(nextEffort ? { effort: nextEffort } : {}),
+              ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+              ...pluginEngineSpeedField(rows.find((row) => row.id === modelId), config.fastMode ?? fastMode),
+            }, false);
+          }}
           {...(favorites ? { favorites } : {})}
+          {...(configurationEnabled !== undefined ? { configurationEnabled } : {})}
+          {...(interactionDisabled !== undefined ? { interactionDisabled } : {})}
           panelElement={panelElement ?? null}
           {...(overlayClassName !== undefined ? { overlayClassName } : {})}
           usageScope={usageScope}
+          previewAccounts
           showsSourceRow={showsSourceRow}
         />
       ))}
@@ -1491,7 +1732,7 @@ export function PluginEngineSessionPanel({
 }) {
   const { t } = useTranslation();
   const listRef = useMenuPanel<HTMLDivElement>(undefined, { lockWidth: false });
-  const [pending, setPending] = useState<{ modelId: string; effort: PluginEngineEffort } | null>(null);
+  const [pending, setPending] = useState<{ modelId: string } & PluginEngineRowConfig | null>(null);
   const [justFavoritedKey, setJustFavoritedKey] = useState<string | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const remoteFavorites = useRemoteModelFavorites(deviceId);
@@ -1500,7 +1741,7 @@ export function PluginEngineSessionPanel({
   useEffect(() => () => {
     if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
   }, []);
-  useEffect(() => setPending(null), [picker.modelId, picker.effort]);
+  useEffect(() => setPending(null), [picker.modelId, picker.effort, picker.fastMode]);
   const listLabel = t('newChat.modelSelector.modelListAria');
   useEffect(() => retainActivePluginEnginePicker(picker.readCatalogue ?? requestPluginEnginesRefresh), [picker.readCatalogue]);
   if (!picker.engine) {
@@ -1520,8 +1761,8 @@ export function PluginEngineSessionPanel({
     selectionPolicy === 'personalized'
       ? {
           canFavorite: (target) => pluginEngineFavoriteProviderId(target, encodeOpts) !== null,
-          addFavorite: (target, modelId, effort, flashKey) => {
-            const config = pluginEngineFavoriteConfig(target, modelId, effort, encodeOpts);
+          addFavorite: (target, modelId, effort, flashKey, fastMode) => {
+            const config = pluginEngineFavoriteConfig(target, modelId, effort, encodeOpts, fastMode);
             if (!config) return;
             void Promise.resolve(favoriteStore.add(config)).then(
               () => {
@@ -1544,9 +1785,22 @@ export function PluginEngineSessionPanel({
           interactionDisabled: !!disabled,
         }
       : undefined;
-  const chooseEffort = (modelId: string, effort: PluginEngineEffort) => {
-    setPending({ modelId, effort });
-    return Promise.resolve(picker.onSelectModel(modelId, effort)).then((applied) => {
+  const rows = speedAwareRows(
+    pluginEngineModelRows(engine, pending?.modelId ?? picker.modelId, 'session'),
+    picker.speedConfigurable,
+  );
+  const configure = (modelId: string, config: PluginEngineRowConfig) => {
+    setPending({ modelId, ...config });
+    const effort = config.effort
+      ?? resolvePluginEngineEffort(engine, modelId, pending?.effort ?? picker.effort, 'session')
+      ?? undefined;
+    const speed = pluginEngineSpeedField(
+      rows.find((row) => row.id === modelId), config.fastMode ?? pending?.fastMode ?? picker.fastMode,
+    ).fastMode;
+    const speedOnly = config.effort === undefined && modelId === picker.modelId && picker.onSelectSpeed;
+    return Promise.resolve(speed === undefined
+      ? picker.onSelectModel(modelId, effort)
+      : speedOnly ? picker.onSelectSpeed!(speed) : picker.onSelectModel(modelId, effort, speed)).then((applied) => {
       if (applied === false) setPending(null);
       return applied !== false;
     }, () => { setPending(null); return false; });
@@ -1565,7 +1819,7 @@ export function PluginEngineSessionPanel({
       <MenuHighlightLayer />
       <EngineBlock
         engine={engine}
-        rows={pluginEngineModelRows(engine, pending?.modelId ?? picker.modelId, 'session')}
+        rows={rows}
         activeModelId={pending?.modelId ?? picker.modelId}
         onChoose={(modelId) => {
           if (modelId === picker.modelId) {
@@ -1573,14 +1827,20 @@ export function PluginEngineSessionPanel({
             return;
           }
           const effort = resolvePluginEngineEffort(engine, modelId, picker.effort, 'session') ?? undefined;
-          void Promise.resolve(effort ? picker.onSelectModel(modelId, effort) : picker.onSelectModel(modelId)).then((applied) => {
+          const speed = pluginEngineSpeedField(rows.find((row) => row.id === modelId), picker.fastMode).fastMode;
+          void Promise.resolve(speed !== undefined
+            ? picker.onSelectModel(modelId, effort, speed)
+            : effort ? picker.onSelectModel(modelId, effort) : picker.onSelectModel(modelId)).then((applied) => {
             if (applied !== false) onPicked();
           });
         }}
         effortOf={(row) => resolvePluginEngineEffort(engine, row.id, pending?.effort ?? picker.effort, 'session')}
-        onChooseEffort={chooseEffort}
+        speedOf={(row) => convergeFastMode(row.speeds, pending?.fastMode ?? picker.fastMode)}
+        onConfigure={configure}
         usageScope={usageScope ?? { deviceId: deviceId ?? null }}
+        previewAccounts
         showsSourceRow={false}
+        interactionDisabled={!!disabled}
         {...(favoritesController ? { favorites: favoritesController } : {})}
       />
     </div>

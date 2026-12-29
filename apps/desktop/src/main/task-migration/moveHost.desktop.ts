@@ -1,5 +1,7 @@
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { getDbClient } from '../localDb/client/current';
+import type { MessageWriteOptions } from '../localDb/messageWrite.js';
 import { createMessage } from '../localDb/ipc/messages';
 import { broadcastSessionPatched } from '../localDb/ipc/sessions';
 import {
@@ -64,7 +66,11 @@ export function installTaskMoveHost(): void {
     onIdle: onSessionDispatchIdle,
     stopTurn: async (sessionId, moveId) => {
       const generation = ownerGeneration();
-      const stillOwned = () => !isOwnerBoundaryPending() && ownerGeneration() === generation;
+      const check = currentDeviceOperation();
+      const stillOwned = () => {
+        check?.();
+        return !isOwnerBoundaryPending() && ownerGeneration() === generation;
+      };
       if (!stillOwned()) return;
       const goal = (async (): Promise<RunningGoalSnapshot | null> => {
         const controller = getGoalController();
@@ -92,12 +98,13 @@ export function installTaskMoveHost(): void {
     hasInputSince,
     continueTask: continueMovedTask,
     writeDivider: async (sessionId, clientId, divider) => {
+      const options: MessageWriteOptions = { assertCommit: currentDeviceOperation() };
       await createMessage(sessionId, {
         clientId,
         role: 'assistant',
         content: '',
         agentMeta: { taskMove: divider },
-      });
+      }, options);
     },
     bindings: {
       list: listTaskMoveBindings,

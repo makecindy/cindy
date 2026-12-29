@@ -8,9 +8,19 @@
   },
   "link": {
     "title": "Partilha de fornecedores",
-    "heading": "Abrir esta ligação num computador",
-    "body": "A partilha de fornecedores só pode ser pedida e usada em {{appName}} num computador. Envie a ligação para o seu computador e abra-a aí, ou cole-a em Definições → Fornecedores → Fornecedores partilhados comigo.",
-    "note": "As ligações de partilha expiram 5 minutos após a criação e só funcionam uma vez.",
+    "heading": "{{owner}} convidou-o a usar {{provider}}",
+    "body": "Aceitar em {{device}}. As conversas e o conteúdo dos ficheiros lidos passam pelo computador de quem partilha o fornecedor. A utilização é contabilizada na conta dessa pessoa.",
+    "accept": "Aceitar convite",
+    "choose": "Escolha um computador para aceitar o convite",
+    "login": "Inicie sessão e volte a abrir a ligação.",
+    "offline": "Mantenha um computador da sua conta online com o controlo remoto ativo e tente novamente.",
+    "update": "Atualize o Cindy no computador de destino ou copie a ligação e abra-a nesse computador.",
+    "invalid": "A ligação é inválida ou expirou. Peça uma nova ligação.",
+    "self": "Este fornecedor é seu. Já tem acesso.",
+    "approved": "Convite aceite. Escolha o fornecedor na lista de modelos em {{device}}.",
+    "pending": "A aguardar aprovação. O código de emparelhamento é {{code}}.",
+    "uncertain": "Não foi possível confirmar a aceitação. Verifique primeiro a lista de modelos no computador.",
+    "note": "As ligações expiram 24 horas após a criação e só funcionam uma vez.",
     "copy": "Copiar ligação de partilha",
     "copied": "Ligação de partilha copiada",
     "copyFailed": "Não foi possível copiar a ligação de partilha. Tente novamente dentro de momentos."
@@ -31,11 +41,14 @@
       "pendingCount_other": "{{count}} pedidos de partilha pendentes",
       "shareOther": "Partilhar outro fornecedor",
       "emptyTitle": "Sem computadores para gerir",
-      "emptyCopy": "Mantenha o Cindy online num computador que permita controlo remoto para consultar a quota, criar ligações de partilha e tratar pedidos aqui.",
+      "emptyCopy": "Mantenha o Cindy online num computador que permita controlo remoto para ver quotas, criar ligações e gerir membros aqui.",
       "unreachable": "Offline ou sem controlo remoto permitido: {{devices}}. Aparecerão aqui quando estiverem contactáveis.",
       "needsUpdate": "Atualize o Cindy em {{devices}} para gerir a partilha a partir do telemóvel.",
       "failed": "Não foi possível carregar os detalhes da partilha de {{devices}}. Puxe para baixo para tentar novamente.",
-      "note": "As partilhas ficam guardadas no computador do fornecedor, que tem de estar online enquanto as gere."
+      "note": "As partilhas ficam guardadas no computador do fornecedor, que tem de estar online enquanto as gere.",
+      "unusedLinksCount_one": "{{count}} ligação não utilizada",
+      "unusedLinksCount_many": "{{count}} ligações não utilizadas",
+      "unusedLinksCount_other": "{{count}} ligações não utilizadas"
     },
     "pick": {
       "title": "Escolher um fornecedor para partilhar",
@@ -56,11 +69,17 @@
       "expired": "Expirada",
       "waiting": "A aguardar o pedido…",
       "checking": "A verificar este fornecedor…",
-      "footer": "A ligação funciona uma única vez e expira 5 minutos depois de ser criada. Depois de a enviar, mantenha-se nesta página: quando o pedido chegar, compare o código de emparelhamento acima antes de aprovar.",
+      "footer": "A ligação funciona uma vez e expira 24 horas após a criação. Depois de enviar, pode sair desta página — a pessoa adere diretamente ao abrir.",
       "gateInvocation": "A opção «Permitir utilização remota» está desativada para este fornecedor, pelo que as partilhas existentes estão em pausa e não pode criar novas ligações.",
       "gateMissing": "Não foi possível encontrar este fornecedor nesse computador. Pode ter sido removido.",
       "failed": "Não foi possível criar a ligação de partilha. Tente novamente dentro de momentos.",
-      "needsUpdate": "Para criar ligações a partir do telemóvel, é necessário atualizar o Cindy no computador do fornecedor ou o serviço de partilha."
+      "needsUpdate": "Para criar ligações a partir do telemóvel, é necessário atualizar o Cindy no computador do fornecedor ou o serviço de partilha.",
+      "expiresInHours": "Expira em {{hours}} h",
+      "expiresInHoursMinutes": "Expira em {{hours}} h {{minutes}} min",
+      "unusedTitle": "Ligações de partilha não utilizadas",
+      "createdAt": "Criada {{time}}",
+      "revoke": "Revogar",
+      "revoked": "Ligação de partilha revogada; deixou de funcionar"
     },
     "pending": {
       "title": "Pendente",
@@ -69,8 +88,8 @@
       "pairingLabel": "Código de emparelhamento",
       "pairingAria": "Código de emparelhamento {{digits}}",
       "pairingHint": "Antes de aprovar, pode perguntar através do canal pelo qual enviou a ligação: «Que código de emparelhamento aparece?» Aprove se corresponder.",
-      "callout": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias sessões. O Agent é executado no computador que aloja este fornecedor e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
-      "calloutGroup": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias sessões. O grupo de fornecedores escolhe o computador que executa o Agent e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
+      "callout": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias tarefas. O Agent é executado no computador que aloja este fornecedor e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
+      "calloutGroup": "Após a aprovação, {{name}} poderá utilizar os modelos de {{provider}} nas suas próprias tarefas. O grupo de computadores escolhe o computador que executa o Agent e a utilização é contabilizada no seu {{provider}}. Pode colocar o acesso em pausa ou removê-lo a qualquer momento em «{{provider}} · Acesso remoto e partilha».",
       "calloutClaudeEmail": "Enquanto {{name}} o utiliza, o Agent pode ver o endereço de e-mail que utiliza para iniciar sessão no Claude.",
       "calloutUnknown": "Se não reconhecer esta pessoa, recuse; a ligação deixa de funcionar assim que o pedido for recusado.",
       "approve": "Aprovar partilha",
@@ -121,12 +140,21 @@
     "members": {
       "title": "Pessoas com quem partilha",
       "statusActive": "Ativo",
-      "statusRunning_one": "Ativo · {{count}} sessão em execução",
-      "statusRunning_many": "Ativo · {{count}} sessões em execução",
-      "statusRunning_other": "Ativo · {{count}} sessões em execução",
+      "statusRunning_one": "Ativo · {{count}} tarefa em execução",
+      "statusRunning_many": "Ativo · {{count}} tarefas em execução",
+      "statusRunning_other": "Ativo · {{count}} tarefas em execução",
       "statusPaused": "Em pausa",
-      "empty": "Ainda não partilhou com ninguém. Crie uma ligação de partilha e envie-a; quando pedirem acesso e aprovar, aparecerão aqui.",
-      "footer": "Para pausar ou remover uma partilha, ou alterar o grupo de fornecedores, utilize Definições → Fornecedores num computador."
+      "empty": "Ainda não partilhou com ninguém. Crie uma ligação e envie-a; assim que a abrirem, aparecerão aqui e pode pausar ou remover o acesso a qualquer momento.",
+      "footer": "Pode pausar, retomar ou remover membros aqui a qualquer momento. Para ajustar grupos de computadores ou limites, use Definições → Fornecedores num computador.",
+      "pause": "Pausar",
+      "resume": "Retomar",
+      "remove": "Remover",
+      "paused": "Partilha pausada para {{name}}",
+      "resumed": "Partilha retomada para {{name}}",
+      "removed": "Partilha removida para {{name}}",
+      "removeConfirmTitle": "Remover partilha com {{name}}?",
+      "removeConfirmBody": "{{name}} perderá imediatamente o acesso a {{provider}} e todas as tarefas em curso serão interrompidas. Para voltar a partilhar, precisará de uma nova ligação.",
+      "removeConfirm": "Remover"
     }
   }
 }

@@ -1,29 +1,34 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   isDeterministicRemoteRefusalError,
-  isScopedPeer,
+  isTransientPeerUnreachableError,
   parseSharedTaskPeer,
   sharedTaskHostPeer,
   startSharedTaskListPoller,
+  type SharedTaskGuestList,
   type SharedTaskListItem,
 } from '@cindy/device-link';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { remoteProjectsStore } from './remoteProjectsStore';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import {
   clearAllSharedTaskRemoteDisabled,
   clearSharedTaskHostRemoteDisabled,
   clearSharedTaskPeerRemoteDisabled,
+  handleSharedTaskHostPresence,
   isSharedTaskPeerRemoteDisabledCoolingDown,
   leaveHiddenSharedTask,
-  noteSharedTaskPeerPresenceDisabled,
   recordSharedTaskPeerRemoteDisabled,
+  recordSharedTaskPeerUnreachable,
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 import { forgetLegacySharedTaskCompletions } from './remoteSessionActivityStore';
+import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { isSharedTaskVaultUnreadableError, SHARED_TASK_VAULT_UNREADABLE_RETRY_MS } from './sharedTaskVaultRetry';
 
 const membershipChangedEvent = 'cindy:shared-task-membership-changed';
 const accessEndedEvent = 'cindy:shared-task-access-ended';
@@ -35,21 +40,44 @@ export function notifySharedTaskMembershipChanged(): void {
 export function useSharedTaskTasks(): void {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
+  const waitingForAssignment = useIsSecondaryWindowWaitingForAssignment();
+  const sharingVaultUnreadable = useRemoteConnectionV2().localCredentialsUnreadable?.sharingVault === true;
+  const sharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
+  sharingVaultUnreadableRef.current = sharingVaultUnreadable;
+  const vaultRetryRef = useRef<{
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    retryAt: number;
+  } | null>(null);
+  const pollerRefreshRef = useRef<(() => void) | null>(null);
+  const wasSharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || waitingForAssignment) return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
     const currentOwner = () => !disposed && isDataOwnerGenerationCurrent(owner);
+    const vaultRetry = {
+      owner,
+      retryAt: sharingVaultUnreadableRef.current
+        ? Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
+        : 0,
+    };
+    vaultRetryRef.current = vaultRetry;
     const linked = new Map<string, string>();
     let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!currentOwner()) return null;
+      if (Date.now() < vaultRetry.retryAt) return null;
       const bypassAllCooldown = bypassNextPoll;
       bypassNextPoll = false;
       try {
-        const sharedTasks = await window.electronAPI.sharedTask.account({ action: 'list', ...(fresh ? { fresh: true } : {}) }) as SharedTaskListItem[];
+        const result = await window.electronAPI.sharedTask.account({
+          action: 'list', includePendingGuests: true, ...(fresh ? { fresh: true } : {}),
+        }) as SharedTaskGuestList | SharedTaskListItem[];
         if (!currentOwner()) return null;
+        vaultRetry.retryAt = 0;
+        const sharedTasks = Array.isArray(result) ? result : result.sharedTasks;
         const current = new Set(sharedTasks.map((sharedTask) => sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId)));
+        if (!Array.isArray(result)) for (const peer of result.pendingGuestPeers) current.add(peer);
         for (const id of remoteProjectsStore.getAllDeviceIds()) {
           if (!parseSharedTaskPeer(id) || current.has(id)) continue;
           linked.delete(id);
@@ -94,14 +122,23 @@ export function useSharedTaskTasks(): void {
             if (isDeterministicRemoteRefusalError(error)) {
               linked.delete(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
+            } else if (isTransientPeerUnreachableError(error)) {
+              recordSharedTaskPeerUnreachable(peer);
             }
             remoteProjectsStore.markDeviceDisconnected(peer);
           }
         }
         return sharedTasks.length;
-      } catch { return null; }
+      } catch (error) {
+        if (!currentOwner()) return null;
+        if (sharingVaultUnreadableRef.current && isSharedTaskVaultUnreadableError(error)) {
+          vaultRetry.retryAt = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
+        }
+        return null;
+      }
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => document.visibilityState !== 'hidden' });
+    pollerRefreshRef.current = () => poller.refresh();
     const refresh = () => poller.refresh();
     const refreshMembershipChanged = () => {
       bypassNextPoll = true;
@@ -121,12 +158,7 @@ export function useSharedTaskTasks(): void {
       }
     });
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (!currentOwner() || isScopedPeer(snap.deviceId) || snap.online !== true) return;
-      if (snap.remoteControlEnabled === false) {
-        noteSharedTaskPeerPresenceDisabled(snap.deviceId);
-      } else {
-        clearSharedTaskHostRemoteDisabled(snap.deviceId);
-      }
+      if (currentOwner()) handleSharedTaskHostPresence(snap);
     });
     const forgetReadCompletion = ({ deviceId }: { deviceId: string }) => {
       if (currentOwner()) forgetLegacySharedTaskCompletions(deviceId);
@@ -140,6 +172,8 @@ export function useSharedTaskTasks(): void {
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(handlePeerReopened);
     return () => {
       disposed = true;
+      if (vaultRetryRef.current === vaultRetry) vaultRetryRef.current = null;
+      pollerRefreshRef.current = null;
       poller.dispose();
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.removeEventListener(membershipChangedEvent, refreshMembershipChanged);
@@ -156,5 +190,25 @@ export function useSharedTaskTasks(): void {
         resetRemoteDataOwnerPushFence(peer);
       }
     };
-  }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated]);
+  }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated, waitingForAssignment]);
+  useEffect(() => {
+    const retry = vaultRetryRef.current;
+    if (sharingVaultUnreadable) {
+      wasSharingVaultUnreadableRef.current = true;
+      if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+        retry.retryAt = Math.max(
+          retry.retryAt,
+          Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS,
+        );
+      }
+      return;
+    }
+    const wasUnreadable = wasSharingVaultUnreadableRef.current;
+    wasSharingVaultUnreadableRef.current = false;
+    if (!wasUnreadable) return;
+    if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+      retry.retryAt = 0;
+      pollerRefreshRef.current?.();
+    }
+  }, [sharingVaultUnreadable]);
 }

@@ -1,6 +1,7 @@
 import { retryAfterDeadline } from '@cindy/auth-client';
 import { requestErrorMessage } from './requestErrorMessage.js';
 import type { createLogger } from './logger.js';
+import { extractSafeTransportErrorCode } from './utils/errorChain.js';
 
 export class ServerApiError extends Error {
   constructor(
@@ -40,6 +41,7 @@ export interface ApiFetchOptions {
   prepareHop?: () => Promise<void> | void;
   beforeDispatch?: () => void;
   onRetryAfter?: (retryAt: number, servedBaseUrl: string, statusCode?: number) => void;
+  onResponseDate?: (rawDate: string, statusCode: number) => void;
   timeoutMs?: number;
   signal?: AbortSignal;
   redactErrorDetails?: boolean;
@@ -77,6 +79,7 @@ interface RawResponse<T> {
   retryAt?: number;
   servedBaseUrl: string;
   sentAuthorization: boolean;
+  networkFailureLogged?: true;
 }
 
 function attachAbortMetadata(
@@ -131,7 +134,22 @@ function raceWithAbort<T>(
   });
 }
 
-async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawResponse<T>> {
+interface RetryTiming {
+  budgetMs: number;
+  refreshMs?: number;
+  backoffMs?: number;
+}
+
+function timeoutFields(timing: RetryTiming, hopBudgetMs: number, headersMs: number | undefined): string[] {
+  const fields = ['phase=' + (headersMs === undefined ? 'fetch' : 'body'),
+    'budgetMs=' + timing.budgetMs, 'hopBudgetMs=' + hopBudgetMs];
+  if (headersMs !== undefined) fields.push('headersMs=' + headersMs);
+  if (timing.refreshMs !== undefined) fields.push('refreshMs=' + timing.refreshMs);
+  if (timing.backoffMs !== undefined) fields.push('backoffMs=' + timing.backoffMs);
+  return fields;
+}
+
+async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions, timing?: RetryTiming): Promise<RawResponse<T>> {
   opts.signal?.throwIfAborted();
   if (opts.prepareHop) {
     await opts.prepareHop();
@@ -161,29 +179,50 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
   const controller = timeoutMs > 0 || opts.signal ? new AbortController() : null;
   const abort = () => controller?.abort(opts.signal?.reason);
   opts.signal?.addEventListener('abort', abort, { once: true });
-  const timeoutId = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const startedAt = Date.now();
+  let timedOut = false;
+  const timeoutId = controller && timeoutMs > 0 ? setTimeout(() => {
+    if (controller.signal.aborted) return;
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs) : null;
+  let fetchStarted = false;
+  let headersMs: number | undefined;
   let responseRetryAt: number | undefined;
   let responseStatus: number | undefined;
   try {
     const body = opts.bodyFactory ? opts.bodyFactory() : opts.body;
+    const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+    fetchStarted = true;
     const fetchPromise = ports.fetch(url, {
       method,
       headers,
       cache: opts.cache,
       ...(opts.redirect ? { redirect: opts.redirect } : {}),
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: serializedBody,
       signal: controller?.signal,
       ...(opts.beforeDispatch ? { beforeDispatch: opts.beforeDispatch } : {}),
     } as RequestInit & { beforeDispatch?: () => void });
     const response = await raceWithAbort(fetchPromise, controller?.signal, () => {
       void fetchPromise.then(res => res.body?.cancel().catch(() => undefined), () => undefined);
     });
+    if (timing) headersMs = Math.max(0, Date.now() - startedAt);
     const retryAt =
       response.status === 429 || response.status === 503
         ? retryAfterDeadline(response)
         : undefined;
     responseRetryAt = retryAt;
     responseStatus = response.ok ? undefined : response.status;
+    if (!response.redirected) {
+      const responseDate = response.headers?.get?.('date');
+      if (responseDate) {
+        try {
+          opts.onResponseDate?.(responseDate, response.status);
+        } catch {
+          log.warn('response date observer failed', opts.logLabel ?? redactedLogPath(apiPath));
+        }
+      }
+    }
     if (retryAt !== undefined) {
       try {
         opts.onRetryAfter?.(retryAt, baseUrl, response.status);
@@ -228,14 +267,21 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
   } catch (err) {
     if (err instanceof RequestNotSentError) throw err;
     attachAbortMetadata(opts.signal, responseRetryAt, baseUrl, responseStatus);
-    opts.signal?.throwIfAborted();
-    if (opts.redactErrorDetails) {
-      log.error(
+    const aborted = opts.signal?.aborted === true;
+    if (opts.redactErrorDetails && (!aborted || fetchStarted)) {
+      const code = extractSafeTransportErrorCode(fetchStarted ? err : undefined, { timedOut, aborted });
+      const logFailure = code === 'ABORTED' ? log.debug.bind(log) : log.error.bind(log);
+      logFailure(
         'serverApiFetch.redacted_network_error',
         'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
         'method=' + method,
+        'code=' + code,
+        'ms=' + Math.max(0, Date.now() - startedAt),
+        ...(timedOut && timing ? timeoutFields(timing, timeoutMs, headersMs) : []),
       );
-    } else {
+    }
+    opts.signal?.throwIfAborted();
+    if (!opts.redactErrorDetails) {
       log.error('fetch failed', opts.logLabel ?? apiPath, requestErrorMessage(err));
     }
     return {
@@ -245,6 +291,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
       retryAt: responseRetryAt,
       servedBaseUrl: baseUrl,
       sentAuthorization,
+      networkFailureLogged: true,
     };
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId);
@@ -302,7 +349,9 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
     deadlineAt !== undefined ? { ...opts, timeoutMs: Math.max(1, remainingTimeoutMs()) } : opts
   );
 
-  let result = await rawFetch<T>(apiPath, opts);
+  const timing: RetryTiming | undefined = opts.redactErrorDetails && (opts.method ?? 'GET') === 'GET'
+    && maxTransientRetries > 0 && totalTimeoutMs > 0 ? { budgetMs: totalTimeoutMs } : undefined;
+  let result = await rawFetch<T>(apiPath, opts, timing);
   opts.signal?.throwIfAborted();
   let refreshedAndRetried = false;
   let transientRetriesUsed = 0;
@@ -318,7 +367,9 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
       isRefreshableUnauthorizedCode(currentCode)
     ) {
       opts.signal?.throwIfAborted();
+      const refreshStart = timing ? Date.now() : 0;
       const refreshed = await waitForRefresh(ports.auth.refresh({ serverRejectedToken: true }), opts.signal);
+      if (timing) timing.refreshMs = Math.max(0, Date.now() - refreshStart);
       opts.signal?.throwIfAborted();
       if (refreshed) {
         if (maxTransientRetries > 0 && deadlineAt !== undefined && remainingTimeoutMs() <= 0) {
@@ -332,7 +383,7 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
           break;
         }
         refreshedAndRetried = true;
-        result = await rawFetch<T>(apiPath, maxTransientRetries > 0 ? hopOpts() : opts);
+        result = await rawFetch<T>(apiPath, maxTransientRetries > 0 ? hopOpts() : opts, timing);
         opts.signal?.throwIfAborted();
         continue;
       }
@@ -354,12 +405,14 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
         'status=' + result.status,
         'delayMs=' + delayMs,
       );
+      const backoffStart = timing ? Date.now() : 0;
       await waitWithAbort(delayMs, opts.signal);
+      if (timing) timing.backoffMs = Math.max(0, Date.now() - backoffStart);
       opts.signal?.throwIfAborted();
       if (deadlineAt !== undefined && remainingTimeoutMs() < TRANSIENT_RETRY_MIN_REMAINING_MS) {
         break;
       }
-      result = await rawFetch<T>(apiPath, hopOpts());
+      result = await rawFetch<T>(apiPath, hopOpts(), timing);
       opts.signal?.throwIfAborted();
       continue;
     }
@@ -385,27 +438,29 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
           : 'resource-unauthorized-after-refresh',
       );
     }
-    const expected = opts.expectedErrors?.some(({ status, code }) =>
-      result.status === status && (code === undefined || code === errCode));
-    const logNotOk = expected ? log.debug.bind(log) : log.warn.bind(log);
-    if (opts.redactErrorDetails) {
-      logNotOk(
-        'serverApiFetch.redacted_not_ok',
-        'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
-        'method=' + (opts.method ?? 'GET'),
-        'status=' + result.status,
-        'code=' + publicCode,
-      );
-    } else {
-      const fields = [
-        'serverApiFetch.not_ok',
-        'path=' + (opts.logLabel ?? apiPath),
-        'method=' + (opts.method ?? 'GET'),
-        'status=' + result.status,
-        'code=' + errCode,
-      ];
-      if (!opts.logLabel) fields.push('msg=' + errMsg);
-      logNotOk(...fields);
+    if (!result.networkFailureLogged) {
+      const expected = opts.expectedErrors?.some(({ status, code }) =>
+        result.status === status && (code === undefined || code === errCode));
+      const logNotOk = expected ? log.debug.bind(log) : log.warn.bind(log);
+      if (opts.redactErrorDetails) {
+        logNotOk(
+          'serverApiFetch.redacted_not_ok',
+          'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
+          'method=' + (opts.method ?? 'GET'),
+          'status=' + result.status,
+          'code=' + publicCode,
+        );
+      } else {
+        const fields = [
+          'serverApiFetch.not_ok',
+          'path=' + (opts.logLabel ?? apiPath),
+          'method=' + (opts.method ?? 'GET'),
+          'status=' + result.status,
+          'code=' + errCode,
+        ];
+        if (!opts.logLabel) fields.push('msg=' + errMsg);
+        logNotOk(...fields);
+      }
     }
     throw new ServerApiError(
       publicCode,

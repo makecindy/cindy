@@ -9,7 +9,7 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
 import { observeDesktopStartupResult } from '../devStartupStatus.js';
-import { defaultPtySpawn } from '../terminal/ptyFactory.js';
+import { spawnCommandPty } from '../terminal/ptyFactory.js';
 import { makeTestEnvironment } from './testRunner.js';
 import { getMakeRuntimeSourceIdentity } from './runtimeVersion.js';
 import { cleanupPersonalVersions } from './personalVersionCleanup.js';
@@ -84,6 +84,13 @@ const bufferFile = (event: { preventDefault(): void }, file: string) => {
   event.preventDefault();
   if (bufferedFiles.length < 16) bufferedFiles.push(file);
 };
+
+export function bufferCindyVersionOpenEvents(): void {
+  app.removeListener('open-url', bufferUrl);
+  app.removeListener('open-file', bufferFile);
+  app.on('open-url', bufferUrl);
+  app.on('open-file', bufferFile);
+}
 
 export function deliverCindyVersionOpenEvents(): void {
   app.removeListener('open-url', bufferUrl);
@@ -213,7 +220,7 @@ function targetExecutable(item: VersionLaunchRequest): string {
   const target = readPersonalVersion(item.profile.userData, item.targetId);
   return path.join(versionDirectory(item.profile.userData, target.id), target.executable);
 }
-export function prepareCindyVersionStartup(): void {
+export function prepareCindyVersionStartup(beforeClaim?: (profile: string) => void): void {
   const profilePath = argvValue(FLAGS.profile) ?? process.env.CINDY_VERSION_PROFILE;
   const id =
     argvValue(FLAGS.helper) ?? argvValue(FLAGS.request) ?? process.env.CINDY_VERSION_LAUNCH;
@@ -249,6 +256,7 @@ export function prepareCindyVersionStartup(): void {
       if (!expectedApp || !sameVersionPath(app.getAppPath(), expectedApp))
         throw versionError('unavailable');
     }
+    beforeClaim?.(item.profile.userData);
     request = devRestart ? undefined : item;
     if (devRestart) applyProfile(item.profile);
     if (helper) {
@@ -305,8 +313,7 @@ export function prepareCindyVersionStartup(): void {
       } else if (!bufferedUrls.includes(arg)) bufferedUrls.push(arg);
     }
   }
-  app.on('open-url', bufferUrl);
-  app.on('open-file', bufferFile);
+  bufferCindyVersionOpenEvents();
   process.argv = process.argv.filter(
     (arg) => !Object.values(FLAGS).some((prefix) => arg.startsWith(prefix)),
   );
@@ -535,7 +542,7 @@ async function launchTarget(
   if (item.targetId === 'original' && original.development) {
     const dev = original.development;
     if (!path.isAbsolute(dev.node)) throw versionError('unavailable');
-    const child = defaultPtySpawn(
+    const child = spawnCommandPty(
       dev.node,
       [path.join(dev.root, 'scripts', 'desktop-dev-runner.mjs'), dev.mode],
       {

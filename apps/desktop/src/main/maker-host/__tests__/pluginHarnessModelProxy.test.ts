@@ -1,7 +1,9 @@
+import { request as httpRequest } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
-import { BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, mergeWithBundled, parseCatalog, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
+import { isAcpInlineMediaLimit } from '../../../shared/inputError.js';
 
 import {
   pluginEngineHostProviderIdFromProviderId,
@@ -11,12 +13,461 @@ import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js
 import { getBaseOfficialCatalog, setActiveCatalog } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
+  geminiMediaExplainsBodyLimit,
   openPluginHarnessModelProxy,
   resolveHostModelProxyRoute,
   type PluginHarnessModelProxyRoute,
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  async function openGeminiTestProxy() {
+    const outboundFetch = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'fixture-google', protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://fixture.example/v1beta', upstreamModelId: 'gemini-fixture',
+      resolveUpstreamHeaders: async () => ({}),
+    }, { outboundFetch });
+    const request = (contents: unknown[], chunked = false) => new Promise<Response>((resolve, reject) => {
+      const body = JSON.stringify({ contents });
+      const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+        method: 'POST', agent: false,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': proxy.token,
+          ...(chunked ? { 'transfer-encoding': 'chunked' } : { 'content-length': Buffer.byteLength(body) }) },
+      }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    return { proxy, request, outboundFetch };
+  }
+
+  it('delivers the media rejection while a closing Gemini connection is still uploading history', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const image = { inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(299_500) } };
+    const turn = { role: 'user', parts: Array.from({ length: 5 }, () => image) };
+    const history = Array.from({ length: 22 }, () => turn);
+    try {
+      expect((await request(history)).status).toBe(200);
+      history.push(turn);
+      for (const contents of [history, [...history, { role: 'user', parts: [{ text: 'continue' }] }]]) {
+        const response = await request(contents);
+        expect(response.status).toBe(413);
+        const body = await response.json() as { error: { message: string } };
+        expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: generating and executing: Error 0, Message: ${body.error.message}, Status: , Details: []`)).toBe(true);
+      }
+      expect(outboundFetch).toHaveBeenCalledOnce();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it.each([
+    ['tool previews across turns', 'image/png', 40, 1, true],
+    ['PDFs across turns', 'application/pdf', 40, 1, false],
+    ['page images in one turn', 'image/png', 1, 40, false],
+    ['page images in one tool result', 'image/jpeg', 1, 40, true],
+    ['one large PDF in a tool result', 'application/pdf', 1, 1, true],
+  ] as const)('recognizes the Gemini media limit for %s followed by text', async (_, mimeType, turns, pages, tool) => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const page = { inlineData: { mimeType, data: 'A'.repeat(40 * 1024 * 1024 / turns / pages) } };
+    const parts = Array.from({ length: pages }, () => page);
+    const turn = { role: 'user', parts: tool ? [{ functionResponse: { name: 'preview', response: {}, parts } }] : parts };
+    try {
+      const response = await request([...Array.from({ length: turns }, () => turn), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('keeps confirmed Gemini media when tool data is cut inside a Unicode escape', () => {
+    const history = { parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }] };
+    const tool = { parts: [{ functionResponse: { name: 'preview', response: { data: '\u0001' } } }] };
+    const body = JSON.stringify({ contents: [history, tool] });
+    const escapeStart = body.indexOf('\\u0001');
+    for (let length = 1; length < 6; length++) {
+      const prefix = Buffer.from(body.slice(0, escapeStart + length));
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 4))).toBe(true);
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 5))).toBe(false);
+    }
+  });
+
+  function geminiImageTurn() {
+    return { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
+  }
+
+  it.each([
+    ['text alone', () => [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }]],
+    ['oversized text after an image', () => [geminiImageTurn(), { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }]],
+    ['serialized media in text', () => [{ role: 'user', parts: [{ text: JSON.stringify(geminiImageTurn()).repeat(33) }] }]],
+    ['media in tool response metadata', () => [{
+      role: 'user', parts: [{ functionResponse: { name: 'preview', response: { parts: Array(33).fill(geminiImageTurn().parts[0]) } } }],
+    }]],
+    ['a non-PDF MIME type', () => [{
+      role: 'user', parts: [{ inlineData: { mimeType: 'application/pdfx', data: 'A'.repeat(33 * 1024 * 1024) } }],
+    }]],
+  ] as const)('keeps the general Gemini body limit for %s', async (_, contents) => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    try {
+      const rejected = await request(contents());
+      expect(rejected.status).toBe(413);
+      expect(await rejected.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    const media = geminiImageTurn();
+    try {
+      const response = await request([...Array.from({ length: 33 }, () => media), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      const unknownLength = await request(Array.from({ length: 33 }, () => media), true);
+      expect(unknownLength.status).toBe(413);
+      expect(await unknownLength.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).not.toHaveBeenCalled();
+      const resumed = await request([{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }]);
+      expect(resumed.status).toBe(200);
+      await resumed.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[0]?.[1]?.body))).toEqual({
+        contents: [{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }],
+      });
+      const belowLimit = await request(Array.from({ length: 31 }, () => media));
+      expect(belowLimit.status).toBe(200);
+      await belowLimit.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[1]?.[1]?.body)).contents).toHaveLength(31);
+      outboundFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Request body exceeds maximum allowed size' } }), { status: 413 }));
+      const upstreamRejection = await request([media]);
+      expect(upstreamRejection.status).toBe(413);
+      expect(await upstreamRejection.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).toHaveBeenCalledTimes(3);
+      let finishUpload!: () => void;
+      const rejectedBodyClosed = new Promise<void>(resolve => { finishUpload = resolve; });
+      const unfinishedResponse = new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+          method: 'POST', agent: false,
+          headers: { 'x-goog-api-key': proxy.token, 'transfer-encoding': 'chunked' },
+        }, res => { res.resume(); res.once('end', () => resolve(res.statusCode)); });
+        req.once('error', reject);
+        req.once('close', finishUpload);
+        req.write('x'.repeat(32 * 1024 * 1024 + 1));
+      });
+      expect(await unfinishedResponse).toBe(413);
+      await proxy.close();
+      await rejectedBodyClosed;
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('reports published MiniMax plan limits to the harness and restores the offline fallback', async () => {
+    const previous = getBaseOfficialCatalog();
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'minimax-cn')!;
+    const modelId = 'MiniMax-M2.7';
+    const agent = 'claude-code';
+    const provider: CustomProviderConfig = {
+      id: 'test-minimax-plan', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...providerPresetOAuthRuntimes(preset)[agent]!,
+        models: [{ id: modelId, name: modelId }],
+      } },
+    };
+    const published = { ...BUNDLED_CATALOG, presets: [{ ...preset, runtimes: { [agent]: {
+      ...preset.runtimes[agent]!,
+      models: [{ id: modelId, name: modelId, maxOutputTokens: 131_072 }],
+    } } }] };
+    const resolve = (
+      config = provider, protocol: 'anthropic-messages' | 'openai-responses' = 'anthropic-messages',
+    ) => resolveHostModelProxyRoute({
+      hostProviderId: config.id, modelId, supportedProtocols: [protocol],
+    }, {
+      isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => config,
+      readCustomProviderKey: () => undefined,
+    });
+    try {
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      const registry = BUNDLED_CATALOG.modelRegistry!;
+      const nextRegistryRevision = (offset: number) => new Date(Date.parse(registry.updatedAt) + offset).toISOString();
+      const registryOnly = {
+        ...BUNDLED_CATALOG,
+        presets: [],
+        modelRegistry: { ...registry, updatedAt: nextRegistryRevision(1), interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+          profile.id === 'minimax-cn-anthropic-messages'
+            ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072 } }
+            : profile,
+        ) },
+      };
+      setActiveCatalog(mergeWithBundled(registryOnly), { authorityCatalog: registryOnly });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      const responsesPreferred = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile => {
+            if (profile.id === 'minimax-cn-anthropic-messages') return { ...profile, defaultFor: [] };
+            if (profile.id === 'minimax-cn-openai-responses') return {
+              ...profile, defaultFor: ['claude-code' as const],
+              defaults: { ...profile.defaults, maxOutputTokens: 65_536 },
+            };
+            return profile;
+          }),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(responsesPreferred), { authorityCatalog: responsesPreferred });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', upstreamBaseUrl: 'https://api.minimaxi.com/anthropic',
+        maxOutputTokens: 131_072,
+      });
+      const codex = providerPresetOAuthRuntimes(preset).codex!;
+      expect(codex.models.find(model => model.id === modelId)?.api).toBe('anthropic-messages');
+      await expect(resolve({ ...provider, runtimes: { codex } }, 'openai-responses'))
+        .resolves.toMatchObject({
+          protocol: 'openai-responses', upstreamBaseUrl: 'https://api.minimaxi.com/v1',
+          maxOutputTokens: 65_536,
+        });
+      const legacySeeded = {
+        ...provider,
+        runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+          id: modelId, name: modelId, api: 'anthropic-messages' as const,
+          contextWindow: 204_800, supportsImageInput: false,
+        }] } },
+      };
+      await expect(resolve(legacySeeded)).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      for (const extra of [{}, { interfaceId: 'auto' }] as const) {
+        const manual = {
+          ...provider,
+          runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+            id: modelId, name: modelId, contextWindow: 204_800, supportsImageInput: false, ...extra,
+          }] } },
+        };
+        await expect(resolve(manual)).resolves.toMatchObject({
+          protocol: 'anthropic-messages', contextWindow: 204_800, maxOutputTokens: 131_072,
+        });
+      }
+      const explicitDefaultPath = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(2),
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, baseUrl: 'https://api.minimaxi.com/anthropic/', requestPath: '/v1/messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(explicitDefaultPath), { authorityCatalog: explicitDefaultPath });
+      const liveRoute = await resolve();
+      expect(liveRoute.requestPath).toBeUndefined();
+      expect(liveRoute.maxOutputTokens).toBe(131_072);
+      const differentRoute = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(3),
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, requestPath: '/v1/alternate-messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(differentRoute), { authorityCatalog: differentRoute });
+      expect(getBaseOfficialCatalog().modelRegistry?.interfaceProfiles?.find(
+        profile => profile.id === 'minimax-cn-anthropic-messages',
+      )?.requestPath).toBe('/v1/alternate-messages');
+      const existingRoute = await resolve();
+      expect(existingRoute).toMatchObject({
+        protocol: liveRoute.protocol,
+        upstreamBaseUrl: liveRoute.upstreamBaseUrl,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
+      });
+      expect(existingRoute.requestPath).toBe(liveRoute.requestPath);
+      await expect(liveRoute.assertAuthorized?.()).resolves.toBeUndefined();
+      const entryLimits = parseCatalog({
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(4),
+          models: registry.models.map(entry =>
+            entry.routes.some(route => route.providerId === 'minimax-cn' && route.modelId === modelId)
+              ? { ...entry, maxOutputTokens: 262_144 }
+              : entry,
+          ),
+          interfaceProfiles: registry.interfaceProfiles,
+        },
+      });
+      setActiveCatalog(mergeWithBundled(entryLimits), { authorityCatalog: entryLimits });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', maxOutputTokens: 262_144,
+      });
+      setActiveCatalog(BUNDLED_CATALOG);
+      await expect(resolve()).resolves.toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 524_288 });
+    } finally {
+      setActiveCatalog(previous);
+    }
+  });
+
+  it.each([
+    { basePath: 'api', apiVersion: 'v1' },
+    { basePath: 'api/v1beta', apiVersion: 'v1beta' },
+  ])('prepares Gemini $apiVersion generation under the approved model from $basePath', async ({ basePath, apiVersion }) => {
+    const model = 'gemini-fixture';
+    const protocol = 'google-generative-ai';
+    const contents = [{ role: 'user', parts: [{ text: 'Original context' }] }];
+    const folded = [{ role: 'user', parts: [{ text: 'Folded context' }] }];
+    const upstreamBody = 'data: {"candidates":[]}\n\n';
+    const outboundFetch = vi.fn(async () => new Response(upstreamBody, {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    let current = true;
+    const prepareModelRequest = vi.fn(async () => ({ kind: 'transformed' as const,
+      request: { model: 'other-model', contents: folded }, isCurrent: async () => current,
+    }));
+    const customProvider: CustomProviderConfig = {
+      id: 'my-gemini', name: 'My Gemini', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: `https://example.test/${basePath}?tenant=example`, wireProtocol: protocol,
+        models: [{ id: model, name: 'Gemini', contextWindow: 1_000_000, maxOutputTokens: 8192 }],
+      } },
+    };
+    const route = await resolveHostModelProxyRoute({ hostProviderId: 'my-gemini', modelId: model, supportedProtocols: [protocol] }, {
+      isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => customProvider,
+      readCustomProviderKey: () => 'fixture-upstream-key',
+    });
+    const proxy = await openPluginHarnessModelProxy(route, { outboundFetch, prepareModelRequest });
+    const inference = (path: string, token = proxy.token) => fetch(`${proxy.url}/${apiVersion}/models/${path}`, {
+      method: 'POST', headers: { 'x-goog-api-key': token }, body: JSON.stringify({ model: 'body-model', contents }),
+    });
+    try {
+      expect((await inference(`${model}:streamGenerateContent`, 'invalid')).status).toBe(401);
+      expect((await inference(`${model}:countTokens`)).status).toBe(404);
+      expect(prepareModelRequest).not.toHaveBeenCalled();
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      const listed = await fetch(`${proxy.url}/${apiVersion}/models`, { headers: { 'x-goog-api-key': proxy.token } });
+      expect(await listed.json()).toEqual({ models: [{ name: `models/${model}`, inputTokenLimit: 1_000_000,
+        outputTokenLimit: 8192, supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+      }] });
+      const stream = await inference('another-model:streamGenerateContent?key=untrusted');
+      expect(stream.headers.get('content-type')).toBe('text/event-stream');
+      expect(await stream.text()).toBe(upstreamBody);
+      expect(prepareModelRequest).toHaveBeenCalledWith({ contents, model }, expect.any(AbortSignal));
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/${apiVersion}/models/${model}:streamGenerateContent?tenant=example&alt=sse`, expect.objectContaining({
+        body: JSON.stringify({ contents: folded }), redirect: 'manual',
+        headers: expect.objectContaining({ 'x-goog-api-key': 'fixture-upstream-key' }),
+      }));
+
+      current = false;
+      expect((await inference(`${model}:generateContent`)).status).toBe(200);
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/${apiVersion}/models/${model}:generateContent?tenant=example`, expect.objectContaining({
+        body: JSON.stringify({ contents }),
+      }));
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('rewrites only authorized inference and never forwards a plugin-selected model', async () => {
+    const input = [{ role: 'user', content: 'Original context' }];
+    const folded = [{ role: 'user', content: 'Folded context' }];
+    const outboundFetch = vi.fn(async () => new Response('{}'));
+    let canApply = true;
+    const prepareModelRequest = vi.fn(async () => ({
+      kind: 'transformed' as const,
+      request: { model: 'different-model', input: folded },
+      isCurrent: async () => canApply,
+    }));
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'provider', protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://example.test/v1', upstreamModelId: 'allowed-model',
+      resolveUpstreamHeaders: async () => ({ authorization: 'Bearer upstream-secret' }),
+    }, { outboundFetch, prepareModelRequest });
+    const inference = (token: string) => fetch(`${proxy.url}/responses`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: 'requested-model', input }),
+    });
+    try {
+      expect((await inference('invalid')).status).toBe(401);
+      expect(prepareModelRequest).not.toHaveBeenCalled();
+      expect((await inference(proxy.token)).status).toBe(200);
+      expect(prepareModelRequest).toHaveBeenCalledWith({ model: 'allowed-model', input }, expect.any(AbortSignal));
+      expect(outboundFetch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        body: JSON.stringify({ model: 'allowed-model', input: folded }),
+        headers: expect.objectContaining({ authorization: 'Bearer upstream-secret' }),
+      }));
+
+      canApply = false;
+      expect((await inference(proxy.token)).status).toBe(200);
+      expect(outboundFetch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        body: JSON.stringify({ model: 'allowed-model', input }),
+      }));
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it.each([true, false])('rejects upstream revocation during the final rewrite check (current: %s)', async current => {
+    const outboundFetch = vi.fn(async () => new Response('{}'));
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<boolean>();
+    let authorized = true;
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'provider', protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://example.test/v1', upstreamModelId: 'allowed-model',
+      assertAuthorized: () => {
+        if (!authorized) throw new Error('Provider was revoked');
+      },
+      resolveUpstreamHeaders: async () => ({ authorization: 'Bearer fixture' }),
+    }, {
+      outboundFetch,
+      prepareModelRequest: async () => ({
+        kind: 'transformed', request: { input: 'folded' },
+        isCurrent: () => {
+          started.resolve();
+          return finish.promise;
+        },
+      }),
+    });
+    try {
+      const pending = fetch(`${proxy.url}/responses`, {
+        method: 'POST', headers: { authorization: `Bearer ${proxy.token}` },
+        body: JSON.stringify({ input: 'original' }),
+      });
+      await Promise.race([started.promise, pending.then(() => { throw new Error('Request bypassed the rewrite check'); })]);
+      authorized = false;
+      finish.resolve(current);
+      expect((await pending).status).toBe(403);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve(false);
+      await proxy.close();
+    }
+  });
+
   it('routes a saved OpenCode Go model through Responses and rechecks the same route before forwarding', async () => {
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
     const modelId = 'subq-savant-1.4-free';
@@ -780,6 +1231,375 @@ describe('pluginHarnessModelProxy', () => {
       await expect(reader.read()).rejects.toThrow();
     } finally {
       await proxy.close();
+    }
+  });
+
+  it('resolves Google Gemini API preset and Pi-only google-generative-ai providers with x-goog-api-key auth', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'google-gemini-api')!;
+    const presetConfig: CustomProviderConfig = JSON.parse(JSON.stringify({
+      id: 'my-gemini-api',
+      name: preset.name,
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: presetConnectionRuntime(preset, 'codex', preset.runtimes.codex!.models.slice(0, 2)),
+        pi: presetConnectionRuntime(preset, 'pi', preset.runtimes.pi!.models.slice(0, 2)),
+      },
+    }));
+    const piOnlyConfig: CustomProviderConfig = {
+      id: 'pi-only-gemini',
+      name: 'Pi Only Gemini',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          wireProtocol: 'openai-chat',
+          catalogPresetId: 'google-gemini-api',
+          models: [{ id: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash' }],
+        },
+      },
+    };
+    const customGeminiConfig: CustomProviderConfig = {
+      id: 'custom-gemini-gateway',
+      name: 'Custom Gemini Gateway',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gemini-gw.example/custom/v1beta',
+          wireProtocol: 'google-generative-ai',
+          headers: { 'X-Goog-Api-Key': 'stale-runtime-key', 'x-custom-gw': '1' },
+          models: [{ id: 'gemini-custom', name: 'Gemini Custom' }],
+        },
+      },
+    };
+
+    const configs = new Map<string, CustomProviderConfig>([
+      [presetConfig.id, presetConfig],
+      [piOnlyConfig.id, piOnlyConfig],
+      [customGeminiConfig.id, customGeminiConfig],
+    ]);
+
+    const deps = {
+      isXaiSubscriptionProviderId: () => false,
+      hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '',
+      getCustomProvider: async (id: string) => configs.get(id) ?? null,
+      readCustomProviderKey: (id: string) => (id === 'custom-gemini-gateway' ? 'AIza-gw-live' : 'AIza-real-live'),
+    };
+
+    const presetRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: presetConfig.id, modelId: 'gemini-4-neon', supportedProtocols: ['google-generative-ai'] },
+      deps,
+    );
+    expect(presetRoute).toMatchObject({
+      protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      upstreamModelId: 'gemini-4-neon',
+    });
+    const presetHeaders = await presetRoute.resolveUpstreamHeaders();
+    expect(presetHeaders['x-goog-api-key']).toBe('AIza-real-live');
+    expect(presetHeaders.authorization).toBeUndefined();
+
+    const piOnlyRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: piOnlyConfig.id, modelId: 'gemini-3.6-flash', supportedProtocols: ['google-generative-ai'] },
+      deps,
+    );
+    expect(piOnlyRoute).toMatchObject({
+      protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      upstreamModelId: 'gemini-3.6-flash',
+    });
+    await expect(piOnlyRoute.assertAuthorized?.()).resolves.toBeUndefined();
+    piOnlyConfig.runtimes.pi!.baseUrl = 'https://other.example/v1beta';
+    await expect(piOnlyRoute.assertAuthorized?.()).rejects.toThrow('endpoint changed');
+
+    const gatewayRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: customGeminiConfig.id, modelId: 'gemini-custom', supportedProtocols: ['google-generative-ai'] },
+      deps,
+    );
+    expect(gatewayRoute).toMatchObject({
+      protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://gemini-gw.example/custom/v1beta',
+      upstreamModelId: 'gemini-custom',
+    });
+    const gwHeaders = await gatewayRoute.resolveUpstreamHeaders();
+    expect(gwHeaders['x-goog-api-key']).toBe('AIza-gw-live');
+    expect(gwHeaders['X-Goog-Api-Key']).toBeUndefined();
+    expect(gwHeaders['x-custom-gw']).toBe('1');
+    expect(gwHeaders.authorization).toBeUndefined();
+  });
+
+  it('pins Gemini model in URL, preserves SSE query without key leakage, omits body.model, and enforces x-goog-api-key', async () => {
+    const forwarded: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const proxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'my-gemini-api',
+        protocol: 'google-generative-ai',
+        upstreamBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        upstreamModelId: 'gemini-4-neon',
+        resolveUpstreamHeaders: async () => ({ 'x-goog-api-key': 'AIza-upstream-secret' }),
+      },
+      {
+        outboundFetch: async (input, init) => {
+          const url = String(input);
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          forwarded.push({ url, headers, body });
+          return new Response(
+            'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}\n\n',
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          );
+        },
+      },
+    );
+
+    try {
+      expect(proxy.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      const noAuth = await fetch(`${proxy.url}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(noAuth.status).toBe(401);
+
+      const mixedBadAuth = await fetch(`${proxy.url}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': proxy.token,
+          authorization: 'Bearer wrong-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(mixedBadAuth.status).toBe(401);
+
+      const wrongPath = await fetch(`${proxy.url}/v1beta/models/gemini-4-neon:countTokens`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': proxy.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(wrongPath.status).toBe(404);
+
+      const traversalPath = await fetch(`${proxy.url}/v1beta/models/foo%2f..%2fbar:generateContent`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': proxy.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(traversalPath.status).toBe(404);
+
+      const sseRes = await fetch(
+        `${proxy.url}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse&key=forged&extra=drop`,
+        {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': proxy.token,
+            'x-goog-api-client': 'google-genai-sdk/1.81.0',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'forged-body-model',
+            contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+          }),
+        },
+      );
+      expect(sseRes.status).toBe(200);
+      expect(await sseRes.text()).toContain('"text":"hi"');
+
+      const nonStreamRes = await fetch(`${proxy.url}/v1beta/models/other:generateContent?alt=bogus`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': proxy.token, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'other-model',
+          contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+        }),
+      });
+      expect(nonStreamRes.status).toBe(200);
+
+      expect(forwarded).toHaveLength(2);
+      expect(forwarded[0].url).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse',
+      );
+      expect(forwarded[0].body).not.toHaveProperty('model');
+      expect(forwarded[0].headers['x-goog-api-key']).toBe('AIza-upstream-secret');
+      expect(forwarded[0].headers['x-goog-api-client']).toBe('google-genai-sdk/1.81.0');
+      expect(forwarded[0].headers.authorization).toBeUndefined();
+      expect(forwarded[1].url).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent',
+      );
+      expect(forwarded[1].body).not.toHaveProperty('model');
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('sets reasoning_effort to none for GPT-6 Luna Chat tool requests through the plugin harness proxy', async () => {
+    const forwarded: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const customProvider: CustomProviderConfig = {
+      id: 'custom-luna-acp',
+      name: 'Custom Luna',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://supplier.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [
+            { id: 'gpt-6-luna', name: 'GPT-6 Luna' },
+            { id: 'GPT-6-Luna', name: 'GPT-6 Luna Upper' },
+            { id: 'openai.gpt-6-luna', name: 'GPT-6 Luna Dot' },
+            { id: 'gpt-6-sol', name: 'GPT-6 Sol' },
+          ],
+        },
+        codex: {
+          baseUrl: 'https://supplier.example/v1',
+          wireProtocol: 'openai-responses',
+          models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna Responses' }],
+        },
+      },
+    };
+    const openOpener = (
+      protocols: readonly ('openai-chat' | 'openai-responses')[],
+      prepareModelRequest?: Parameters<typeof createPluginHarnessModelProxyOpener>[0]['prepareModelRequest'],
+    ) => createPluginHarnessModelProxyOpener({
+      getHarness: () => ({ name: 'Fixture ACP', hostModelRouting: { protocols } }),
+      getOwnerScope: () => 'owner-1',
+      isBoundaryPending: () => false,
+      routeDeps: {
+        isXaiSubscriptionProviderId: () => false,
+        hasGrokOAuthLogin: () => false,
+        getGrokAccessToken: async () => '',
+        getCustomProvider: async (id) => (id === 'custom-luna-acp' ? customProvider : null),
+        readCustomProviderKey: () => 'fixture-key',
+      },
+      prepareModelRequest,
+      outboundFetch: async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        forwarded.push({ url: String(input), body });
+        const hasFnTool = Array.isArray(body.tools)
+          && body.tools.some((tool) => tool && typeof tool === 'object' && (tool as { type?: unknown }).type === 'function');
+        if (String(input).endsWith('/chat/completions')
+            && typeof body.model === 'string' && /(^|[/.])gpt-6-luna$/i.test(body.model)
+            && hasFnTool && body.reasoning_effort !== undefined && body.reasoning_effort !== 'none') {
+          return new Response(JSON.stringify({
+            error: {
+              message: "Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.",
+            },
+          }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    });
+    const tools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
+    const post = (proxyUrl: string, token: string, path: string, body: Record<string, unknown>) =>
+      fetch(`${proxyUrl}${path}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const chatOpen = openOpener(['openai-chat']);
+    for (const modelId of ['gpt-6-luna', 'GPT-6-Luna', 'openai.gpt-6-luna']) {
+      const proxy = await chatOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+        providerId: 'custom-luna-acp',
+        model: modelId,
+      });
+      try {
+        const res = await post(proxy.url, proxy.token, '/chat/completions', {
+          model: modelId,
+          messages: [{ role: 'user', content: 'hi' }],
+          tools,
+          reasoning_effort: 'max',
+        });
+        expect(res.status).toBe(200);
+        expect(forwarded.at(-1)?.body).toMatchObject({
+          model: modelId,
+          tools,
+          reasoning_effort: 'none',
+        });
+      } finally {
+        await proxy.close();
+      }
+    }
+
+    const lunaNoToolsProxy = await chatOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-luna',
+    });
+    try {
+      const res = await post(lunaNoToolsProxy.url, lunaNoToolsProxy.token, '/chat/completions', {
+        model: 'gpt-6-luna',
+        messages: [{ role: 'user', content: 'hi' }],
+        reasoning_effort: 'max',
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body.reasoning_effort).toBe('max');
+    } finally {
+      await lunaNoToolsProxy.close();
+    }
+
+    const solProxy = await chatOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-sol',
+    });
+    try {
+      const res = await post(solProxy.url, solProxy.token, '/chat/completions', {
+        model: 'gpt-6-sol',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools,
+        reasoning_effort: 'max',
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body.reasoning_effort).toBe('max');
+    } finally {
+      await solProxy.close();
+    }
+
+    const transformedOpen = openOpener(['openai-chat'], async (_identity, request) => ({
+      kind: 'transformed',
+      request: { ...request, tools, reasoning_effort: 'high' },
+    }));
+    const transformedProxy = await transformedOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-luna',
+    }, 'sess-1');
+    try {
+      const res = await post(transformedProxy.url, transformedProxy.token, '/chat/completions', {
+        model: 'gpt-6-luna',
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body).toMatchObject({
+        model: 'gpt-6-luna',
+        tools,
+        reasoning_effort: 'none',
+      });
+    } finally {
+      await transformedProxy.close();
+    }
+
+    const responsesOpen = openOpener(['openai-responses']);
+    const responsesProxy = await responsesOpen('acp-plugin:fixture:engine@custom-luna-acp', {
+      providerId: 'custom-luna-acp',
+      model: 'gpt-6-luna',
+    });
+    try {
+      const res = await post(responsesProxy.url, responsesProxy.token, '/responses', {
+        model: 'gpt-6-luna',
+        input: 'hi',
+        tools,
+        reasoning: { effort: 'max' },
+        reasoning_effort: 'max',
+      });
+      expect(res.status).toBe(200);
+      expect(forwarded.at(-1)?.body).toMatchObject({
+        model: 'gpt-6-luna',
+        reasoning: { effort: 'max' },
+        reasoning_effort: 'max',
+      });
+    } finally {
+      await responsesProxy.close();
     }
   });
 });

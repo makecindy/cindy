@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   DiscordChannelAccessUnsupportedError,
@@ -16,9 +16,13 @@ import type {
   BotImConnectionListPayload,
   BotImConnectionRemoveResult,
   BotImGroupActivationMode,
+  BotImPluginBindInput,
+  FeishuReplySettingInput,
 } from '../../../shared/botImConnection';
 
-export type BotImConnectionApi = Window['electronAPI']['botImConnection'];
+export type BotImConnectionApi = Window['electronAPI']['botImConnection'] & {
+  bindPlugin?: (input: BotImPluginBindInput) => Promise<BotImConnectionListPayload>;
+};
 
 export function botImConnectionApi(): BotImConnectionApi | null {
   const api = (window as { electronAPI?: Partial<Window['electronAPI']> }).electronAPI
@@ -26,30 +30,49 @@ export function botImConnectionApi(): BotImConnectionApi | null {
   return api && typeof api.list === 'function' ? api : null;
 }
 
-export function useBotImConnections(api: BotImConnectionApi | null = botImConnectionApi(), scope: unknown = null): {
+export function useBotImConnections(api: BotImConnectionApi | null = botImConnectionApi(), scope: unknown = null, refreshKey?: unknown): {
   payload: BotImConnectionListPayload | null;
   loading: boolean;
+  failed: boolean;
+  retry: () => void;
   apply: (next: BotImConnectionListPayload) => void;
 } {
   const [payload, setPayload] = useState<BotImConnectionListPayload | null>(null);
   const [loading, setLoading] = useState(() => api !== null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const apiRef = useRef(api);
+  const previousScope = useRef(scope);
+  const revision = useRef(0);
   apiRef.current = api;
+  const apply = useCallback((next: BotImConnectionListPayload) => {
+    revision.current += 1;
+    setPayload(next);
+    setFailed(false);
+  }, []);
 
   useEffect(() => {
     const api = apiRef.current;
+    if (previousScope.current !== scope) {
+      previousScope.current = scope;
+      setPayload(null);
+      setFailed(false);
+      setLoading(api !== null);
+    }
     if (!api) return;
-    setPayload(null);
     let cancelled = false;
+    const requestedRevision = revision.current;
     const unsubscribe = api.onChanged((next) => {
-      if (!cancelled) setPayload(next);
+      if (!cancelled) apply(next);
     });
     void api
       .list()
       .then((next) => {
-        if (!cancelled) setPayload((current) => current ?? next);
+        if (!cancelled && requestedRevision === revision.current) apply(next);
       })
       .catch(() => {
+        if (!cancelled && requestedRevision === revision.current) setFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -58,14 +81,26 @@ export function useBotImConnections(api: BotImConnectionApi | null = botImConnec
       cancelled = true;
       unsubscribe();
     };
-  }, [scope]);
+  }, [scope, refreshKey, attempt, apply]);
 
-  return { payload, loading, apply: setPayload };
+  return { payload, loading, failed: failed && !payload, retry, apply };
 }
 
 export function addBotImConnection(api: BotImConnectionApi | null, input: BotImConnectionAddInput): Promise<BotImConnectionAddResult> {
   if (!api) return Promise.reject(new Error('botImConnection IPC unavailable'));
   return api.add(input);
+}
+
+export function botImPluginBindingSupported(api: BotImConnectionApi | null): boolean {
+  return typeof api?.bindPlugin === 'function';
+}
+
+export function bindBotImPluginConnection(
+  api: BotImConnectionApi | null,
+  input: Omit<BotImPluginBindInput, 'channel'>,
+): Promise<BotImConnectionListPayload> {
+  if (!api?.bindPlugin) return Promise.reject(new Error('botImConnection IPC unavailable'));
+  return api.bindPlugin({ channel: 'plugin', ...input });
 }
 
 export function removeBotImConnection(api: BotImConnectionApi | null, id: string): Promise<BotImConnectionRemoveResult> {
@@ -90,6 +125,18 @@ export function setBotImConnectionGroupActivation(
 ): Promise<BotImConnectionGroupsPayload> {
   if (!api?.setGroupActivation) return Promise.reject(new Error('botImConnection IPC unavailable'));
   return api.setGroupActivation({ id, chatId, mode });
+}
+
+export function botImConnectionFeishuReplySupported(api: BotImConnectionApi | null): boolean {
+  return !!api && typeof api.setFeishuReplySetting === 'function';
+}
+
+export function setBotImConnectionFeishuReplySetting(
+  api: BotImConnectionApi | null,
+  input: FeishuReplySettingInput,
+): Promise<BotImConnectionListPayload> {
+  if (!api?.setFeishuReplySetting) return Promise.reject(new Error('botImConnection IPC unavailable'));
+  return api.setFeishuReplySetting(input);
 }
 
 export function botImConnectionDiscordChannelsSupported(api: BotImConnectionApi | null = botImConnectionApi()): boolean {

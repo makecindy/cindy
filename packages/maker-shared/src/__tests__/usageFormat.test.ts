@@ -39,6 +39,21 @@ describe('formatCompactTokens', () => {
     expect(formatCompactTokens(999_949_999)).toBe('999.9M');
   });
 
+  it.each([
+    [1_149, '1.1k'],
+    [1_150, '1.2k'],
+    [1_151, '1.2k'],
+    [1_149_999, '1.1M'],
+    [1_150_000, '1.2M'],
+    [1_150_001, '1.2M'],
+    [1_149_999_999, '1.1B'],
+    [1_150_000_000, '1.2B'],
+    [1_150_000_001, '1.2B'],
+    [1_000_050_000_000, '1000.1B'],
+  ] as const)('rounds %i tokens to %s without dropping decimal ties', (tokens, expected) => {
+    expect(formatCompactTokens(tokens)).toBe(expected);
+  });
+
   it('超出最大档继续用 B 表达', () => {
     expect(formatCompactTokens(1_000_000_000_000)).toBe('1000.0B');
   });

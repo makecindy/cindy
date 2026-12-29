@@ -23,6 +23,8 @@ export interface SshAccessEndpoint {
   hostKeys: string[];
 }
 
+export type SshAccessTransport = 'tunnel';
+
 export interface SshAccessStatus<Block = SshAccessBlock> {
   version: number;
   enabled: boolean;
@@ -30,6 +32,7 @@ export interface SshAccessStatus<Block = SshAccessBlock> {
   authorized: boolean;
   revision: number;
   endpoint: SshAccessEndpoint | null;
+  transports?: SshAccessTransport[];
 }
 
 export interface SshAccessAnnounce {
@@ -122,6 +125,7 @@ export function parseSshAccessStatus(value: unknown): SshAccessStatus<SshAccessP
     : root.blocked === 'SSHD_UNREACHABLE' || root.blocked === 'REMOTE_LOGIN_OFF'
       || root.blocked === 'AUTHORIZED_KEYS_UNSUPPORTED' || root.blocked === 'PLATFORM_UNSUPPORTED'
       ? root.blocked : 'UNKNOWN';
+  const transports: SshAccessTransport[] = Array.isArray(root.transports) && root.transports.includes('tunnel') ? ['tunnel'] : [];
   return {
     version: typeof root.version === 'number' ? root.version : SSH_ACCESS_VERSION,
     enabled: root.enabled,
@@ -129,6 +133,7 @@ export function parseSshAccessStatus(value: unknown): SshAccessStatus<SshAccessP
     authorized: root.authorized,
     revision: root.revision,
     endpoint: root.endpoint === null || root.endpoint === undefined ? null : parseEndpoint(root.endpoint),
+    ...(transports.length ? { transports } : {}),
   };
 }
 
@@ -234,6 +239,14 @@ export const SSH_ACCESS_EXAMPLES = {
       {
         input: { version: 1, enabled: false, blocked: 'PLATFORM_UNSUPPORTED', authorized: false, revision: 3, endpoint: null },
         expected: { version: 1, enabled: false, blocked: 'PLATFORM_UNSUPPORTED', authorized: false, revision: 3, endpoint: null },
+      },
+      {
+        input: { version: 1, enabled: true, blocked: null, authorized: true, revision: 11, endpoint: ENDPOINT, transports: ['quic', 'tunnel', 'tunnel'] },
+        expected: { version: 1, enabled: true, blocked: null, authorized: true, revision: 11, endpoint: ENDPOINT, transports: ['tunnel'] },
+      },
+      {
+        input: { version: 1, enabled: true, blocked: null, authorized: true, revision: 12, endpoint: ENDPOINT, transports: 'tunnel' },
+        expected: { version: 1, enabled: true, blocked: null, authorized: true, revision: 12, endpoint: ENDPOINT },
       },
     ],
     invalid: [

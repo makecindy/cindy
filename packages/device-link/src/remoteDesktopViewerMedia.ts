@@ -20,11 +20,22 @@ import {
   type DesktopVideoIceConfig,
   type RemoteDesktopConnectionRoute,
 } from "./remoteDesktopIceConfig.js";
+import {
+  DIRECT_OFFER_RESEND_DELAY_MS,
+  directOfferResendable,
+  remoteDesktopOfferErrorCode,
+  type RemoteDesktopOfferRefusal,
+} from "./remoteDesktopVideoRoute.js";
+
+const isUdpRelay = (url: string) =>
+  url.startsWith("turn:") && !url.endsWith("?transport=tcp");
+const hasUdpRelay = (server: { urls: string[] }) => server.urls.some(isUdpRelay);
 
 type MediaAttempt = {
   id: string;
   lease: string;
   offerStarted: boolean;
+  capturePending?: boolean;
   answered: boolean;
   streaming: boolean;
   region?: string;
@@ -33,6 +44,7 @@ type MediaAttempt = {
   offerIceRoute?: DesktopIceRouteOverride;
   canRetire: boolean;
   canRelaxPolicy: boolean;
+  deferredRelayTransports?: boolean;
 };
 
 type RegionPlan = {
@@ -46,12 +58,15 @@ type RegionPlan = {
 
 export class RemoteDesktopViewerMedia {
   private attempt: MediaAttempt | null = null;
+  private revision = 0;
+  private awaitingFrame = false;
   private plan: RegionPlan | null = null;
   private lastConfig: { id: string; lease: string } | null = null;
   constructor(
     private readonly deps: {
       request: DesktopViewerRequest;
       loadIce: (attemptId: string) => Promise<DesktopVideoIceConfig>;
+      preferUdpRelay?: () => boolean;
       beginDirect?: (attemptId: string) => Promise<unknown> | void;
       send: (message: object) => void;
       current: () => {
@@ -61,14 +76,18 @@ export class RemoteDesktopViewerMedia {
         route?: RemoteDesktopConnectionRoute;
       } | null;
       onAttempt?: (attempt: string) => void;
+      prepareRoute?: (isCurrent: () => boolean) => Promise<void> | undefined;
       onOfferStart?: (lease: RemoteDesktopLease) => void;
       onOfferSettled?: (lease: RemoteDesktopLease) => void;
       onOfferFailure?: () => void;
+      onOfferRefused?: (refusal: RemoteDesktopOfferRefusal) => void;
       onIceAvailability?: (hasTurn: boolean) => void;
     },
   ) {}
   reset(): void {
     this.retireAttempt();
+    this.revision = 0;
+    this.awaitingFrame = false;
     this.plan = null;
     this.lastConfig = null;
   }
@@ -84,12 +103,38 @@ export class RemoteDesktopViewerMedia {
   get attemptId(): string | undefined {
     return this.attempt?.id;
   }
+  get displayRevision(): number {
+    return this.revision;
+  }
+  get waitingForDisplay(): boolean {
+    return this.awaitingFrame;
+  }
+  displayChanged(videoKept?: boolean): void {
+    this.revision++;
+    this.awaitingFrame = !videoKept;
+    if (!videoKept) this.retireAttempt();
+  }
+  screenshotPresented(revision: unknown): boolean {
+    if ((revision ?? 0) !== this.revision) return false;
+    this.awaitingFrame = false;
+    return true;
+  }
   streaming(attemptId: unknown): boolean {
     const attempt = this.attempt;
-    if (attemptId === undefined) return true;
+    if (attemptId === undefined) return this.revision === 0;
     if (!attempt || attempt.id !== attemptId) return false;
+    this.awaitingFrame = false;
     attempt.streaming = true;
     return true;
+  }
+  fallbackReason(message: Record<string, unknown>): unknown {
+    const attempt = this.attempt;
+    return message.reason === "host" &&
+      attempt?.capturePending === true &&
+      attempt.id === message.attemptId &&
+      attempt.lease === message.epoch
+      ? "capture-pending"
+      : message.reason;
   }
   fallback(message: Record<string, unknown>): boolean {
     const attempt = this.attempt;
@@ -102,6 +147,7 @@ export class RemoteDesktopViewerMedia {
       (message.reason === "connect-timeout" ||
         message.reason === "transport") &&
       attempt.answered &&
+      !attempt.deferredRelayTransports &&
       !attempt.streaming &&
       !plan?.retiring
     ) {
@@ -200,11 +246,6 @@ export class RemoteDesktopViewerMedia {
           current.caps.iceRegion === true && current.caps.trickleIce === true,
         canRelaxPolicy: current.caps.iceTransportPolicy === true,
       };
-      if (
-        this.plan &&
-        (this.plan.lease !== lease || this.plan.route !== currentRoute)
-      )
-        this.plan = null;
       this.deps.onAttempt?.(id);
     }
     const attempt = this.attempt;
@@ -224,6 +265,15 @@ export class RemoteDesktopViewerMedia {
     };
     if (message.type === "iceConfig") {
       try {
+        const preparingRoute = this.deps.prepareRoute?.(() => valid() && !attempt.offerStarted);
+        if (preparingRoute) await preparingRoute;
+        if (!valid() || attempt.offerStarted) return true;
+        if (
+          this.plan &&
+          (this.plan.lease !== lease ||
+            this.plan.route !== (this.deps.current()?.route ?? attempt.route))
+        )
+          this.plan = null;
         if (this.plan?.retiring) await this.plan.retiring;
         if (!valid() || attempt.offerStarted) return true;
         const route = this.deps.current()?.route ?? attempt.route;
@@ -269,7 +319,10 @@ export class RemoteDesktopViewerMedia {
           desktopVideoIceIsFresh(config) &&
           (!this.plan || this.plan.region === undefined)
         ) {
-          const [primary, backup] = config.groups;
+          const [first, second] = config.groups;
+          const useBackupFirst = activeRoute === "relay" && this.deps.preferUdpRelay?.() &&
+            second && !first?.iceServers.some(hasUdpRelay) && second.iceServers.some(hasUdpRelay);
+          const [primary, backup] = useBackupFirst ? [second, first] : [first, second];
           if (primary)
             this.plan = {
               lease,
@@ -303,9 +356,20 @@ export class RemoteDesktopViewerMedia {
         ) {
           this.plan = { lease, route: "auto" };
         }
+        let iceServers = selected.iceServers;
+        if (activeRoute === "relay" && this.deps.preferUdpRelay?.() && iceServers.some(hasUdpRelay)) {
+          const udp = iceServers.flatMap((server) => {
+            const urls = server.urls.filter(isUdpRelay);
+            return urls.length ? [{ ...server, urls }] : [];
+          });
+          attempt.deferredRelayTransports = iceServers.some((server) =>
+            server.urls.some((url) => /^turns?:/.test(url) && !isUdpRelay(url)),
+          );
+          iceServers = udp;
+        }
         send({
           type: "iceConfig",
-          iceServers: selected.iceServers,
+          iceServers,
           ...(selected.iceTransportPolicy === "relay"
             ? { iceTransportPolicy: "relay" }
             : {}),
@@ -346,31 +410,78 @@ export class RemoteDesktopViewerMedia {
                 ? "all"
                 : undefined))
           : undefined;
+      const offer = {
+        op: "offer" as const,
+        lease,
+        sdp: message.sdp,
+        ...(current.caps.trickleIce ? { attemptId: id } : {}),
+        ...(region === undefined ? {} : { iceRegion: region }),
+        ...(iceRoute === undefined ? {} : { iceRoute }),
+        cursorOverlay: current.caps.cursorOverlay === true,
+        ...(current.caps.videoSettings
+          ? { settings: remoteDesktopVideoSettingsWire(current.settings) }
+          : {}),
+      };
       this.deps.onOfferStart?.(current.lease);
       try {
-        const answer = await this.deps.request<{ sdp: string }>(
-          {
-            op: "offer",
-            lease,
-            sdp: message.sdp,
-            ...(current.caps.trickleIce ? { attemptId: id } : {}),
-            ...(region === undefined ? {} : { iceRegion: region }),
-            ...(iceRoute === undefined ? {} : { iceRoute }),
-            cursorOverlay: current.caps.cursorOverlay === true,
-            ...(current.caps.videoSettings
-              ? { settings: remoteDesktopVideoSettingsWire(current.settings) }
-              : {}),
-          },
-          check,
-        );
+        const sentAt = Date.now();
+        let answer: { sdp: string };
+        try {
+          answer = await this.deps.request<{ sdp: string }>(offer, check);
+        } catch (error) {
+          if (route !== "direct") throw error;
+          const resend =
+            valid() && directOfferResendable(route, error, Date.now() - sentAt);
+          this.deps.onOfferRefused?.({
+            route,
+            code: remoteDesktopOfferErrorCode(error),
+            resend,
+          });
+          if (!resend) throw error;
+          await new Promise((resolve) =>
+            setTimeout(resolve, DIRECT_OFFER_RESEND_DELAY_MS),
+          );
+          check();
+          try {
+            answer = await this.deps.request<{ sdp: string }>(offer, check);
+          } catch (retryError) {
+            this.deps.onOfferRefused?.({
+              route,
+              code: remoteDesktopOfferErrorCode(retryError),
+              resend: false,
+            });
+            throw retryError;
+          }
+        }
         attempt.answered = true;
         send({ type: "answer", sdp: answer.sdp });
       } catch (error) {
+        const lockScreenServiceRequired =
+          /DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED/.test(String(error));
+        if (lockScreenServiceRequired) {
+          if (!valid()) return true;
+          this.retireAttempt();
+          this.deps.send({
+            type: "fallback",
+            retry: false,
+            capturePending: false,
+            epoch: lease,
+            attemptId: id,
+          });
+          throw error;
+        }
+        if (valid() && this.plan?.lease === lease && this.plan.backup &&
+          this.plan.region === attempt.region && attempt.iceTransportPolicy === "relay" &&
+          (/\bDESKTOP_RELAY_UNAVAILABLE\b/.test(String(error)) ||
+            (error as { code?: unknown } | null)?.code === "DESKTOP_RELAY_UNAVAILABLE")) {
+          this.plan = { lease, route: attempt.route, region: this.plan.backup };
+        }
         const permanent =
           /DESKTOP_(AUDIO_UNAVAILABLE|SCREEN_PERMISSION_REQUIRED|DISABLED|STOPPED|LEASE_EXPIRED)/.test(
             String(error),
           );
         const capturePending = /DESKTOP_CAPTURE_PENDING/.test(String(error));
+        attempt.capturePending = capturePending;
         send({ type: "fallback", retry: !permanent, capturePending });
         if (valid() && !capturePending) this.deps.onOfferFailure?.();
       } finally {

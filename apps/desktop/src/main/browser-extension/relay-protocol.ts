@@ -107,7 +107,7 @@ function source(value: unknown): RelaySource {
   };
 }
 
-const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 const AGENTS = new Set(['cc', 'codex', 'pi']);
 
 function favorite(value: unknown, withUid: boolean): Record<string, unknown> {

@@ -15,6 +15,7 @@ import type {
   GhostSetupInteractionBridge,
   GhostSetupInteractionSnapshot,
 } from '../cindy-brain/ghostSetupInteractionBridge.js';
+import type { GhostSetupErrorCode } from '../../shared/ghost.js';
 import { getRemoteOauthContext, type RemoteOauthContext } from './context.js';
 
 export interface DeviceAuthorizationHandle {
@@ -31,6 +32,18 @@ export interface DeviceAuthorizationInput {
   assertCurrent(): void;
   onBegin?(): void;
   cancel(): void;
+}
+
+export interface AuthorizationAttempts {
+  address(): Promise<string | null>;
+  opened(): void;
+  ended(): void;
+}
+export interface RetryableAuthorizationInput extends DeviceAuthorizationInput {
+  attempts: AuthorizationAttempts;
+}
+export interface RetryableAuthorizationHandle extends DeviceAuthorizationHandle {
+  endAttempt(errorCode: GhostSetupErrorCode): void;
 }
 
 export interface PluginAuthorizationHandle extends DeviceAuthorizationHandle {
@@ -67,6 +80,18 @@ export function openDeviceAuthorizationCard(
   );
 }
 
+export function openRetryableAuthorizationCard(
+  { attempts, ...input }: RetryableAuthorizationInput,
+  deps: AuthorizationCardDeps,
+): RetryableAuthorizationHandle {
+  return openCard(
+    { ...input, request: { kind: 'device', url: input.url } },
+    deps,
+    true,
+    attempts,
+  );
+}
+
 export function openPluginAuthorizationCard(
   input: PluginAuthorizationInput,
   deps: AuthorizationCardDeps,
@@ -78,12 +103,13 @@ function openCard(
   input: PluginAuthorizationInput,
   deps: AuthorizationCardDeps,
   legacy: boolean,
-): PluginAuthorizationHandle {
+  attempts?: AuthorizationAttempts,
+): PluginAuthorizationHandle & RetryableAuthorizationHandle {
   input.assertCurrent();
   const request = parsePluginAuthorizationRequest(input.request);
   const url = request.url;
   const expiresAt = Math.min(
-    Date.now() + PLUGIN_OAUTH_TTL_MS,
+    attempts ? Infinity : Date.now() + PLUGIN_OAUTH_TTL_MS,
     request.kind === 'loopback' ? Infinity : (request.expiresAt ?? Infinity),
   );
   if (expiresAt <= Date.now()) throw new Error('PLUGIN_AUTHORIZATION_EXPIRED');
@@ -91,6 +117,8 @@ function openCard(
   const actionId = 'device-authorization';
   const lifetime = new AbortController();
   let context: RemoteOauthContext | undefined;
+  let attempt: AbortController | undefined;
+  let detachContext = () => {};
   let begun = false;
   let opened = false;
   let settled = false;
@@ -128,22 +156,29 @@ function openCard(
       },
     ],
   };
-  const assertCurrent = () => {
+  const assertCard = () => {
     if (settled || input.signal.aborted || lifetime.signal.aborted || Date.now() >= expiresAt)
       throw new Error('DEVICE_AUTHORIZATION_UNAVAILABLE');
     input.assertCurrent();
+  };
+  const assertCurrent = () => {
+    assertCard();
     context?.assertCurrent();
   };
-  const update = (phase: 'waiting_external' | 'satisfied' | 'failed', terminal = false) => {
+  const update = (
+    phase: 'waiting_external' | 'satisfied' | 'failed',
+    terminal = false,
+    errorCode: GhostSetupErrorCode = 'AUTH_FAILED',
+  ) => {
     snapshot = {
       ...snapshot,
       revision: snapshot.revision + 1,
       ...(terminal ? { terminal: true } : {}),
-      steps: snapshot.steps.map((step) => ({
-        ...step,
-        phase,
-        ...(phase === 'failed' ? { errorCode: 'AUTH_FAILED' as const } : {}),
-      })),
+      steps: snapshot.steps.map((step) => {
+        const next = { ...step, phase };
+        delete next.errorCode;
+        return phase === 'failed' ? { ...next, errorCode } : next;
+      }),
     };
     deps.bridge.update(snapshot);
   };
@@ -151,13 +186,14 @@ function openCard(
     if (settled) return;
     let valid = false;
     try {
-      assertCurrent();
+      if (attempts) assertCard();
+      else assertCurrent();
       valid = true;
     } catch {
     }
-    const success = ok && opened && valid && !providerRejected;
+    const success = ok && valid && (!!attempts || (opened && !providerRejected));
     settled = true;
-    context?.cancelled?.removeEventListener('abort', cancel);
+    detachContext();
     context?.finish(success);
     lifetime.abort();
     input.signal.removeEventListener('abort', cancel);
@@ -178,8 +214,22 @@ function openCard(
     finish(false);
     input.cancel();
   };
-  const timer = setTimeout(cancel, Math.max(1, expiresAt - Date.now()));
-  timer.unref?.();
+  const endAttempt = (ended: AbortController | undefined, errorCode: GhostSetupErrorCode) => {
+    if (!attempts || settled || !ended || ended !== attempt) return;
+    const remote = context;
+    detachContext();
+    context = undefined;
+    attempt = undefined;
+    begun = false;
+    ended.abort();
+    remote?.finish(false);
+    update('failed', false, errorCode);
+    attempts.ended();
+  };
+  const timer = Number.isFinite(expiresAt)
+    ? setTimeout(cancel, Math.max(1, expiresAt - Date.now()))
+    : undefined;
+  timer?.unref?.();
   input.signal.addEventListener('abort', cancel, { once: true });
   try {
     deps.bridge.open(input.sessionId, snapshot, (command, responseTarget) => {
@@ -189,15 +239,29 @@ function openCard(
       }
       if (begun || command.expectedRevision !== snapshot.revision || command.actionId !== actionId)
         return;
-      assertCurrent();
+      try {
+        assertCurrent();
+      } catch (error) {
+        if (!attempts) throw error;
+        cancel();
+        return;
+      }
       const remote = getRemoteOauthContext();
       if (!remote && (!responseTarget || responseTarget.isDestroyed())) return;
       begun = true;
+      const running = new AbortController();
+      attempt = running;
+      const signal = attempts ? AbortSignal.any([lifetime.signal, running.signal]) : lifetime.signal;
       input.onBegin?.();
       context = remote;
-      context?.cancelled?.addEventListener('abort', cancel, { once: true });
+      const lost = attempts ? () => endAttempt(running, 'AUTH_CANCELLED') : cancel;
+      remote?.cancelled?.addEventListener('abort', lost, { once: true });
+      detachContext = () => remote?.cancelled?.removeEventListener('abort', lost);
       update('waiting_external');
       void (async () => {
+        assertCurrent();
+        const target = attempts ? await attempts.address() : url;
+        signal.throwIfAborted();
         assertCurrent();
         let response: PluginAuthorizationResult = { kind: 'opened' };
         if (!legacy) {
@@ -247,35 +311,46 @@ function openCard(
             providerRejected = 'error' in callback;
             response = { ...callback, kind: 'callback', state: request.state };
           } else if (!('kind' in callback)) throw new Error('PLUGIN_AUTHORIZATION_UNAVAILABLE');
-        } else if (remote) {
+        } else if (target !== null && remote) {
           if (!remote.authorizeDevice || !remote.cancelled || request.kind !== 'device')
             throw new Error('DEVICE_AUTHORIZATION_UNAVAILABLE');
           await remote.authorizeDevice(
             {
               kind: 'device',
-              authorizeUrl: url,
+              authorizeUrl: target,
               state: randomBytes(32).toString('base64url'),
               ...(request.userCode !== undefined ? { userCode: request.userCode } : {}),
             },
-            lifetime.signal,
+            signal,
           );
-        } else {
+        } else if (target !== null) {
           if (request.kind === 'device' && request.userCode !== undefined) {
             if (!deps.copyDeviceCode) throw new Error('DEVICE_AUTHORIZATION_UNAVAILABLE');
             clearDeviceCode = deps.copyDeviceCode(request.userCode);
           }
-          await deps.openExternal(url);
+          await deps.openExternal(target);
           if (responseTarget!.isDestroyed()) throw new Error('DEVICE_AUTHORIZATION_UNAVAILABLE');
         }
+        signal.throwIfAborted();
         assertCurrent();
         opened = true;
         resolve();
         resolveResult(response);
-      })().catch(cancel);
+        attempts?.opened();
+      })().catch(() => {
+        if (attempts) endAttempt(running, 'AUTH_FAILED');
+        else cancel();
+      });
     });
     if (input.signal.aborted) cancel();
   } catch {
     cancel();
   }
-  return { opened: openedPromise, result, finish, dispose: () => finish(false) };
+  return {
+    opened: openedPromise,
+    result,
+    finish,
+    endAttempt: (errorCode) => endAttempt(attempt, errorCode),
+    dispose: () => finish(false),
+  };
 }

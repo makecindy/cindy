@@ -3,13 +3,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 
-import { withSecurityBoundaryLock } from './device-link/crossProcessLock.js';
+import { LOCK_STALE_MS, verifiedLockHolder, withSecurityBoundaryLock } from './device-link/crossProcessLock.js';
 import { createLogger } from './logger.js';
 import { getUserDataDir } from './userDataPath.js';
 import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
-import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
+import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 
 const log = createLogger('ghost-skill-projection-boundary');
+const lockDiagnosticLog = createLogger('auth-boundary:projection-lock');
 const FILE_NAME = 'ghost-skill-projection-boundary.json';
 const QUARANTINE_FILE_NAME = 'ghost-skill-projection-boundary.quarantine.json';
 const MAX_BYTES = 16 * 1024;
@@ -56,6 +57,7 @@ export type GhostSkillProjectionBoundaryState =
 export interface OwnerCommitOptions<T> {
   previousOwnerId: string | null;
   nextOwnerId: string | null;
+  assertTransitionCurrent?: () => void;
   prepareTransition?: (context: { ownerChanged: boolean }) => Promise<void>;
   prepareCommit?: () => Promise<void>;
   onCommitFailure?: (context: { commitApplied: boolean }) => void | Promise<void>;
@@ -269,7 +271,37 @@ function clearQuarantineState(transitionId: string): void {
 
 type StrictLock = <T>(task: () => Promise<T>) => Promise<T>;
 
-function createStrictLock(label: string, resolveLockPath: () => string): StrictLock {
+type MissedHeartbeat = { pid: number; heartbeatAt: string };
+
+async function heldByAnotherInstance(target: string, stalled?: readonly MissedHeartbeat[]): Promise<boolean> {
+  try {
+    const holder = await verifiedLockHolder(target);
+    if (!holder) return false;
+    const file = path.join(getUserDataDir(), 'diagnostics', 'run-markers', `run-${holder.pid}.json`);
+    const bytes = await readBoundedFileNoFollow(file, MAX_BYTES, { nonBlocking: true });
+    if (!bytes) return false;
+    const marker = JSON.parse(bytes.toString('utf8'));
+    const started = typeof marker?.startedAt === 'string' ? Date.parse(marker.startedAt) : NaN;
+    const matched = marker?.pid === holder.pid && (marker.state === 'running' || marker.state === 'shutdown-begin')
+      && Math.abs(holder.startedAtMs - started) <= 2_000 && started <= holder.acquiredAtMs;
+    if (!matched || !stalled) return matched;
+    if (marker.state !== 'running' || marker.suspendedAt ||
+        !stalled.some(run => run.pid === holder.pid && run.heartbeatAt === marker.heartbeatAt)) return false;
+    const stat = await fs.promises.lstat(target);
+    return stat.isFile() && Date.now() - stat.mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function holdsStalledProjectionLock(runs: readonly MissedHeartbeat[]): Promise<boolean> {
+  return heldByAnotherInstance(lockPath(), runs);
+}
+
+function createStrictLock(
+  label: 'ghost-skill-projection-boundary' | 'shared-skill-roots',
+  resolveLockPath: () => string,
+): StrictLock {
   let inProcessTail: Promise<void> = Promise.resolve();
   return async <T>(task: () => Promise<T>): Promise<T> => {
     const previous = inProcessTail;
@@ -281,15 +313,27 @@ function createStrictLock(label: string, resolveLockPath: () => string): StrictL
     try {
       const target = resolveLockPath();
       fs.mkdirSync(path.dirname(target), { recursive: true });
+      let checkHolder = false;
       return await withSecurityBoundaryLock(
         target,
         {
           label,
           waitMs: strictLockWaitMs,
+          onFailure: (failure) => {
+            checkHolder = failure.code === 'owner-active-stale-heartbeat' || failure.code === 'lock-fresh';
+            lockDiagnosticLog.warn(
+              'Ghost skill projection boundary lock failure',
+              `stage=${label}`,
+              `reason=${failure.code}`,
+            );
+          },
         },
         async (status) => {
           if (!status.held) {
-            throw new Error('Ghost skill projection boundary lock is busy or unavailable');
+            const verified = checkHolder && await heldByAnotherInstance(target);
+            throw Object.assign(new Error('Ghost skill projection boundary lock is busy or unavailable'), {
+              localSessionBlock: verified ? 'other-instance' : 'unavailable',
+            });
           }
           return task();
         },
@@ -361,6 +405,7 @@ async function runGhostSkillProjectionOwnerCommit<T>(
   const previousOwnerId = normalizeOwnerArgument(options.previousOwnerId);
   const nextOwnerId = normalizeOwnerArgument(options.nextOwnerId);
   return withStrictBoundaryLock(async () => {
+    options.assertTransitionCurrent?.();
     const observed = readState();
     const stable =
       observed.kind === 'ok' && observed.state.phase === 'stable'

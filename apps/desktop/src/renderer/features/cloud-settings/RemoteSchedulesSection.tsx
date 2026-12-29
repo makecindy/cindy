@@ -10,6 +10,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/sett
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { scheduleDevicePath } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { toast } from '@/lib/toast';
 
 function OpenInAutomationsButton({ deviceId }: { deviceId: string }) {
@@ -211,8 +212,13 @@ export function RemoteSchedulesSection({
     try {
       await invoke(deviceId, 'maker:schedule:run-now', [item.id]);
       toast.success(t('remoteDevice.schedules.triggered', { name: item.name }));
-    } catch {
-      toast.error(t('remoteDevice.schedules.actionFailed'));
+    } catch (e) {
+      if (isUnknownRunNowOutcome(e)) {
+        toast.info(t('scheduler.toast.runOutcomeUnknown'));
+        void load();
+      } else {
+        toast.error(t('remoteDevice.schedules.actionFailed'));
+      }
     } finally {
       setItemBusy(item.id, false);
     }

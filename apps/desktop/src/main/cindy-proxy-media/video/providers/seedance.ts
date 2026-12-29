@@ -110,30 +110,6 @@ interface SeedancePollResponse {
   usage?: Record<string, unknown>;
 }
 
-function buildSeedancePromptText(req: VideoGenerationRequest): string {
-  const flags: string[] = [];
-  const d = req.duration ?? CAPABILITIES.defaults.duration;
-  const r = req.resolution ?? CAPABILITIES.defaults.resolution;
-  const ar = req.ratio ?? CAPABILITIES.defaults.ratio;
-  const fps = req.fps ?? CAPABILITIES.defaults.fps;
-  flags.push(`--duration ${d}`);
-  flags.push(`--resolution ${r}`);
-  flags.push(`--ratio ${ar}`);
-  flags.push(`--fps ${fps}`);
-  return `${req.prompt} ${flags.join(' ')}`;
-}
-
-function buildSeedance25PromptText(req: VideoGenerationRequest): string {
-  const flags: string[] = [];
-  const d = req.duration ?? CAPABILITIES_25.defaults.duration;
-  const r = req.resolution ?? CAPABILITIES_25.defaults.resolution;
-  const ar = req.ratio ?? CAPABILITIES_25.defaults.ratio;
-  flags.push(`--duration ${d}`);
-  flags.push(`--resolution ${r}`);
-  if (ar !== 'adaptive') flags.push(`--ratio ${ar}`);
-  return `${req.prompt} ${flags.join(' ')}`;
-}
-
 interface SeedanceContentItem {
   type: 'text' | 'image_url';
   text?: string;
@@ -141,12 +117,9 @@ interface SeedanceContentItem {
   role?: 'first_frame' | 'last_frame' | 'reference_image';
 }
 
-function buildSeedanceContent(
-  req: VideoGenerationRequest,
-  buildText: (req: VideoGenerationRequest) => string,
-): SeedanceContentItem[] {
+function buildSeedanceContent(req: VideoGenerationRequest): SeedanceContentItem[] {
   const content: SeedanceContentItem[] = [
-    { type: 'text', text: buildText(req) },
+    { type: 'text', text: req.prompt },
   ];
   const images = req.images ?? [];
   if (req.refMode === 'reference_image') {
@@ -179,19 +152,16 @@ function buildSeedanceContent(
 interface SeedanceVariant {
   id: string;
   capabilities: VideoProviderCapabilities;
-  buildPromptText: (req: VideoGenerationRequest) => string;
 }
 
 const VARIANT_20: SeedanceVariant = {
   id: 'seedance',
   capabilities: CAPABILITIES,
-  buildPromptText: buildSeedancePromptText,
 };
 
 const VARIANT_25: SeedanceVariant = {
   id: 'seedance-2.5',
   capabilities: CAPABILITIES_25,
-  buildPromptText: buildSeedance25PromptText,
 };
 
 function createArkSeedanceProvider(
@@ -224,7 +194,10 @@ function createArkSeedanceProvider(
     const apiKey = await requireApiKey({ getApiKey: opts.getApiKey });
     const body = {
       model: aliasInfo.internalModel,
-      content: buildSeedanceContent(req, variant.buildPromptText),
+      content: buildSeedanceContent(req),
+      duration: req.duration ?? caps.defaults.duration,
+      resolution: req.resolution ?? caps.defaults.resolution,
+      ratio: req.ratio ?? caps.defaults.ratio,
       ...(req.audio !== undefined ? { generate_audio: req.audio } : {}),
     };
     const res = await doFetch(submitUrl, {

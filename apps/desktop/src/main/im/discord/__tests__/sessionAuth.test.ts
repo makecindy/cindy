@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentKind } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
@@ -26,10 +26,19 @@ vi.mock('../../../maker-host/provider-route', () => ({
 vi.mock('../../shared/apiKey', () => ({
   readXdGatewayApiKey: mocks.readXdGatewayApiKey,
 }));
+vi.mock('../../../appSessionState', () => ({
+  activeOwnerScopeKey: () => 'local:owner-a:1',
+  isAppSessionBoundaryPending: () => false,
+  getActiveAppSession: () => ({ mode: 'local', dataOwnerId: 'owner-a' }),
+}));
 
 import type { ImAuthCheckDeps } from '../../shared/authCheck';
 import type { ImOrchestratorConfig } from '../../shared/types';
 import { checkDiscordSessionAuth } from '../sessionAuth';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../localDb/client/current';
+
+beforeEach(() => setCurrentDbClient({} as never, 'owner-a'));
+afterEach(() => clearCurrentDbClient());
 
 const config: ImOrchestratorConfig = {
   agentKind: 'claude-code',

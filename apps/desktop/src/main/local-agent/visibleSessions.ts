@@ -5,6 +5,7 @@ export const localAgentPermissionMode = 'bypassPermissions';
 
 export interface LocalAgentVisibleSessionHost {
   released(sessionId: string): void;
+  dispatch?(session: Session, send: (beforeStart: () => Promise<void>) => ReturnType<Session['send']>): ReturnType<Session['send']>;
   open(options: CreateSessionOptions): Promise<Session>;
   persistInput(
     sessionId: string,
@@ -12,6 +13,7 @@ export interface LocalAgentVisibleSessionHost {
     clientId: string,
     assertCurrent: () => void,
     source: { pluginId: string; name: string },
+    originalImage?: (block: object) => Buffer | undefined,
   ): Promise<void>;
   close(sessionId: string, session: Session): Promise<void>;
 }

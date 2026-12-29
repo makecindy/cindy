@@ -1,3 +1,4 @@
+import { isAudioOnlyWebm } from '@cindy/maker-shared/webm-audio';
 import type { FileCategory } from './fileTypes';
 
 export interface InferredType {
@@ -98,6 +99,10 @@ export function inferFileType(buffer: Uint8Array): InferredType | null {
 
   const byMagic = detectByMagicBytes(buffer);
   if (byMagic) return byMagic;
+
+  if (isAudioOnlyWebm(buffer, { allowPartialSegment: true })) {
+    return { ext: '.webm', category: 'file', mimeType: 'audio/webm' };
+  }
 
   if (isProbablyUtf8(buffer)) {
     return { ext: '.txt', category: 'text', mimeType: 'text/plain' };

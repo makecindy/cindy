@@ -1,5 +1,7 @@
 ## 4.18 确认弹窗(confirm 能力)
 
+> **适用边界（重要）**：常规 AI 调插件写工具（如调用企业后台/OA/云服务/第三方 API 写接口）**不要**用 `cindy.confirm()` 或自建确认卡/文字确认流在插件里叠加第二层确认，必须直接暴露写工具并在 `ghost.json` 中声明原生 `"approval": "each-call"`（只读工具声明 `"auto"`），由 Cindy 统一授权层按任务 `PermissionMode` 与 `ExecutionPolicyController` 统一裁决，业务权限由服务端直接校验。`confirm` 仅用于无法通过 `tools[].approval` 表达的本机/页面交互确认（例如插件页面按钮触发的本机破坏性操作、本机安装/下载桥接确认）。
+
 动手之前要用户点头(切分支、覆盖文件、发不可撤回的东西)时,声明 `"confirm": true`,
 经管子请主机弹一个**和 Cindy 自己一模一样**的确认框,并拿回用户的真实点击:
 
@@ -16,7 +18,7 @@ if (r.ok && r.confirmed) {
   // 用户点了取消 / 按了 Esc / 点了弹窗外面 → 什么都别做,也别再弹一次
 } else {
   // r.errorCode: PERMISSION_DENIED / INVALID_REQUEST / RATE_LIMITED / BUSY /
-  //              UNAVAILABLE / INTERNAL —— 这是"没问到",不是"用户拒绝"
+  //              UNAVAILABLE / INTERNAL / LIFECYCLE_INVALIDATED —— 这是"没问到",不是"用户拒绝"
 }
 ```
 
@@ -40,3 +42,5 @@ if (r.ok && r.confirmed) {
 - 真正的守门仍在你自己手里:确认只是问一句,**该校验的前置条件(文件在不在、
   工作区干不干净)确认前后都要自己再查一遍**——用户点确认和你真动手之间,
   世界可能已经变了。
+
+实例停止、更新或卸载时，尚未完成的确认可返回 `LIFECYCLE_INVALIDATED`。这不是用户拒绝；不要把它记成 `confirmed:false`、重弹或继续旧写入。旧的 `ok:true/confirmed:boolean` 成功形状保持兼容。Host 会封闭旧代次写入并等待已受理操作结算；失效调用即使已落盘也不会再返回成功。不提供公开退出回执，也不证明历史或跨 Host 启动的结果；消费方应保留旧记录的 unknown，不能恢复旧许可。详见仓库 `docs/host/plugin-instance-retirement.md`。

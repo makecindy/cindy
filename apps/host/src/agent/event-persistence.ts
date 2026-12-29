@@ -23,6 +23,7 @@ import {
   patchMessageAgentMetaWithResultRow,
   findVisibleToolUseMessageByAliasesRow,
 } from "../../../desktop/src/main/localDb/messageMutations.js";
+import { cancelPendingAsyncAskUserByRequestId } from "../../../desktop/src/main/localDb/staleAsyncAskUserReconcile.js";
 import { createLogger } from "../../../desktop/src/main/logger.js";
 import {
   reconcileCorrectedMessagePrRefs,
@@ -34,11 +35,15 @@ import {
   materializeHostToolMedia,
 } from "../media-store.js";
 import type { AgentEvent, Session } from "@cindy/maker-core";
+import type { HostIpcOwnerStamp } from "@cindy/maker-shared/host-ipc-registry";
 import type { AgentMeta } from "../../../desktop/src/renderer/lib/ccAgent.types.js";
 
 export function createHostEventPersistence(deps: {
   getOwner?: () => CurrentDbClientSnapshot | null;
+  readOwnerStamp?: () => HostIpcOwnerStamp;
   isCurrent: () => boolean;
+  onTurnErrorQueued?: MessagePersistencePorts["onTurnErrorQueued"];
+  bindErrorReceipt?(id: string, instance: string, persistId: string, ownerStamp?: HostIpcOwnerStamp): boolean;
   getOrcaTeam?: () => import("../../../desktop/src/main/maker-ipc/orcaTeamService.js").OrcaTeamService | undefined;
   persistMessage: MessagePersistencePorts["createDbMessage"];
   publish: (event: unknown) => void;
@@ -49,7 +54,7 @@ export function createHostEventPersistence(deps: {
     return owner ? `${owner.userId}:${owner.clientEpoch}` : undefined;
   };
   const broadcastTap: MessagePersistencePorts["broadcastTap"] = {
-    captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey() }),
+    captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey(), ownerStamp: deps.readOwnerStamp?.() }),
     isDataOwnerBroadcastScopeCurrent: (scope) =>
       deps.isCurrent() && scope.ownerScopeKey === scopeKey(),
   };
@@ -76,7 +81,7 @@ export function createHostEventPersistence(deps: {
         return;
       publish({ type: "message_deleted", ...payload });
     };
-  const core = createMessagePersistence({
+  const ports: MessagePersistencePorts = {
     broadcastTap,
     broadcastMessageRow,
     broadcastMessageDeleted,
@@ -93,6 +98,7 @@ export function createHostEventPersistence(deps: {
       content,
       answer,
       finalSnapshot,
+      unlessRewound,
     ) {
       const owner = deps.getOwner?.();
       const client = owner?.client ?? getDbClient();
@@ -124,6 +130,11 @@ export function createHostEventPersistence(deps: {
         clientId,
         content,
         answer,
+        finalSnapshot?.assertCommit,
+        undefined,
+        undefined,
+        unlessRewound,
+        originalRow?.role ?? finalSnapshot?.role,
       );
       const settleOriginal = async (original: typeof messages.$inferSelect) => {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(original.content)) {
@@ -167,6 +178,20 @@ export function createHostEventPersistence(deps: {
       else if (row.role === "tool_result" && isCurrent())
         await reconcileUpdatedToolResultCards(row);
       return message;
+    },
+    async reconcilePendingAsyncQuestionInDb(sessionId, requestId, acceptedAt) {
+      const owner = deps.getOwner?.();
+      const client = owner?.client ?? getDbClient();
+      const isCurrent = () =>
+        deps.isCurrent() && (!deps.getOwner || deps.getOwner() === owner);
+      if (!isCurrent()) return [];
+      const rows = await cancelPendingAsyncAskUserByRequestId(
+        client,
+        sessionId,
+        requestId,
+        acceptedAt,
+      );
+      return rows.map((row) => messageToCamel(row));
     },
     async discardPersistedAssistantMessage(sessionId, clientId, current) {
       const owner = deps.getOwner?.();
@@ -213,8 +238,8 @@ export function createHostEventPersistence(deps: {
     },
     findVisibleToolUseMessageByAliases: (id, aliases) =>
       findVisibleToolUseMessageByAliasesRow(getDbClient(), id, aliases),
-    patchMessageAgentMetaWithResult: (id, clientId, patch) =>
-      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch),
+    patchMessageAgentMetaWithResult: (id, clientId, patch, guard) =>
+      patchMessageAgentMetaWithResultRow(getDbClient(), id, clientId, patch, guard),
     async broadcastMessageAgentMetaUpdate(sessionId, clientId, scope) {
       const [row] = await getDbClient()
         .drizzle.select()
@@ -235,12 +260,17 @@ export function createHostEventPersistence(deps: {
       broadcastMessageRow(sessionId, messageToCamel(row), scope);
       return true;
     },
-    onErrorPersisted: (sessionId, persistId) =>
-      publish({ type: "error_persisted", sessionId, persistId }),
-  });
+    onTurnErrorQueued: deps.onTurnErrorQueued,
+    onErrorPersisted: (sessionId, persistId, scope, instance) => {
+      const bound = instance && deps.bindErrorReceipt?.(sessionId, instance, persistId, scope?.ownerStamp);
+      publish({ type: "error_persisted", sessionId, persistId, ...(bound ? { errorInstanceId: instance } : {}) });
+    },
+  };
+  const core = createMessagePersistence(ports);
   const media = new Set<Promise<void>>();
   const persistence = {
     ...core,
+    updateMessageContent: ports.updateDbMessageContent,
     async patchReplyAgentMeta(
       sessionId: string,
       replyId: string,

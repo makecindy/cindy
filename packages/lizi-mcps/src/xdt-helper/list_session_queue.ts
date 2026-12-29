@@ -1,7 +1,9 @@
+import { visibleSessionQueueBlock } from "@cindy/maker-shared/queue";
 import { z } from "zod";
 
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import type { ControlResult, LiziMcpSessionContext } from "../types.js";
+import type { SessionControlDeps } from "./session_control.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
 const MAX_CONTENT_SUMMARY_CHARS = 500;
@@ -14,6 +16,7 @@ export interface SessionQueuedMessageEntry {
   enqueuedAtMs: number | null;
   content: string;
   consuming: boolean;
+  held?: boolean;
 }
 
 export type SessionQueueListErrorCode =
@@ -27,6 +30,7 @@ export type SessionQueueListErrorCode =
   | "REMOTE_UNAVAILABLE";
 
 export interface SessionQueueDeps {
+  crossDeviceAvailable?: boolean;
   readExpiredSessionInput?: (sessionId: string, clientId: string, senderSessionId: string) => Promise<{
     status: "expired"; source: string; expires_at: string;
   } | null>;
@@ -34,17 +38,28 @@ export interface SessionQueueDeps {
     sessionId: string,
     callerSessionId?: string,
   ) => Promise<
-    ControlResult<{ messages: SessionQueuedMessageEntry[] }, SessionQueueListErrorCode>
+    ControlResult<{
+      messages: SessionQueuedMessageEntry[];
+      queueStall?: { queuedMessageId: string; reason: "dispatch_blocked" | "delivery_unknown" | "retry_required" };
+    }, SessionQueueListErrorCode>
   >;
   listSessionQueuedCounts: (
     sessionIds: string[],
   ) => Promise<ControlResult<{ counts: Record<string, number> }>>;
+  getSessionRuntime?: SessionControlDeps["getSessionRuntime"];
 }
 
-const DESCRIPTION =
-  "只读列出本机或同账号已授权电脑上任意 session 当前尚未消费的输入队列。本机传 session_id（或 local::sessionId），" +
-  "跨电脑传 deviceId::sessionId（来自 list_sessions）。每条返回队列位置、来源、入队时间、" +
-  "正文摘要与 consuming 状态；consuming=true 表示该条正在投递。修改、撤回、转插话或调整顺序用 update / cancel / steer / move_session_queued_message。" +
+const LOCAL_ONLY_PREFIX =
+  "【仅本机】当前宿主尚不支持作为发起端操作其它电脑上的任务（其它电脑在线也一样）；重连或升级其它电脑均无效。";
+
+const describeQueue = (deps: SessionQueueDeps): string =>
+  (deps.crossDeviceAvailable === false
+    ? `${LOCAL_ONLY_PREFIX}只读列出本机任意 session 当前尚未消费的输入队列，并在可用时一并返回目标当前运行态（phase、active、current_action_summary、graceful_stop_state、queue_block）。本机传 session_id（或 local::sessionId）。`
+    : "只读列出本机或同账号已授权电脑上任意 session 当前尚未消费的输入队列，并在可用时一并返回目标当前运行态（phase、active、current_action_summary、graceful_stop_state、queue_block）。本机传 session_id（或 local::sessionId），" +
+      "跨电脑传 deviceId::sessionId（来自 list_sessions）。") +
+  "空闲队首持续停滞时可返回 queue_stall。resume 重新检查派发，retry 仅用于确定未投递的失败输入；delivery_unknown 请先核对历史，不要重复发送。" +
+  "每条返回队列位置、来源、入队时间、" +
+  "正文摘要与 consuming 状态；consuming=true 表示该条正在投递。给已有任务发消息前拿不准前面是否已有排队或是否该插话时可配合 get_task_digest 使用；修改、撤回、转插话或调整顺序用 update / cancel / steer / move_session_queued_message。" +
   "失败码: NOT_FOUND / HOST_NOT_READY / REMOTE_UNSUPPORTED / REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE / INVALID_ARGS / INTERNAL。";
 
 function normalizeQueueSessionId(
@@ -77,18 +92,26 @@ export function registerListSessionQueueTool(
   registry.register({
     name: "list_session_queue",
     category: "history",
-    description: DESCRIPTION,
+    description: describeQueue(deps),
     inputShape: {
       queued_message_id: z.string().min(1).optional().describe("本机任务：按发送回执的 ID 查询这条消息及其过期结果。"),
       session_id: z
         .string()
         .min(1)
-        .describe("目标 session id，建议来自 list_sessions；跨电脑传 deviceId::sessionId。"),
+        .describe(deps.crossDeviceAvailable === false
+          ? "目标 session id，建议来自 list_sessions；仅本机，当前宿主尚不支持作为发起端跨电脑操作任务。"
+          : "目标 session id，建议来自 list_sessions；跨电脑传 deviceId::sessionId。"),
     },
     handler: async ({ session_id, queued_message_id }) => {
       const normalized = normalizeQueueSessionId(session_id);
       if (!normalized.ok) {
         return errorPayload("INVALID_ARGS", normalized.message);
+      }
+      if (normalized.remote && deps.crossDeviceAvailable === false) {
+        return errorPayload(
+          "REMOTE_UNSUPPORTED",
+          "当前宿主尚不支持作为发起端操作其它电脑上的任务（目标电脑在线也一样）；重连或升级目标电脑均无效。",
+        );
       }
       const ctx = getSessionContext?.();
       const callerSessionId = ctx?.sessionId;
@@ -119,9 +142,52 @@ export function registerListSessionQueueTool(
       }
       const receipt = queued_message_id !== undefined && callerSessionId
         ? await deps.readExpiredSessionInput?.(normalized.sessionId, queued_message_id, callerSessionId) : undefined;
+      const runtimeResult = deps.getSessionRuntime
+        ? await deps
+            .getSessionRuntime({
+              ...(normalized.remote && callerSessionId ? { callerSessionId } : {}),
+              targetSessionId: normalized.sessionId,
+            })
+            .catch(() => null)
+        : null;
+      const runtimeFields: Record<string, unknown> = {};
+      if (runtimeResult?.ok) {
+        const runtime = runtimeResult.runtime;
+        runtimeFields.phase = runtime.phase;
+        runtimeFields.active = runtime.phase === "running" || runtime.phase === "needs-interaction";
+        if (typeof runtime.currentActionSummary === "string" && runtime.currentActionSummary.trim()) {
+          runtimeFields.current_action_summary = runtime.currentActionSummary.trim();
+        }
+        if (runtime.gracefulStopState && runtime.gracefulStopState !== "none") {
+          runtimeFields.graceful_stop_state = runtime.gracefulStopState;
+        }
+        const queueBlock = visibleSessionQueueBlock(runtime.queueBlock);
+        if (queueBlock) {
+          runtimeFields.queue_block = queueBlock;
+        }
+      }
+      const stall = result.queueStall;
+      const stallIndex = stall
+        ? result.messages.findIndex((entry) => entry.queuedMessageId === stall.queuedMessageId && entry.held !== true)
+        : -1;
+      const head = stall && stallIndex >= 0
+        && result.messages.slice(0, stallIndex).every((entry) => entry.held === true || entry.source === "orca")
+        ? result.messages[stallIndex]
+        : undefined;
+      if (stall && head && !head.consuming
+        && (queued_message_id === undefined || queued_message_id === head.queuedMessageId)
+        && runtimeResult?.ok && !runtimeFields.active && !runtimeFields.queue_block
+        && (stall.reason === "dispatch_blocked" || stall.reason === "retry_required" || stall.reason === "delivery_unknown")) {
+        runtimeFields.queue_stall = {
+          queued_message_id: head.queuedMessageId,
+          reason: stall.reason,
+          next_action: stall.reason === "delivery_unknown" ? "get_chat_history" : stall.reason === "retry_required" ? "retry" : "resume",
+        };
+      }
       return okPayload({
         ...(queued_message_id !== undefined ? { queued_message_id, expiry_receipt: receipt ?? null } : {}),
         session_id: normalized.sessionId,
+        ...runtimeFields,
         queued_count: result.messages.length,
         queue: result.messages.filter(entry => queued_message_id === undefined || queued_message_id === entry.queuedMessageId).map((entry) => {
           const summary = summarizeContent(entry.content);

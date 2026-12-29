@@ -1,6 +1,8 @@
+import { marketOperation, marketRequestOptions, refreshMarketCredential } from './stage5MarketCatalogCore.js';
 import {
   assertPluginListOrganizationNamespace,
   CINDY_CLIENT_VERSION_HEADER,
+  GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   parseGetPluginResponse,
   parseListPluginsResponse,
   parsePluginDownloadResponse,
@@ -10,21 +12,25 @@ import {
   type PluginRemovalNotice,
   type PluginDownloadResponse,
   parsePluginUsageAck,
+  parsePluginUsageBatchAck,
+  type PluginUsageBatch,
   parsePluginUsageBucketAck,
   parsePluginUsageCapabilities,
   parsePluginUsageOperationsAck,
   parsePluginAuthorUsage,
   PLUGIN_USAGE_BUCKET_FORMAT,
   PLUGIN_USAGE_BUCKET_FORMAT_V2,
+  PLUGIN_USAGE_BUCKET_FORMAT_V3,
   PLUGIN_USAGE_KINDS,
   PLUGIN_INSTALL_SOURCES,
   PLUGIN_USAGE_OPERATIONS_FORMAT,
   PLUGIN_USAGE_SOURCES,
   type PluginUsageBucket,
   type PluginUsageBucketFormat,
-  type PluginUsageBucketV2,
+  type PluginUsageBucketV3,
   type PluginUsageCapabilities,
   type PluginUsageEventInput,
+  type PluginUsageOperationFact,
   type PluginUsageOperationInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
@@ -61,7 +67,7 @@ import {
   type PluginMarketRateLimitHooks,
 } from './rateLimit.js';
 
-export interface PluginReviewRequestContext { token: string | null; assertCurrent(): void }
+export interface PluginReviewRequestContext { token: string | null; currentToken?(): string | null; assertCurrent(): void }
 
 const log = createLogger('plugin-market-api');
 const PLUGIN_MARKET_API_TIMEOUT_MS = 15_000;
@@ -99,6 +105,7 @@ export class PluginMarketEndpointUnsupportedError extends Error {
 }
 
 const LEGACY_SERVER_MEMO_MS = 10 * 60_000;
+const BATCH_USAGE_MEMO_MS = 30 * 60_000;
 const LEGACY_CURSOR_PREFIX = 'legacy:';
 
 function httpStatus(error: unknown): number | null {
@@ -113,6 +120,7 @@ export type Fetcher = <T>(
 
 interface UsageRequestContext {
   token: string;
+  timeoutMs?: number;
   serverRoot: string;
   signal?: AbortSignal;
   assertCurrent(): void;
@@ -126,6 +134,34 @@ type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFi
   plugins: Array<VisiblePluginSummary & Pick<PluginMarketItem, 'sortValue'>>;
   legacyQueryPlugins?: VisiblePluginSummary[];
 };
+
+function usageBucketPayload(bucket: PluginUsageBucket, format: PluginUsageBucketFormat) {
+  const { eventId, releaseId, bucketStart, count } = bucket;
+  const base = { eventId, releaseId, bucketStart, count };
+  if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
+  const v3 = format === PLUGIN_USAGE_BUCKET_FORMAT_V3;
+  const { kind, source, failedCount, purpose, projection } = bucket as PluginUsageBucketV3;
+  if ((kind === 'interaction' ? !v3 : !PLUGIN_USAGE_KINDS.includes(kind)) ||
+      (projection !== undefined && (!v3 || (projection !== 'market' && !(projection === 'legacy' && kind === 'control-point')))) ||
+      (v3 && purpose !== 'functional' && purpose !== 'unclassified') || !PLUGIN_USAGE_SOURCES.includes(source))
+    throw new Error('Invalid plugin usage bucket dimensions');
+  if (failedCount !== undefined && (
+    (!v3 && kind !== 'tool' && kind !== 'execution') ||
+    !Number.isSafeInteger(failedCount) || failedCount < 0 || failedCount > count
+  )) throw new Error('Invalid plugin usage failure count');
+  return { ...base, kind, source, ...(v3 ? { purpose } : {}), ...(projection ? { projection } : {}),
+    ...(failedCount !== undefined ? { failedCount } : {}) };
+}
+
+function operationPayload({ kind, installSource, installAttribution }: PluginUsageOperationFact): PluginUsageOperationFact {
+  if (kind !== 'install') return { kind };
+  if (installAttribution) {
+    const { channel, behavior, initiator, agentSource } = installAttribution;
+    return { kind, installAttribution: { channel, behavior, initiator, ...(agentSource ? { agentSource } : {}) } };
+  }
+  if (!installSource || !PLUGIN_INSTALL_SOURCES.includes(installSource)) throw new Error('Invalid plugin install source');
+  return { kind, installSource };
+}
 
 export class PluginMarketApi {
   private readonly legacyServerUntil = new Map<string, number>();
@@ -170,7 +206,9 @@ export class PluginMarketApi {
   ): Promise<T> {
     const hooks = this.activeRateLimitHooks();
     if (!hooks) {
-      return this.fetcher<T>(apiPath, options);
+      const response = await this.fetcher<T>(apiPath, options);
+      marketOperation()?.check();
+      return response;
     }
     let lastHopBaseUrl: string | undefined;
     let observedRetryAt: number | undefined;
@@ -183,6 +221,7 @@ export class PluginMarketApi {
         hooks.beforeHop?.(resolvedBaseUrl);
       },
       onRetryAfter: (retryAt, servedBaseUrl) => {
+        marketOperation()?.check();
         observedRetryAt = retryAt;
         observedBaseUrl = servedBaseUrl;
         options.onRetryAfter?.(retryAt, servedBaseUrl);
@@ -190,8 +229,11 @@ export class PluginMarketApi {
       },
     };
     try {
-      return await this.fetcher<T>(apiPath, wrappedOptions);
+      const response = await this.fetcher<T>(apiPath, wrappedOptions);
+      marketOperation()?.check();
+      return response;
     } catch (error) {
+      marketOperation()?.check();
       const info = extractPluginMarketRateLimitInfo(error);
       if (!info.suppressedByCooldown && (info.isRateLimited || observedRetryAt !== undefined)) {
         const servedBaseUrl = info.servedBaseUrl ?? observedBaseUrl ?? lastHopBaseUrl ?? this.getBaseUrl();
@@ -252,25 +294,40 @@ export class PluginMarketApi {
 
   private requestOptions(): Omit<ApiFetchOptions, 'baseUrl'> {
     return {
-      cache: 'no-store',
+      ...marketRequestOptions(), cache: 'no-store',
       headers: { [CINDY_CLIENT_VERSION_HEADER]: this.getClientVersion(),
         'x-cindy-plugin-migrations': 'simulator-id-v1' },
       timeoutMs: PLUGIN_MARKET_API_TIMEOUT_MS,
     };
   }
 
-  private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext, body?: PutMyPluginReview): Promise<unknown> {
+  private async reviewRequest(pluginId: string, suffix: string, method: string, context: PluginReviewRequestContext & { dispatched?(): void }, body?: PutMyPluginReview): Promise<unknown> {
     context.assertCurrent();
-    const response = await this.fetcher<unknown>(`/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
-      ...this.requestOptions(), method, token: context.token, skipAutoRefresh: true, skipSessionInvalidation: true,
-      bodyFactory: () => { context.assertCurrent(); return body; },
+    const request = (token: string | null) => this.fetcher<unknown>(`/api/plugins/${encodeURIComponent(pluginId)}/reviews${suffix}`, {
+      ...this.requestOptions(), method, token, skipAutoRefresh: true, skipSessionInvalidation: true,
+      allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'TOKEN_EXPIRED'],
+      beforeDispatch: () => { context.assertCurrent(); context.dispatched?.(); },
+      bodyFactory: () => { context.assertCurrent(); context.dispatched?.(); return body; },
     });
+    let response: unknown;
+    try { response = await request(context.token); }
+    catch (error) {
+      context.assertCurrent();
+      if (!marketOperation() || method !== 'GET' || !context.token || httpStatus(error) !== 401 ||
+          (error as { code?: string }).code !== 'TOKEN_EXPIRED') throw error;
+      if (!context.currentToken || !(await refreshMarketCredential(context.assertCurrent, async () => false)))
+        throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Sign in again to read reviews');
+      const token = context.currentToken();
+      if (!token) throwIpcError('ACCOUNT_REAUTH_REQUIRED', 'Sign in again to read reviews');
+      response = await request(token);
+    }
     context.assertCurrent();
     return response;
   }
 
-  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext) {
+  async reviews(pluginId: string, cursor: string | null, context: PluginReviewRequestContext, textOnly?: boolean) {
     const query = new URLSearchParams({ limit: '20' });
+    if (textOnly !== undefined) query.set('textOnly', String(textOnly));
     if (cursor) query.set('cursor', cursor);
     return parsePluginReviewsPage(await this.reviewRequest(pluginId, `?${query}`, 'GET', context));
   }
@@ -278,7 +335,21 @@ export class PluginMarketApi {
     return parseMyPluginReview(await this.reviewRequest(pluginId, '/mine', 'GET', context));
   }
   async putMyReview(pluginId: string, input: PutMyPluginReview, context: PluginReviewRequestContext) {
-    return parsePutMyPluginReviewResponse(await this.reviewRequest(pluginId, '/mine', 'PUT', context, parsePutMyPluginReview(input)));
+    const draft = parsePutMyPluginReview(input);
+    let admitted = false;
+    const guarded = { ...context, assertCurrent: () => context.assertCurrent(), dispatched() { admitted = true; } };
+    try {
+      return parsePutMyPluginReviewResponse(await this.reviewRequest(pluginId, '/mine', 'PUT', guarded, draft));
+    } catch (error) {
+      context.assertCurrent();
+      if (!admitted || httpStatus(error)) throw error;
+      const { review } = await this.myReview(pluginId, context);
+      if (!review || review.version !== draft.installedVersion || review.text !== draft.text ||
+          review.stars !== draft.stars || review.anonymous !== draft.anonymous) throw error;
+      const { summary } = await this.reviews(pluginId, null, context);
+      context.assertCurrent();
+      return { review, summary };
+    }
   }
   async deleteMyReview(pluginId: string, context: PluginReviewRequestContext): Promise<void> {
     await this.reviewRequest(pluginId, '/mine', 'DELETE', context);
@@ -298,7 +369,7 @@ export class PluginMarketApi {
   private async readCatalogPage(options: { scope?: PluginScope | 'all'; query?: string; limit?: number;
     cursor?: string | null; counts?: boolean; sort?: string; filter?: PluginCatalogPage['filterApplied'] }): Promise<PluginCatalogRead> {
     const search = new URLSearchParams({ scope: options.scope ?? 'all', limit: String(options.limit ?? 12),
-      counts: String(options.counts !== false), usage: 'none' });
+      counts: String(options.counts !== false), usage: 'none', organizationAdopted: 'include', usageMetric: 'calls-v3' });
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
     if (options.sort) search.set('sort', options.sort);
@@ -310,6 +381,7 @@ export class PluginMarketApi {
       } : {}),
     });
     const page = parsePluginCatalogPage(response, this.objectUrlOptions());
+    for (const plugin of page.plugins) delete plugin.usageStatistics;
     if (page.filterApplied !== undefined && page.filterApplied !== options.filter)
       throw new PluginProtocolError('Catalog filter acknowledgement does not match the request');
     if (!options.sort) return page;
@@ -317,7 +389,9 @@ export class PluginMarketApi {
     const metric = sortFields.sorts?.find(option => option.key === sortFields.sort)?.metric;
     if (!metric) return { ...page, ...sortFields };
     const { plugins: rawPlugins } = response as { plugins: Array<{ sortValue?: unknown }> };
+    const callsConfirmed = (response as { usageMetric?: unknown }).usageMetric === 'calls-v3';
     const plugins = page.plugins.map((plugin, index) => {
+      if (sortFields.sort === 'trending' && (!callsConfirmed || plugin.scope === 'personal')) return plugin;
       const sortValue = parsePluginMarketSortValue(rawPlugins[index]?.sortValue, metric.kind);
       return sortValue === undefined ? plugin : { ...plugin, sortValue };
     });
@@ -455,6 +529,7 @@ export class PluginMarketApi {
       for (const plugin of response.plugins) {
         if (seen.has(plugin.id)) continue;
         seen.add(plugin.id);
+        delete plugin.usageStatistics;
         plugins.push(plugin);
       }
       for (const removal of response.removals) {
@@ -512,6 +587,7 @@ export class PluginMarketApi {
     options?: { readmeLocale?: string; includeUpdates?: boolean; usage?: 'none' | 'week' },
   ): Promise<GetPluginResponse['plugin'] & { updates?: PluginMarketUpdate[] }> {
     const search = new URLSearchParams({ usage: options?.usage ?? 'none' });
+    if (options?.usage === 'week') search.set('usageMetric', 'calls-v3');
     if (options?.readmeLocale) search.set('readmeLocale', options.readmeLocale);
     if (options?.includeUpdates) search.set('includeUpdates', 'true');
     const response = await this.fetchWithRateLimit<unknown>(
@@ -519,9 +595,17 @@ export class PluginMarketApi {
       this.requestOptions(),
     );
     const { plugin } = parseGetPluginResponse(response, this.objectUrlOptions());
-    if (!options?.includeUpdates) return plugin;
+    if (options?.usage === 'week' && (response as { usageMetric?: unknown }).usageMetric !== 'calls-v3') {
+      delete plugin.usageStatistics;
+    }
+    const manifestWhenToUse = plugin.currentRelease.manifest.whenToUse
+      ?.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+      .trim();
+    const whenToUse = plugin.whenToUse ?? manifestWhenToUse;
+    const detail = whenToUse && whenToUse.length <= GHOST_MANIFEST_SUMMARY_MAX_CHARS ? { ...plugin, whenToUse } : plugin;
+    if (!options?.includeUpdates) return detail;
     const { updates } = response as { updates?: unknown };
-    return { ...plugin, updates: parsePluginUpdates(updates) };
+    return { ...detail, updates: parsePluginUpdates(updates) };
   }
 
   async download(
@@ -542,7 +626,7 @@ export class PluginMarketApi {
       ...this.requestOptions(),
       token: context.token,
       signal: context.signal,
-      timeoutMs: 5_000,
+      timeoutMs: context.timeoutMs ?? 5_000,
       skipAutoRefresh: true,
       skipSessionInvalidation: true,
       redirect: 'error',
@@ -568,9 +652,11 @@ export class PluginMarketApi {
           if (httpStatus(error) === 404) return undefined;
           if (this.usageProbe === entry) this.usageProbe = undefined;
           throw error;
+        }).then(capabilities => {
+          entry.expiresAt = this.now() + (capabilities?.batchUsageVersion === 1 ? BATCH_USAGE_MEMO_MS : LEGACY_SERVER_MEMO_MS);
+          return capabilities;
         }).finally(() => {
           entry.settled = true;
-          entry.expiresAt = this.now() + LEGACY_SERVER_MEMO_MS;
         }),
       };
       void entry.pending.catch(() => {});
@@ -633,19 +719,7 @@ export class PluginMarketApi {
     context: UsageRequestContext,
     format: PluginUsageBucketFormat = PLUGIN_USAGE_BUCKET_FORMAT,
   ) {
-    const payload = buckets.map(bucket => {
-      const { eventId, releaseId, bucketStart, count } = bucket;
-      const base = { eventId, releaseId, bucketStart, count };
-      if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
-      const { kind, source, failedCount } = bucket as PluginUsageBucketV2;
-      if (!PLUGIN_USAGE_KINDS.includes(kind) || !PLUGIN_USAGE_SOURCES.includes(source))
-        throw new Error('Invalid plugin usage bucket dimensions');
-      if (failedCount !== undefined && (
-        (kind !== 'tool' && kind !== 'execution') ||
-        !Number.isSafeInteger(failedCount) || failedCount < 0 || failedCount > count
-      )) throw new Error('Invalid plugin usage failure count');
-      return { ...base, kind, source, ...(failedCount !== undefined ? { failedCount } : {}) };
-    });
+    const payload = buckets.map(bucket => usageBucketPayload(bucket, format));
     const response = await this.fetcher<unknown>(
       `/api/plugins/${encodeURIComponent(pluginId)}/usage-buckets`,
       {
@@ -661,14 +735,33 @@ export class PluginMarketApi {
     return parsePluginUsageBucketAck(response, buckets, format);
   }
 
-  async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
-    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource }) => {
-      const identity = { eventId, pluginId, releaseId, day };
-      if (kind !== 'install') return { ...identity, kind };
-      if (!PLUGIN_INSTALL_SOURCES.includes(installSource))
-        throw new Error('Invalid plugin install source');
-      return { ...identity, kind, installSource };
+  invalidateUsageCapabilities(context: UsageCapabilityContext): void {
+    if (this.usageProbe?.key === JSON.stringify([context.ownerScope, context.serverRoot])) {
+      this.usageProbe = undefined;
+    }
+  }
+
+  async reportUsageBatch(batch: PluginUsageBatch, context: UsageRequestContext) {
+    const { format, family } = batch;
+    const items = family === 'usage'
+      ? batch.items.map(row => ({ pluginId: row.pluginId, firstAt: row.firstAt, ...usageBucketPayload(row, PLUGIN_USAGE_BUCKET_FORMAT_V2) }))
+      : batch.items.map(row => ({ eventId: row.eventId, pluginId: row.pluginId, releaseId: row.releaseId,
+        occurredAt: row.occurredAt, ...operationPayload(row) }));
+    const response = await this.fetcher<unknown>('/api/plugins/usage/batch', {
+      ...this.usageRequestOptions(context),
+      method: 'POST',
+      bodyFactory: () => {
+        context.assertCurrent();
+        return { format, family, items };
+      },
     });
+    context.assertCurrent();
+    return parsePluginUsageBatchAck(response, batch);
+  }
+
+  async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
+    const payload = events.map(row => ({ eventId: row.eventId, pluginId: row.pluginId, releaseId: row.releaseId,
+      day: row.day, ...operationPayload(row) }));
     const response = await this.fetcher<unknown>('/api/plugins/usage/operations', {
       ...this.usageRequestOptions(context),
       method: 'POST',

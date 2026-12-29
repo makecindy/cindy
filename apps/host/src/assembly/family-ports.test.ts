@@ -4,15 +4,20 @@ import { createHostAssemblyContext, type HostAssemblySources } from './context.t
 
 test('context construction and repeated access preserve each family source read', () => {
   const reads: string[] = [];
-  const eager = ['profileDir', 'backgroundTaskControl', 'github', 'goal', 'imBindings', 'ownerLocationResets'] as const;
+  const eager = ['profileDir', 'backgroundTaskControl', 'captureDeviceOps', 'captureTaskSharing', 'chatEmbedding', 'deviceTerminal', 'github', 'goal', 'imBindings', 'mediaAdmission',
+    'mediaRuntime', 'messageTurn', 'officialFeishuSettings', 'ownerLocationResets', 'personalIm', 'sessionStop', 'sshManagement'] as const;
   const values = Object.fromEntries(eager.map(key => [key, { key }]));
   const sources = new Proxy({} as HostAssemblySources, {
     get(_target, key: string) { reads.push(key); return values[key]; },
   });
   const ctx = createHostAssemblyContext(sources);
   assert.deepEqual(reads.splice(0), eager);
-  for (const key of eager) assert.equal(ctx[key], values[key]);
-  for (const key of ['agentBinaries', 'auxiliaryModels', 'billing', 'botResources', 'claudeOAuth', 'learn', 'ownerIngress',
+  for (const key of eager) {
+    assert.equal(ctx[key], values[key]);
+    assert.equal(ctx[key], values[key]);
+  }
+  assert.deepEqual(reads, []);
+  for (const key of ['agentBinaries', 'auxiliaryModels', 'billing', 'botResources', 'claudeOAuth', 'groupMessageEditor', 'learn', 'ownerIngress',
     'pluginAuthor', 'profile', 'providerCatalog', 'providerCustom', 'subscriptionPoolQuota'] as const) {
     void ctx[key];
     void ctx[key];
@@ -29,4 +34,6 @@ test('context construction and repeated access preserve each family source read'
 test('two families cannot register the same port', () => {
   const families = ['first', 'second'].map(family => ({ family, ports: { github: 'eager' as const } }));
   assert.throws(() => createHostAssemblyContext({} as HostAssemblySources, families), /github is wired twice.*second/);
+  const sharingFamilies = ['first', 'second'].map(family => ({ family, ports: { captureTaskSharing: 'eager' as const } }));
+  assert.throws(() => createHostAssemblyContext({} as HostAssemblySources, sharingFamilies), /captureTaskSharing is wired twice.*second/);
 });

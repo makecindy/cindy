@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 
 import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, makerChatStore } from '@/lib/makerChatStore';
 import { sharedTaskRecoveryError, sharedTaskRecoveryFor } from '../../shared/sharedTaskRecovery';
@@ -6,6 +7,37 @@ import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
+  it.each(['', "Error invoking remote method 'maker:input:enqueue': Error: [IPC_ERROR] LAZY_CREATE_FAILED: "])(
+    'keeps an owner limit on the refused send and accepts one manual send after recovery (%s)', async prefix => {
+      const raw = prefix + '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.';
+      const id = prefix ? 'owner-limit-wrapped' : 'owner-limit-direct';
+      const enqueue = vi.fn().mockRejectedValueOnce(new Error(raw));
+      vi.stubGlobal('window', { dispatchEvent: vi.fn(), electronAPI: { maker: { input: { enqueue },
+        autoTitle: vi.fn().mockResolvedValue({ applied: true, done: true }) } } });
+      try {
+        const send = () => makerChatStore.sendMessage(id, 'hello', 'test-model', 'medium', 'auto', '/test');
+        expect(await send()).toBe(false);
+        expect(makerChatStore.getSnapshot(id).error).toBe(raw);
+        expect(decodeRemoteErrorMessage(raw)).toBe(i18n.t('chat.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'));
+        expect(sharedTaskRecoveryFor(raw, 'share:provider')).toBeUndefined();
+        expect(enqueue).toHaveBeenCalledOnce();
+        enqueue.mockResolvedValueOnce({ sessionId: id, pendingQueue: [], queuePaused: false, error: null });
+        expect(await send()).toBe(true);
+        expect(makerChatStore.getSnapshot(id).error).toBeFalsy();
+        expect(enqueue).toHaveBeenCalledTimes(2);
+      } finally { vi.unstubAllGlobals(); }
+    },
+  );
+
+  it('keeps the member token pause distinct from provider quota recovery', () => {
+    const raw = '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.';
+    const banner = remoteErrorMessageForBanner(new Error(raw));
+    expect(sharedTaskRecoveryFor(banner, 'share:provider')).toBeUndefined();
+    expect(banner).toBe(raw);
+    expect(sharedTaskRecoveryFor('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] Provider usage limit reached', 'share:provider')).toBeUndefined();
+    expect(sharedTaskRecoveryFor('Provider usage limit reached', 'share:provider')).toBe('budget');
+  });
+
   it.each(['TIMEOUT', 'LINK_BUSY', 'UNRESPONSIVE'])('retains remote %s through an enqueue rejection without replay', async cause => {
     const code = `REMOTE_AGENT_${cause}`;
     const raw = `LAZY_CREATE_FAILED: [${code}] transport diagnostic`;
@@ -21,18 +53,20 @@ describe('decodeRemoteErrorMessage', () => {
       expect(enqueue).toHaveBeenCalledOnce();
     } finally { vi.unstubAllGlobals(); }
   });
-  it('preserves subscription guidance through the actual enqueue rejection', async () => {
-    const raw = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1900000000000';
+  it.each(['bound account', 'plugin cooldown'])('preserves %s guidance through the actual enqueue rejection', async scenario => {
+    const raw = 'LAZY_CREATE_FAILED: ' + (scenario === 'bound account'
+      ? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1900000000000' : pluginPoolUnavailableMessage('cooling', 1900000000000));
     const enqueue = vi.fn().mockRejectedValue(new Error(raw));
     vi.stubGlobal('window', { dispatchEvent: vi.fn(), electronAPI: { maker: { input: { enqueue },
       autoTitle: vi.fn().mockResolvedValue({ applied: true, done: true }) } } });
     try {
-      const id = 'local-task-subscription-reject';
+      const id = `local-task-subscription-reject-${scenario}`;
       expect(await makerChatStore.sendMessage(id, 'continue', 'test-model', 'medium', 'auto', '/test')).toBe(false);
       expect(makerChatStore.getSnapshot(id).error).toBe(raw);
-      expect(decodeRemoteErrorMessage(raw)).toBe(i18n.t('chat.subscriptionAccountError.limitedUntil', {
-        resetAt: new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000),
-      }));
+      const resetAt = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000);
+      expect(decodeRemoteErrorMessage(raw)).toBe(scenario === 'bound account'
+        ? i18n.t('chat.subscriptionAccountError.limitedUntil', { resetAt })
+        : i18n.t('chat.subscriptionAccountError.poolCooling') + ' ' + i18n.t('chat.subscriptionAccountError.poolRetryUntil', { resetAt }));
     } finally { vi.unstubAllGlobals(); }
   });
 

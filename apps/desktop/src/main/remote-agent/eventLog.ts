@@ -124,6 +124,10 @@ export class LineSplitter {
 
   constructor(private readonly maxLineBytes: number) {}
 
+  copyBufferedBytes(maxBytes: number): Buffer | null {
+    return this.pendingBytes > maxBytes ? null : Buffer.concat(this.pending, this.pendingBytes);
+  }
+
   push(data: Buffer): string[] {
     const lines: string[] = [];
     let start = 0;

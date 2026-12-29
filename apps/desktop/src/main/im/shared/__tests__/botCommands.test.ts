@@ -51,8 +51,8 @@ describe('bot command registry', () => {
       'Create a new session',
       '创建新任务',
       '建立新任務',
-      '新しいセッションを作成',
-      '새 세션 만들기',
+      '新しいタスクを作成',
+      '새 작업 만들기',
     ]);
   });
 

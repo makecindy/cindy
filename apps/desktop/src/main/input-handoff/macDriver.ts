@@ -2,9 +2,11 @@ import { execFile, spawn } from 'node:child_process';
 import { nativeImage } from 'electron';
 import { promisify } from 'node:util';
 import {
+  forgetDesktopInputChecks,
   readDesktopInputPermission,
   resolveDesktopInputBinary,
 } from '../remote-desktop/inputHost.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import type {
   FoundQr,
   NativeActRequest,
@@ -76,7 +78,7 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number): P
       }
     });
     child.stdin.on('error', () => undefined);
-    child.stdin.write(`${JSON.stringify(request)}\n`);
+    child.stdin.write(encodeNativeJsonLine(request));
   });
 }
 
@@ -134,19 +136,27 @@ export async function readPictureQr(
 }
 
 export async function isSecureInputTarget(target: { pid: number; point?: { x: number; y: number } }): Promise<boolean> {
-  if (process.platform !== 'darwin' || !Number.isSafeInteger(target.pid) || target.pid <= 0) return false;
+  if (process.platform !== 'darwin') return false;
+  if (!Number.isSafeInteger(target.pid) || target.pid <= 0) throw new Error('INPUT_HANDOFF_SECURE_PROBE_INVALID_PID');
   const point = target.point && Number.isFinite(target.point.x) && Number.isFinite(target.point.y)
     ? [target.point.x, target.point.y] : undefined;
-  try {
-    const result = (await runHelper({ op: 'secure', pid: target.pid, ...(point ? { point } : {}) }, 3000)) as { secure?: unknown };
-    return result?.secure === true;
-  } catch {
-    return false;
+  const result = await runHelper({ op: 'secure', pid: target.pid, ...(point ? { point } : {}) }, 3000);
+  if (result && typeof result === 'object') {
+    if ('error' in result) {
+      if (isWindowCaptureError(result.error)) throw new Error(`INPUT_HANDOFF_SECURE_PROBE_FAILED: ${result.error}`);
+    } else if ('secure' in result && typeof result.secure === 'boolean') {
+      return result.secure;
+    }
   }
+  throw new Error('INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE');
+}
+
+function isWindowCaptureError(error: unknown): error is WindowCaptureError {
+  return error === 'permission' || error === 'unavailable' || error === 'target_gone' || error === 'locked';
 }
 
 function captureError(error: unknown): WindowCaptureError {
-  return error === 'target_gone' || error === 'permission' || error === 'locked' ? error : 'unavailable';
+  return isWindowCaptureError(error) ? error : 'unavailable';
 }
 
 async function windowIdAt(pid: number, frame: number[], windowId?: number): Promise<number | { error: WindowCaptureError }> {
@@ -183,7 +193,12 @@ export function createMacHandoffDriver(): HandoffDriver {
     },
     async requestPermission() {
       const binary = await resolveDesktopInputBinary();
-      await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024 }).catch(() => undefined);
+      forgetDesktopInputChecks();
+      try {
+        await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024 }).catch(() => undefined);
+      } finally {
+        forgetDesktopInputChecks();
+      }
     },
     async windows(options) {
       const result = (await runHelper({

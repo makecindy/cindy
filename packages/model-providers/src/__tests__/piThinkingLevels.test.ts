@@ -23,6 +23,6 @@ describe('Pi sparse thinking level maps', () => {
   it('retains medium in the actual pinned Terra catalog', () => {
     const model = piNativeCatalogModels('openai-codex').find((m) => m.id === 'gpt-5.6-terra');
     expect(model?.efforts).toContain('medium');
-    expect(model?.defaultEffort).toBe('medium');
+    expect(model?.defaultEffort).toBe('high');
   });
 });

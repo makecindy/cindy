@@ -1,3 +1,8 @@
+import { Lexer } from 'marked';
+import type { Nodes } from 'mdast';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import type { ChatMessage, SessionChatState } from '@/lib/makerChatStore';
 import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTextBuffer';
 
@@ -97,14 +102,62 @@ export class VoiceReplyTracker {
   }
 }
 
+function stripInlineHtml(text: string): string {
+  const { tag, autolink } = Lexer.rules.inline.normal;
+  let result = '';
+  let start = 0;
+  for (let at = text.indexOf('<'); at !== -1; at = text.indexOf('<', at + 1)) {
+    const tail = text.slice(at);
+    const match = tag.exec(tail) ?? autolink.exec(tail);
+    if (!match) continue;
+    result += text.slice(start, at);
+    start = at + match[0].length;
+    at = start - 1;
+  }
+  return result + text.slice(start);
+}
+
+const speechParser = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).freeze();
+
+function stripSpeechMarkup(text: string): string {
+  if (!text.includes('<')) return text;
+  if (!text.includes('`') && !text.includes('~~~') && !text.includes('[')) return stripInlineHtml(text);
+  let result = '';
+  let start = 0;
+  function omit(from: number, to: number) {
+    result += stripInlineHtml(text.slice(start, from));
+    start = to;
+  }
+  function read(node: Nodes) {
+    const from = node.position?.start.offset;
+    const to = node.position?.end.offset;
+    if (from === undefined || to === undefined) return;
+    if (node.type === 'inlineCode') {
+      omit(from, to);
+      result += text.slice(from, to);
+    } else if (node.type === 'image' || node.type === 'imageReference' || node.type === 'definition') {
+      omit(from, to);
+    } else if (node.type === 'code' && (text.startsWith('```', from) || text.startsWith('~~~', from))) {
+      omit(from, to);
+    } else if ((node.type === 'link' || node.type === 'linkReference') && text[from] === '[') {
+      omit(from, from + 1);
+      node.children.forEach(read);
+      omit(node.children.at(-1)?.position?.end.offset ?? from + 1, to);
+    } else if ('children' in node) {
+      node.children.forEach(read);
+    }
+  }
+  read(speechParser.parse(text));
+  return result + stripInlineHtml(text.slice(start));
+}
+
 export function speechText(markdown: string): string {
-  return markdown
+  return stripSpeechMarkup(markdown)
     .replace(/```[^]*?```|~~~[^]*?~~~/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/<[^>]+>/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
-    .replace(/[`*_~]/g, '')
+    .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/\s+/g, ' ')
     .trim();

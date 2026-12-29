@@ -7,6 +7,7 @@ import {
 
 const base = {
   collabEnabled: true,
+  suppressPassiveReveal: false,
   ownsRoute: true,
   isCompactRail: false,
   hasExplicitReveal: false,
@@ -14,6 +15,15 @@ const base = {
 };
 
 describe('orca passive workers reveal decisions', () => {
+  it('keeps the sidebar closed for a backgrounded remote team on both identity paths', () => {
+    const background = { ...base, suppressPassiveReveal: true };
+    expect(shouldRevealOrcaWorkersBeforeFirstPaint({
+      ...background,
+      hasSynchronousSessionIdentity: true,
+    })).toBe(false);
+    expect(shouldRevealOrcaWorkersAfterPaint(background)).toBe(false);
+  });
+
   it('opens before first paint only when sync identity is available and the session has no collapsed record', () => {
     expect(
       shouldRevealOrcaWorkersBeforeFirstPaint({

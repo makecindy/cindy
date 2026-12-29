@@ -6,12 +6,13 @@ import {
   modelGroupCandidateKey,
   modelGroupsConfigForRemote,
   normalizeModelGroupsConfig,
+  resolveModelGroupCandidateEffort,
   type ModelGroupCandidate,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
-import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
+import { augmentRouteWithSameAccountRemoteFailovers, effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
@@ -1294,4 +1295,116 @@ it('applies autoName overrides to automatic smart providers and expanded childre
   const defaultRoute = reverted.sourceRoutes?.find((r) => r.id === 'auto:openai');
   expect(defaultRoute).toMatchObject({ id: 'auto:openai', name: 'OpenAI', auto: true });
   expect(defaultRoute?.customName).toBeUndefined();
+});
+
+it('propagates autoReservePercent and manual source route reservePercent onto expanded children and remote payloads', () => {
+  const views = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const out = effective({
+    routes: [],
+    autoReservePercent: { 'auto:openai': 15 },
+    sourceRoutes: [{
+      id: 'sr-manual',
+      name: 'Manual OpenAI',
+      strategy: 'order',
+      reservePercent: 20,
+      sources: [{ providerId: 'openai' }],
+    }],
+  }, views);
+  expect(out.sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+  expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === 15)).toBe(true);
+  expect(childrenOf(out, 'sr-manual').every((child) => child.reservePercent === 20)).toBe(true);
+  expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+});
+
+it('applies autoEffort to an automatic provider route and its expanded models, and keeps explicit task effort above it', async () => {
+  const baseViews = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const views = baseViews.map((item) => ({
+    ...item,
+    models: { codex: item.models.codex!.map((model) => ({ ...model, efforts: ['high', 'max'] as ('high' | 'max')[], defaultEffort: 'high' })) },
+  })) as ProviderView[];
+  const stored = normalizeModelGroupsConfig({ routes: [], autoEffort: { 'auto:openai': 'max', 'auto:ultra': 'ultra', 'manual:bad': 'high' } });
+  expect(stored.autoEffort).toEqual({ 'auto:openai': 'max' });
+  const out = effective(stored, views);
+  expect(out.sourceRoutes?.find((r) => r.id === 'auto:openai')?.effort).toBe('max');
+  expect(childrenOf(out, 'auto:openai').every((child) => child.effort === 'max')).toBe(true);
+  expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.effort).toBe('max');
+
+  const plain = effective({ routes: [] }, views);
+  expect(plain.sourceRoutes?.find((r) => r.id === 'auto:openai')?.effort).toBeUndefined();
+  expect(childrenOf(plain, 'auto:openai').every((child) => child.effort === undefined)).toBe(true);
+
+  const child = childrenOf(out, 'auto:openai')[0];
+  const candidate = child.candidates[0];
+  const supported = ['low', 'medium', 'high', 'max'];
+  expect(resolveModelGroupCandidateEffort(child, candidate, supported, { effort: 'high', taskEffort: true })).toBe('high');
+  expect(resolveModelGroupCandidateEffort(child, candidate, supported, { effort: 'high' })).toBe('max');
+
+  const resolver = createModelGroupResolver({
+    config: () => out,
+    views: async () => views,
+    agents: () => AGENTS,
+    harnessInstalled: async () => true,
+    quotaWindows: async () => new Map(),
+    scope: () => 'owner',
+    now: () => 1_000_000,
+  });
+  const selected = { type: 'route' as const, id: child.id };
+  await expect(resolver.resolve({ selection: selected })).resolves.toMatchObject({ outcome: 'routed', route: { effort: 'max' } });
+  await expect(resolver.resolve({ selection: selected, context: { effort: 'high', taskEffort: true } }))
+    .resolves.toMatchObject({ outcome: 'routed', route: { effort: 'high' } });
+  const cleared = await createModelGroupResolver({
+    config: () => plain,
+    views: async () => views,
+    agents: () => AGENTS,
+    harnessInstalled: async () => true,
+    quotaWindows: async () => new Map(),
+    scope: () => 'owner',
+    now: () => 1_000_000,
+  }).resolve({ selection: selected });
+  expect(cleared.outcome).toBe('routed');
+  expect(cleared.outcome === 'routed' ? cleared.route.effort : 'unrouted').toBeUndefined();
+});
+
+it('skips disabled local candidates when expanding same-account remote failovers', () => {
+  const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+  });
+  const remoteOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], {
+    auth: { method: 'oauth' },
+    subscriptionAccountPool: 'openai',
+    subscriptionAccountKeys: ['acct-1'],
+    remoteInvocationEnabled: true,
+  });
+  const catalog = {
+    views: [localOpenAi],
+    agents: AGENTS,
+    remote: new Map([['studio', [remoteOpenAi]]]),
+    localAccounts: new Map([['openai', [{ id: 'a1', label: 'a1', accountKey: 'acct-1', usable: true }]]]),
+    available: () => true,
+  };
+  const disabledOnly = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-off',
+    name: 'Manual Off',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna', off: true }],
+  }, catalog);
+  expect(disabledOnly.route.candidates).toHaveLength(1);
+  expect(disabledOnly.failoverCovers.size).toBe(0);
+
+  const enabled = augmentRouteWithSameAccountRemoteFailovers({
+    id: 'manual-on',
+    name: 'Manual On',
+    strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6-luna' }],
+  }, catalog);
+  expect(enabled.route.candidates).toHaveLength(2);
+  expect(enabled.route.candidates[1]).toMatchObject({ agentDeviceId: 'studio', providerId: 'openai', tier: 'fallback' });
 });

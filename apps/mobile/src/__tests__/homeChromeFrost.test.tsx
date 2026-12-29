@@ -3,7 +3,7 @@ import { render, cleanup } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HomeChromeFrost } from '@/session/HomeChromeFrost';
 import { palettes, type ThemeMode } from '@/theme/tokens';
-import { AppWallpaperContext, WallpaperContext, useAppWallpaper, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
+import { AppWallpaperContext, WallpaperContext, useAppWallpaper, type WallpaperId } from '@/theme/wallpaper';
 
 const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ mode: theme.mode, colors: palettes[theme.mode] }) }));
@@ -42,8 +42,7 @@ it.each(['dark', 'light'] as const)('protects the Android home selector at the t
         expect(view.container.querySelector('[data-blur="50"]')?.getAttribute('data-overlay')).toBe(palettes[mode].surfaceTranslucent);
       } else {
         expect(view.container.querySelector('[data-blur]')).toBeNull();
-        expect(view.container.querySelector('[data-fill]')?.getAttribute('data-fill')).toBe(
-          wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+        expect(view.container.querySelector('[data-fill]')).toBeNull();
       }
     }
     view.rerender(<HomeBar selected="none" embedded={embedded} visible={false} />);

@@ -11,7 +11,7 @@ const scheduleSource = readFileSync(resolve(__dirname, '..', 'schedule.ts'), 'ut
 describe('schedule provider discovery IPC trust boundary', () => {
   it('gates provider claim and discovery side effects on the trusted caller', () => {
     const start = scheduleSource.indexOf(
-      'ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK',
+      'const preRun = createSchedulePreRunCommands',
     );
     const end = scheduleSource.indexOf(
       '  ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK',
@@ -21,7 +21,8 @@ describe('schedule provider discovery IPC trust boundary', () => {
     expect(end).toBeGreaterThan(start);
     const handler = scheduleSource.slice(start, end);
 
-    expect(handler).toContain('async (event, payload: unknown)');
+    expect(handler).toContain('async listProviders(event)');
+    expect(handler).toContain('ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK, preRun.generate)');
     expect(handler).toContain('isDeviceLinkInvoke() || isTrustedAppRendererEvent(event)');
     expect(handler).toContain('allowSideEffects: trustedCaller');
     expect(handler).toContain('waitForDiscovery: trustedCaller');

@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, type Display } from 'electron';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -34,6 +34,25 @@ export function isLinuxX11SnapshotSupported(
   return LOCAL_X11_DISPLAY_RE.test(env.DISPLAY ?? '');
 }
 
+export interface X11CoordinateMapping {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+export function x11CoordinateMapping(
+  displays: readonly Pick<Display, 'scaleFactor' | 'bounds'>[],
+): X11CoordinateMapping | null {
+  const scale = displays[0]?.scaleFactor;
+  if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
+  if (displays.some((display) => display.scaleFactor !== scale)) return null;
+  return {
+    scale,
+    x: Math.min(...displays.map(({ bounds }) => bounds.x)),
+    y: Math.min(...displays.map(({ bounds }) => bounds.y)),
+  };
+}
+
 function snapshotBinaryName(platform: string = process.platform): string {
   if (platform === 'darwin') return 'cindy-macos-screenshot-snapshot';
   if (platform === 'linux') return 'cindy-linux-screenshot-snapshot';
@@ -62,9 +81,25 @@ export function resetDevSnapshotBinaryCacheForTest(): void {
   devBinary = null;
 }
 
-function cargoCommand(): string {
-  const candidate = path.join(os.homedir(), '.cargo', 'bin', 'cargo.exe');
-  return candidate;
+export function windowsSnapshotCargoTarget(arch: NodeJS.Architecture = process.arch): string {
+  if (arch === 'arm64') return 'aarch64-pc-windows-msvc';
+  if (arch === 'x64') return 'x86_64-pc-windows-msvc';
+  throw new Error(`Unsupported Windows snapshot architecture: ${arch}`);
+}
+
+async function resolveCargoCommand(): Promise<string> {
+  const roots = [process.env.USERPROFILE, os.homedir()].filter(
+    (value, index, array): value is string => Boolean(value) && array.indexOf(value) === index,
+  );
+  for (const root of roots) {
+    const candidate = path.join(root, '.cargo', 'bin', 'cargo.exe');
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+    }
+  }
+  return 'cargo';
 }
 
 async function probeCachedBinary(): Promise<DevCacheProbeResult> {
@@ -79,6 +114,7 @@ async function probeCachedBinary(): Promise<DevCacheProbeResult> {
               path.join(root, 'windows-snapshot', f),
             );
     const digest = createHash('sha256').update(process.arch).update('v1');
+    if (process.platform === 'win32') digest.update(windowsSnapshotCargoTarget());
     for (const file of files) digest.update(await fs.readFile(file));
     const directory = path.join(
       app.getPath('userData'),
@@ -114,18 +150,16 @@ async function compileFromSource(target: DevSourceTarget): Promise<string | null
   if (process.platform === 'darwin') {
     await exec('swiftc', [files[0], '-O', '-o', temporary], { timeout: 180_000 });
   } else {
-    let cargo = cargoCommand();
-    try {
-      await fs.access(cargo);
-    } catch {
-      cargo = 'cargo';
-    }
+    const cargoTarget = windowsSnapshotCargoTarget();
+    const cargo = await resolveCargoCommand();
     await exec(
       cargo,
       [
         'build',
         '--release',
         '--locked',
+        '--target',
+        cargoTarget,
         '--manifest-path',
         path.join(root, 'windows-snapshot', 'Cargo.toml'),
         '--target-dir',
@@ -133,7 +167,10 @@ async function compileFromSource(target: DevSourceTarget): Promise<string | null
       ],
       { timeout: 300_000, windowsHide: true },
     );
-    await fs.copyFile(path.join(directory, 'build', 'release', snapshotBinaryName()), temporary);
+    await fs.copyFile(
+      path.join(directory, 'build', cargoTarget, 'release', snapshotBinaryName()),
+      temporary,
+    );
   }
   await fs.rename(temporary, binary);
   return binary;
@@ -426,9 +463,21 @@ export class SnapshotHelper {
     return insets;
   }
 
-  async capture(rect: RegionRect, edge: number, displayProfile: boolean | 'verify-sdr' = false): Promise<(RegionScreenshotBitmap & { icc?: Uint8Array<ArrayBuffer>; sdrFromHdr?: boolean }) | null> {
-    const response = await this.request({ op: 'frame', ...rect, edge, encoding: 'bgra',
-      ...(displayProfile && { displayProfile: true }), ...(displayProfile === 'verify-sdr' && { verifySdr: true }) }, 1500);
+  async capture(
+    rect: RegionRect,
+    edge: number,
+    displayProfile: boolean | 'verify-sdr' = false,
+    options?: { even?: boolean },
+  ): Promise<(RegionScreenshotBitmap & { icc?: Uint8Array<ArrayBuffer>; sdrFromHdr?: boolean }) | null> {
+    const response = await this.request({
+      op: 'frame',
+      ...rect,
+      edge,
+      encoding: 'bgra',
+      ...(options?.even && { even: true }),
+      ...(displayProfile && { displayProfile: true }),
+      ...(displayProfile === 'verify-sdr' && { verifySdr: true }),
+    }, 1500);
     if (!response) return null;
     if (displayProfile === 'verify-sdr' && response.sdrVerified !== true && response.sdrFromHdr !== true) return null;
     const { width, height } = response;
@@ -445,7 +494,7 @@ export class SnapshotHelper {
       ...(displayProfile && response.sdrFromHdr === true && { sdrFromHdr: true }),
       ...(displayProfile && response.sdrFromHdr !== true && typeof response.icc === 'string' && response.icc.length <= 5592408
         && { icc: new Uint8Array(Buffer.from(response.icc, 'base64')) }),
-      data: bytes.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength
+      data: bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? new Uint8Array(bytes.buffer) : new Uint8Array(bytes),
     };
   }

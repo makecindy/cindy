@@ -6,8 +6,9 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
-import { listBranchCommits, readCommitDiff } from '../commitReader';
-import { runGit } from '../gitRunner';
+import { readBranchDiff, readBranchFileDiff } from '../branchReader';
+import { listBranchCommits, readCommitDiff, readCommitFileDiff } from '../commitReader';
+import { runGit, withGitReviewDispatchCheck } from '../gitRunner';
 import type { ReviewScope } from '../types';
 
 const repos: string[] = [];
@@ -94,6 +95,146 @@ afterAll(async () => {
 });
 
 describe('git-review commitReader', () => {
+  it.each([
+    ['added', 'short'],
+    ['deleted', 'short'],
+    ['added', 'log'],
+    ['deleted', 'diff'],
+  ] as const)('separates a gitlink (%s, %s) from a same-name directory in commit and branch diffs', async (status, format) => {
+    const cwd = await initRepo();
+    await runGit(['config', 'diff.submodule', format], { cwd });
+    await fs.writeFile(path.join(cwd, 'seed.txt'), 'seed\n');
+    const seed = await commitAll(cwd, 'root');
+    const gitlink = async () => {
+      await runGit(['update-index', '--add', '--cacheinfo', '160000,' + seed + ',lib'], { cwd });
+    };
+    const directory = async () => {
+      await fs.mkdir(path.join(cwd, 'lib'));
+      await fs.writeFile(path.join(cwd, 'lib', 'child.txt'), 'child content\n');
+      await runGit(['add', 'lib/child.txt'], { cwd });
+    };
+    await (status === 'deleted' ? gitlink() : directory());
+    await runGit(['commit', '-m', 'before'], { cwd });
+    await runGit(['checkout', '-b', 'feature'], { cwd });
+    await runGit(['rm', '-r', '--cached', 'lib'], { cwd });
+    await (status === 'deleted' ? directory() : gitlink());
+    await runGit(['commit', '-m', 'after'], { cwd });
+    const oid = (await runGit(['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+    const review = scope(cwd, 'feature');
+    for (const { diffs } of [await readCommitDiff(review, oid), await readBranchDiff(review, 'main')]) {
+      const pointer = diffs.find(diff => diff.path === 'lib');
+      expect(pointer).toMatchObject({ status, additions: Number(status === 'added'), deletions: Number(status === 'deleted') });
+      expect(pointer?.rawPatch).toContain('Subproject commit ' + seed);
+      expect(pointer?.rawPatch).not.toContain('child content');
+      expect(diffs.find(diff => diff.path === 'lib/child.txt')?.rawPatch).toContain('child content');
+    }
+  });
+
+  it.each(['log', 'diff'] as const)('keeps standalone submodule pointer changes renderable when diff.submodule=%s', async (format) => {
+    const repoPath = await initRepo();
+    await runGit(['config', 'diff.submodule', format], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'sub-one.txt'), 'one\n');
+    const oldOid = await commitAll(repoPath, 'sub one');
+    await fs.writeFile(path.join(repoPath, 'sub-two.txt'), 'two\n');
+    const newOid = await commitAll(repoPath, 'sub two');
+
+    await runGit(['update-index', '--add', '--cacheinfo', `160000,${oldOid},lib`], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'add pointer'], { cwd: repoPath });
+    const addOid = (await runGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim();
+    const added = (await readCommitDiff(scope(repoPath), addOid)).diffs.find((item) => item.path === 'lib');
+    expect(added).toMatchObject({ status: 'added', additions: 1, deletions: 0 });
+    expect(added?.rawPatch).toContain(`+Subproject commit ${oldOid}`);
+
+    await runGit(['checkout', '-b', 'feature'], { cwd: repoPath });
+    await runGit(['update-index', '--cacheinfo', `160000,${newOid},lib`], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'bump pointer'], { cwd: repoPath });
+    const bumpOid = (await runGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim();
+    const review = scope(repoPath, 'feature');
+
+    const commitDiff = await readCommitDiff(review, bumpOid);
+    const commitFile = await readCommitFileDiff(review, bumpOid, { path: 'lib', oldPath: null });
+    const branchDiff = await readBranchDiff(review, 'main');
+    const branchFile = await readBranchFileDiff(review, 'main', { path: 'lib', oldPath: null });
+
+    for (const diff of [
+      commitDiff.diffs.find((item) => item.path === 'lib'),
+      commitFile.diff,
+      branchDiff.diffs.find((item) => item.path === 'lib'),
+      branchFile,
+    ]) {
+      expect(diff).toMatchObject({ status: 'modified', additions: 1, deletions: 1 });
+      expect(diff?.rawPatch).toContain(`-Subproject commit ${oldOid}`);
+      expect(diff?.rawPatch).toContain(`+Subproject commit ${newOid}`);
+    }
+
+    await runGit(['update-index', '--force-remove', 'lib'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'remove pointer'], { cwd: repoPath });
+    const removeOid = (await runGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim();
+    const removed = (await readCommitDiff(review, removeOid)).diffs.find((item) => item.path === 'lib');
+    expect(removed).toMatchObject({ status: 'deleted', additions: 0, deletions: 1 });
+    expect(removed?.rawPatch).toContain(`-Subproject commit ${newOid}`);
+  });
+
+  it('reads only standalone pointer changes of an initialized submodule with diff.submodule=diff', async () => {
+    const subPath = await initRepo();
+    await fs.writeFile(path.join(subPath, 'f1.txt'), 'inner one\n');
+    await fs.writeFile(path.join(subPath, 'f2.txt'), 'inner two\n');
+    const oldSubOid = await commitAll(subPath, 'sub initial');
+
+    const repoPath = await initRepo();
+    await runGit(['config', 'diff.submodule', 'diff'], { cwd: repoPath });
+    await fs.writeFile(path.join(repoPath, 'root.txt'), 'root\n');
+    await commitAll(repoPath, 'root');
+    await runGit(['-c', 'protocol.file.allow=always', 'submodule', 'add', subPath, 'lib'], { cwd: repoPath });
+    const subWorkDir = path.join(repoPath, 'lib');
+    await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: subWorkDir });
+    await runGit(['config', 'user.name', 'XDT Test'], { cwd: subWorkDir });
+    await runGit(['config', 'commit.gpgsign', 'false'], { cwd: subWorkDir });
+    await commitAll(repoPath, 'add submodule');
+
+    await runGit(['checkout', '-b', 'feature'], { cwd: repoPath });
+    await fs.writeFile(path.join(subWorkDir, 'f1.txt'), 'inner one changed\n');
+    await fs.writeFile(path.join(subWorkDir, 'f2.txt'), 'inner two changed\n');
+    await fs.writeFile(path.join(subWorkDir, 'f3.txt'), 'inner three added\n');
+    await commitAll(subWorkDir, 'modify submodule files');
+    const newSubOid = (await runGit(['rev-parse', 'HEAD'], { cwd: subWorkDir })).stdout.trim();
+    await runGit(['add', 'lib'], { cwd: repoPath });
+    await runGit(['commit', '--no-gpg-sign', '-m', 'bump submodule'], { cwd: repoPath });
+    const bumpOid = (await runGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim();
+    const review = scope(repoPath, 'feature');
+
+    const commitDispatched: string[][] = [];
+    const commitDiff = await withGitReviewDispatchCheck(
+      (_cwd, args) => commitDispatched.push([...args]),
+      () => readCommitDiff(review, bumpOid),
+    );
+    const branchDispatched: string[][] = [];
+    const branchDiff = await withGitReviewDispatchCheck(
+      (_cwd, args) => branchDispatched.push([...args]),
+      () => readBranchDiff(review, 'main'),
+    );
+    const commitFile = await readCommitFileDiff(review, bumpOid, { path: 'lib', oldPath: null });
+    const branchFile = await readBranchFileDiff(review, 'main', { path: 'lib', oldPath: null });
+
+    for (const diff of [
+      commitDiff.diffs.find((item) => item.path === 'lib'),
+      commitFile.diff,
+      branchDiff.diffs.find((item) => item.path === 'lib'),
+      branchFile,
+    ]) {
+      expect(diff).toMatchObject({ status: 'modified', additions: 1, deletions: 1, kind: 'text' });
+      expect(diff?.rawPatch).toContain('diff --git a/lib b/lib');
+      expect(diff?.rawPatch).toContain(`-Subproject commit ${oldSubOid}`);
+      expect(diff?.rawPatch).toContain(`+Subproject commit ${newSubOid}`);
+      expect(diff?.rawPatch).not.toContain('inner one changed');
+      expect(diff?.rawPatch).not.toContain('diff --git a/f1.txt');
+    }
+    for (const dispatched of [commitDispatched, branchDispatched]) {
+      expect(dispatched.filter((args) => args[0] === 'config' && args.includes('diff.submodule'))).toHaveLength(0);
+      expect(dispatched.filter((args) => args[0] === 'diff' && args.includes('--patch-with-raw'))).toHaveLength(1);
+    }
+  });
+
   it('lists branch commits from base..HEAD and reads a normal commit diff against first parent', async () => {
     const repoPath = await initRepo();
     await fs.writeFile(path.join(repoPath, 'note.txt'), 'one\n');

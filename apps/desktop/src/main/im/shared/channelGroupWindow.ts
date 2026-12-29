@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../../localDb/client/current';
 import { hookGroupMessages } from '../../localDb/schema';
@@ -38,6 +38,16 @@ export interface ChannelGroupContextArgs {
   historyMediaToolsAvailable?: boolean;
 }
 
+export interface ChannelGroupRecentMessage {
+  messageId: string;
+  author: string;
+  isBot: boolean;
+  text: string;
+  fileNames: string[];
+  sentAt: number;
+  threadId: string;
+}
+
 export interface ChannelGroupWindow {
   readonly providerPrefix: string;
   providerOf(botId: string): string;
@@ -45,6 +55,12 @@ export interface ChannelGroupWindow {
   buildContextPrefix(args: ChannelGroupContextArgs): Promise<GroupContextAssembly>;
   resetCursors(options?: { clearPersisted?: boolean }): Promise<void>;
   listKnownGroups(botId: string): Promise<Array<{ chatId: string; chatName: string | null }>>;
+  readRecentMessages(args: {
+    botId: string;
+    chatId: string;
+    threadId?: string | null;
+    limit?: number;
+  }): Promise<ChannelGroupRecentMessage[]>;
 }
 
 const neutralizeFenceTags = createFenceNeutralizer(['group_chat_context', 'reply_context']);
@@ -118,6 +134,53 @@ export function createChannelGroupWindow(options: {
         .orderBy(sql`max(${hookGroupMessages.sentAt}) desc`)
         .limit(50);
       return rows.map((r) => ({ chatId: r.chatId, chatName: r.chatName }));
+    },
+    async readRecentMessages(args) {
+      if (!args.botId || !args.chatId) return [];
+      const limit = Math.min(50, Math.max(1, Math.floor(args.limit ?? 20)));
+      const db = getDbClient().drizzle;
+      const filters = [
+        eq(hookGroupMessages.provider, providerOf(args.botId)),
+        eq(hookGroupMessages.chatId, args.chatId),
+      ];
+      if (args.threadId && args.threadId.trim().length > 0) {
+        filters.push(eq(hookGroupMessages.threadId, args.threadId.trim()));
+      }
+      const rows = await db
+        .select({
+          messageId: hookGroupMessages.messageId,
+          author: hookGroupMessages.author,
+          isBot: hookGroupMessages.isBot,
+          text: hookGroupMessages.text,
+          fileNames: hookGroupMessages.fileNames,
+          sentAt: hookGroupMessages.sentAt,
+          threadId: hookGroupMessages.threadId,
+        })
+        .from(hookGroupMessages)
+        .where(and(...filters))
+        .orderBy(desc(hookGroupMessages.sentAt), desc(hookGroupMessages.id))
+        .limit(limit);
+      return rows.reverse().map((row) => {
+        let parsedFiles: string[] = [];
+        if (row.fileNames) {
+          try {
+            const raw = JSON.parse(row.fileNames) as unknown;
+            if (Array.isArray(raw)) {
+              parsedFiles = raw.filter((item): item is string => typeof item === 'string');
+            }
+          } catch {
+          }
+        }
+        return {
+          messageId: row.messageId,
+          author: row.author,
+          isBot: row.isBot === 1,
+          text: row.text,
+          fileNames: parsedFiles,
+          sentAt: row.sentAt,
+          threadId: row.threadId,
+        };
+      });
     },
   };
 }

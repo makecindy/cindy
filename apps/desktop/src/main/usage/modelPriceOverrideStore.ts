@@ -5,12 +5,23 @@ import path from 'node:path';
 import type { AgentKind, ModelRegistry, Provider } from '@cindy/model-providers';
 
 import { modelCostQuote, modelPricingKey } from '../../shared/modelPriceQuote.js';
-import { accountReferencePriceQuote as providerReferencePriceQuote, providerRegistryTariffEndedAt, providerSnapshotReferencePriceQuote } from './accountReferencePrice.js';
+import {
+  DEEPSEEK_TIME_OF_USE_SCHEDULE,
+  isTimeOfUseSchedule,
+} from '../../shared/deepseekTimeOfUse.js';
+import {
+  accountReferencePriceQuote as providerReferencePriceQuote,
+  blocksStaticModelCostFallback,
+  isOfficialDeepSeekDirectTarget,
+  providerRegistryTariffEndedAt,
+  providerSnapshotReferencePriceQuote,
+} from './accountReferencePrice.js';
 import type {
   ModelPriceOverrideDesiredQuote,
   ModelPriceOverrideTarget,
   ModelPriceOverrideValues,
   ModelPriceOverrideView,
+  ModelPriceTimeOfUseOverride,
 } from '../../shared/modelPriceOverride.js';
 import type {
   ModelPriceQuote,
@@ -69,6 +80,57 @@ function normalizeNullablePrice(value: unknown): number | null | undefined {
   return value === null || finiteNonNegative(value) ? value : undefined;
 }
 
+function normalizeTimeOfUse(value: unknown): ModelPriceTimeOfUseOverride | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!isTimeOfUseSchedule(raw.schedule)) return undefined;
+  if (!raw.offPeak || typeof raw.offPeak !== 'object' || Array.isArray(raw.offPeak)) return undefined;
+  const rawOffPeak = raw.offPeak as Record<string, unknown>;
+  if (!finiteNonNegative(rawOffPeak.inputPerMtok) || !finiteNonNegative(rawOffPeak.outputPerMtok)) {
+    return undefined;
+  }
+  const cacheRead = normalizeNullablePrice(rawOffPeak.cacheReadPerMtok);
+  const cacheCreate = normalizeNullablePrice(rawOffPeak.cacheCreatePerMtok);
+  return {
+    schedule: raw.schedule,
+    offPeak: {
+      inputPerMtok: rawOffPeak.inputPerMtok,
+      outputPerMtok: rawOffPeak.outputPerMtok,
+      ...(cacheRead !== undefined ? { cacheReadPerMtok: cacheRead } : {}),
+      ...(cacheCreate !== undefined ? { cacheCreatePerMtok: cacheCreate } : {}),
+    },
+  };
+}
+
+function isValidTimeOfUseRecord(value: unknown): boolean {
+  if (!isSettingsRecord(value)) return false;
+  if (!isTimeOfUseSchedule(value.schedule) || !isSettingsRecord(value.offPeak)) return false;
+  const offPeak = value.offPeak;
+  if (!finiteNonNegative(offPeak.inputPerMtok) || !finiteNonNegative(offPeak.outputPerMtok)) {
+    return false;
+  }
+  for (const field of ['cacheReadPerMtok', 'cacheCreatePerMtok'] as const) {
+    const candidate = offPeak[field];
+    if (candidate !== undefined && candidate !== null && !finiteNonNegative(candidate)) {
+      return false;
+    }
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'schedule' && key !== 'offPeak') return false;
+  }
+  for (const key of Object.keys(offPeak)) {
+    if (
+      key !== 'inputPerMtok' &&
+      key !== 'outputPerMtok' &&
+      key !== 'cacheReadPerMtok' &&
+      key !== 'cacheCreatePerMtok'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizeValues(value: unknown): ModelPriceOverrideValues | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -80,6 +142,8 @@ function normalizeValues(value: unknown): ModelPriceOverrideValues | null {
   const cacheCreate = normalizeNullablePrice(raw.cacheCreatePerMtok);
   if (cacheRead !== undefined) values.cacheReadPerMtok = cacheRead;
   if (cacheCreate !== undefined) values.cacheCreatePerMtok = cacheCreate;
+  const timeOfUse = normalizeTimeOfUse(raw.timeOfUse);
+  if (timeOfUse) values.timeOfUse = timeOfUse;
   return Object.keys(values).length > 0 ? values : null;
 }
 
@@ -216,15 +280,26 @@ function sparseValues(
   desired: ModelPriceOverrideDesiredQuote,
   reference: ComparablePrice | null,
 ): ModelPriceOverrideValues {
-  if (!reference) return { ...desired };
+  const timeOfUse = desired.timeOfUse ? normalizeTimeOfUse(desired.timeOfUse) : undefined;
+  if (!reference) {
+    return {
+      currency: desired.currency,
+      inputPerMtok: desired.inputPerMtok,
+      outputPerMtok: desired.outputPerMtok,
+      ...(desired.cacheReadPerMtok !== undefined ? { cacheReadPerMtok: desired.cacheReadPerMtok } : {}),
+      ...(desired.cacheCreatePerMtok !== undefined ? { cacheCreatePerMtok: desired.cacheCreatePerMtok } : {}),
+      ...(timeOfUse ? { timeOfUse } : {}),
+    };
+  }
   const values: ModelPriceOverrideValues = {};
   const currencyChanged = desired.currency !== reference.currency;
   if (currencyChanged) values.currency = desired.currency;
-  if (currencyChanged) {
+  if (currencyChanged || timeOfUse) {
     values.inputPerMtok = desired.inputPerMtok;
     values.outputPerMtok = desired.outputPerMtok;
     values.cacheReadPerMtok = desired.cacheReadPerMtok ?? null;
     values.cacheCreatePerMtok = desired.cacheCreatePerMtok ?? null;
+    if (timeOfUse) values.timeOfUse = timeOfUse;
     return values;
   }
   if (desired.inputPerMtok !== reference.inputPerMtok) {
@@ -247,6 +322,7 @@ function mergedQuote(
   reference: ModelPriceQuote | undefined,
   values: ModelPriceOverrideValues | undefined,
   baseReference?: ComparablePrice | null,
+  allowTimeOfUse = false,
 ): ModelPriceQuote | undefined {
   if (!values) return reference;
   const savedBaseQuote: ModelPriceQuote | undefined = baseReference
@@ -393,6 +469,24 @@ function mergedQuote(
     else merged.cacheCreate1hPerMtok = band1h;
     return merged;
   });
+  const timeOfUse =
+    allowTimeOfUse && values.timeOfUse
+      ? {
+          schedule: values.timeOfUse.schedule,
+          offPeak: {
+            inputPerMtok: values.timeOfUse.offPeak.inputPerMtok,
+            outputPerMtok: values.timeOfUse.offPeak.outputPerMtok,
+            ...(values.timeOfUse.offPeak.cacheReadPerMtok !== undefined &&
+            values.timeOfUse.offPeak.cacheReadPerMtok !== null
+              ? { cacheReadPerMtok: values.timeOfUse.offPeak.cacheReadPerMtok }
+              : {}),
+            ...(values.timeOfUse.offPeak.cacheCreatePerMtok !== undefined &&
+            values.timeOfUse.offPeak.cacheCreatePerMtok !== null
+              ? { cacheCreatePerMtok: values.timeOfUse.offPeak.cacheCreatePerMtok }
+              : {}),
+          },
+        }
+      : undefined;
   return {
     providerId: target.providerId,
     modelId: target.modelId,
@@ -410,6 +504,7 @@ function mergedQuote(
     ...(mergeReference?.priority && mergeReference.currency === currency
       ? { priority: mergeReference.priority }
       : {}),
+    ...(timeOfUse ? { timeOfUse } : {}),
   };
 }
 
@@ -420,7 +515,8 @@ export function inspectModelPriceOverrides(root: string) {
       if (!isSettingsRecord(record) || !isSettingsRecord(record.values)) throw new Error('invalid price record');
       validateOptionalSettingsFields(record.values, { currency: isCurrency, inputPerMtok: finiteNonNegative,
         outputPerMtok: finiteNonNegative, cacheReadPerMtok: value => value === null || finiteNonNegative(value),
-        cacheCreatePerMtok: value => value === null || finiteNonNegative(value) });
+        cacheCreatePerMtok: value => value === null || finiteNonNegative(value),
+        timeOfUse: isValidTimeOfUseRecord });
     }
     return normalize(raw);
   });
@@ -431,25 +527,61 @@ function readEntries(): Record<string, StoredModelPriceOverride> {
   return store.read().entries;
 }
 
-function currentConnectionReference(
+export function modelPriceOverrideReference(
   target: ModelPriceOverrideTarget,
   registry: ModelRegistry | null | undefined,
   displayedProvider?: Provider,
+  at?: string,
 ): ModelPriceQuote | undefined {
   const { providerId, modelId, agent } = target;
   const provider = displayedProvider ?? getActiveCatalog().providers.find(candidate => candidate.id === providerId);
   const remote = provider
     ? providerSnapshotReferencePriceQuote(provider, modelId, registry, {
-      agent, ...(provider.auth.method === 'oauth' && provider.auth.native ? { officialOnly: true } : {}),
+      agent, at, ...(provider.auth.method === 'oauth' && provider.auth.native ? { officialOnly: true } : {}),
     })
-    : providerReferencePriceQuote(providerId, modelId, registry, { agent });
+    : providerReferencePriceQuote(providerId, modelId, registry, { agent, at });
   if (remote) return remote;
   if (providerId === 'xd' || provider?.source !== 'user') return undefined;
   const model = provider.models[agent]?.find(candidate => candidate.id === modelId);
-  if (!model?.cost || providerRegistryTariffEndedAt(provider, providerId, modelId, registry, undefined, agent)) {
+  if (
+    !model?.cost ||
+    blocksStaticModelCostFallback(provider, model, registry, agent, at) ||
+    providerRegistryTariffEndedAt(provider, providerId, modelId, registry, at, agent)
+  ) {
     return undefined;
   }
   return modelCostQuote(providerId, model);
+}
+
+function resolveOverrideProvider(
+  providerId: string,
+  displayedProvider?: Provider,
+  providers?: readonly Provider[],
+): Provider | undefined {
+  return displayedProvider ?? (providers ?? getActiveCatalog().providers).find(candidate => candidate.id === providerId);
+}
+
+function sameTimeOfUse(
+  quote: ModelPriceQuote['timeOfUse'],
+  desired: ModelPriceOverrideDesiredQuote['timeOfUse'],
+): boolean {
+  const normalizedDesired = desired ? normalizeTimeOfUse(desired) : undefined;
+  if (!quote && !normalizedDesired) return true;
+  if (!quote || !normalizedDesired) return false;
+  return (
+    quote.schedule === normalizedDesired.schedule &&
+    quote.offPeak.inputPerMtok === normalizedDesired.offPeak.inputPerMtok &&
+    quote.offPeak.outputPerMtok === normalizedDesired.offPeak.outputPerMtok &&
+    (quote.offPeak.cacheReadPerMtok ?? null) === (normalizedDesired.offPeak.cacheReadPerMtok ?? null) &&
+    (quote.offPeak.cacheCreatePerMtok ?? null) === (normalizedDesired.offPeak.cacheCreatePerMtok ?? null)
+  );
+}
+
+export class ModelPriceTimeOfUseUnsupportedError extends Error {
+  constructor() {
+    super('Time-of-use pricing is only available for direct DeepSeek API connections');
+    this.name = 'ModelPriceTimeOfUseUnsupportedError';
+  }
 }
 
 export function readModelPriceOverrideView(
@@ -457,9 +589,11 @@ export function readModelPriceOverrideView(
   registry: ModelRegistry | null | undefined,
   displayedProvider?: Provider,
 ): ModelPriceOverrideView {
-  const reference = currentConnectionReference(target, registry, displayedProvider);
+  const provider = resolveOverrideProvider(target.providerId, displayedProvider);
+  const supportsTimeOfUse = isOfficialDeepSeekDirectTarget(provider, target.agent, target.modelId);
+  const reference = modelPriceOverrideReference(target, registry, provider);
   const record = readEntries()[overrideKey(target)];
-  const merged = mergedQuote(target, reference, record?.values, record?.baseReference);
+  const merged = mergedQuote(target, reference, record?.values, record?.baseReference, supportsTimeOfUse);
   return {
     target,
     editable: target.providerId !== 'xd',
@@ -469,6 +603,7 @@ export function readModelPriceOverrideView(
     conflict: Boolean(record && !sameComparable(record.baseReference, comparable(reference))),
     registryUpdatedAt: registry?.updatedAt ?? null,
     allowedCurrencies: getHostModelPriceCurrencies(),
+    ...(supportsTimeOfUse ? { timeOfUseSchedule: DEEPSEEK_TIME_OF_USE_SCHEDULE } : {}),
   };
 }
 
@@ -481,7 +616,11 @@ export function setModelPriceOverride(
   if (target.providerId === 'xd') {
     throw new Error('Cindy AI Gateway pricing cannot be overridden');
   }
-  const reference = currentConnectionReference(target, registry, displayedProvider);
+  const provider = resolveOverrideProvider(target.providerId, displayedProvider);
+  if (desired.timeOfUse && !isOfficialDeepSeekDirectTarget(provider, target.agent, target.modelId)) {
+    throw new ModelPriceTimeOfUseUnsupportedError();
+  }
+  const reference = modelPriceOverrideReference(target, registry, provider);
   const baseReference = comparable(reference);
   const values = sparseValues(desired, baseReference);
   const entries = { ...readEntries() };
@@ -527,14 +666,27 @@ export async function commitHostModelPrices(
     for (const { providerId, agent, modelId, ...values } of entries) {
       if (providerId === 'xd' || !getHostModelPriceCurrencies().includes(values.currency)) throw new Error('Price override unavailable');
       const target = { providerId, agent, modelId };
+      const provider = resolveOverrideProvider(providerId);
+      const supportsTimeOfUse = isOfficialDeepSeekDirectTarget(provider, agent, modelId);
+      if (values.timeOfUse && !supportsTimeOfUse) throw new ModelPriceTimeOfUseUnsupportedError();
       const key = overrideKey(target);
       const previous = current.value.entries[key];
-      const reference = currentConnectionReference(target, registry);
-      const effective = previous && mergedQuote(previous, reference, previous.values, previous.baseReference);
-      const unchanged = effective && (['currency', 'inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok'] as const)
-        .every(field => (effective[field] ?? null) === values[field]);
+      const reference = modelPriceOverrideReference(target, registry, provider);
+      const effective = previous && mergedQuote(previous, reference, previous.values, previous.baseReference, supportsTimeOfUse);
+      const unchanged = effective
+        && (['currency', 'inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheCreatePerMtok'] as const)
+          .every(field => (effective[field] ?? null) === (values[field] ?? null))
+        && sameTimeOfUse(effective.timeOfUse, values.timeOfUse);
+      const storedValues: ModelPriceOverrideValues = {
+        currency: values.currency,
+        inputPerMtok: values.inputPerMtok,
+        outputPerMtok: values.outputPerMtok,
+        ...(values.cacheReadPerMtok !== undefined ? { cacheReadPerMtok: values.cacheReadPerMtok } : {}),
+        ...(values.cacheCreatePerMtok !== undefined ? { cacheCreatePerMtok: values.cacheCreatePerMtok } : {}),
+        ...(values.timeOfUse ? { timeOfUse: normalizeTimeOfUse(values.timeOfUse) } : {}),
+      };
       next[key] = unchanged ? (rawOverrides.entries?.[key] ?? previous) : { ...target,
-        values, baseReference: comparable(reference), updatedAt: new Date().toISOString() };
+        values: storedValues, baseReference: comparable(reference), updatedAt: new Date().toISOString() };
     }
     return entries.length ? { set: { version: STORE_VERSION, entries: next } } : { clear: ['entries', 'version'] };
   }, options);
@@ -580,7 +732,7 @@ export function mergeStoredModelPriceOverride(
 export function applyModelPriceOverrides(
   pricing: ModelPricingCatalog,
   registry: ModelRegistry | null | undefined,
-  options: { at?: string | Date; entries?: ModelPriceOverridesSnapshot } = {},
+  options: { at?: string | Date; entries?: ModelPriceOverridesSnapshot; providers?: readonly Provider[] } = {},
 ): ModelPricingCatalog {
   const next: ModelPricingCatalog = Object.fromEntries(
     Object.entries(pricing).map(([providerId, quotes]) => [
@@ -594,7 +746,9 @@ export function applyModelPriceOverrides(
     const reference = pricing[record.providerId]?.[key] ?? providerReferencePriceQuote(
       record.providerId, record.modelId, registry, { agent: record.agent, at: options.at },
     );
-    const quote = mergedQuote(record, reference, record.values, record.baseReference);
+    const provider = resolveOverrideProvider(record.providerId, undefined, options.providers);
+    const supportsTimeOfUse = isOfficialDeepSeekDirectTarget(provider, record.agent, record.modelId);
+    const quote = mergedQuote(record, reference, record.values, record.baseReference, supportsTimeOfUse);
     if (!quote) continue;
     (next[record.providerId] ??= {})[key] = quote;
   }

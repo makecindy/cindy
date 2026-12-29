@@ -1,9 +1,11 @@
 import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, fsWatchTopic, isSharedTaskPeer, parseFsWatchTopic, parseSharedTaskPeer, isSharedTaskAttachment, type InvokePayload, type InvokeResultPayload, type SharedTaskQueueItem } from '@cindy/device-link';
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
+import { editRuleFolder, isFileEditToolName } from '@cindy/maker-shared/permission-suggestion-scope';
 import { mcpAppOperationSchema } from '../mcp-apps/operations.js';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
+import { sharedTaskWatchAccepts } from './sharedTaskPathScope.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 import { isCindyMemoryToolCall } from '../im/shared/channelToolPolicy.js';
@@ -66,6 +68,7 @@ const sessionReads = new Set([
   'local-db:sessions:get', 'local-db:messages:list', 'local-db:messages:view',
   'local-db:messages:view-intent', 'local-db:messages:work-details',
   'local-db:messages:around', 'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue', 'maker:input:get-projection',
   'maker:session-in-turn', 'maker:session-background-activity',
   'maker:session-background-tasks:list', 'maker:background-task:output-tail', 'maker:get-context-usage',
@@ -117,7 +120,7 @@ function sameJson(left: unknown, right: unknown): boolean {
 function isSafeSessionPermissionUpdate(value: unknown, toolName: string): boolean {
   const update = record(value);
   if (!update || update.destination !== 'session') return false;
-  if (update.type === 'codexSessionApproval') {
+  if (update.type === 'codexSessionApproval' || update.type === 'acpSessionApproval') {
     return Object.keys(update).every((key) => key === 'type' || key === 'destination');
   }
   if (update.type !== 'addRules' || update.behavior !== 'allow' ||
@@ -125,7 +128,9 @@ function isSafeSessionPermissionUpdate(value: unknown, toolName: string): boolea
       !Array.isArray(update.rules) || update.rules.length === 0) return false;
   return update.rules.every((rawRule) => {
     const rule = record(rawRule);
-    return !!rule && typeof rule.toolName === 'string' && rule.toolName === toolName &&
+    return !!rule && typeof rule.toolName === 'string' &&
+      (rule.toolName === toolName ||
+        (rule.toolName === 'Edit' && isFileEditToolName(toolName) && editRuleFolder(rule.ruleContent) !== null)) &&
       Object.keys(rule).every((key) => key === 'toolName' || key === 'ruleContent') &&
       (rule.ruleContent === undefined || typeof rule.ruleContent === 'string');
   });
@@ -250,8 +255,10 @@ export function assertSharedTaskInvoke(
   if (channel === 'device-link:media:fetch') {
     const request = record(args[0]);
     if (args.length !== 1 || !request || typeof request.url !== 'string' ||
-          Object.keys(request).some((key) => !['url', 'skipCache', 'thumbnail', 'prepareOnly', 'metadataOnly'].includes(key)) ||
+          Object.keys(request).some((key) => !['url', 'skipCache', 'thumbnail', 'prepareOnly', 'metadataOnly', 'videoCompat', 'reusable'].includes(key)) ||
         (request.metadataOnly !== undefined && typeof request.metadataOnly !== 'boolean') ||
+        (request.videoCompat !== undefined && request.videoCompat !== 'mp4') ||
+        (request.reusable !== undefined && typeof request.reusable !== 'boolean') ||
         !capture.authorize('attachment.read')) deny();
     return;
   }
@@ -325,7 +332,8 @@ export function captureSharedTaskPush(source: string, channel: string, payload: 
   if (channel === FILE_BROWSER_EVENT_CHANNEL) {
     const workdir = row?.workdir;
     if (typeof workdir !== 'string' || !capture.authorize('file.read') ||
-        !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir))) return null;
+        !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir)) ||
+        !sharedTaskWatchAccepts(sessionId, workdir, row?.relPath)) return null;
     return () => capture.isCurrent() && capture.authorize('file.read');
   }
   if (row?.sessionId !== sessionId) return null;

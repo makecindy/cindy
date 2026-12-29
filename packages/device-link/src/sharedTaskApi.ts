@@ -8,11 +8,15 @@ export type SharedTaskHostCommand =
   | { action: 'invite' | 'close'; sharedTaskId: string }
   | { action: 'remove'; sharedTaskId: string; memberId: string };
 export type SharedTaskAccountCommand =
-  | { action: 'list'; fresh?: true }
+  | { action: 'list'; fresh?: true; includePendingGuests?: true }
   | { action: 'owned'; fresh?: true }
   | { action: 'close'; sharedTaskId?: string; all?: true }
   | { action: 'get' | 'leave'; sharedTaskId: string }
-  | { action: 'join'; invitation: string; displayName: string };
+  | { action: 'join'; invitation: string; displayName: string }
+  | { action: 'settings'; guestDelegation?: boolean };
+export interface SharedTaskSettings {
+  guestDelegation: boolean;
+}
 export interface SharedTaskHostState {
   available: boolean;
   detail: SharedTaskDetail | null;
@@ -23,7 +27,12 @@ export interface SharedTaskListItem extends SharedTaskIdentity {
   revision: number;
   sessionSource?: string | null;
 }
-export type SharedTaskListing = SharedTaskListItem[] & { unavailableSharedTaskIds?: readonly string[]; authorityIncomplete?: true };
+export type SharedTaskListing = SharedTaskListItem[] & {
+  unavailableSharedTaskIds?: readonly string[];
+  authorityIncomplete?: true;
+  pendingGuestPeers?: ReadonlySet<string>;
+};
+export type SharedTaskGuestList = { sharedTasks: SharedTaskListItem[]; pendingGuestPeers: string[] };
 export type SharedTaskOwnedItem = SharedTaskListItem & { local: boolean };
 export interface SharedTaskCloseResult { closed: string[]; failed: { sharedTaskId: string }[] }
 export interface SharedTaskDetail extends SharedTaskSnapshot {
@@ -162,6 +171,9 @@ export function createSharedTaskApi(options: SharedTaskApiOptions) {
         value: Object.freeze(array(value.unavailableSharedTaskIds, 10_000).map(id)), enumerable: false,
       });
       if (value.authorityIncomplete === true) Object.defineProperty(result, 'authorityIncomplete', { value: true, enumerable: false });
+      if (result.authorityIncomplete && value.pendingGuestPeers instanceof Set) Object.defineProperty(result, 'pendingGuestPeers', {
+        value: value.pendingGuestPeers, enumerable: false,
+      });
       return result;
     },
     async get(sharedTaskId: string): Promise<SharedTaskDetail> {

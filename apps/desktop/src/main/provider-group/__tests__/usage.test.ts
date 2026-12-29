@@ -8,6 +8,7 @@ import {
   providerGroupCodexUsageFromReads, providerGroupRebalanceTarget,
   PROVIDER_GROUP_USAGE_MAX_AGE_MS, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot,
+  quotaWindowsScheduleState,
 } from '../usage';
 
 const NOW = 1_000_000;
@@ -179,7 +180,7 @@ describe('provider group quota eligibility', () => {
   it('does not keep blocking a reset window or rank it as unused before fresh data arrives', () => {
     const value = { ...snapshot(20, 100), sevenDay: { utilization: 100, resetsAt: NOW / 1000 } };
     expect(providerGroupUsageState(value, 'opus', NOW))
-      .toEqual({ limited: false, resetAtMs: null, fiveHourTight: false, fiveHourLeft: null, urgency: null, headroom: null, quota: null });
+      .toEqual({ limited: false, resetAtMs: null, fiveHourTight: false, fiveHourLeft: null, minWindowLeft: 80, urgency: null, headroom: null, quota: null });
   });
 
   it('keeps unknown and stale data distinct from low usage', () => {
@@ -273,6 +274,48 @@ describe('received share quota for group ranking', () => {
     expect(providerGroupMemberUsageState({ shareQuota }, 'claude-sonnet-5', NOW)).toMatchObject({
       limited: false, urgency: urgencyOneDayLeft(20),
     });
+  });
+
+  it('tracks tightest remaining live window in minWindowLeft across 5h, 7d, and scoped buckets without reset-soon exemption', () => {
+    const low5hHigh7d = {
+      updatedAt: NOW - 1_000,
+      fiveHour: { utilization: 95, resetsAt: (NOW + 20 * 60_000) / 1000 },
+      sevenDay: { utilization: 30, resetsAt: (NOW + DAY) / 1000 },
+      scoped: [{ modelDisplayName: 'Opus', modelId: null, utilization: 40, resetsAt: (NOW + DAY) / 1000 }],
+    };
+    const state = providerGroupUsageState(low5hHigh7d, 'claude-opus-4-6', NOW);
+    expect(state.headroom).toBe(60);
+    expect(state.fiveHourLeft).toBeNull();
+    expect(state.minWindowLeft).toBe(5);
+  });
+
+  it('treats unknown-span period windows as long cycle windows without suppressing timed weekly urgency', () => {
+    const unknownPeriod = { usedPercent: 95, resetAtMs: NOW + 16 * 3_600_000, windowMs: 0 };
+    const weekly = { usedPercent: 20, resetAtMs: NOW + DAY, windowMs: 7 * DAY };
+    const fiveHour = { usedPercent: 10, resetAtMs: NOW + 2 * 3_600_000, windowMs: 5 * 3_600_000 };
+    const state = quotaWindowsScheduleState([fiveHour, weekly, unknownPeriod], NOW);
+    expect(state.fiveHourTight).toBe(false);
+    expect(state.fiveHourLeft).toBe(90);
+    expect(state.headroom).toBe(5);
+    expect(state.urgency).toEqual(urgencyOneDayLeft(20));
+    expect(state.quota).toEqual(weekly);
+
+    const nullResetMonth = { usedPercent: 30, resetAtMs: null, windowMs: 0 };
+    const withNullResetMonth = quotaWindowsScheduleState([fiveHour, weekly, nullResetMonth], NOW);
+    expect(withNullResetMonth.headroom).toBe(70);
+    expect(withNullResetMonth.urgency).toEqual(urgencyOneDayLeft(20));
+    expect(withNullResetMonth.quota).toEqual(weekly);
+  });
+
+  it('includes exhausted monthly windows in quotaWindowsScheduleState limited and headroom', () => {
+    const rolling = { usedPercent: 1, resetAtMs: NOW + 9 * 60_000, windowMs: 5 * 3_600_000 };
+    const weekly = { usedPercent: 78, resetAtMs: NOW + 70 * 3_600_000, windowMs: 7 * DAY };
+    const monthly = { usedPercent: 100, resetAtMs: NOW + 16 * 3_600_000, windowMs: 0 };
+    const state = quotaWindowsScheduleState([rolling, weekly, monthly], NOW);
+    expect(state.limited).toBe(true);
+    expect(state.resetAtMs).toBe(monthly.resetAtMs);
+    expect(state.headroom).toBe(0);
+    expect(state.fiveHourTight).toBe(false);
   });
 });
 

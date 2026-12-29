@@ -2,306 +2,26 @@ import { assertDesktopImWritable } from '../clientImControl.js';
 import { ipcMain } from 'electron';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
-import { createLogger } from '../../logger';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
-import { throwIpcError } from '../../utils/ipcValidate';
 import { ownerScopedImSecrets } from '../ownerScopedStorage';
-import {
-  BOT_IM_CHANNELS,
-  type BotImAdoptablePersonalBotsPayload,
-  type BotImAdoptPersonalBotInput,
-  type BotImChannel,
-  type BotImConnectionAddInput,
-  type BotImConnectionAddResult,
-  type BotImFeishuService,
-} from '../../../shared/botImConnection';
-import { isBotImChannel } from './botImConnectionStore';
 import {
   SECRET_KEYS_BY_CHANNEL,
   addBotImConnection,
   assertBotImConnectionAddable,
   findBotImConnectionByIdentity,
+  removeBotImConnection,
 } from './botImConnectionRuntime';
-import { clearPersonalChannelChoice, isPersonalChannel, type PersonalChannel } from './personalChannelStore';
+import { clearPersonalChannelChoice } from './personalChannelStore';
+import { createPersonalAdoption } from './botImPersonalAdoptionCore.js';
+export type { BotImPersonalAdoptionDeps, PersonalBotTransport } from './botImPersonalAdoptionCore.js';
 
-const log = createLogger('im:bot-adopt');
-
-export interface PersonalBotTransport {
-  identity(): string | null;
-  isBusy?(): boolean;
-  stop(): Promise<void>;
-  start(): Promise<void>;
-  clear(): Promise<void>;
-}
-
-export interface BotImPersonalAdoptionDeps {
-  isReady(): boolean;
-  personal: Partial<Record<BotImChannel, PersonalBotTransport>>;
-  telegramGroupActivation(): Record<string, 'always' | 'mention'> | undefined;
-  onPersonalChannelCleared?: (channel: PersonalChannel) => void | Promise<void>;
-}
-
-const PERSONAL_KEYS = {
-  telegram: { token: 'telegram-bot-token', owner: 'telegram-owner-user-id' },
-  feishu: {
-    appId: 'feishu_bot_app_id',
-    appSecret: 'feishu_bot_app_secret',
-    service: 'feishu_bot_service',
-    owner: 'feishu_bot_owner_open_id',
-  },
-  wecom: { botId: 'wecom-bot-id', secret: 'wecom-bot-secret', owner: 'wecom-owner-user-id' },
-  dingtalk: {
-    appKey: 'dingtalk-bot-app-key',
-    appSecret: 'dingtalk-bot-app-secret',
-    owner: 'dingtalk-bot-owner-user-id',
-  },
-  discord: { token: 'discord-bot-token', owner: 'discord-owner-user-id' },
-} as const;
-
-const KEPT_PREFERENCE_KEYS = new Set(['feishu_bot_lifecycle_announcement', 'discord-bot-lifecycle-announcement']);
-
-let deps: BotImPersonalAdoptionDeps | null = null;
-let inFlight = false;
+const adoption = createPersonalAdoption({
+  secrets: ownerScopedImSecrets, keys: SECRET_KEYS_BY_CHANNEL, assertWritable: assertDesktopImWritable,
+  activeOwnerScopeKey, isAppSessionBoundaryPending, findBotImConnectionByIdentity,
+  assertBotImConnectionAddable, addBotImConnection, removeBotImConnection, clearPersonalChannelChoice,
+});
+export const { configureBotImPersonalAdoption, listAdoptablePersonalBots, switchPersonalBotReplyTarget, adoptPersonalBot } = adoption;
 let ipcRegistered = false;
-
-export function configureBotImPersonalAdoption(next: BotImPersonalAdoptionDeps): void {
-  deps = next;
-}
-
-function read(key: string): string {
-  return ownerScopedImSecrets.read(key)?.trim() ?? '';
-}
-
-interface PersonalCredentials {
-  input: BotImConnectionAddInput;
-  carriedOwner: string;
-  identityValue: string;
-  service?: BotImFeishuService;
-}
-
-function readPersonalCredentials(channel: BotImChannel, botId: string): PersonalCredentials | null {
-  switch (channel) {
-    case 'imessage': return null;
-    case 'telegram': {
-      const token = read(PERSONAL_KEYS.telegram.token);
-      const ownerUserId = read(PERSONAL_KEYS.telegram.owner);
-      if (!token || !ownerUserId) return null;
-      return { input: { botId, channel, token, ownerUserId }, carriedOwner: '', identityValue: token };
-    }
-    case 'feishu': {
-      const appId = read(PERSONAL_KEYS.feishu.appId);
-      const appSecret = read(PERSONAL_KEYS.feishu.appSecret);
-      if (!appId || !appSecret) return null;
-      const service: BotImFeishuService = read(PERSONAL_KEYS.feishu.service) === 'lark' ? 'lark' : 'feishu';
-      return {
-        input: { botId, channel, appId, appSecret, service },
-        carriedOwner: read(PERSONAL_KEYS.feishu.owner),
-        identityValue: appId,
-        service,
-      };
-    }
-    case 'wecom': {
-      const wecomBotId = read(PERSONAL_KEYS.wecom.botId);
-      const secret = read(PERSONAL_KEYS.wecom.secret);
-      if (!wecomBotId || !secret) return null;
-      return {
-        input: { botId, channel, wecomBotId, secret },
-        carriedOwner: read(PERSONAL_KEYS.wecom.owner),
-        identityValue: wecomBotId,
-      };
-    }
-    case 'dingtalk': {
-      const appKey = read(PERSONAL_KEYS.dingtalk.appKey);
-      const appSecret = read(PERSONAL_KEYS.dingtalk.appSecret);
-      if (!appKey || !appSecret) return null;
-      return {
-        input: { botId, channel, appKey, appSecret },
-        carriedOwner: read(PERSONAL_KEYS.dingtalk.owner),
-        identityValue: appKey,
-      };
-    }
-    case 'discord': {
-      const token = read(PERSONAL_KEYS.discord.token);
-      const ownerUserId = read(PERSONAL_KEYS.discord.owner);
-      if (!token || !ownerUserId) return null;
-      return { input: { botId, channel, token, ownerUserId }, carriedOwner: '', identityValue: token };
-    }
-  }
-}
-
-export function listAdoptablePersonalBots(): BotImAdoptablePersonalBotsPayload {
-  if (!deps?.isReady() || !ownerScopedImSecrets.isAvailable()) return { bots: [] };
-  const bots: BotImAdoptablePersonalBotsPayload['bots'] = [];
-  for (const channel of BOT_IM_CHANNELS) {
-    const credentials = readPersonalCredentials(channel, '');
-    if (!credentials) continue;
-    if (findBotImConnectionByIdentity(channel, credentials.identityValue)) continue;
-    let identity: string | null = null;
-    try {
-      identity = deps.personal[channel]?.identity() ?? null;
-    } catch {
-      identity = null;
-    }
-    bots.push({ channel, identity, ...(credentials.service ? { service: credentials.service } : {}) });
-  }
-  return { bots };
-}
-
-function snapshotPersonalSecrets(channel: BotImChannel): Map<string, string | null> {
-  return new Map(SECRET_KEYS_BY_CHANNEL[channel].map((key) => [key, ownerScopedImSecrets.read(key)]));
-}
-
-function restorePersonalSecrets(snapshot: Map<string, string | null>): void {
-  const { token, owner } = PERSONAL_KEYS.discord;
-  const discordToken = snapshot.get(token);
-  if (discordToken && ownerScopedImSecrets.prepareDiscordBinding) {
-    const receiver = snapshot.get(owner) ?? '';
-    const current = ownerScopedImSecrets.readDiscordBinding?.('');
-    if (current?.token !== discordToken || (current.ownerUserId ?? '') !== receiver) {
-      const commit = ownerScopedImSecrets.prepareDiscordBinding('', discordToken, receiver);
-      if (!commit?.()) log.warn('restore personal Discord binding failed');
-    }
-    snapshot.delete(token);
-    snapshot.delete(owner);
-  }
-  for (const [key, value] of snapshot) {
-    if (value === null) ownerScopedImSecrets.remove(key);
-    else if (!ownerScopedImSecrets.write(key, value)) log.warn(`restore personal bot key ${key} failed`);
-  }
-}
-
-function purgePersonalSecrets(channel: BotImChannel): void {
-  for (const key of SECRET_KEYS_BY_CHANNEL[channel]) {
-    if (!KEPT_PREFERENCE_KEYS.has(key)) ownerScopedImSecrets.remove(key);
-  }
-}
-
-function carriedGroupActivation(channel: BotImChannel): Record<string, 'always'> | undefined {
-  if (channel !== 'telegram') return undefined;
-  const raw = deps?.telegramGroupActivation() ?? {};
-  const always = Object.fromEntries(
-    Object.entries(raw).filter(([chatId, mode]) => mode === 'always' && /^-?\d{1,32}$/.test(chatId)),
-  ) as Record<string, 'always'>;
-  return Object.keys(always).length > 0 ? always : undefined;
-}
-
-export async function switchPersonalBotReplyTarget(
-  channel: BotImChannel,
-  apply: () => void,
-  options?: { allowWhileBusy?: boolean },
-): Promise<void> {
-  assertDesktopImWritable(channel);
-  const current = deps;
-  if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
-  if (inFlight) throwIpcError('PRECONDITION_FAILED', 'ADOPT_IN_PROGRESS');
-  const personal = readPersonalCredentials(channel, '') ? current.personal[channel] : undefined;
-  const ownerKey = activeOwnerScopeKey();
-  const sameOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerKey;
-  const assertOwner = () => {
-    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
-  };
-  assertOwner();
-  if (!options?.allowWhileBusy && personal?.isBusy?.()) {
-    throwIpcError('PRECONDITION_FAILED', 'PERSONAL_BOT_BUSY');
-  }
-  inFlight = true;
-  try {
-    if (personal) await personal.stop();
-    try {
-      assertOwner();
-      apply();
-    } finally {
-      if (personal && sameOwner()) {
-        try {
-          await personal.start();
-        } catch (err) {
-          log.warn(`restart personal ${channel} bot after reply target switch failed: ${String(err)}`);
-        }
-      }
-    }
-  } finally {
-    inFlight = false;
-  }
-}
-
-export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promise<BotImConnectionAddResult> {
-  assertDesktopImWritable(input.channel);
-  const current = deps;
-  if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
-  if (!ownerScopedImSecrets.isAvailable()) throwIpcError('PRECONDITION_FAILED', 'SECRET_STORAGE_UNAVAILABLE');
-  if (inFlight) throwIpcError('PRECONDITION_FAILED', 'ADOPT_IN_PROGRESS');
-  const credentials = readPersonalCredentials(input.channel, input.botId);
-  if (!credentials) throwIpcError('PRECONDITION_FAILED', 'PERSONAL_BOT_NOT_CONFIGURED');
-  inFlight = true;
-  const ownerKey = activeOwnerScopeKey();
-  const sameOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerKey;
-  try {
-    await assertBotImConnectionAddable(credentials.input, { adoptingSettingsBot: true });
-    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
-    const snapshot = snapshotPersonalSecrets(input.channel);
-    const personal = current.personal[input.channel];
-    if (!personal) throwIpcError('PRECONDITION_FAILED', 'PERSONAL_BOT_NOT_CONFIGURED');
-    await personal.stop();
-    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
-    let result: BotImConnectionAddResult;
-    try {
-      result = await addBotImConnection(credentials.input, {
-        adoptingSettingsBot: true,
-        ...(credentials.carriedOwner ? { ownerUserId: credentials.carriedOwner } : {}),
-        ...(carriedGroupActivation(input.channel) ? { groupActivation: carriedGroupActivation(input.channel) } : {}),
-      });
-    } catch (err) {
-      if (!sameOwner()) {
-        log.warn(`personal ${input.channel} bot adoption failed after the account changed; personal bot left untouched`);
-        throw err;
-      }
-      restorePersonalSecrets(snapshot);
-      try {
-        await personal.start();
-      } catch (restartErr) {
-        log.warn(`personal ${input.channel} bot restart after failed adoption failed: ${String(restartErr)}`);
-      }
-      log.info(`personal ${input.channel} bot adoption failed, personal bot restored`);
-      throw err;
-    }
-    if (!sameOwner()) {
-      log.warn(
-        `personal ${input.channel} bot moved to connection ${result.connection.id} but the account changed; personal bot left untouched`,
-      );
-      throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
-    }
-    purgePersonalSecrets(input.channel);
-    if (isPersonalChannel(input.channel)) {
-      try {
-        if (clearPersonalChannelChoice(input.channel)) {
-          await current.onPersonalChannelCleared?.(input.channel);
-        }
-      } catch (err) {
-        log.warn(`clear personal channel state after adoption failed: ${String(err)}`);
-      }
-    }
-    try {
-      await personal.clear();
-    } catch (err) {
-      log.warn(`personal ${input.channel} bot clear after adoption failed: ${String(err)}`);
-    }
-    log.info(
-      `personal ${input.channel} bot moved to connection ${result.connection.id} for bot=...${input.botId.slice(-8)}`,
-    );
-    return result;
-  } finally {
-    inFlight = false;
-  }
-}
-
-function readAdoptInput(payload: unknown): BotImAdoptPersonalBotInput {
-  const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
-  if (typeof p.botId !== 'string' || !p.botId.trim() || p.botId.length > 200) {
-    throwIpcError('INVALID_PARAMS', 'botId is required');
-  }
-  if (!isBotImChannel(p.channel)) throwIpcError('INVALID_PARAMS', 'channel is invalid');
-  return { botId: p.botId.trim(), channel: p.channel };
-}
 
 export function registerBotImPersonalAdoptionIpc(): void {
   if (ipcRegistered) return;
@@ -312,13 +32,8 @@ export function registerBotImPersonalAdoptionIpc(): void {
   });
   ipcMain.handle('botImConnection:adopt', (e, payload) => {
     assertTrustedAppRendererEvent(e);
-    return adoptPersonalBot(readAdoptInput(payload));
+    return adoptPersonalBot(adoption.readAdoptInput(payload));
   });
 }
 
-export const __testing = {
-  reset(): void {
-    deps = null;
-    inFlight = false;
-  },
-};
+export const __testing = { reset: adoption.reset };

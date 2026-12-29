@@ -15,7 +15,7 @@ import {
   draftOf,
   EMPTY_SPECIFIED_DRAFT,
   type AudienceDraft,
-} from './audience/audienceDraft';
+} from '@cindy/plugin-protocol/audience-draft';
 import { AudienceEditor } from './audience/AudienceEditor';
 
 const copy = 'settings.ghosts.publish';
@@ -70,6 +70,10 @@ export function PluginPublisherConfirmHost() {
 
   useEffect(() => {
     return window.electronAPI.pluginPublisher.onConfirm((raw) => {
+      if (raw && typeof raw === 'object' && 'dismissed' in raw && typeof raw.dismissed === 'string') {
+        setQueue(current => current.filter(item => item.requestId !== raw.dismissed));
+        return;
+      }
       if (!isConfirmRequest(raw)) return;
       if (!isDataOwnerPushStampCurrent(raw.ownerStamp)) {
         void window.electronAPI.pluginPublisher.resolveConfirm(raw.requestId, false).catch(() => undefined);
@@ -130,7 +134,11 @@ function PublisherConfirmDialog({
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onInteractOutside={(event) => event.preventDefault()}
-          className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[85vh] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 -translate-y-1/2 flex-col p-6">
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus({ preventScroll: true });
+          }}
+          className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[85vh] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 -translate-y-1/2 flex-col p-6 outline-none">
           <Dialog.Title className="text-18 font-medium text-[var(--confirm-title)]">
             {t(`${copy}.confirmTitle`, { name: facts.name })}
           </Dialog.Title>
@@ -185,7 +193,7 @@ function PublisherConfirmDialog({
           </div>
           <div className="flex shrink-0 justify-end gap-2">
             <Button variant="secondary" palette="confirmation" size="lg" onClick={() => answer(false)}>{t(`${copy}.cancel`)}</Button>
-            <Button variant="primary" palette="confirmation" size="lg" disabled={!canConfirm} autoFocus onClick={() => answer(true)}>
+            <Button variant="primary" palette="confirmation" size="lg" disabled={!canConfirm} onClick={() => answer(true)}>
               {t(`${copy}.confirm`)}
             </Button>
           </div>

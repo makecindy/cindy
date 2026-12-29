@@ -569,7 +569,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     profileDir, ownerId: 'skill-owner', manager, assertWritable, isProfileHeld: () => Boolean(reason()),
     assets: { bridgeSource: '', executablePath: null, nodeWorker: '', libraryWorker: '', close: async () => {} },
     credentials: { read: () => null, write() {}, remove() {} },
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }), publish() {},
   });

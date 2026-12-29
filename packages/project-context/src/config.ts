@@ -36,7 +36,16 @@ export interface ResolvedPaths {
 }
 
 export function resolvePaths(repoRoot: string): ResolvedPaths {
-  const contextDir = path.join(repoRoot, CONTEXT_DIR);
+  return pathsUnder(repoRoot, path.join(repoRoot, CONTEXT_DIR));
+}
+
+export function resolveReadOnlyPaths(repoRoot: string): ResolvedPaths {
+  const current = resolvePaths(repoRoot);
+  const legacy = pathsUnder(repoRoot, path.join(repoRoot, LEGACY_CONTEXT_ROOT, 'project-knowledge'));
+  return !fs.existsSync(current.contextDir) && fs.existsSync(legacy.contextDir) ? legacy : current;
+}
+
+function pathsUnder(repoRoot: string, contextDir: string): ResolvedPaths {
   return {
     repoRoot,
     contextDir,

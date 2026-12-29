@@ -1,4 +1,5 @@
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
+import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 
 export const TURN_IDLE_THROTTLE_RESTORE_GRACE_MS = 1_000;
 
@@ -253,4 +254,81 @@ export function isSessionTurnDispatchBoundaryBusy(
 
 export function isTerminalTurnErrorEvent(event: AgentEvent): boolean {
   return isTerminalAgentErrorEvent(event);
+}
+
+const NON_SUCCESS_CODEX_RAW_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
+const INTERRUPTED_TURN_STATUSES = new Set<unknown>(['cancelled', 'interrupted']);
+const CLAUDE_ABORTED_TERMINAL_REASONS = new Set<unknown>(['aborted_streaming', 'aborted_tools']);
+
+export function isInterruptedTurnDone(event: AgentEvent): boolean {
+  if (event.type !== 'done') return false;
+  const data = event.data as {
+    cancelled?: unknown;
+    status?: unknown;
+    replyDelivered?: unknown;
+    replyInterrupted?: unknown;
+    terminal_reason?: unknown;
+    raw?: { status?: unknown } | null;
+  } | null | undefined;
+  if (data?.replyDelivered === true) return false;
+  return data?.cancelled === true
+    || data?.replyInterrupted === true
+    || INTERRUPTED_TURN_STATUSES.has(data?.status)
+    || INTERRUPTED_TURN_STATUSES.has(data?.raw?.status)
+    || CLAUDE_ABORTED_TERMINAL_REASONS.has(data?.terminal_reason);
+}
+
+export function resolveProductTerminalOutcome(event: AgentEvent): {
+  status: 'done' | 'error';
+  finalText: string;
+  diagnostic?: string;
+} {
+  const data = event.data as {
+    result?: unknown;
+    message?: unknown;
+    sdkError?: unknown;
+    reason?: unknown;
+    status?: unknown;
+    stopReason?: unknown;
+    cancelled?: unknown;
+    raw?: { status?: unknown };
+    error?: { message?: unknown };
+  } | null | undefined;
+  const rawStatus = data?.raw && typeof data.raw === 'object' ? data.raw.status : undefined;
+  const failed =
+    isTerminalTurnErrorEvent(event) ||
+    !isSuccessfulAssistantReplyDoneData(event.data) ||
+    (event.type === 'done' &&
+      event.source === 'codex' &&
+      (data?.cancelled === true ||
+        (typeof rawStatus === 'string' && NON_SUCCESS_CODEX_RAW_STATUSES.has(rawStatus))));
+  const finalText = typeof data?.result === 'string' && data.result.length > 0 ? data.result : '';
+  if (!failed) return { status: 'done', finalText };
+  const statusLabel =
+    typeof data?.stopReason === 'string' && data.stopReason.trim()
+      ? data.stopReason.trim()
+      : typeof data?.status === 'string' && data.status.trim()
+        ? data.status.trim()
+        : typeof rawStatus === 'string' && rawStatus.trim()
+          ? rawStatus.trim()
+          : data?.cancelled === true
+            ? 'cancelled'
+            : undefined;
+  const diagnostic = [
+    data?.message,
+    data?.sdkError,
+    data?.reason,
+    data?.error?.message,
+    statusLabel ? `Turn ended with status: ${statusLabel}` : undefined,
+  ].find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  return { status: 'error', finalText, diagnostic };
+}
+
+export function resolveWorkerTerminalOutcome(event: AgentEvent, product = resolveProductTerminalOutcome(event)) {
+  const data = event.data as { type?: unknown; stopReason?: unknown } | null | undefined;
+  if (product.status === 'done' && event.type === 'done' && data?.type === 'acp/prompt_end' &&
+      (data.stopReason === 'max_tokens' || data.stopReason === 'max_turn_requests')) {
+    return { status: 'error' as const, finalText: product.finalText, diagnostic: `Turn ended with status: ${data.stopReason}` };
+  }
+  return product;
 }

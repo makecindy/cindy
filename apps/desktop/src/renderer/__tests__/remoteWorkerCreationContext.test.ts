@@ -16,7 +16,13 @@ describe('remote Orca Worker creation context', () => {
     expect(start).toBeGreaterThan(-1);
     const selection = draft.slice(start, end);
     expect(selection).toContain('providers: localProviders');
-    expect(selection).toContain('agentKind: capabilityAgentKind');
+    const preferenceStart = draft.indexOf('const sshPreference = workdirBuiltinSshModelPreference(');
+    expect(preferenceStart).toBeGreaterThan(-1);
+    expect(preferenceStart).toBeLessThan(start);
+    const preference = draft.slice(preferenceStart, start);
+    expect(preference).toContain('agentKind: capabilityAgentKind');
+    expect(preference).toContain('selectableWorkdirChoice');
+    expect(selection).toContain('...sshPreference,');
     expect(selection).toContain('if (!selection.ok)');
     expect(selection).toContain('target.hostId');
     expect(read('components/settings/RemoteHostDetail.tsx')).toContain('loadSshSessionModelSelection(hostId)');
@@ -30,11 +36,11 @@ describe('remote Orca Worker creation context', () => {
     expect(end).toBeGreaterThan(start);
     expect(draft.slice(start, end)).toContain("effort: sshEffort ?? '',");
   });
-  it('scopes capabilities, providers, and the nested model selector to the controlled device', () => {
+  it('scopes capabilities and providers to the controlled device', () => {
     const popover = read('features/cc-agent/CreateWorkerPopover.tsx');
 
     expect(popover).toContain(
-      'const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);',
+      'const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? executionCatalogHostDeviceId : catalogHostDeviceId);',
     );
     expect(popover).toContain("useAgentCapabilities(executionDeviceUnavailable ? null : 'claude-code', catalogDeviceId)");
     expect(popover).toContain("useAgentCapabilities(executionDeviceUnavailable ? null : 'codex', catalogDeviceId)");
@@ -44,7 +50,6 @@ describe('remote Orca Worker creation context', () => {
       'providersUnsupported: deviceId ? remoteProviders.unsupported : false',
     );
     expect(popover).toContain('!remoteModelListBlocked');
-    expect(popover).toContain('deviceId={catalogDeviceId}');
   });
 
   it('blocks existing remote session sends while the model catalog is loading or failed', () => {
@@ -80,7 +85,7 @@ describe('remote Orca Worker creation context', () => {
     expect(sessionView).toContain(
       "pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}",
     );
-    expect(sessionView).toContain('projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)}');
+    expect(sessionView).toContain('projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId) && !session.remoteHostId}');
     expect(workerPanel).toContain('deviceId={deviceId ?? undefined}');
     expect(workerPanel).toContain('projectSelectionEnabled={deviceId !== undefined}');
     expect(workerPanel).toContain(

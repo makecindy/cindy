@@ -249,7 +249,7 @@ export default class Swipeable extends Component<
   private handleRelease = (
     ev: HandlerStateChangeEvent<PanGestureHandlerEventPayload>
   ) => {
-    const { velocityX, translationX: dragX } = ev.nativeEvent;
+    const { velocityX, translationX: dragX, state } = ev.nativeEvent;
     const { leftWidth = 0, rowWidth = 0, rowState } = this.state;
     const { rightOffset = rowWidth } = this.state;
     const rightWidth = rowWidth - rightOffset;
@@ -261,25 +261,28 @@ export default class Swipeable extends Component<
 
     const startOffsetX = this.currentOffset() + dragX / friction!;
     const translationX = (dragX + DRAG_TOSS * velocityX) / friction!;
+    const ended = state === State.END;
 
     let toValue = 0;
-    if (rowState === 0) {
-      if (translationX > leftThreshold) {
-        toValue = leftWidth;
-      } else if (translationX < -rightThreshold) {
-        toValue = -rightWidth;
-      }
-    } else if (rowState === 1) {
-      if (translationX > -leftThreshold) {
-        toValue = leftWidth;
-      }
-    } else {
-      if (translationX < rightThreshold) {
-        toValue = -rightWidth;
+    if (ended) {
+      if (rowState === 0) {
+        if (translationX > leftThreshold) {
+          toValue = leftWidth;
+        } else if (translationX < -rightThreshold) {
+          toValue = -rightWidth;
+        }
+      } else if (rowState === 1) {
+        if (translationX > -leftThreshold) {
+          toValue = leftWidth;
+        }
+      } else {
+        if (translationX < rightThreshold) {
+          toValue = -rightWidth;
+        }
       }
     }
 
-    this.animateRow(startOffsetX, toValue, velocityX / friction!);
+    this.animateRow(startOffsetX, toValue, ended ? velocityX / friction! : 0);
   };
 
   private animateRow = (

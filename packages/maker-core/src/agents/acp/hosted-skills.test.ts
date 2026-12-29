@@ -33,7 +33,7 @@ function createFakeTransport(opts?: { hostToolsOnly?: boolean }) {
           id: msg.id,
           result: {
             protocolVersion: 1,
-            agentCapabilities: { mcpCapabilities: { http: true } },
+            agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
             authMethods: [],
           },
         }));
@@ -45,6 +45,8 @@ function createFakeTransport(opts?: { hostToolsOnly?: boolean }) {
             ...(opts?.hostToolsOnly ? { _meta: { cindy: { hostToolsOnly: true } } } : {}),
           },
         }));
+      } else if (msg.method === 'session/resume' && msg.id !== undefined) {
+        queueMicrotask(() => emit({ id: msg.id, result: {} }));
       } else if (msg.method === 'session/prompt' && msg.id !== undefined) {
         prompts.push({ id: msg.id, params: msg.params ?? {} });
         queueMicrotask(() => emit({ id: msg.id, result: { stopReason: 'end_turn' } }));
@@ -195,7 +197,48 @@ describe('listHostedPluginEngineSkills', () => {
     );
   });
 
-  it('injects hosted shadowDir Skills into briefing and expands /<skill> without reading host Skills', async () => {
+  it('deduplicates hosted symlinks pointing to the same physical Skill across directories', async () => {
+    const shadow = await makeTempDir('cindy-hosted-symlink-dedup-');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const managedDir = path.join(shadow, '.agents', 'skills', 'cindy-pr-abc12345');
+    const repoDir = path.join(shadow, '.agents', 'skills', 'project-flow');
+    const claudeDir = path.join(shadow, '.claude', 'skills');
+
+    await mkdir(managedDir, { recursive: true });
+    await writeFile(path.join(managedDir, 'SKILL.md'), '---\nname: pr\ndescription: Managed PR.\n---\n');
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(path.join(repoDir, 'SKILL.md'), '---\nname: project-flow\ndescription: Repo flow.\n---\n');
+    await mkdir(claudeDir, { recursive: true });
+    await symlink(managedDir, path.join(claudeDir, 'pr-alias'), linkType);
+    await symlink(repoDir, path.join(claudeDir, 'flow-alias'), linkType);
+
+    const skills = await listHostedPluginEngineSkills(shadow, {
+      managedSkillDirs: ['.agents/skills/cindy-pr-abc12345'],
+    });
+    expect(skills).toEqual([
+      {
+        name: 'pr',
+        aliases: ['pr-alias'],
+        description: 'Managed PR.',
+        path: path.join(managedDir, 'SKILL.md'),
+        scope: 'user',
+        managed: true,
+      },
+      {
+        name: 'project-flow',
+        aliases: ['flow-alias'],
+        description: 'Repo flow.',
+        path: path.join(repoDir, 'SKILL.md'),
+        scope: 'repo',
+      },
+    ]);
+  });
+
+  it.each([
+    { allowed: true, resume: false },
+    { allowed: false, resume: false },
+    { allowed: false, resume: true },
+  ])('honors the hosted Skill grant in the briefing and slash expansion (allowed=$allowed, resume=$resume)', async ({ allowed, resume }) => {
     const shadow = await makeTempDir('cindy-acp-hosted-');
     const skillDir = path.join(shadow, '.agents', 'skills', 'poteto-mode');
     await mkdir(skillDir, { recursive: true });
@@ -220,7 +263,9 @@ describe('listHostedPluginEngineSkills', () => {
       workingDir: shadow,
       model: '',
       providerId: 'acp-plugin:antigravity:agy',
+      ...(resume ? { resumeSessionId: 'sess-hosted-1' } : {}),
       deviceHosted: {
+        ...(allowed ? { acpSkillsAllowed: true as const } : {}),
         workingDir: shadow,
         extraDirs: [],
         writableDirs: [],
@@ -238,6 +283,12 @@ describe('listHostedPluginEngineSkills', () => {
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
       expect(hostSkills).not.toHaveBeenCalled();
       const blocks = fake.prompts[0]!.params.prompt as Array<{ text: string }>;
+      if (!allowed) {
+        expect(blocks.at(-1)?.text).toBe('/poteto-mode align check this');
+        expect(blocks.slice(0, -1).map(block => block.text).join('\n')).not.toContain('poteto-mode');
+        expect(blocks.map(block => block.text).join('\n')).not.toContain('<cindy-skills>');
+        return;
+      }
       expect(blocks[0]!.text).toContain('<cindy-skills>');
       expect(blocks[0]!.text).toContain('poteto-mode');
       expect(blocks[0]!.text).not.toContain('host-only');

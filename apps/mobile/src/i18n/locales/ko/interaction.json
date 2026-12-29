@@ -42,9 +42,13 @@
     "kind": "권한",
     "deny": "거부",
     "denyAccessibility": "권한 요청 거부",
-    "alwaysAllow": "이 세션에서 항상 허용",
-    "alwaysAllowAccessibility": "이 세션에서 권한 요청 항상 허용",
-    "alwaysAllowConfirm": "이 세션 허용 확인",
+    "alwaysAllow": "이 작업에서 항상 허용",
+    "sessionAllowScope": "항상 허용 범위: {{scope}}",
+    "sessionAllowScopeSeparator": ", ",
+    "alwaysAllowAccessibility": "이 작업에서 권한 요청 항상 허용",
+    "alwaysAllowConfirm": "이 작업 허용 확인",
+    "alwaysAllowForgePlugin": "항상 허용",
+    "alwaysAllowForgePluginAccessibility": "이 로컬 개발 플러그인의 설치 및 업데이트 항상 허용",
     "allowOnce": "한 번 허용",
     "allowOnceAccessibility": "권한 요청 한 번 허용",
     "allowOnceConfirm": "한 번 허용 확인",
@@ -168,7 +172,23 @@
     "jumpToSourceContext": "원래 위치로 이동",
     "followedUpBelow": "아래에서 추가 답변됨",
     "followUpSending": "추가 답변 전송 중…",
-    "addFollowUp": "추가 보충"
+    "addFollowUp": "추가 보충",
+    "restoredTitle": "재시작 전 질문 · {{count}}",
+    "restoredAskedAt": "{{time}}에 질문함",
+    "restoredStale": "이 질문은 이미 처리되었거나 더 이상 사용할 수 없습니다",
+    "restoredVerifyFailed": "지금은 이 질문을 확인하지 못했습니다. 다시 시도해 주세요.",
+    "restoredSendFailed": "답변을 보내지 못했습니다. 다시 시도해 주세요.",
+    "restoredSendUnconfirmed": "확인을 받지 못했습니다. 다시 시도할 수 있습니다.",
+    "restoredExpand": "재시작 전 질문 펼치기",
+    "restoredCollapse": "재시작 전 질문 접기",
+    "restoredDismiss": "더 이상 알리지 않기",
+    "restoredDismissHint": "작업에 메시지를 보내지 않으며 카드는 채팅 기록에 남아 있습니다",
+    "restoredFollowUpDisclaimer": "재시작 전 질문입니다. 보낸 뒤 아직 유효한지는 작업이 판단합니다.",
+    "restoredPage": "{{index}}/{{total}}",
+    "restoredPrevious": "이전",
+    "restoredNext": "다음",
+    "restoredLoadFailed": "지금은 이 질문을 불러올 수 없습니다",
+    "restoredRetry": "다시 시도"
   },
   "kinds": {
     "permission": {
@@ -188,7 +208,7 @@
       "label": "이슈"
     },
     "rename_sessions_confirm": {
-      "title": "세션 이름 변경을 확인해 주세요",
+      "title": "작업 이름 변경을 확인해 주세요",
       "label": "이름 변경"
     },
     "ghost_grant_confirm": {
@@ -210,6 +230,10 @@
     "input_handoff": {
       "title": "대리 입력이 필요합니다",
       "label": "대리 입력"
+    },
+    "plugin_publish_confirm": {
+      "title": "공개 범위 선택",
+      "label": "게시"
     }
   },
   "rewind": {
@@ -326,7 +350,7 @@
       "INLINE_INVALID": "설정 내용이 올바르지 않습니다. 확인한 후 다시 시도하세요.",
       "INLINE_UNAVAILABLE": "이 Cindy 버전에서는 채팅에서 이 설정을 저장할 수 없습니다. Cindy를 업데이트한 후 다시 시도하세요.",
       "SAVE_FAILED": "설정을 저장할 수 없습니다. 다시 시도하세요.",
-      "WINDOW_CLOSED": "설정을 시작한 창이 닫혔습니다. 세션으로 돌아가 다시 시도하세요.",
+      "WINDOW_CLOSED": "설정을 시작한 창이 닫혔습니다. 작업으로 돌아가 다시 시도하세요.",
       "TARGET_UNAVAILABLE": "플러그인이 비활성화되었거나 제거되었거나 사용할 수 없습니다. 플러그인 상태를 확인한 후 다시 시도하세요.",
       "ASSESSMENT_FAILED": "설정 상태를 새로 고칠 수 없습니다. 다시 시도하세요.",
       "TIMEOUT": "설정 대기 시간이 초과되었습니다. 다시 시도하세요."
@@ -364,7 +388,7 @@
       "expired": "대기 시간이 너무 길어 대리 입력이 종료되었습니다."
     },
     "failure": {
-      "permission": "Cindy가 이 Mac의 화면을 읽을 수 없습니다. 실행 중인 Cindy의 제어 권한을 확인하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요. Cindy에 일부 앱만 허용했다면 이 앱도 추가하세요.",
+      "permission": "Cindy가 이 Mac의 화면을 읽을 수 없습니다. 실행 중인 Cindy의 제어 권한을 확인하세요. macOS 27.3 이상에서는 ‘시스템 및 앱 보호 기능 오버라이드’에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요. Cindy에 일부 앱만 허용했다면 이 앱도 추가하세요.",
       "target_gone": "대상 창이 닫혔습니다.",
       "unreadable": "이 화면을 읽을 수 없습니다. 호스트 컴퓨터에서 직접 완료한 뒤 Agent에게 넘기세요.",
       "action_failed": "방금 작업이 적용되지 않았습니다. 화면을 확인하고 다시 시도하세요.",
@@ -475,11 +499,19 @@
       "submitting": "제출 중"
     },
     "permission": {
+      "fileCount": "파일 {{total}}개:",
+      "fileAdd": "추가",
+      "fileUpdate": "수정",
+      "fileDelete": "삭제",
+      "hiddenFiles": "표시되지 않은 파일 {{hidden}}개",
+      "hiddenCharacters": "표시되지 않은 글자 {{hidden}}자",
       "titleStdin": "터미널 입력을 허용할까요?",
       "titleMcpUrl": "{{server}} 요청 완료",
       "highRiskTitle": "고위험 권한은 한 번 더 확인해야 합니다",
       "highRiskDetail": "명령 내용을 확인한 뒤 허용을 다시 누르세요. 확실하지 않으면 거부하세요.",
       "sessionAllowTitle": "한 번만 허용하거나 이 작업에서 항상 허용할 수 있습니다",
+      "scopeEditFolder": "“{{path}}” 안의 파일 수정",
+      "scopeAccessFolder": "“{{path}}” 안의 파일 접근(수정은 현재 권한에 따름)",
       "allowTitle": "허용하면 컴퓨터에서 실행을 계속합니다",
       "tool": "도구: {{tool}}",
       "title": "{{tool}} 사용을 허용할까요?",
@@ -551,7 +583,7 @@
     "anonymous": "익명",
     "useAnonymous": "익명 서명 사용",
     "envLine": "제출 클라이언트 환경(제출 시 자동 첨부): 클라이언트 {{appVersion}} · {{platform}} {{arch}}({{osVersion}}) · 표시 언어 {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}} (지금 이 세션)",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}} (지금 이 작업)",
     "regionLine": "빌드 지역: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",
@@ -565,5 +597,41 @@
     "attribution": "작성자: {{name}}",
     "environment": "실행 환경 포함",
     "identitySettings": "이름 및 계정"
+  },
+  "pluginPublish": {
+    "confirmTitle": "{{name}} 게시",
+    "cancel": "취소",
+    "confirm": "게시",
+    "denied": {
+      "title": "이 플러그인은 게시할 수 없습니다",
+      "forbidden": "조직에서 구성원 게시가 꺼져 있거나 게시 권한이 없습니다. 관리자에게 문의하세요.",
+      "archived": "이 플러그인은 보관되어 새 버전을 게시할 수 없습니다.",
+      "commonManaged": "이 플러그인은 관리자가 일괄 관리하므로 여기에서 게시하거나 변경할 수 없습니다.",
+      "repositoryManaged": "이 플러그인은 코드 저장소에서 게시됩니다. 새 버전은 저장소에서 게시하세요."
+    },
+    "all": "전체 구성원",
+    "specified": "부서 및 구성원 지정",
+    "keepCurrent": "현재 범위 유지",
+    "blockedLocked": "이 플러그인의 공개 범위를 변경할 수 없거나 지금 읽을 수 없습니다. 취소한 뒤 범위 없이 게시하거나 플러그인 작성자에게 변경을 요청하세요.",
+    "blockedLegacyRoles": "이 플러그인의 현재 공개 범위에 이전 역할 조건이 포함되어 있어 게시 중에는 변경할 수 없습니다. 취소한 뒤 범위 없이 게시하고, 이후 플러그인 세부 정보에서 변경하세요.",
+    "notFound": "찾을 수 없음",
+    "ambiguous": "동명이인이 여러 명입니다. 선택기에서 고르세요",
+    "roleLabels": {
+      "owner": "소유자",
+      "admin": "관리자",
+      "finance": "재무",
+      "department_manager": "부서 관리자",
+      "member": "일반 구성원"
+    },
+    "tooMany": "{{kind}}은(는) 최대 {{max}}개까지입니다(현재 {{count}}개). 먼저 줄이세요.",
+    "search": "부서, 구성원 이름 또는 이메일 검색",
+    "remove": "{{name}} 제거",
+    "addEmail": "이메일로 추가 {{email}}",
+    "loadMore": "더 보기",
+    "selected": "{{count}}개 선택됨",
+    "retry": "다시 시도",
+    "members": "구성원",
+    "departments": "부서",
+    "loadFailed": "불러오지 못했습니다"
   }
 }

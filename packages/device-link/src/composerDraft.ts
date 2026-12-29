@@ -39,6 +39,8 @@ export interface ComposerDraftAttachment {
   mediaUrl?: string;
   stagedPath?: string;
   originalName?: string;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
   addedAt: number;
   sourceDeviceId?: string;
 }
@@ -54,6 +56,8 @@ export interface ComposerDraftAttachmentInput {
   stagedPath?: string;
   remoteRef?: string;
   originalName?: string;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
   addedAt?: number;
 }
 
@@ -224,6 +228,8 @@ export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttac
   const mediaUrl = isValidComposerDraftBlobUrl(raw.mediaUrl) ? raw.mediaUrl : undefined;
   const stagedPath = readOptionalShortString(raw.stagedPath, 2048);
   const originalName = readOptionalShortString(raw.originalName, 512);
+  const cacheUrlShared = raw.cacheUrlShared === true ? (true as const) : undefined;
+  const stagedPathShared = raw.stagedPathShared === true ? (true as const) : undefined;
   const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
   return {
     id,
@@ -235,6 +241,8 @@ export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttac
     ...(mediaUrl ? { mediaUrl } : {}),
     ...(stagedPath ? { stagedPath } : {}),
     ...(originalName ? { originalName } : {}),
+    ...(cacheUrlShared ? { cacheUrlShared } : {}),
+    ...(stagedPathShared ? { stagedPathShared } : {}),
     addedAt,
     ...(sourceDeviceId ? { sourceDeviceId } : {}),
   };
@@ -257,6 +265,8 @@ export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraft
   const remoteRef = isValidComposerDraftRemoteRef(raw.remoteRef) ? raw.remoteRef : undefined;
   if (!mediaUrl && !stagedPath && !remoteRef) return null;
   const originalName = readOptionalShortString(raw.originalName, 512);
+  const cacheUrlShared = raw.cacheUrlShared === true ? (true as const) : undefined;
+  const stagedPathShared = raw.stagedPathShared === true ? (true as const) : undefined;
   const addedAt = readFiniteNonNegativeInt(raw.addedAt);
   return {
     id,
@@ -269,6 +279,8 @@ export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraft
     ...(stagedPath ? { stagedPath } : {}),
     ...(remoteRef ? { remoteRef } : {}),
     ...(originalName ? { originalName } : {}),
+    ...(cacheUrlShared ? { cacheUrlShared } : {}),
+    ...(stagedPathShared ? { stagedPathShared } : {}),
     ...(addedAt !== undefined ? { addedAt } : {}),
   };
 }
@@ -469,5 +481,47 @@ export function parseComposerDraftMutateResult(value: unknown): ComposerDraftMut
     revision,
     ...(clearedAt !== undefined ? { clearedAt } : {}),
     ...(attachment ? { attachment } : {}),
+  };
+}
+
+export const COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS = 15 * 60_000;
+const COMPOSER_DRAFT_UNSUPPORTED_PEER_MAX_ENTRIES = 256;
+
+export interface ComposerDraftUnsupportedPeers {
+  has(deviceId: string, peerEpoch?: number): boolean;
+  add(deviceId: string, peerEpoch?: number): void;
+  delete(deviceId: string): void;
+  clear(): void;
+}
+
+export function createComposerDraftUnsupportedPeers(
+  now: () => number = () => Date.now(),
+): ComposerDraftUnsupportedPeers {
+  const verdicts = new Map<string, { recordedAt: number; peerEpoch: number }>();
+  return {
+    has(deviceId, peerEpoch = 0) {
+      const verdict = verdicts.get(deviceId);
+      if (!verdict) return false;
+      const age = now() - verdict.recordedAt;
+      if (age >= 0 && age < COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS && verdict.peerEpoch === peerEpoch) {
+        return true;
+      }
+      verdicts.delete(deviceId);
+      return false;
+    },
+    add(deviceId, peerEpoch = 0) {
+      verdicts.delete(deviceId);
+      if (verdicts.size >= COMPOSER_DRAFT_UNSUPPORTED_PEER_MAX_ENTRIES) {
+        const oldest = verdicts.keys().next().value;
+        if (oldest !== undefined) verdicts.delete(oldest);
+      }
+      verdicts.set(deviceId, { recordedAt: now(), peerEpoch });
+    },
+    delete(deviceId) {
+      verdicts.delete(deviceId);
+    },
+    clear() {
+      verdicts.clear();
+    },
   };
 }

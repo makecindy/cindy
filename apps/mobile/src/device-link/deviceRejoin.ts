@@ -6,7 +6,11 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { i18n } from '@/i18n';
 import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
 
-export type MobileDeviceRejoinErrorCode = 'DEVICE_REJOIN_UNSUPPORTED' | 'AGENT_NET_REJOIN_UNSUPPORTED' | 'AGENT_NET_REJOIN_UNAVAILABLE';
+export type MobileDeviceRejoinErrorCode =
+  | 'DEVICE_REJOIN_UNSUPPORTED'
+  | 'AGENT_NET_REJOIN_UNSUPPORTED'
+  | 'AGENT_NET_REJOIN_UNAVAILABLE'
+  | 'AGENT_NET_REJOIN_REQUIRES_REMOVAL';
 export class MobileDeviceRejoinError extends Error {
   constructor(readonly code: MobileDeviceRejoinErrorCode) {
     super(code);
@@ -15,7 +19,7 @@ export class MobileDeviceRejoinError extends Error {
 }
 
 export interface MobileDeviceRejoinResult {
-  agentNet: 'rejoined' | 'not-used' | 'unavailable';
+  agentNet: 'rejoined' | 'not-used' | 'requires-approval' | 'unavailable';
 }
 
 export interface MobileDeviceRejoinPorts {
@@ -27,7 +31,7 @@ export interface MobileDeviceRejoinPorts {
   restartConnection(agentNetRejoined: boolean): void;
 }
 
-const keepsRevocation = (error: unknown): boolean =>
+const requiresApproval = (error: unknown): boolean =>
   (error as { code?: unknown } | null)?.code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL';
 
 export async function rejoinRemovedMobileDevice(ports: MobileDeviceRejoinPorts): Promise<MobileDeviceRejoinResult> {
@@ -43,9 +47,9 @@ export async function rejoinRemovedMobileDevice(ports: MobileDeviceRejoinPorts):
     try {
       await ports.rejoinAgentNet();
     } catch (error) {
-      if (!keepsRevocation(error)) throw error;
-      if (ports.agentNetRequired()) throw new MobileDeviceRejoinError('AGENT_NET_REJOIN_UNSUPPORTED');
-      return { agentNet: 'unavailable' };
+      if (!requiresApproval(error)) throw error;
+      if (ports.agentNetRequired()) throw new MobileDeviceRejoinError('AGENT_NET_REJOIN_REQUIRES_REMOVAL');
+      return { agentNet: 'requires-approval' };
     }
     ports.clearAgentNetRefusal();
     agentNetRejoined = true;
@@ -99,10 +103,12 @@ const REJOIN_MESSAGES: Record<MobileDeviceRejoinErrorCode, string> = {
   DEVICE_REJOIN_UNSUPPORTED: 'deviceLink.rejoin.unsupported',
   AGENT_NET_REJOIN_UNSUPPORTED: 'deviceLink.rejoin.agentNetUnsupported',
   AGENT_NET_REJOIN_UNAVAILABLE: 'deviceLink.rejoin.agentNetUnavailable',
+  AGENT_NET_REJOIN_REQUIRES_REMOVAL: 'relay.agentNet.refusedRejoinRequiresRemoval',
 };
 
 function failureMessage(error: unknown): string {
   if (error instanceof MobileDeviceRejoinError) return i18n.t(REJOIN_MESSAGES[error.code]);
+  if (requiresApproval(error)) return i18n.t('relay.agentNet.refusedRejoinRequiresRemoval');
   return i18n.t('deviceLink.rejoin.failed');
 }
 
@@ -113,7 +119,9 @@ export async function runMobileDeviceRejoin(): Promise<void> {
   publish();
   try {
     const result = await run();
-    if (result.agentNet === 'unavailable') {
+    if (result.agentNet === 'requires-approval') {
+      Alert.alert(i18n.t('deviceLink.rejoin.doneTitle'), i18n.t('relay.agentNet.refusedRejoinRequiresRemoval'));
+    } else if (result.agentNet === 'unavailable') {
       Alert.alert(i18n.t('deviceLink.rejoin.doneTitle'), i18n.t('deviceLink.rejoin.agentNetUnavailable'));
     }
   } catch (error) {
@@ -160,7 +168,9 @@ export async function retryMobileAgentNetAfterRefusal(): Promise<MobileDeviceRej
 }
 
 export function mobileAgentNetRejoinFailureKey(error: unknown): string {
-  return error instanceof MobileDeviceRejoinError ? REJOIN_MESSAGES[error.code] : 'relay.agentNet.rejoinFailed';
+  if (error instanceof MobileDeviceRejoinError) return REJOIN_MESSAGES[error.code];
+  if (requiresApproval(error)) return 'relay.agentNet.refusedRejoinRequiresRemoval';
+  return 'relay.agentNet.rejoinFailed';
 }
 
 export interface MobileAgentNetEnablePorts<Identity> {
@@ -180,6 +190,7 @@ export async function prepareMobileAgentNetEnable<Identity>(ports: MobileAgentNe
   };
   const rejoin = async () => {
     const { agentNet } = await ports.rejoin();
+    if (agentNet === 'requires-approval') throw new MobileDeviceRejoinError('AGENT_NET_REJOIN_REQUIRES_REMOVAL');
     if (agentNet !== 'rejoined') throw new MobileDeviceRejoinError('AGENT_NET_REJOIN_UNAVAILABLE');
     await prepare();
   };
@@ -193,7 +204,33 @@ export async function prepareMobileAgentNetEnable<Identity>(ports: MobileAgentNe
 }
 
 export function mobileAgentNetEnableFailureKey(error: unknown): string {
-  return error instanceof MobileDeviceRejoinError ? REJOIN_MESSAGES[error.code] : 'relay.agentNet.failed';
+  if (error instanceof MobileDeviceRejoinError) return REJOIN_MESSAGES[error.code];
+  if (requiresApproval(error)) return 'relay.agentNet.refusedRejoinRequiresRemoval';
+  return 'relay.agentNet.failed';
+}
+
+const MOBILE_AGENT_NET_ENABLE_FAILURE_CODES = new Set([
+  'AGENT_NET_UNAVAILABLE', 'AGENT_NET_OWNER_CHANGED',
+  'AGENT_NET_NOT_CONFIGURED', 'AGENT_NET_IDENTITY_UNREADABLE', 'AGENT_NET_IDENTITY_MISMATCH',
+  'AGENT_NET_ACCOUNT_AUTH_REQUIRED', 'AGENT_NET_PAIRING_REQUIRED', 'AGENT_NET_PAIRING_NOT_APPROVED',
+  'AGENT_NET_REQUEST_TIMEOUT', 'AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_FAILED',
+  'AGENT_NET_NATIVE_BINARY_REQUIRED', 'AGENT_NET_NATIVE_IDENTITY_MISMATCH',
+  'AGENT_NET_NATIVE_COMMAND_FAILED', 'AGENT_NET_ENGINE_CLOSED', 'AGENT_NET_CREATE_FAILED',
+  'AGENT_NET_ENGINE_LIMIT', 'AGENT_NET_COMMAND_FAILED', 'AGENT_NET_COMMAND_TOO_LARGE',
+  'AGENT_NET_IDENTITY_CHANGED', 'UNTRUSTED_DIRECTORY', 'DIRECTORY_CACHE_TOO_LARGE',
+  'AGENT_NET_PREFERENCES_UNREADABLE',
+  'DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 'DEVICE_REVOKED', 'PROOF_INVALID', 'CERTIFICATE_INVALID',
+  'DEVICE_UNKNOWN', 'ACCOUNT_AUTH_INVALID', 'ENROLLMENT_PROOF_INVALID',
+  'DEVICE_REJOIN_UNSUPPORTED', 'DEVICE_REJOIN_UNAVAILABLE', 'DEVICE_REJOIN_BUSY', 'DEVICE_REJOIN_SCOPE_CHANGED',
+  'AGENT_NET_REJOIN_UNSUPPORTED', 'AGENT_NET_REJOIN_UNAVAILABLE', 'AGENT_NET_REJOIN_REQUIRES_REMOVAL',
+  'NETWORK_UNAVAILABLE', 'REQUEST_TIMEOUT',
+]);
+
+export function mobileAgentNetEnableFailureCode(error: unknown): string {
+  const value = error as { code?: unknown; message?: unknown } | null;
+  const code = typeof value?.code === 'string' ? value.code
+    : error instanceof Error ? error.message : typeof value?.message === 'string' ? value.message : '';
+  return MOBILE_AGENT_NET_ENABLE_FAILURE_CODES.has(code) ? code : 'FAILED';
 }
 
 export function useMobileDeviceRejoin(issue: DeviceLinkConnectionIssue | null | undefined): {

@@ -1,8 +1,10 @@
 import { addAbortListener } from 'node:events';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import type Database from 'better-sqlite3';
 import { brandUserDataDirName } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
@@ -10,8 +12,19 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { getCurrentDbClientSnapshot, getDbClient, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 
-import { analyzeSkillUsageTranscript, hashSkillContent, type SkillUsageAgentKind } from './usageAnalyzer';
+import { carryForwardSkillUsageSources } from '../localDb/skillUsageCarryForward.js';
+import { piSessionRoots } from '../session-import/piSessionRoots.js';
+import { acpSourcePath, analyzeAcpSession, listRecentAcpSessions, type UsageRowReader } from './usageAcpSessions';
 import {
+  analyzeSkillUsageTranscript,
+  createSkillUsageTranscriptAnalyzer,
+  hashSkillContent,
+  parseFrontmatterName,
+  type SkillUsageAgentKind,
+  type SkillUsageAnalysisResult,
+} from './usageAnalyzer';
+import {
+  carryForwardSkillUsageSourcesWithClient,
   deleteSkillUsageRecordsBefore,
   deleteSkillUsageRecordsBeforeWithClient,
   getSkillUsageDiagnosisContextFromClient,
@@ -38,6 +51,7 @@ export interface TranscriptSource {
   sdkSessionId: string;
   mtimeMs: number;
   sizeBytes: number;
+  parentSessionId?: string;
 }
 
 export interface TranscriptDiscoveryOptions {
@@ -49,7 +63,7 @@ export interface TranscriptDiscoveryOptions {
   maxSourcesPerRefresh?: number;
   maxDiscoveredTranscriptFiles?: number;
   nowMs?: number;
-  statSource?: (file: string) => Promise<SourceStat | null>;
+  statSource?: StatSource;
 }
 
 export interface SkillUsageRefreshOptions extends TranscriptDiscoveryOptions {
@@ -65,6 +79,8 @@ interface TranscriptDiscoveryContext {
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
 }
+
+type StatSource = (file: string) => Promise<SourceStat | 'missing' | null>;
 
 interface SourceStat {
   mtimeMs: number;
@@ -106,10 +122,11 @@ const MAX_DISCOVERED_TRANSCRIPT_FILES = 100_000;
 const TRANSCRIPT_STAT_CONCURRENCY = 32;
 const ANALYZER_VERSION_META_KEY = 'skill_usage_analyzer_version';
 const MIN_BACKGROUND_REFRESH_INTERVAL_MS = 15_000;
-const ANALYZER_VERSION = '6';
+const ANALYZER_VERSION = '7';
 interface SkillUsageRefreshState {
   promise: Promise<void> | null;
   lastBackgroundRefreshFinishedAt: number;
+  completedAt: number | null;
 }
 const refreshStateByDatabase = new WeakMap<object, SkillUsageRefreshState>();
 let activeRefreshCount = 0;
@@ -123,6 +140,7 @@ export async function getLocalSkillUsageSummary(params: {
   const currentDocumentHash = params.currentSkillContent
     ? hashSkillContent(params.currentSkillContent)
     : null;
+  const skillAliases = declaredSkillNames(params.currentSkillContent);
   const database = params.db ?? params.client ?? getDbClient();
   const analyzerVersion = await readActiveAnalyzerVersion(database);
   return {
@@ -130,18 +148,25 @@ export async function getLocalSkillUsageSummary(params: {
     summary: isRawDatabase(database)
       ? getSkillUsageSummaryFromDb(database, {
           skillName: params.skillName,
+          skillAliases,
           currentDocumentHash,
           currentDocumentContent: params.currentSkillContent ?? null,
           analyzerVersion,
         })
       : await getSkillUsageSummaryFromClient(database, {
           skillName: params.skillName,
+          skillAliases,
           currentDocumentHash,
           currentDocumentContent: params.currentSkillContent ?? null,
           analyzerVersion,
         }),
     refreshing: isLocalSkillUsageAnalyticsRefreshing(database),
   };
+}
+
+function declaredSkillNames(content: string | null | undefined): string[] {
+  const declared = content ? parseFrontmatterName(content.trimStart()) : null;
+  return declared ? [declared] : [];
 }
 
 export async function getLocalSkillUsageDiagnosisContext(params: {
@@ -155,6 +180,7 @@ export async function getLocalSkillUsageDiagnosisContext(params: {
   const currentDocumentHash = params.currentSkillContent
     ? hashSkillContent(params.currentSkillContent)
     : null;
+  const skillAliases = declaredSkillNames(params.currentSkillContent);
   const database = params.db ?? params.client ?? getDbClient();
   if (!params.readOnly) await refreshLocalSkillUsageAnalytics(database);
   const analyzerVersion = await readActiveAnalyzerVersion(database);
@@ -163,6 +189,7 @@ export async function getLocalSkillUsageDiagnosisContext(params: {
     context: isRawDatabase(database)
       ? getSkillUsageDiagnosisContextFromDb(database, {
           skillName: params.skillName,
+          skillAliases,
           currentDocumentHash,
           currentDocumentContent: params.currentSkillContent ?? null,
           analyzerVersion,
@@ -170,6 +197,7 @@ export async function getLocalSkillUsageDiagnosisContext(params: {
         })
       : await getSkillUsageDiagnosisContextFromClient(database, {
           skillName: params.skillName,
+          skillAliases,
           currentDocumentHash,
           currentDocumentContent: params.currentSkillContent ?? null,
           analyzerVersion,
@@ -182,6 +210,10 @@ export function isLocalSkillUsageAnalyticsRefreshing(database?: SkillUsageDataba
   return database
     ? getRefreshState(database).promise !== null
     : activeRefreshCount > 0;
+}
+
+export function localSkillUsageCompletedAt(database: SkillUsageDatabase): number | null {
+  return getRefreshState(database).completedAt;
 }
 
 export function requestLocalSkillUsageAnalyticsRefresh(
@@ -230,6 +262,7 @@ function getRefreshState(database: SkillUsageDatabase): SkillUsageRefreshState {
   const state: SkillUsageRefreshState = {
     promise: null,
     lastBackgroundRefreshFinishedAt: 0,
+    completedAt: null,
   };
   refreshStateByDatabase.set(database, state);
   return state;
@@ -253,6 +286,92 @@ async function readWhileRefreshing<T>(read: () => Promise<T>, signal?: AbortSign
   }
 }
 
+async function analyzeSkillUsageTranscriptFromFile(
+  source: TranscriptSource,
+  signal?: AbortSignal,
+): Promise<SkillUsageAnalysisResult> {
+  signal?.throwIfAborted();
+  const analyzer = createSkillUsageTranscriptAnalyzer({
+    agentKind: source.agentKind,
+    sessionId: source.sessionId,
+    sdkSessionId: source.sdkSessionId,
+    rawFilePath: source.rawFilePath,
+  });
+  const stream = createReadStream(source.rawFilePath, { encoding: 'utf-8' });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const abort = signal
+    ? addAbortListener(signal, () => {
+        lines.close();
+        stream.destroy();
+      })
+    : undefined;
+  try {
+    for await (const line of lines) {
+      signal?.throwIfAborted();
+      analyzer.pushLine(line);
+    }
+    signal?.throwIfAborted();
+    return analyzer.finish();
+  } finally {
+    abort?.[Symbol.dispose]();
+    lines.close();
+    stream.destroy();
+  }
+}
+
+async function analyzeAcpSource(
+  database: SkillUsageDatabase,
+  source: TranscriptSource,
+  recentSince: number,
+  signal?: AbortSignal,
+): Promise<SkillUsageAnalysisResult> {
+  const analyzer = createSkillUsageTranscriptAnalyzer(source);
+  const read: UsageRowReader = (sql, params) => {
+    signal?.throwIfAborted();
+    return readRows(database, sql, params);
+  };
+  await analyzeAcpSession(read, analyzer, source.sessionId, recentSince);
+  return analyzer.finish();
+}
+
+async function discoverAcpSources(
+  database: SkillUsageDatabase,
+  transcripts: readonly TranscriptSource[],
+  recentSince: number,
+): Promise<TranscriptSource[]> {
+  const nativeSessionIds = new Set(transcripts.map((source) => source.sdkSessionId));
+  const sessions = await listRecentAcpSessions((sql, params) => readRows(database, sql, params), recentSince);
+  return sessions
+    .filter(({ sdkSessionId }) => !sdkSessionId || !nativeSessionIds.has(sdkSessionId))
+    .map(({ sessionId, sdkSessionId, mtimeMs, sizeBytes }) => ({
+      agentKind: 'acp',
+      rawFilePath: acpSourcePath(sessionId),
+      sessionId,
+      sdkSessionId: sdkSessionId || sessionId,
+      mtimeMs,
+      sizeBytes,
+    }));
+}
+
+async function onlyOwnSubagentRuns(
+  database: SkillUsageDatabase,
+  sources: TranscriptSource[],
+): Promise<TranscriptSource[]> {
+  const parentIds = new Set(sources.flatMap(({ parentSessionId }) => parentSessionId ?? []));
+  if (parentIds.size === 0) return sources;
+  const rows = await readRows<{ id: string }>(database, `
+    SELECT id FROM sessions WHERE id IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+  `, [JSON.stringify([...parentIds])]);
+  const ownIds = new Set(rows.map(({ id }) => id));
+  return sources.filter(({ parentSessionId }) => !parentSessionId || ownIds.has(parentSessionId));
+}
+
+async function readRows<T>(database: SkillUsageDatabase, sql: string, params: unknown[]): Promise<T[]> {
+  return isRawDatabase(database)
+    ? database.prepare(sql).all(...params) as T[]
+    : database.query<T>(sql, params);
+}
+
 async function runLocalSkillUsageAnalyticsRefresh(
   database: SkillUsageDatabase,
   options: SkillUsageRefreshOptions = {},
@@ -273,6 +392,8 @@ async function runLocalSkillUsageAnalyticsRefresh(
   const recentSince = recentWindowStartMs(nowMs);
   const platform = options.platform ?? process.platform;
   const discovery = await readWhileRefreshing(() => discoverTranscriptSourcesForRefresh({ ...options, nowMs }), signal);
+  const transcripts = await readWhileRefreshing(() => onlyOwnSubagentRuns(database, discovery.sources), signal);
+  const acpSources = await readWhileRefreshing(() => discoverAcpSources(database, transcripts, recentSince), signal);
   const cachedRecent = await readWhileRefreshing(() => statCachedRecentSources(
     database,
     activeBeforeRefresh,
@@ -280,10 +401,9 @@ async function runLocalSkillUsageAnalyticsRefresh(
     options.statSource ?? statSource,
   ), signal);
   if (!canWrite()) return false;
-  const readTranscriptFile = options.readTranscriptFile ?? ((file: string, readSignal?: AbortSignal) =>
-    fs.readFile(file, { encoding: 'utf-8', signal: readSignal }));
+  const readTranscriptFile = options.readTranscriptFile;
   const sourceBatchSize = Math.max(1, options.maxSourcesPerRefresh ?? MAX_SOURCES_PER_REFRESH);
-  const sources = mergeTranscriptSources(discovery.sources, cachedRecent.sources, platform);
+  const sources = mergeTranscriptSources([...transcripts, ...acpSources], cachedRecent.sources, platform);
   const cachedSourceStats = await readWhileRefreshing(() => readCachedSourceStats(database, sources.map(source => source.rawFilePath)), signal);
   const dirtySources = sources.filter((source) => !isCachedSourceFresh(cachedSourceStats, source));
   const scannedAt = Date.now();
@@ -293,14 +413,17 @@ async function runLocalSkillUsageAnalyticsRefresh(
     for (const source of batch) {
       if (!canWrite()) return false;
       try {
-        const text = await readWhileRefreshing(() => readTranscriptFile(source.rawFilePath, signal), signal);
-        const analysis = analyzeSkillUsageTranscript({
-          agentKind: source.agentKind,
-          sessionId: source.sessionId,
-          sdkSessionId: source.sdkSessionId,
-          rawFilePath: source.rawFilePath,
-          lines: text.split(/\r?\n/),
-        });
+        const analysis = source.agentKind === 'acp'
+          ? await readWhileRefreshing(() => analyzeAcpSource(database, source, recentSince, signal), signal)
+          : readTranscriptFile
+          ? analyzeSkillUsageTranscript({
+              agentKind: source.agentKind,
+              sessionId: source.sessionId,
+              sdkSessionId: source.sdkSessionId,
+              rawFilePath: source.rawFilePath,
+              lines: (await readWhileRefreshing(() => readTranscriptFile(source.rawFilePath, signal), signal)).split(/\r?\n/),
+            })
+          : await readWhileRefreshing(() => analyzeSkillUsageTranscriptFromFile(source, signal), signal);
         if (!versionInitialized) await initializeVersion();
         if (!canWrite()) return false;
         await persistSkillUsageAnalysisInDatabase(database, {
@@ -338,9 +461,17 @@ async function runLocalSkillUsageAnalyticsRefresh(
     await deleteSkillUsageRecordsBeforeInDatabase(database, ANALYZER_VERSION, recentSince);
   }
   if (canWrite() && !discovery.hadDiscoveryFailure && !cachedRecent.hadStatFailure && failedCount === 0) {
+    const analyzedPaths = new Set(sources.map((source) => source.rawFilePath));
+    const goneSources = cachedRecent.missingPaths.filter((rawFilePath) => !analyzedPaths.has(rawFilePath));
+    if (activeBeforeRefresh !== ANALYZER_VERSION && goneSources.length > 0) {
+      await carryForwardInDatabase(database, activeBeforeRefresh, goneSources);
+      if (!canWrite()) return false;
+    }
     await promoteAnalyzerVersion(database, ANALYZER_VERSION);
   }
-  return canWrite();
+  if (!canWrite()) return false;
+  getRefreshState(database).completedAt = !discovery.hadDiscoveryFailure && failedCount === 0 ? Date.now() : null;
+  return true;
 }
 
 type RefreshSnapshot = CurrentDbClientSnapshot | null;
@@ -447,6 +578,15 @@ async function markSkillUsageSourceFailedInDatabase(
   else await markSkillUsageSourceFailedWithClient(database, source);
 }
 
+async function carryForwardInDatabase(
+  database: SkillUsageDatabase,
+  fromVersion: string,
+  rawFilePaths: readonly string[],
+): Promise<void> {
+  if (isRawDatabase(database)) carryForwardSkillUsageSources(database, fromVersion, ANALYZER_VERSION, rawFilePaths);
+  else await carryForwardSkillUsageSourcesWithClient(database, fromVersion, ANALYZER_VERSION, rawFilePaths);
+}
+
 async function deleteSkillUsageRecordsBeforeInDatabase(
   database: SkillUsageDatabase,
   analyzerVersion: string,
@@ -475,7 +615,10 @@ async function discoverTranscriptSourcesForRefresh(options: TranscriptDiscoveryO
     uniqueExistingDirectories(claudeHomeCandidates(context), context.platform),
     uniqueExistingDirectories(codexHomeCandidates(context), context.platform),
   ]);
-  const [claudeFileGroups, codexFileGroups] = await Promise.all([
+  const piHome = path.join(context.userDataDir, 'pi-agent-home');
+  const piRoots = [...piSessionRoots(context.homeDir, context.env, context.platform), path.join(piHome, 'sessions')];
+  const piSubagentRoot = path.join(piHome, 'runtime', 'pi-subagent-runs');
+  const [claudeFileGroups, codexFileGroups, piFileGroups, piSubagentFiles] = await Promise.all([
     Promise.all(claudeHomes.map((home) => collectJsonlFiles(
       path.join(home, 'projects'),
       { maxFiles: maxDiscoveredTranscriptFiles },
@@ -484,10 +627,14 @@ async function discoverTranscriptSourcesForRefresh(options: TranscriptDiscoveryO
       collectJsonlFiles(path.join(home, 'sessions'), { maxFiles: maxDiscoveredTranscriptFiles }),
       collectJsonlFiles(path.join(home, 'archived_sessions'), { maxFiles: maxDiscoveredTranscriptFiles }),
     ])),
+    Promise.all(piRoots.map((root) => collectJsonlFiles(root, { maxFiles: maxDiscoveredTranscriptFiles }))),
+    collectJsonlFiles(piSubagentRoot, { maxFiles: maxDiscoveredTranscriptFiles }),
   ]);
-  const hadIncompleteDiscovery = [...claudeFileGroups, ...codexFileGroups].some((group) => group.hadIncompleteDiscovery);
+  const hadIncompleteDiscovery = [...claudeFileGroups, ...codexFileGroups, ...piFileGroups, piSubagentFiles]
+    .some((group) => group.hadIncompleteDiscovery);
   const claudeFiles = uniquePaths(claudeFileGroups.flatMap((group) => group.files), context.platform);
   const codexFiles = uniquePaths(codexFileGroups.flatMap((group) => group.files), context.platform);
+  const piFiles = uniquePaths(piFileGroups.flatMap((group) => group.files), context.platform);
   const candidates = [
     ...claudeFiles.map((file): Omit<TranscriptSource, 'mtimeMs' | 'sizeBytes'> => {
       const sdkSessionId = claudeSdkSessionIdFromFile(file);
@@ -499,13 +646,18 @@ async function discoverTranscriptSourcesForRefresh(options: TranscriptDiscoveryO
       };
     }),
     ...codexFiles.map((file): Omit<TranscriptSource, 'mtimeMs' | 'sizeBytes'> => {
-      const sdkSessionId = codexThreadIdFromFile(file);
+      const sdkSessionId = threadIdFromFile(file);
       return {
         agentKind: 'codex',
         rawFilePath: file,
         sessionId: `codex-${sdkSessionId}`,
         sdkSessionId,
       };
+    }),
+    ...piFiles.map(piTranscriptCandidate),
+    ...piSubagentFiles.files.flatMap((file) => {
+      const [parentSessionId, , folder] = path.relative(piSubagentRoot, file).split(path.sep);
+      return folder === 'sessions' ? [{ ...piTranscriptCandidate(file), parentSessionId }] : [];
     }),
   ];
   const result = await statTranscriptSources(
@@ -517,6 +669,11 @@ async function discoverTranscriptSourcesForRefresh(options: TranscriptDiscoveryO
     sources: result.sources,
     hadDiscoveryFailure: hadIncompleteDiscovery || result.hadStatFailure,
   };
+}
+
+function piTranscriptCandidate(file: string): Omit<TranscriptSource, 'mtimeMs' | 'sizeBytes'> {
+  const sdkSessionId = threadIdFromFile(file);
+  return { agentKind: 'pi', rawFilePath: file, sessionId: `pi-${sdkSessionId}`, sdkSessionId };
 }
 
 function claudeSdkSessionIdFromFile(file: string): string {
@@ -619,7 +776,7 @@ function normalizePathForCompare(filePath: string, platform: NodeJS.Platform): s
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-async function collectJsonlFiles(
+export async function collectJsonlFiles(
   root: string,
   options: JsonlFileCollectionOptions = {},
 ): Promise<TranscriptFileCollection> {
@@ -663,29 +820,40 @@ function isMissingCollectionRoot(root: string, dir: string, err: unknown): boole
   return dir === root && (err as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
+interface StatResult {
+  sources: TranscriptSource[];
+  missingPaths: string[];
+  hadStatFailure: boolean;
+}
+
 async function statCachedRecentSources(
   database: SkillUsageDatabase,
   analyzerVersion: string,
   recentSince: number,
-  statFile: (file: string) => Promise<SourceStat | null>,
-): Promise<{ sources: TranscriptSource[]; hadStatFailure: boolean }> {
+  statFile: StatSource,
+): Promise<StatResult> {
   const cachedSources = isRawDatabase(database)
     ? listSkillUsageSourcesWithRecentExposures(database, analyzerVersion, recentSince)
     : await listSkillUsageSourcesWithRecentExposuresFromClient(database, analyzerVersion, recentSince);
-  if (cachedSources.length === 0) return { sources: [], hadStatFailure: false };
+  if (cachedSources.length === 0) return { sources: [], missingPaths: [], hadStatFailure: false };
   const result = await statTranscriptSourcesWithoutRecentFilter(cachedSources, statFile);
   return result;
 }
 
 async function statTranscriptSourcesWithoutRecentFilter(
   cachedSources: SkillUsageRecentSourceRecord[],
-  statFile: (file: string) => Promise<SourceStat | null>,
-): Promise<{ sources: TranscriptSource[]; hadStatFailure: boolean }> {
+  statFile: StatSource,
+): Promise<StatResult> {
   const sources: TranscriptSource[] = [];
+  const missingPaths: string[] = [];
   let hadStatFailure = false;
   for (const cached of cachedSources) {
     try {
-      const stat = await statFile(cached.rawFilePath);
+      const stat = cached.agentKind === 'acp' ? 'missing' : await statFile(cached.rawFilePath);
+      if (stat === 'missing') {
+        missingPaths.push(cached.rawFilePath);
+        continue;
+      }
       if (!stat) {
         hadStatFailure = true;
         continue;
@@ -695,16 +863,16 @@ async function statTranscriptSourcesWithoutRecentFilter(
       hadStatFailure = true;
     }
   }
-  return { sources, hadStatFailure };
+  return { sources, missingPaths, hadStatFailure };
 }
 
 async function statTranscriptSources(
   candidates: Array<Omit<TranscriptSource, 'mtimeMs' | 'sizeBytes'>>,
-  statFile: (file: string) => Promise<SourceStat | null>,
+  statFile: StatSource,
   recentSince: number,
-): Promise<{ sources: TranscriptSource[]; hadStatFailure: boolean }> {
+): Promise<StatResult> {
   if (candidates.length === 0) {
-    return { sources: [], hadStatFailure: false };
+    return { sources: [], missingPaths: [], hadStatFailure: false };
   }
 
   const sources: TranscriptSource[] = [];
@@ -717,6 +885,7 @@ async function statTranscriptSources(
       nextIndex += 1;
       try {
         const stat = await statFile(candidate.rawFilePath);
+        if (stat === 'missing') continue;
         if (!stat) {
           hadStatFailure = true;
           continue;
@@ -730,7 +899,7 @@ async function statTranscriptSources(
   });
   await Promise.all(workers);
   sources.sort(compareTranscriptSourcesByRecency);
-  return { sources, hadStatFailure };
+  return { sources, missingPaths: [], hadStatFailure };
 }
 
 function mergeTranscriptSources(
@@ -765,13 +934,13 @@ function isCachedSourceFresh(
   );
 }
 
-async function statSource(file: string): Promise<SourceStat | null> {
+async function statSource(file: string): Promise<SourceStat | 'missing' | null> {
   try {
     const stat = await fs.stat(file);
     if (!stat.isFile()) return null;
     return { mtimeMs: Math.round(stat.mtimeMs), sizeBytes: stat.size };
-  } catch {
-    return null;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : null;
   }
 }
 
@@ -802,7 +971,7 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function codexThreadIdFromFile(file: string): string {
+function threadIdFromFile(file: string): string {
   const name = path.basename(file, '.jsonl');
   return UUID_RE.exec(name)?.[0] ?? name;
 }

@@ -1,43 +1,45 @@
-import path from 'node:path';
-import { ipcMain } from 'electron';
-import { CindyFileError, type CindyFileOpenResult } from '../../shared/cindyFile';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
+import { createFileCallerCapture } from './localFileActionsCore.js';
+import { installCindyFileWindow } from './cindyFileWindowCore.js';
+import { BrowserWindow, ipcMain } from 'electron';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState';
+import { claimSelection } from '../cindy-brain/openFileInstall';
+import { confirmInWindow } from '../mainConfirmation.js';
+import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger';
 import { getLocalThemesDir } from '../local-themes/loader';
 import { installThemePackage } from '../local-themes/packages';
 import { broadcastLocalThemes } from '../local-themes/register';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { inspectCindyFile } from './reader';
+import { openCindyFile, type CindyFileOpenPorts } from './cindyFilesCore';
 
 const log = createLogger('cindy-files');
 
-async function openCindyFile(filePath: unknown): Promise<CindyFileOpenResult> {
-  if (typeof filePath !== 'string' || filePath.length > 4096 || filePath.includes('\0')
-    || !path.isAbsolute(filePath) || !filePath.toLowerCase().endsWith('.cindy')) return { type: 'invalid' };
-  const owner = activeOwnerScopeKey();
-  const assertCurrent = () => {
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('Application session changed');
-  };
-  try {
-    assertCurrent();
-    const inspected = await inspectCindyFile(filePath);
-    assertCurrent();
-    if (inspected.type === 'plugin') return { type: 'plugin' };
-    const names = await installThemePackage(inspected, getLocalThemesDir(), assertCurrent);
-    assertCurrent();
-    await broadcastLocalThemes();
-    assertCurrent();
-    return { type: 'theme', names };
-  } catch (error) {
-    if (error instanceof CindyFileError) return { type: error.code };
-    log.warn('Cindy file import did not complete.');
-    return { type: 'failed' };
-  }
-}
+const ports: CindyFileOpenPorts = {
+  claimPendingInstall: (senderId, id) => claimSelection(senderId, id),
+  readOwnerScope: () => isAppSessionBoundaryPending() ? null : activeOwnerScopeKey(),
+  installTheme: (inspected, assertCurrent) => installThemePackage(inspected, getLocalThemesDir(), assertCurrent),
+  broadcastThemes: check => broadcastLocalThemes(check),
+  reportFailure: () => log.warn('Cindy file import did not complete.'),
+};
 
 export function registerCindyFileIpc(): void {
-  ipcMain.handle('cindy-files:open', async (event, filePath: unknown) => {
+  const capture = createFileCallerCapture(ports.readOwnerScope, onAppSessionInvalidated);
+  installCindyFileWindow({
+    ...ports, capture, themes: getLocalThemesDir,
+    async confirm(event, source, signal) {
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      if (!parent || parent.webContents !== event.sender) return false;
+      signal.throwIfAborted();
+      return confirmInWindow(parent, {
+        message: t('cindyFiles.packageReadyHint'), detail: '\u2068' + source + '\u2069',
+        confirmText: t('cindyFiles.installInCindy'), cancelText: t('commonUi.confirmDialog.cancel'), timeoutMs: 45_000,
+      }, signal);
+    },
+  });
+  ipcMain.handle('cindy-files:open', async (event, request: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return openCindyFile(filePath);
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return { type: 'cancelled' };
+    const scope = capture(event.sender);
+    return openCindyFile(request, event.sender.id, ports, scope.assertDelivery, scope.assertCurrent);
   });
 }

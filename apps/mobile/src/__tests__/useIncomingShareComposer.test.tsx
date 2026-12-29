@@ -2,12 +2,24 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { Alert } from 'react-native';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import { __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
+import {
+  __resetIncomingShareForTest,
+  currentIncomingShareBatch,
+  discardIncomingShareBatch,
+  receiveIncomingShare,
+  retargetIncomingShareDestination,
+  stageIncomingShareBatch,
+  selectIncomingShareDestination,
+  incomingShareBatchId,
+  incomingShareDestination,
+} from '@/session/incomingShare';
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
 import type { ResolvedSharePayload } from 'expo-sharing';
 const h = vi.hoisted(() => ({ focused: true, auth: { isAuthenticated: true, user: { id: 'a' }, getAccessToken: async () => 'token' } }));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
+vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('react-i18next', async importOriginal => ({ ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/session/pastedImageAttachment', () => ({ resolvePastedImageAsset: vi.fn() }));
@@ -83,16 +95,51 @@ it('retries a transient acknowledgement failure once automatically before report
   expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
   expect(onError).toHaveBeenCalledWith(null);
 });
-it('does not expose unacknowledged content after repeated failure, and retries when the composer refocuses', () => {
-  const ack = share(vi.fn()
+it('offers an explicit discard action after repeated receive failure', () => {
+  const ack = vi.fn()
     .mockImplementationOnce(() => { throw new Error('disk'); })
-    .mockImplementationOnce(() => { throw new Error('disk'); }));
+    .mockImplementationOnce(() => { throw new Error('disk'); });
+  const discardNative = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], ack, undefined, discardNative)!;
+  selectIncomingShareDestination(batch.id, 'chosen');
   act(() => root.render(<Composer />));
   expect(appendText).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
-  h.focused = false; act(() => root.render(<Composer />));
-  h.focused = true; act(() => root.render(<Composer />));
-  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(3);
+  const alertCall = vi.mocked(Alert.alert).mock.calls[0];
+  expect(alertCall?.[0]).toBe('composer.upload.shareReceiveFailed');
+  const retry = alertCall?.[2]?.[0]?.onPress;
+  act(() => retry?.());
+  expect(currentIncomingShareBatch()?.id).toBe(batch.id);
+  const discardAction = alertCall?.[2]?.[1]?.onPress;
+  expect(discardAction).toBeTypeOf('function');
+  act(() => discardAction?.());
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(discardNative).toHaveBeenCalledOnce();
+  expect(ack).toHaveBeenCalledTimes(2);
+});
+it.each([
+  [new Error('INCOMING_SHARE_BUSY'), 'composer.upload.shareReceiveBusy'],
+  [new Error('INCOMING_SHARE_DATA_LOST'), 'composer.upload.shareReceiveDataLost'],
+  [new Error('INCOMING_SHARE_SYSTEM_CANCELLED'), 'composer.upload.shareReceiveSystemCancelled'],
+  [Object.assign(new Error('raw native text'), { code: 'EWOULDBLOCK' }), 'composer.upload.shareReceiveBusy'],
+])('reports the identifiable receive failure reason separately and keeps discard working', (failure, expectedKey) => {
+  const ack = vi.fn()
+    .mockImplementationOnce(() => { throw failure; })
+    .mockImplementationOnce(() => { throw failure; });
+  const discardNative = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], ack, undefined, discardNative)!;
+  selectIncomingShareDestination(batch.id, 'chosen');
+  act(() => root.render(<Composer />));
+  expect(appendText).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith(expectedKey);
+  const alertCall = vi.mocked(Alert.alert).mock.calls[0];
+  expect(alertCall?.[0]).toBe(expectedKey);
+  expect(alertCall?.[2]).toMatchObject([{ style: 'cancel' }, { style: 'destructive' }]);
+  act(() => alertCall?.[2]?.[1]?.onPress?.());
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(discardNative).toHaveBeenCalledOnce();
 });
 it('never hands a previous account share to the current composer', () => {
   share(); setMobileAuthOwner('b');
@@ -240,6 +287,17 @@ it('keeps the native share recoverable when clearing fails and the composer beco
   expect(slot).toEqual([]);
 });
 
+it('retains the same pending destination when another route alias is added or removed', () => {
+  const ack = share();
+  act(() => root.render(<Composer ready={false} />));
+  act(() => root.render(<Composer destination={['chosen', 'alias']} ready={false} />));
+  act(() => root.render(<Composer ready={false} />));
+  expect(ack).not.toHaveBeenCalled();
+  act(() => root.render(<Composer />));
+  expect(ack).toHaveBeenCalledOnce();
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
 it('abandons an unclaimed share when switching tasks in place or unmounting', () => {
   const discardSecond = vi.fn();
   const second = stageIncomingShareBatch([link], vi.fn(() => { throw new Error('EWOULDBLOCK'); }), 'locked-switch', {
@@ -260,4 +318,24 @@ it('abandons an unclaimed share when switching tasks in place or unmounting', ()
   act(() => root.unmount());
   expect(discardThird).toHaveBeenCalledOnce();
   root = createRoot(document.createElement('div'));
+});
+
+it('preserves a pending share retargeted to a migrated companion home across keyed remount', () => {
+  const resource = { collectionId: 'teammates', kind: 'bot', id: 'alice' };
+  const oldDest = incomingShareDestination('old-mac', 'old-main', resource);
+  const newDest = incomingShareDestination('new-mini', 'new-main', resource);
+  const ack = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], ack, 'retargeted-home')!;
+  selectIncomingShareDestination(batch.id, oldDest);
+  act(() => root.render(<Composer key="old-mac:old-main" destination={oldDest} ready={false} />));
+  act(() => {
+    expect(retargetIncomingShareDestination([oldDest], newDest)).toBe(true);
+    root.render(<Composer key="new-mini:new-main" destination={newDest} ready={false} />);
+  });
+  expect(ack).not.toHaveBeenCalled();
+  expect(currentIncomingShareBatch()?.destination).toBe(newDest);
+  act(() => root.render(<Composer key="new-mini:new-main" destination={newDest} />));
+  expect(ack).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
 });

@@ -1,7 +1,40 @@
 import { describe, expect, it, vi } from 'vitest';
-import { botGroupRuntimeFailureCode, readBotGroupRuntimeFailureDetail, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic, readBotGroupRuntimeFailureDetail, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 
 describe('group runtime failure diagnostics', () => {
+  it('only falls back to known ACP runtime limits without exposing provider output', () => {
+    const data = { type: 'acp/prompt_end', stopReason: 'max_tokens', result: 'partial output' };
+    const diagnostic = buildBotGroupLocalFailureDiagnostic(data, 'runtime');
+    expect(diagnostic.summary).toBe('max_tokens');
+    expect(diagnostic.errorCode).toBeUndefined();
+    expect(buildBotGroupLocalFailureDiagnostic({ ...data, message: 'explicit failure' }, 'runtime').summary).toBe('explicit failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ ...data, code: 'existing_code' }, 'runtime').summary).toBe('existing_code');
+    expect(buildBotGroupLocalFailureDiagnostic(data, 'dispatch').summary).toBe('Unknown runtime failure');
+    for (const input of [
+      { ...data, type: 'other' },
+      { ...data, stopReason: 'max_tokens private details' },
+      { ...data, stopReason: 'end_turn' },
+      { ...data, stopReason: { message: 'private details' } },
+    ]) {
+      expect(buildBotGroupLocalFailureDiagnostic(input, 'runtime').summary).toBe('Unknown runtime failure');
+    }
+  });
+
+  it('keeps explicit runtime errors ahead of stop statuses and still redacts and bounds the summary', () => {
+    const failure = { stopReason: 'cancelled', message: 'Failed in /home/private/repo ' + 'x'.repeat(500) };
+    const { summary } = buildBotGroupLocalFailureDiagnostic(failure, 'runtime');
+    expect(summary).toMatch(/^Failed in <path> x+…$/);
+    expect(summary).toHaveLength(400);
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'failed', code: 'NETWORK_ERROR' }, 'runtime').summary).toBe('NETWORK_ERROR');
+  });
+
+  it('never projects arbitrary status text, reply content or non-runtime statuses into a diagnostic', () => {
+    const failure = { stopReason: 'private value', status: 'completed', raw: { status: 'private' }, result: 'partial reply' };
+    expect(buildBotGroupLocalFailureDiagnostic(failure, 'runtime').summary).toBe('Unknown runtime failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'max_tokens', raw: { status: 'max_turn_requests' } }, 'runtime').summary).toBe('Unknown runtime failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'cancelled' }, 'dispatch').summary).toBe('Unknown runtime failure');
+  });
+
   it.each([
     ['NO_MODEL', 'MODEL_UNAVAILABLE'],
     ['[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details', 'REMOTE_DEVICE_LIMIT'],
@@ -12,6 +45,7 @@ describe('group runtime failure diagnostics', () => {
     ['overloaded_error', 'UPSTREAM_OVERLOADED'],
     ['the private queue is overloaded', 'RUNTIME_ERROR'],
     ['[PI_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
+    ['[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
     ['[MODEL_NOT_FOUND] private route', 'MODEL_UNAVAILABLE'],
     ['[INVALID_TOKEN] private token', 'AUTH_REQUIRED'],
     ['[RATE_LIMIT_EXCEEDED] private response', 'RATE_LIMITED'],
@@ -31,12 +65,21 @@ describe('group runtime failure diagnostics', () => {
 
   it.each([
     [{ message: '[PI_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
+    [{ message: '[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
     [{ code: 'INVALID_TOKEN', message: 'private response' }, 'AUTH_REQUIRED'],
     [{ reason: 'rate_limit_error', message: 'private response' }, 'RATE_LIMITED'],
     [{ code: 'ECONNRESET', message: 'private endpoint' }, 'NETWORK_ERROR'],
     [{ message: 'Authorization: [REDACTED]', errorStatus: 429, usageLimit: true }, 'QUOTA_EXCEEDED'],
     [{ sdkError: 'billing_error' }, 'QUOTA_EXCEEDED'],
     [{ reason: 'provider_quota_limit' }, 'QUOTA_EXCEEDED'],
+    [{ status: 429 }, 'RATE_LIMITED'],
+    [{ status: 429, errorStatus: 401 }, 'AUTH_REQUIRED'],
+    [{ status: 402, message: 'HTTP 429' }, 'QUOTA_EXCEEDED'],
+    [{ status: '429' }, 'RUNTIME_ERROR'],
+    [{ status: Number.NaN, message: 'HTTP 401' }, 'AUTH_REQUIRED'],
+    [{ status: 'failed', message: 'HTTP 401' }, 'AUTH_REQUIRED'],
+    [{ status: 429, code: 'NETWORK_ERROR' }, 'NETWORK_ERROR'],
+    [{ status: 403, reason: 'provider-safety-refusal' }, 'RUNTIME_ERROR'],
     [{ errorStatus: 402 }, 'QUOTA_EXCEEDED'],
     [{ errorStatus: 401 }, 'AUTH_REQUIRED'],
     [{ errorStatus: 403 }, 'AUTH_REQUIRED'],
@@ -88,8 +131,17 @@ describe('group runtime failure diagnostics', () => {
     [{ reason: 'pi-prompt-timeout', message: '[REDACTED]' }, 'RUNTIME_TIMEOUT'],
     [{ sdkError: 'pi rpc timeout after 60000ms: prompt' }, 'RUNTIME_TIMEOUT'],
     [{ code: 'unknown', message: 'private prompt' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable' }, 'AUTH_REQUIRED'],
+    [{ reason: 'provider_auth_or_access', message: 'Invalid access token' }, 'AUTH_REQUIRED'],
   ])('classifies structured terminal diagnostics %j', (error, code) => {
     expect(botGroupRuntimeFailureCode(error)).toBe(code);
+  });
+
+  it('uses the generic runtime failure for the fixed ACP source-unavailable notice', () => {
+    const notice = Object.assign(new Error('The current model source is unavailable.'), { reason: 'provider_auth_or_access' });
+    expect(botGroupRuntimeFailureCode(notice)).toBe('RUNTIME_ERROR');
+    expect(botGroupRuntimeFailureCode({ code: 'provider_auth_or_access', message: 'The current model source is unavailable.' })).toBe('AUTH_REQUIRED');
   });
 
   it('accepts only exact public codes from stored failure details', () => {
@@ -113,6 +165,53 @@ describe('group runtime failure diagnostics', () => {
     }));
     expect(await settleUndispatchedBotGroupTurn(service, 'lane', 'stopped-input', 'cancelled', 'private details')).toBe(false);
     expect(service.settleLaneTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes the workdir marker after the send failure flattened the error', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service, 'lane', 'cold-input', 'failed',
+      'LAZY_CREATE_FAILED: [BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用',
+    );
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ workdirUnavailable: true }),
+    );
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: rehydrate failed');
+    expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
+  });
+
+  it.each([
+    'LAZY_CREATE_FAILED: Read-only project access is not supported by plugin engines',
+    'LAZY_CREATE_FAILED: Read-only project access requires a supported local engine',
+    'LAZY_CREATE_FAILED: Read-only project access requires a local Codex runtime',
+    '[UNSUPPORTED_CAPABILITY] READ_ONLY_ENGINE_UNSUPPORTED: Read-only project access requires a supported local engine',
+  ])('flags readOnlyEngineUnsupported for undispatched failure: %s', async (error) => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'ro-input', 'failed', error);
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ readOnlyEngineUnsupported: true }),
+    );
+  });
+
+  it('keeps readOnlyEngineUnsupported false for ordinary undispatched failures', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: network error');
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ readOnlyEngineUnsupported: false }),
+    );
+  });
+
+  it('marks an ACP tool-free refusal as a chat-only engine capability notice', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'guest-input', 'failed',
+      'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.');
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'lane', activeInputClientId: 'guest-input', outcome: 'error', failureCode: 'RUNTIME_ERROR',
+      capabilityNotice: 'CHAT_ONLY_ENGINE_UNSUPPORTED', undispatched: true,
+    }));
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'SEND_FAILED: session not found');
+    const last = service.settleLaneTurn.mock.calls.at(-1)?.[0] as Record<string, unknown> | undefined;
+    expect(last).not.toHaveProperty('capabilityNotice');
   });
 
   it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {

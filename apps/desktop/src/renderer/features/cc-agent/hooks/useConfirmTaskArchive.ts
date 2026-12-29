@@ -1,20 +1,25 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import type { Session } from '@/lib/ccAgent.types';
 import type { ConfirmDialogCheckboxItem } from '@/components/ui/confirm-dialog';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   archiveConfirmDescription,
   archiveDeleteScheduleWarning,
   archiveScheduleWarning,
+  loadActiveBoundSchedules,
   type ActiveBoundSchedule,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
+  archivesWithoutWorktreeNotice,
   isDirtyWorktree,
   isGitOperationWorktree,
   isUnmergedWorktree,
+  resolveWorktreeRemovalPreflight,
   type WorktreeRemovalPreflight,
 } from '@/lib/worktreeRemovalWarning';
+import { getSessionDisplayTitle } from '../lib/sessionDisplayTitle';
 
 const CHECKBOX_DISCARD_CHANGES = 'discard-changes';
 const CHECKBOX_DELETE_SCHEDULES = 'delete-schedules';
@@ -50,6 +55,29 @@ export function normalizeTaskArchiveConfirmation(
   };
 }
 
+export const prepareSessionArchive = async ({
+  sessionId, session, includeSchedules, bindingBlocked, isCurrent, confirmArchive,
+}: {
+  sessionId: string;
+  session?: Session;
+  includeSchedules: boolean;
+  bindingBlocked: () => Promise<boolean>;
+  isCurrent: () => boolean;
+  confirmArchive: ReturnType<typeof useConfirmTaskArchive>;
+}): Promise<TaskArchiveConfirmation> => {
+  const schedules = includeSchedules
+    ? loadActiveBoundSchedules([{ id: sessionId, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole }])
+        .then((map) => map.get(sessionId) ?? [])
+    : Promise.resolve([]);
+  const [blocked, boundSchedules] = await Promise.all([bindingBlocked(), schedules]);
+  if (blocked || !isCurrent()) return false;
+  const preflight = await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId);
+  if (!isCurrent()) return false;
+  return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
+    ? true
+    : confirmArchive(preflight, boundSchedules, { session });
+};
+
 function normalizeSchedules(
   items: readonly (string | ActiveBoundSchedule)[],
 ): ActiveBoundSchedule[] {
@@ -67,7 +95,7 @@ export function useConfirmTaskArchive() {
   return useCallback(async (
     preflight: WorktreeRemovalPreflight,
     schedules: readonly (string | ActiveBoundSchedule)[],
-    target?: { title: string; description: string },
+    target: ({ session: Session | null | undefined } | { title: string }) & { description?: string },
   ): Promise<TaskArchiveConfirmation> => {
     const normalizedSchedules = normalizeSchedules(schedules);
     const allScheduleNames = normalizedSchedules.map((s) => s.name);
@@ -76,28 +104,28 @@ export function useConfirmTaskArchive() {
     const keptNames = normalizedSchedules.filter((s) => !s.deletable).map((s) => s.name);
 
     const scheduleWarning = archiveScheduleWarning(t, allScheduleNames);
+    const unnamed = t('ccAgent.common.unnamedSession');
+    const taskTitle = 'title' in target
+      ? target.title
+      : target.session && getSessionDisplayTitle(target.session, unnamed, t);
     const options = {
-      title: target
-        ? `${t('ccAgent.sidebar.confirmArchive.title')} · ${target.title}`
-        : t('ccAgent.sidebar.confirmArchive.title'),
+      title: t('ccAgent.sidebar.confirmArchive.title'),
+      subject: taskTitle?.trim() || unnamed,
       confirmText: t('ccAgent.workdirBrowse.archiveSession.confirm'),
       cancelText: t('ccAgent.sidebar.confirmArchive.cancel'),
     };
     const unmerged = isUnmergedWorktree(preflight);
     const gitOperation = isGitOperationWorktree(preflight);
-    const worktreeCheckStatus =
-      preflight === 'timed-out' || preflight === 'unknown' ? preflight : undefined;
+    const worktreeCheckStatus = preflight === 'unknown' ? preflight : undefined;
     const saveWarning = unmerged
       ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
       : gitOperation
         ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
-        : worktreeCheckStatus === 'timed-out'
-          ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
-          : worktreeCheckStatus === 'unknown'
-            ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
-            : isDirtyWorktree(preflight)
-              ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-              : '';
+        : worktreeCheckStatus === 'unknown'
+          ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+          : isDirtyWorktree(preflight)
+            ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+            : '';
     const canDiscard =
       preflight === 'dirty-discardable'
       || preflight === 'git-operation-discardable'
@@ -116,7 +144,7 @@ export function useConfirmTaskArchive() {
             worktreeCheckStatus,
             scheduleNames: allScheduleNames,
           },
-          target?.description,
+          target.description,
         ),
       });
     }
@@ -148,7 +176,7 @@ export function useConfirmTaskArchive() {
             worktreeCheckStatus,
             scheduleNames: allScheduleNames,
           },
-          target?.description,
+          target.description,
         );
 
     const result = await confirmWithCheckboxes({

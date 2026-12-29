@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import {
   app,
   clipboard,
@@ -164,7 +165,8 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     const obj = requireObject(payload, 'capture-screenshot payload');
     const tabId = requireString(obj.tabId, 'tabId');
 
-    const target = registry.getWebContentsByTabId(tabId);
+    const target =
+      registry.getWebContentsByTabId(tabId) ?? registry.getPreviewGuest(tabId);
     if (!target) {
       throwIpcError('NOT_FOUND', `no live webContents for tab ${tabId}`);
     }
@@ -227,7 +229,7 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     if (!foregroundCleanupAttached.has(event.sender.id)) {
       foregroundCleanupAttached.add(event.sender.id);
       const senderId = event.sender.id;
-      event.sender.once('destroyed', () => {
+      onceWebContentsEvent(event.sender, 'destroyed', () => {
         foregroundTracker.drop(senderId);
         foregroundCleanupAttached.delete(senderId);
       });

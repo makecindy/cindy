@@ -4,12 +4,13 @@ import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { NativeSwitch } from '@/platform/chrome';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles } from '@/theme/useReadingStyles';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
 import { DisclosureItem } from './listDisclosureTransition';
 
-export const useSettingsRowStyles = () => useThemedStyles(makeSettingsRowStyles);
+export const useSettingsRowStyles = () => useReadingThemedStyles(makeSettingsRowStyles);
 export const SettingsCardFill = createContext<string | undefined>(undefined);
 
 export type SettingsGroupMessage = { text: string; testID?: string } | null | undefined | false;
@@ -177,6 +178,7 @@ export function ActionInfoRow({
   onPress,
   selected,
   testID,
+  trailing,
   value = '',
 }: {
   accessibilityLabel: string;
@@ -189,6 +191,7 @@ export function ActionInfoRow({
   onPress?(): void;
   selected?: boolean;
   testID?: string;
+  trailing?: ReactNode;
   value?: string;
 }) {
   const styles = useSettingsRowStyles();
@@ -207,6 +210,7 @@ export function ActionInfoRow({
       <View style={styles.rowLine}>
         {lead}
         <Text style={[styles.rowLabel, destructive && { color: colors.destructive }]}>{label}</Text>
+        {trailing}
         {value ? <Text style={styles.rowValue} numberOfLines={1}>{value}</Text> : null}
         {chevron ? <ChevronRight color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} /> : null}
       </View>

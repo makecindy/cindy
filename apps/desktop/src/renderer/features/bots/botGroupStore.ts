@@ -416,8 +416,7 @@ export function applyOptimisticBotGroupMainRead(
   readSeq: string,
 ): (ok: boolean) => void {
   if (!groupId) return () => {};
-  const revert = patchBotGroupDetailRead(groupId, { readSeq });
-  return ok => { if (!ok) revert(); };
+  return patchBotGroupDetailRead(groupId, { readSeq });
 }
 
 export function applyOptimisticBotGroupThreadRead(

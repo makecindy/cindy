@@ -1,13 +1,14 @@
 import { Button } from '@/components/ui/button';
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
+import { AlertTriangle } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { goalApiFor } from '@/lib/makerTransport';
 import { createLogger } from '@/lib/logger';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
-import { isRemoteGoalUnsupported } from '@/lib/remoteCapabilityNotices';
+import { resolveGoalIpcErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { isWritableDirectoryGrantErrorCode } from '../../../shared/writableDirectoryGrantError';
 import { GoalAdvancedLimits, DEFAULT_GOAL_LIMITS, type GoalLimitValues } from './GoalAdvancedLimits';
@@ -25,6 +26,7 @@ interface NewGoalDialogProps {
   onCreate?: (objective: string, limits: GoalLimitValues) => Promise<void>;
   initialObjective?: string;
   onCreated?: () => void;
+  hasExcludedDraftAttachments?: boolean;
   creationProgress?: ReactNode;
   creationRecovery?: ReactNode;
   creationRecoveryBusy?: boolean;
@@ -35,8 +37,8 @@ interface GoalCreationError {
   pickerAuthorization: boolean;
 }
 
-export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initialObjective, onCreated, creationProgress, creationRecovery, creationRecoveryBusy = false }: NewGoalDialogProps): React.ReactElement {
-  const { t } = useTranslation();
+export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initialObjective, onCreated, hasExcludedDraftAttachments = false, creationProgress, creationRecovery, creationRecoveryBusy = false }: NewGoalDialogProps): React.ReactElement {
+  const { t, i18n } = useTranslation();
   const [objective, setObjective] = useState('');
   const [limits, setLimits] = useState<GoalLimitValues>(DEFAULT_GOAL_LIMITS);
   const [saving, setSaving] = useState(false);
@@ -111,11 +113,17 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
       onOpenChange(false);
     } catch (err) {
       if (remote) log.warn('[goal dialog] remote setGoal failed', err);
+      const ipcError = extractIpcError(err);
       setError({
-        message: remote
-          ? t(isRemoteGoalUnsupported(err) ? 'logic.errors.remoteCapabilityUnavailable' : 'goal.newGoalDialog.failed')
-          : err instanceof Error ? err.message : t('goal.newGoalDialog.failed'),
-        pickerAuthorization: isWritableDirectoryGrantErrorCode(extractIpcError(err)?.code),
+        message: resolveGoalIpcErrorMessage(err, {
+          channel: 'maker:goal:set',
+          fallbackKey: 'goal.newGoalDialog.failed',
+          remote,
+          preservePlainError: true,
+          t,
+          exists: (key) => i18n.exists(key),
+        }),
+        pickerAuthorization: isWritableDirectoryGrantErrorCode(ipcError?.code),
       });
     } finally {
       submittingRef.current = false;
@@ -178,6 +186,15 @@ export function NewGoalDialog({ sessionId, open, onOpenChange, onCreate, initial
             </div>
             <FieldVoiceInputNotice {...voice.noticeProps} />
           </div>
+          {hasExcludedDraftAttachments && (
+            <div
+              role="note"
+              className="flex items-start gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-3 py-2 text-12 leading-[1.5] text-[var(--text-secondary)]"
+            >
+              <AlertTriangle size={14} aria-hidden className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
+              <span>{t('goal.newGoalDialog.attachmentsNotIncluded')}</span>
+            </div>
+          )}
           <GoalAdvancedLimits value={limits} onChange={setLimits} />
           {creationProgress}
           {creationRecovery}

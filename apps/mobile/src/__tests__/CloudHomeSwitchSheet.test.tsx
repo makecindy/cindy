@@ -101,3 +101,9 @@ it.each([
   if (error) expect(host.textContent).toContain(error);
   else expect(host.textContent).not.toContain('devices.cloudCompanion.switch');
 });
+
+it('omits runsOn when the current main computer name is unknown', async () => {
+  await act(async () => root.render(<CloudHomeSwitchSheet visible onClose={() => {}} botId="bot" name="Writer"
+    homeDeviceId="pc" homeName="another computer" onMoved={vi.fn()} readHome={async () => 'pc'} />));
+  expect(host.textContent).not.toContain('devices.cloudCompanion.runsOn');
+});

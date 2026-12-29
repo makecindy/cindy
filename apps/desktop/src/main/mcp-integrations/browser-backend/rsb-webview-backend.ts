@@ -19,8 +19,11 @@ import type {
   BackendResult,
   BrowserBackend,
 } from './types.js';
-import { RsbWebviewAutomation } from './rsb-webview-automation.js';
-import { artifactSessionRoot, RsbWebviewArtifacts } from './rsb-webview-artifacts.js';
+import {
+  assertNonZeroGuestViewport,
+  RsbWebviewAutomation,
+} from './rsb-webview-automation.js';
+import { artifactSessionRoot, RsbWebviewArtifacts, type BrowserArtifact } from './rsb-webview-artifacts.js';
 import { RsbWebviewDialogs } from './rsb-webview-dialogs.js';
 import { RsbWebviewNetwork } from './rsb-webview-network.js';
 import { resolveUploadFiles } from './rsb-webview-upload-policy.js';
@@ -49,6 +52,8 @@ export interface RsbWebviewBackendOptions {
   reattachWait?: { totalMs: number; pollMs: number };
   captureTimeoutMs?: number;
   pdfTimeoutMs?: number;
+  platform?: NodeJS.Platform;
+  readClipboardText?: () => string;
 }
 
 const TAB_REATTACH_TOTAL_MS = 5000;
@@ -305,6 +310,14 @@ export class RsbWebviewBackend implements BrowserBackend {
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
               this.assertActive();
+              if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
+                await assertNonZeroGuestViewport((commandMethod, commandParams) =>
+                  commandParams === undefined
+                    ? debuggerTransport.sendCommand(commandMethod)
+                    : debuggerTransport.sendCommand(commandMethod, commandParams),
+                );
+                this.assertActive();
+              }
               const result = await debuggerTransport.sendCommand(method, params);
               this.assertActive();
               return result;
@@ -683,6 +696,14 @@ export class RsbWebviewBackend implements BrowserBackend {
     );
     if (!result.ok) return actionFailed(req.action, result.error);
     this.automation.forgetTab(tabId);
+    this.recipeSessions.endMatching((scope) => {
+      try {
+        const parsed = JSON.parse(scope);
+        return Array.isArray(parsed) && parsed[0] === sessionId && parsed[2] === tabId;
+      } catch {
+        return false;
+      }
+    });
     return actionOk(req.action, { tabId });
   }
 
@@ -879,9 +900,18 @@ export class RsbWebviewBackend implements BrowserBackend {
       }
       return this.withTabPin(tabId, async () => {
         await this.tryObservePageSignals(wc, tabId);
-        let value: unknown;
+        let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
-          value = await this.automation.evaluate(tabId, wc, automationRequest);
+          captured = this.artifacts
+            ? await this.artifacts.capture(
+              wc,
+              {
+                sessionId: this.resolveSessionId(requestWithInnerTarget) ?? 'rsb',
+                timeoutMs: inner.timeoutMs ?? req.timeoutMs,
+              },
+              () => this.automation.evaluate(tabId, wc, automationRequest),
+            )
+            : { value: await this.automation.evaluate(tabId, wc, automationRequest), downloads: [] };
         } catch (err) {
           return actionFailed(
             req.action,
@@ -892,7 +922,8 @@ export class RsbWebviewBackend implements BrowserBackend {
           tabId,
           kind: 'evaluate',
           ...(typeof inner.as === 'string' ? { as: inner.as } : {}),
-          result: value,
+          result: captured.value,
+          ...(captured.downloads.length > 0 ? { downloads: captured.downloads } : {}),
         });
       });
     }
@@ -926,15 +957,17 @@ export class RsbWebviewBackend implements BrowserBackend {
             this.assertActive();
             const sendInputEvent = (wc as unknown as {
               sendInputEvent?: (event: {
-                type: 'keyDown' | 'keyUp';
+                type: 'keyDown' | 'keyUp' | 'char';
                 keyCode: string;
                 modifiers?: string[];
               }) => void;
             }).sendInputEvent;
             if (!sendInputEvent) throw new Error('native keyboard input is unavailable');
-            sendInputEvent({ type, keyCode, modifiers });
+            sendInputEvent.call(wc, { type, keyCode, modifiers });
             this.assertActive();
           },
+          platform: this.opts.platform,
+          readClipboardText: this.opts.readClipboardText,
           waitForNetworkIdle: (timeoutMs) => this.network.waitForIdle(wc, { timeoutMs }),
         });
         if (!opening) return actionPromise;
@@ -1200,6 +1233,7 @@ export class RsbWebviewBackend implements BrowserBackend {
 
   private async tryObservePageSignals(wc: WebContents, tabId: string): Promise<void> {
     if (this.disposing) return;
+    ensureConsoleBuffer(wc, this.opts.logger);
     await this.tryObserveNetwork(wc, tabId);
     if (this.disposing) return;
     try {
@@ -1472,9 +1506,11 @@ function ensureConsoleBuffer(
       logger.warn('console-message handler threw', err);
     }
   };
-  (wc as unknown as { on: (event: string, fn: (...args: unknown[]) => void) => void }).on(
-    'console-message',
-    handler,
-  );
+  const emitter = wc as unknown as {
+    on?: (event: string, fn: (...args: unknown[]) => void) => void;
+  };
+  if (typeof emitter.on === 'function') {
+    emitter.on('console-message', handler);
+  }
   return buf;
 }

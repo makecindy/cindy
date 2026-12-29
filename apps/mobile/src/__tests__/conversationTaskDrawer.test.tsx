@@ -4,26 +4,68 @@ vi.mock('@/session/TaskDrawerPresentation', () => ({ useTaskDrawerPresentation: 
 // @vitest-environment jsdom
 import { act, useState } from 'react';
 import { BotGroupPaneLayout } from '@/session/BotGroupPaneLayout';
+import { beginPendingOpen } from '@/session/pendingOpen';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import {
   NATIVE_SHEET_DISMISS_FALLBACK_MS,
   hasActiveNativeModal,
+  presentNativeActionMenu,
   useNativeSheetPresentation,
   type NativeSheetPresentationHandle,
 } from '@/session/nativeModalPresentation';
+import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
-const state = vi.hoisted(() => ({ focused: true, gesture: null as any, pane: null as any, persistent: false, instances: 0 }));
+const state = vi.hoisted(() => ({ params: {} as Record<string, string>, focused: true, gesture: null as any, pane: null as any, persistent: false, instances: 0 }));
 vi.mock('react-native', () => ({ View: ({ children }: any) => <div>{children}</div>, StyleSheet: { create: (s: any) => s }, Platform: { OS: 'ios' }, BackHandler: { addEventListener: () => ({ remove() {} }) } }));
 vi.mock('@/session/SessionListDrawer', () => ({ SessionListDrawer: (props: any) => { useState(() => ++state.instances); state.pane = props; return null; }, useSessionListDrawerMotion: () => ({}),
   useSessionListDrawerOpenGesture: (props: any) => { state.gesture = props; return props; } }));
 let root: ReturnType<typeof createRoot>, node: HTMLDivElement, drawer: ReturnType<typeof useConversationTaskDrawer>;
 function Probe({ persistent = false, enabled = true, onSwipeBack }: { persistent?: boolean; enabled?: boolean; onSwipeBack?: () => void }) {
-  drawer = useConversationTaskDrawer({ enabled, persistent, width: 400, onSwipeBack }); return null;
+  drawer = useConversationTaskDrawer({ enabled, persistent, width: 400, onSwipeBack });
+  return <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}><div /></ConversationTaskDrawerGesture>;
 }
 beforeEach(() => { state.focused = true; haptic.mockClear(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; node = document.createElement('div'); root = createRoot(node); });
 afterEach(() => act(() => root.unmount()));
+it('updates the gesture without rendering the conversation on menu changes or pull release', () => {
+  const renderConversation = vi.fn();
+  function Conversation() {
+    renderConversation();
+    drawer = useConversationTaskDrawer({ enabled: true, persistent: false, width: 400 });
+    return <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}><div /></ConversationTaskDrawerGesture>;
+  }
+  act(() => root.render(<Conversation />));
+  renderConversation.mockClear();
+  let dismiss!: () => void;
+  try {
+    act(() => presentNativeActionMenu(close => { dismiss = close; }));
+    expect(state.gesture.enabled).toBe(false);
+  } finally {
+    act(() => dismiss());
+  }
+  expect(state.gesture.enabled).toBe(true);
+  expect(renderConversation).not.toHaveBeenCalled();
+  act(() => state.gesture.onOpen());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(state.gesture.enabled).toBe(true);
+  renderConversation.mockClear();
+  act(() => state.gesture.onSettle(true));
+  expect(state.gesture.enabled).toBe(false);
+  expect(renderConversation).not.toHaveBeenCalled();
+});
+it('clears an interrupted pull before the next button opening', () => {
+  act(() => root.render(<Probe />));
+  act(() => state.gesture.onOpen());
+  state.focused = false;
+  act(() => root.render(<Probe />));
+  state.focused = true;
+  act(() => root.render(<Probe />));
+  expect(state.gesture.enabled).toBe(true);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(state.gesture.enabled).toBe(false);
+});
 it('returns from linked tasks by swipe but still opens the list by button', () => {
   act(() => root.render(<Probe onSwipeBack={vi.fn()} />));
   expect(drawer.stackGestureEnabled).toBe(true);
@@ -71,6 +113,25 @@ it('cancels a pull before its opening render without leaving an input blocker', 
   expect(drawer.sessionListDrawerOpen).toBe(false); expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
   act(() => drawer.openSessionListDrawer()); expect(drawer.sessionListDrawerOpen).toBe(true);
 });
+it('commits pull-open synchronously in layout phase so a post-commit cancel runs normal close settlement', () => {
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+  try {
+    act(() => root.render(<Probe />));
+    act(() => { state.gesture.onOpen(); });
+    expect(drawer.sessionListDrawerOpen).toBe(true);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+    act(() => { state.gesture.onCancel(); state.gesture.onSettle(false); });
+    expect(drawer.sessionListDrawerOpen).toBe(false);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+    expect(logs.some(entry => entry.args[0] === 'task drawer state' && (entry.args[1] as { phase?: string })?.phase === 'pull-cancel')).toBe(true);
+    expect(logs.some(entry => entry.args[0] === 'task drawer state' && (entry.args[1] as { phase?: string })?.phase === 'pull-cancel-early')).toBe(false);
+    act(() => drawer.handleSessionListDrawerClosed());
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
+});
 it('rejects navigation during a close-only exit and accepts it after reopening', () => {
   act(() => root.render(<Probe />)); act(() => drawer.openSessionListDrawer());
   const next = vi.fn();
@@ -81,6 +142,76 @@ it('rejects navigation during a close-only exit and accepts it after reopening',
   act(() => drawer.openSessionListDrawer());
   act(() => drawer.queueDrawerNavigation(next));
   act(() => drawer.handleSessionListDrawerClosed()); expect(next).toHaveBeenCalledOnce();
+});
+it('drops a late destination after leaving the task without blocking the next opening', () => {
+  act(() => root.render(<Probe />));
+  act(() => drawer.openSessionListDrawer());
+  act(() => drawer.closeSessionListDrawer());
+  act(() => drawer.handleSessionListDrawerClosed());
+  state.focused = false;
+  act(() => root.render(<Probe />));
+  const late = vi.fn();
+  act(() => drawer.queueDrawerNavigation(late));
+  expect(late).not.toHaveBeenCalled();
+  state.focused = true;
+  act(() => root.render(<Probe />));
+  act(() => { state.gesture.onOpen(); });
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+});
+it.each([
+  ['turns the tapped row off at once when its late destination is dropped', false, undefined, 0, false],
+  ['keeps the tapped row lit when its late destination goes through', true, undefined, 1, true],
+  ['turns the tapped row off when the late destination refuses to open', true, false, 1, false],
+] as const)('%s', async (_name, focused, result, calls, lit) => {
+  act(() => root.render(<Probe />));
+  act(() => drawer.openSessionListDrawer());
+  act(() => drawer.closeSessionListDrawer());
+  act(() => drawer.handleSessionListDrawerClosed());
+  state.focused = focused;
+  act(() => root.render(<Probe />));
+  const late = vi.fn(() => result);
+  const row = beginPendingOpen({ kind: 'task', id: 'late', deviceId: 'mac' })!;
+  try {
+    await act(async () => { row.go(() => drawer.queueDrawerNavigation(late)); await new Promise(requestAnimationFrame); });
+    expect(late).toHaveBeenCalledTimes(calls);
+    expect([row.sent, row.live]).toEqual([true, lit]);
+  } finally { row.cancel(); }
+});
+it('records why an opening was refused while a destination is still pending', () => {
+  const refused: unknown[] = [];
+  setMobileDebugSink((_level, _scope, args) => { if (args[0] === 'task drawer open blocked') refused.push(args[1]); });
+  try {
+    act(() => root.render(<Probe />));
+    act(() => drawer.openSessionListDrawer());
+    act(() => drawer.queueDrawerNavigation(vi.fn()));
+    act(() => drawer.openSessionListDrawer());
+    expect(drawer.sessionListDrawerOpen).toBe(false);
+    expect(refused).toEqual([expect.objectContaining({ reason: 'pending-navigation', source: 'button' })]);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
+});
+it('reopens immediately during a close-only exit but stays blocked during a navigation exit', () => {
+  act(() => root.render(<Probe />));
+  act(() => drawer.openSessionListDrawer());
+  act(() => drawer.closeSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  expect(state.gesture.enabled).toBe(true);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  act(() => drawer.handleSessionListDrawerClosed());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  const next = vi.fn();
+  act(() => drawer.queueDrawerNavigation(next));
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  expect(state.gesture.enabled).toBe(false);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  act(() => drawer.handleSessionListDrawerClosed());
+  expect(next).toHaveBeenCalledOnce();
 });
 it('finishes pending navigation after docking, then restores the portrait gesture', () => {
   act(() => root.render(<Probe />)); act(() => drawer.openSessionListDrawer());
@@ -96,7 +227,15 @@ it('does not intercept narrow phones and navigates directly from a docked sideba
   act(() => drawer.queueDrawerNavigation(next)); expect(next).toHaveBeenCalledTimes(1);
 });
 
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => ({}) }));
+vi.mock('react-native-reanimated', () => ({ default: {} }));
+vi.mock('expo-router', () => ({
+  Stack: { Screen: () => null },
+  useLocalSearchParams: () => state.params,
+  useNavigation: () => ({
+    getState: () => ({ index: 1, routes: [{ name: 'index' }, { name: 'companions/groups/[groupId]' }] }),
+  }),
+  useRouter: () => ({}),
+}));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ PaneViewportProvider: ({ children }: any) => children,
@@ -119,12 +258,28 @@ it('the group route wires the shared gesture and keeps one drawer while docking'
   state.persistent = true;
   act(() => root.render(<BotGroupPaneLayout>{covered => <span>{covered ? 'covered' : 'visible'}</span>}</BotGroupPaneLayout>));
   expect(state.pane.persistent).toBe(true); expect(state.pane.width).toBe(386);
+  expect(state.pane.yieldsToBody).toBeUndefined();
   expect(state.gesture.enabled).toBe(false); expect(state.instances).toBe(1);
   act(() => state.pane.onColumnReady());
   state.persistent = false;
   act(() => root.render(<BotGroupPaneLayout>{covered => <span>{covered ? 'covered' : 'visible'}</span>}</BotGroupPaneLayout>));
   expect(state.gesture.enabled).toBe(true); expect(state.pane.open).toBe(false);
   expect(node.textContent).toBe('visible');
+});
+
+it('the group page clears the tapped row when it is the one shown', async () => {
+  const show = () => act(() => root.render(<BotGroupPaneLayout>{() => null}</BotGroupPaneLayout>));
+  try {
+    state.params = { groupId: 'other', deviceId: 'mac' };
+    show();
+    const request = beginPendingOpen({ kind: 'group', id: 'team', deviceId: 'mac' })!;
+    await act(async () => { request.go(() => {}); await new Promise(requestAnimationFrame); });
+    show();
+    expect([request.sent, request.live]).toEqual([true, true]);
+    state.params = { groupId: 'team', deviceId: 'mac' };
+    show();
+    expect(request.live).toBe(false);
+  } finally { state.params = {}; }
 });
 
 it('gives one haptic for a button opening, not duplicate taps or closing', () => {

@@ -109,6 +109,7 @@ describe('PluginMarketLedger namespace write order', () => {
       namespace: 'acme',
       pluginId: `c${'b'.repeat(24)}`,
     });
+    ledger.recoverInterruptedWrite();
     expect(fs.existsSync(path.join(path.dirname(filePath), 'ledger.v1.pending.json'))).toBe(false);
     const sidecar = JSON.parse(
       fs.readFileSync(path.join(path.dirname(filePath), NS_LEDGER_FILE), 'utf8'),
@@ -132,6 +133,8 @@ describe('PluginMarketLedger write revision', () => {
     const failed = pluginMarketLedgerRevision();
     expect(failed).toBeGreaterThan(written);
     expect(ledger.installationForPlugin({ ghostId: 'cindy-test', namespace: null })).toMatchObject({ version: '2.0.0' });
+    expect(pluginMarketLedgerRevision()).toBe(failed);
+    ledger.recoverInterruptedWrite();
     expect(pluginMarketLedgerRevision()).toBeGreaterThan(failed);
   });
 });

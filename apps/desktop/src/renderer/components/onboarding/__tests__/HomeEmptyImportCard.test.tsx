@@ -71,7 +71,11 @@ afterEach(() => {
 
 it('shows top 3 recent external tasks, starts import on click, and stays hidden while first-run guide is open or after dismiss', async () => {
   const scan = vi.fn(async () => ({
-    candidates,
+    candidates: [
+      { ...candidates[0], key: 'claude:offline', updatedAt: 6000, missingDir: null },
+      { ...candidates[0], key: 'claude:gone', updatedAt: 5000, missingDir: true },
+      ...candidates,
+    ],
     hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
     sources: [],
     sourceErrors: [],

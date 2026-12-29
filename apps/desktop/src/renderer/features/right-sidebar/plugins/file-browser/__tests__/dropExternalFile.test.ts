@@ -10,6 +10,8 @@ import {
 
 describe('file-browser external drop helpers', () => {
   it('allows the formats the sidebar can preview directly', () => {
+    expect(isDroppedFilePreviewSupported('C:\\tmp\\budget.XLSX')).toBe(true);
+    expect(isDroppedFilePreviewSupported('C:\\tmp\\budget.xls')).toBe(false);
     expect(isDroppedFilePreviewSupported('C:\\tmp\\note.md')).toBe(true);
     expect(isDroppedFilePreviewSupported('/tmp/photo.PNG')).toBe(true);
     expect(isDroppedFilePreviewSupported('/tmp/spec.pdf')).toBe(true);

@@ -1,10 +1,12 @@
-import { FormEvent, useCallback, useEffect, useRef, useSyncExternalStore, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { Button } from '@/components/ui/button';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { CindyMakePreflightDialog } from '@/components/cindy-make/CindyMakePreflightDialog';
+import { isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
@@ -19,10 +21,16 @@ function useCindyMakeChat(sessionId: string) {
   );
 }
 
-export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
+export function CindyMakeTabBody({ ctx, active = true, shellVisible = true }: TabKindBodyProps<CindyMakeState>) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
-  const [request, setRequest] = useState<string | null>(null);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const scope = useMemo(
+    () => ({ owner, sessionId: ctx.sessionId, deviceId: ctx.deviceLinkDeviceId, host: ctx.remoteHostId }),
+    [owner, ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId],
+  );
+  const [request, setRequest] = useState<{ draft: string; scope: typeof scope } | null>(null);
+  useEffect(() => setRequest(null), [scope]);
   const [stoppingVoice, setStoppingVoice] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const submittingVoiceRef = useRef(false);
@@ -36,7 +44,9 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
     disabled: !ctx.workdir || chat.isStreaming,
   });
 
+  const visible = active && shellVisible;
   useEffect(() => {
+    if (!visible) return;
     const leave = ctx.deviceLinkDeviceId ? makerChatStore.enterView(ctx.sessionId) : undefined;
     makerChatStore.ensureInitialMessages(ctx.sessionId);
     const previous = makerChatStore.getSnapshot(ctx.sessionId);
@@ -44,10 +54,10 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
       void makerChatStore.reconcileRemoteMessages(ctx.sessionId).catch(() => undefined);
     }
     return leave;
-  }, [ctx.deviceLinkDeviceId, ctx.sessionId]);
+  }, [ctx.deviceLinkDeviceId, ctx.sessionId, visible]);
 
   const send = useCallback(async () => {
-    if (!ctx.workdir || chat.isStreaming || submittingVoiceRef.current) return;
+    if (request?.scope === scope || !ctx.workdir || chat.isStreaming || submittingVoiceRef.current) return;
     let nextDraft = draft;
     if (voice.isBusy) {
       submittingVoiceRef.current = true;
@@ -61,11 +71,8 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
         setStoppingVoice(false);
       }
     }
-    const nextRequest = nextDraft.trim();
-    if (!nextRequest) return;
-    setRequest(nextRequest);
-    setDraft('');
-  }, [chat.isStreaming, ctx.workdir, draft, voice.isBusy, voice.stop]);
+    if (nextDraft.trim()) setRequest({ draft: nextDraft, scope });
+  }, [chat.isStreaming, ctx.workdir, draft, request, scope, voice.isBusy, voice.stop]);
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -74,12 +81,15 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
 
   return (
     <div className="app-wallpaper-surface flex h-full min-h-0 flex-col bg-[var(--surface)]">
-      {request && (
+      {request?.scope === scope && (
         <CindyMakePreflightDialog
-          key={JSON.stringify([ctx.deviceLinkDeviceId ?? null, ctx.sessionId])}
-          request={request}
+          request={request.draft.trim()}
           sessionId={ctx.sessionId}
-          onOpenChange={(open) => !open && setRequest(null)}
+          onOpenChange={(open, result) => {
+            if (open) return;
+            if (result === 'created') setDraft(current => current === request.draft ? '' : current);
+            setRequest(null);
+          }}
         />
       )}
       <div className="min-h-0 flex-1">
@@ -94,10 +104,12 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
           workingDir={ctx.workdir}
           remoteHostId={ctx.remoteHostId}
           ownerDeviceId={ctx.deviceLinkDeviceId}
+          agentKind={chat.agentKind === 'acp' ? undefined : chat.agentKind === 'claude-code' ? 'cc' : chat.agentKind}
           messages={chat.messages}
           historyLoaded={chat.historyLoaded}
           historyReadSource={chat.historyReadSource}
           isSessionStreaming={chat.isStreaming}
+          isPlanTurnWorking={isPlanTurnWorking(chat)}
           onLoadMore={(automatic) => makerChatStore.loadOlderMessages(ctx.sessionId, automatic)}
           isLoadingMore={chat.isLoadingMore}
           hasMoreMessages={chat.hasMoreMessages}
@@ -137,7 +149,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
             variant="primary"
             size="md"
             loading={stoppingVoice}
-            disabled={!voice.displayText.trim() || !ctx.workdir || chat.isStreaming || stoppingVoice}
+            disabled={request?.scope === scope || !voice.displayText.trim() || !ctx.workdir || chat.isStreaming || stoppingVoice}
           >
             {t('settings.cindyMake.source.prepare')}
           </Button>

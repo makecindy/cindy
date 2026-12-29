@@ -72,6 +72,29 @@ describe('SessionActivityRelay', () => {
     relay.dispose();
   });
 
+  it('sends a fresh terminal clear on Worker removal even if an earlier clear is cached', () => {
+    const emit = vi.fn();
+    let isWorker = false;
+    const relay = new SessionActivityRelay(emit, { isOrcaWorker: () => isWorker });
+    const sessionId = 'worker-with-cached-clear';
+    const completed = activity(sessionId, 'Finished', { phase: 'completed', attention: true });
+    const clear = { sessionId, phase: 'completed', compactDetail: '', attention: false };
+
+    relay.publish([completed]);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ attention: true }));
+    isWorker = true;
+    relay.publish([completed]);
+    expect(emit).toHaveBeenLastCalledWith(clear);
+    const replay = vi.fn();
+    relay.replay([], replay);
+    expect(replay).toHaveBeenCalledExactlyOnceWith(clear);
+
+    emit.mockClear();
+    relay.ensureSessionTerminalClear(sessionId, { sessionRemoved: true });
+    relay.publish([]);
+    expect(emit).toHaveBeenCalledExactlyOnceWith(clear);
+  });
+
   it('keeps ordinary terminal replay history even after many Worker turns', () => {
     const relay = new SessionActivityRelay(vi.fn(), { isOrcaWorker: id => id.startsWith('worker-') });
     relay.publish([activity('ordinary', 'Running')]);
@@ -408,5 +431,43 @@ describe('SessionActivityRelay', () => {
       sessionId: 's1',
       compactDetail: 'Editing README',
     }));
+  });
+
+  it('forwards running lastActivityAtMs on same-summary progress and preserves it on replay', () => {
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit, { minIntervalMs: 1_500 });
+
+    relay.publish([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 1_000 })]);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 's1',
+      phase: 'running',
+      compactDetail: 'Thinking',
+      workingPhase: 'thinking',
+      lastActivityAtMs: 1_000,
+    }));
+
+    vi.advanceTimersByTime(1_500);
+    relay.publish([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 3_000 })]);
+    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 's1',
+      phase: 'running',
+      compactDetail: 'Thinking',
+      workingPhase: 'thinking',
+      lastActivityAtMs: 3_000,
+    }));
+
+    relay.publish([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 3_000 })]);
+    expect(emit).toHaveBeenCalledTimes(2);
+
+    const replayEmit = vi.fn();
+    relay.replay([activity('s1', 'Thinking', { workingPhase: 'thinking', lastActivityAtMs: 3_000 })], replayEmit);
+    expect(replayEmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 's1',
+      phase: 'running',
+      lastActivityAtMs: 3_000,
+    }));
+    relay.dispose();
   });
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { ReviewPdfTextProcessResult } from './reviewPdfProcessProtocol.js';
 
 export type ReviewPdfTextExtractor = (
-  data: Uint8Array,
+  readSnapshot: (signal?: AbortSignal) => Promise<Uint8Array>,
   maxChars: number,
   options: { timeoutMs: number; maxPages: number; maxInputBytes: number },
 ) => Promise<ReviewPdfTextProcessResult>;
@@ -34,6 +34,7 @@ export interface ReviewArtifactContentInput {
   mimeType?: string;
   filePath?: string;
   data?: Uint8Array;
+  inlineBase64?: string;
   maxChars: number;
 }
 
@@ -43,6 +44,7 @@ const MAX_PDF_PAGES = 40;
 const PDF_EXTRACTION_TIMEOUT_MS = 5_000;
 
 class ReviewArtifactTooLargeError extends Error {}
+class ReviewPdfInputError extends Error {}
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const OFFICE_EXTENSIONS = new Set([
@@ -145,8 +147,9 @@ function warning(label: string, message: string): ReviewArtifactWarning {
 async function readPathBounded(
   filePath: string,
   limit: number,
-  options: { rejectOversize?: boolean } = {},
+  options: { rejectOversize?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ data: Uint8Array; truncated: boolean }> {
+  options.signal?.throwIfAborted();
   const handle = await fs.open(filePath, 'r');
   try {
     const stat = await handle.stat();
@@ -159,6 +162,7 @@ async function readPathBounded(
     const buffer = Buffer.alloc(bytesToRead);
     let bytesRead = 0;
     while (bytesRead < bytesToRead) {
+      options.signal?.throwIfAborted();
       const chunk = await handle.read(buffer, bytesRead, bytesToRead - bytesRead, bytesRead);
       if (chunk.bytesRead === 0) break;
       bytesRead += chunk.bytesRead;
@@ -221,17 +225,20 @@ function clipText(value: string, maxChars: number): { content: string; clipped: 
   };
 }
 
+function inlineBytes(input: ReviewArtifactContentInput) {
+  return input.inlineBase64 ? Buffer.from(input.inlineBase64, 'base64') : input.data ?? new Uint8Array();
+}
+
 async function extractText(
   input: ReviewArtifactContentInput,
 ): Promise<ReviewArtifactContentResult> {
   let source: { data: Uint8Array; truncated: boolean };
   try {
-    source = input.filePath
-      ? await readPathBounded(input.filePath, MAX_TEXT_BYTES)
-      : {
-          data: (input.data ?? new Uint8Array()).subarray(0, MAX_TEXT_BYTES),
-          truncated: (input.data?.byteLength ?? 0) > MAX_TEXT_BYTES,
-        };
+    if (input.filePath) source = await readPathBounded(input.filePath, MAX_TEXT_BYTES);
+    else {
+      const bytes = inlineBytes(input);
+      source = { data: bytes.subarray(0, MAX_TEXT_BYTES), truncated: bytes.byteLength > MAX_TEXT_BYTES };
+    }
   } catch (error) {
     return {
       excerpt: null,
@@ -279,54 +286,23 @@ async function extractPdf(
   input: ReviewArtifactContentInput,
   extractPdfText: ReviewPdfTextExtractor,
 ): Promise<ReviewArtifactContentResult> {
-  let data: Uint8Array;
-  try {
-    if (input.filePath) {
-      data = (await readPathBounded(input.filePath, MAX_PDF_BYTES, { rejectOversize: true })).data;
-    } else {
-      const source = input.data ?? new Uint8Array();
-      if (source.byteLength > MAX_PDF_BYTES) {
-        return {
-          excerpt: null,
-          warnings: [
-            warning(
-              input.label,
-              `PDF 大于 ${MAX_PDF_BYTES / (1024 * 1024)} MB，本地 reviewer 未解析正文。`,
-            ),
-          ],
-        };
-      }
-      data = new Uint8Array(source);
+  const readSnapshot = async (signal?: AbortSignal) => {
+    let source: Uint8Array;
+    try {
+      source = input.filePath
+        ? (await readPathBounded(input.filePath, MAX_PDF_BYTES, { rejectOversize: true, signal })).data
+        : inlineBytes(input);
+      if (source.byteLength > MAX_PDF_BYTES) throw new ReviewArtifactTooLargeError();
+    } catch (error) {
+      throw new ReviewPdfInputError(error instanceof ReviewArtifactTooLargeError
+        ? `PDF 大于 ${MAX_PDF_BYTES / (1024 * 1024)} MB，本地 reviewer 未解析正文。`
+        : `无法读取 PDF：${error instanceof Error ? error.message : String(error)}`);
     }
-  } catch (error) {
-    if (error instanceof ReviewArtifactTooLargeError) {
-      return {
-        excerpt: null,
-        warnings: [
-          warning(
-            input.label,
-            `PDF 大于 ${MAX_PDF_BYTES / (1024 * 1024)} MB，本地 reviewer 未解析正文。`,
-          ),
-        ],
-      };
-    }
-    return {
-      excerpt: null,
-      warnings: [
-        warning(
-          input.label,
-          `无法读取 PDF：${error instanceof Error ? error.message : String(error)}`,
-        ),
-      ],
-    };
-  }
-
-  if (data.byteLength === 0) {
-    return { excerpt: null, warnings: [warning(input.label, 'PDF 为空，没有可供审查的内容。')] };
-  }
-
+    if (!source.byteLength) throw new ReviewPdfInputError('PDF 为空，没有可供审查的内容。');
+    return input.filePath ? source : new Uint8Array(source);
+  };
   try {
-    const extracted = await extractPdfText(data, input.maxChars, {
+    const extracted = await extractPdfText(readSnapshot, input.maxChars, {
       timeoutMs: PDF_EXTRACTION_TIMEOUT_MS,
       maxPages: MAX_PDF_PAGES,
       maxInputBytes: MAX_PDF_BYTES,
@@ -364,6 +340,7 @@ async function extractPdf(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof ReviewPdfInputError) return { excerpt: null, warnings: [warning(input.label, message)] };
     const passwordProtected = /password/i.test(message);
     return {
       excerpt: null,

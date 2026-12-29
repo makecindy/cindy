@@ -66,6 +66,9 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   clearSessionAttention: vi.fn(),
   getSessionAttentionKind: vi.fn(() => undefined),
   hasSessionAttention: vi.fn(() => false),
+  isManualUnreadHeld: vi.fn(() => false),
+  registerActiveViewedSession: vi.fn(() => () => {}),
+  releaseManualUnreadHold: vi.fn(),
   useSessionAttentionSnapshot: () => new Set<string>(),
 }));
 
@@ -148,7 +151,7 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     await emitSnapshot(new Map([['im', status(true)]]));
     storeMock.imSessions.add('im');
     await emitSnapshot(new Map([['im', status(false, true)]]));
-    expect(addSessionAttention).toHaveBeenCalledWith('im', 'error');
+    expect(addSessionAttention).toHaveBeenCalledWith('im', 'error', undefined, { occurredAtMs: expect.any(Number) });
     expect(onSessionError).toHaveBeenCalledExactlyOnceWith('im');
   });
 
@@ -350,7 +353,7 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     await emitSnapshot(new Map([['session-owned-error', status(true)]]));
     await emitSnapshot(new Map([['session-owned-error', status(false, true)]]));
 
-    expect(vi.mocked(addSessionAttention)).toHaveBeenCalledWith('session-owned-error', 'error');
+    expect(vi.mocked(addSessionAttention)).toHaveBeenCalledWith('session-owned-error', 'error', undefined, { occurredAtMs: expect.any(Number) });
     expect(onSessionError).not.toHaveBeenCalled();
   });
 
@@ -488,8 +491,44 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     expect(onSessionDone).not.toHaveBeenCalled();
   });
 
+  it('keeps only the viewed completion quiet when focus leaves during debounce', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const onSessionDone = vi.fn();
+    renderHook(() => useSessionRunningStatus('viewed', { onSessionDone }));
+
+    await emitSnapshot(new Map([['viewed', status(true)], ['other', status(true)]]));
+    await emitSnapshot(new Map([['viewed', status(false)], ['other', status(false)]]));
+    focus.mockReturnValue(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(onSessionDone).toHaveBeenCalledExactlyOnceWith('other');
+    expect(addSessionAttention).not.toHaveBeenCalledWith('viewed', 'done');
+    expect(addSessionAttention).toHaveBeenCalledWith('other', 'done');
+  });
+
+  it('notifies for the selected session if focus leaves before completion', async () => {
+    vi.useFakeTimers();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const onSessionDone = vi.fn();
+    renderHook(() => useSessionRunningStatus('selected', { onSessionDone }));
+
+    await emitSnapshot(new Map([['selected', status(true)]]));
+    focus.mockReturnValue(false);
+    await emitSnapshot(new Map([['selected', status(false)]]));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(onSessionDone).toHaveBeenCalledExactlyOnceWith('selected');
+    expect(addSessionAttention).not.toHaveBeenCalledWith('selected', 'done');
+  });
+
   it('does not restore done attention after leaving a session that was active when it completed', async () => {
     vi.useFakeTimers();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     const onSessionDone = vi.fn();
     const initialProps: { activeSessionId: string | undefined } = {
       activeSessionId: 'session-active-at-completion',

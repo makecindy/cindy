@@ -39,10 +39,11 @@ export function useImageLoadFailure(src: string | undefined, streaming = false) 
       window.removeEventListener('online', retry);
     };
   }, [src, streaming, current !== null]);
+  const isRemote = typeof src === 'string' && src.startsWith('cindy-remote-media://');
   return {
     onError,
     retry,
-    canRetry: !streaming && current?.readable === true && !current.missing,
+    canRetry: !streaming && current !== null && !current.missing && (isRemote || current.readable === true),
     status: !current ? null : streaming ? 'loading' : current.missing ? 'missing' : 'unavailable',
   } as const;
 }

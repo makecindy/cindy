@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:answer-plugin-call:v1",
+  "row": "| `maker:answer-plugin-call:v1` | invoke | contract | — | 0 | `mcp-apps/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

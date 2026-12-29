@@ -37,8 +37,9 @@ function routingUpstreams(provider: ProviderView | undefined | null): string[] {
   );
 }
 
-export function hasDeepSeekOfficialRouteView(provider: ProviderView | undefined | null): boolean {
-  return routingUpstreams(provider).some((upstream) => {
+export function hasDeepSeekOfficialRouteView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
+  const upstreams = agent ? [provider?.routing[agent]?.upstream ?? ''] : routingUpstreams(provider);
+  return upstreams.some((upstream) => {
     if (!upstream) return false;
     try {
       const url = new URL(upstream);

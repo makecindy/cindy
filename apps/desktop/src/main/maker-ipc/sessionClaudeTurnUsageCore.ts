@@ -5,7 +5,7 @@ import type { AgentEvent, Session } from '@cindy/maker-core';
 
 import { createLogger } from '../logger.js';
 import { readClaudeApiKey } from './turnUsagePorts.js';
-import { recordSessionTurnSpend } from './turnUsagePorts.js';
+import { recordSessionTurnSpend, recordSessionTurnTokens } from './turnUsagePorts.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from './turnUsagePorts.js';
 import { recordModelMismatchOnMessage } from './turnUsagePorts.js';
 import {
@@ -20,6 +20,7 @@ import { getReferenceModelPricing, getCodexProviderSubscriptionValuePrice } from
 import {
   ClaudeOutputLagTimingGuard,
   computeModelUsageDeltas,
+  modelUsageTokenCount,
   type ModelUsageCumulative,
   type ModelUsageDeltaEntry,
 } from '../usage/modelUsageDelta.js';
@@ -75,6 +76,18 @@ export interface RecordSessionClaudeTurnUsageDeps {
   readonly lastReportedCostUsdBySession: Map<string, number>;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
+}
+
+function wholeTurnStaysBelowFirstBand(
+  deltas: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number },
+  quote: { inputTokenPriceBands?: readonly { minInputTokens: number }[] } | undefined,
+): boolean {
+  const bands = quote?.inputTokenPriceBands;
+  if (!bands?.length) return true;
+  const upperTiers = bands.map(band => band.minInputTokens).filter(min => min > 0);
+  if (upperTiers.length === 0) return true;
+  const lowestTier = Math.min(...upperTiers);
+  return deltas.inputTokens + deltas.cacheReadTokens + deltas.cacheCreateTokens < lowestTier;
 }
 
 export function recordSessionClaudeTurnUsage(
@@ -323,8 +336,11 @@ export function recordSessionClaudeTurnUsage(
           cacheReadTokensDelta: item.deltas.cacheReadTokens,
           cacheCreateTokensDelta: item.deltas.cacheCreateTokens,
         }));
+        const tokenDelta = resolvedUsageDeltas.reduce((sum, delta) => sum + modelUsageTokenCount(delta), 0);
+        if (tokenDelta > 0) void recordSessionTurnTokens(session.id, tokenDelta);
         const modelUsageWrites: Promise<unknown>[] = [];
         let hasSubscriptionValueRow = false;
+        let hasUnpricedNonStandardUsage = false;
         const companyUsage = !session.remoteHostId && !session.agentDeviceId && sessionProviderForBilling !== 'xd' &&
           (turnContext.subscriptionKind === 'claude' || observedClaudeRoute === 'subscription' ||
             (explicitProviderBillingRoute === 'provider-api' && turnContext.isUserProviderRoute) ||
@@ -339,16 +355,32 @@ export function recordSessionClaudeTurnUsage(
                 ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
                 : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing))
             : undefined;
+          const hasNonStandardObservedSegment = claudeUsageSegments?.some(segment =>
+            normalizeModelIdForPricing(segment.model) === m.model &&
+            (segment.ambiguousPriceVariant || (segment.priceVariant && segment.priceVariant !== 'standard') || Boolean(segment.cacheCreate1hTokens)),
+          ) === true;
           const subscriptionEstimate =
             isSubscriptionValueRow
-              ? computePriceQuoteTurnMoney(
-                  m.deltas,
-                  subscriptionQuote,
-                  m.segments,
-                )
+              ? m.segments && m.segments.length > 0
+                ? computePriceQuoteTurnMoney(m.deltas, subscriptionQuote, m.segments)
+                : (m.segments === undefined || claudeUsageSegmentsComplete) && !hasNonStandardObservedSegment
+                  ? computePriceQuoteTurnMoney(
+                      wholeTurnStaysBelowFirstBand(m.deltas, subscriptionQuote)
+                        ? m.deltas
+                        : { ...m.deltas, requestBoundaryUnknown: true },
+                      subscriptionQuote,
+                    )
+                  : null
               : null;
           if (subscriptionEstimate?.amount) {
             m.money = subscriptionEstimate;
+          }
+          if (
+            !m.money &&
+            hasNonStandardObservedSegment &&
+            m.deltas.inputTokens + m.deltas.outputTokens + m.deltas.cacheReadTokens + m.deltas.cacheCreateTokens > 0
+          ) {
+            hasUnpricedNonStandardUsage = true;
           }
           if (isSubscriptionValueRow)
             hasSubscriptionValueRow = true;
@@ -411,6 +443,7 @@ export function recordSessionClaudeTurnUsage(
             claudeTurnDurationMs,
             billing,
             doneData?.generationTrace,
+            hasUnpricedNonStandardUsage,
           );
           for (const amount of actualByCurrency) {
             recordTurnSpend(amount);
@@ -437,6 +470,7 @@ export function recordSessionClaudeTurnUsage(
             claudeTurnDurationMs,
             billing,
             doneData?.generationTrace,
+            hasUnpricedNonStandardUsage,
           );
           if (turnEstimatedValue && turnEstimatedValue.amount > 0) {
             const changedScheduleId = await recordSchedulerTurnCost({

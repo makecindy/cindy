@@ -8,6 +8,7 @@ import { useRemoteSshHosts } from '@/hooks/useRemoteSshHosts';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import {
   type PersistentLocalProject,
+  type PersistentRemoteProject,
   type ProjectGroupsResult,
   type ProjectNode,
 } from '../lib/projectGrouping';
@@ -24,6 +25,9 @@ export function useProjectGroups(
   localPlatform: string = '',
   equivalentResult?: ProjectGroupsResult,
   projectAliasMembers?: readonly Session[],
+  persistentRemoteProjects?: readonly PersistentRemoteProject[],
+  includeEmptyRemoteProjects = true,
+  includeEmptyLocalProjects = true,
 ): ProjectGroupsResult {
   const { i18n } = useStableTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
@@ -40,6 +44,9 @@ export function useProjectGroups(
       projectAliasMembers,
       includePinnedInProjects,
       persistentLocalProjects,
+      includeEmptyLocalProjects,
+      persistentRemoteProjects,
+      includeEmptyRemoteProjects,
       localPlatform,
       provisionalDraftTaskId,
     });
@@ -52,6 +59,9 @@ export function useProjectGroups(
     projectAliasMembers,
     includePinnedInProjects,
     persistentLocalProjects,
+    includeEmptyLocalProjects,
+    persistentRemoteProjects,
+    includeEmptyRemoteProjects,
     localPlatform,
     provisionalDraftTaskId,
   ]);

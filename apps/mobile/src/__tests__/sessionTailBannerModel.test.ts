@@ -4,7 +4,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
   isSessionTailContinuationSuppressed,
@@ -47,6 +47,15 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  it('keeps a reserved workspace conflict actionable when restoring a task', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'worktree-reservation-conflict', message: 'Unable to continue in an isolated checkout.',
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail', text: expect.stringMatching(/已全部保留.*仍未检出.*隐藏.*保留 \.git.*移出.*重试/), retryable: true,
+    });
+  });
+
   it.each(['', '[IPC_ERROR] '])('guides a buddy without a usable model to settings on its main computer (%s)', (prefix) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       message: `${prefix}[PRECONDITION_FAILED] 请先选择已开启的伙伴模型`,
@@ -68,6 +77,35 @@ describe('resolveSessionTailBanner — error-tail', () => {
     if (update) expect(state && 'text' in state ? state.text : null)
       .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
   });
+
+  it('localizes Antigravity executor missing-tool-step failures on mobile and keeps them retryable', () => {
+    const raw =
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { reason: 'acp-request-failed', message: raw })],
+    }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      reason: 'acp-request-failed',
+      rawError: raw,
+      text: i18n.t('session.tail.acpExecutorStepInterrupted'),
+      retryable: true,
+    });
+    expect(state && 'text' in state ? state.text : null).toContain('插件引擎内部执行状态异常');
+  });
+  it('preserves a Desktop BYOK binding removal reason and details on mobile', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, message: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      reason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+      rawError: ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE,
+      text: i18n.t('session.tail.replyFailed'),
+      retryable: true,
+    });
+  });
+
   it('surfaces an undismissed trailing error row with retry semantics', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [
@@ -310,41 +348,83 @@ describe('findRetryableDismissedErrorTailClientId', () => {
     ];
     expect(findRetryableDismissedErrorTailClientId(rows, new Set())).toBeNull();
   });
+
+  it('marks provider safety refusal tail errors non-retryable on the same model', () => {
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+        reason: 'provider-safety-refusal',
+        message: 'This content was flagged for possible cybersecurity risk.',
+      })],
+    }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: i18n.t('session.tail.providerSafetyRefusal'),
+      retryable: false,
+    });
+  });
+
+  it('marks acp-policy-refusal tail errors non-retryable and keeps the sanitized explanation', () => {
+    const rows = [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'acp-policy-refusal',
+      message: 'Policy declined guest turn: unauthorized quota rule.',
+    })];
+    const state = resolveSessionTailBanner(baseInput({ messages: rows }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      text: 'Policy declined guest turn: unauthorized quota rule.',
+      retryable: false,
+    });
+    expect(findRetryableDismissedErrorTailClientId(rows, new Set(['e1']))).toBeNull();
+  });
 });
 
-describe('resolveSessionTailBanner — interrupted(session 双时间戳)', () => {
+describe('resolveSessionTailBanner — interrupted', () => {
+  const interrupted = {
+    status: 'active' as const,
+    activeTurnStartedAt: 2000,
+    interruptedTurnStartedAt: 2000,
+    lastTurnEndedAt: 1000,
+    clearedAt: null,
+  };
+
+  it('does not offer to resume a stale open turn without matching host evidence', () => {
+    for (const marker of [null, undefined, 1500]) {
+      const session = { ...interrupted, interruptedTurnStartedAt: marker };
+      expect(resolveSessionTailBanner(baseInput({ session }))).toBeNull();
+    }
+  });
+
   it('stays quiet until metadata is synced for the current connection', () => {
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       sessionMetadataSyncedForConnection: false,
     }))).toBeNull();
   });
 
-  it('fires when the active turn started after it last ended and nothing acked it', () => {
+  it('offers to resume an unacknowledged interruption confirmed for this turn', () => {
     const state = resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
     }));
     expect(state).toEqual({ kind: 'interrupted' });
   });
 
   it('stays quiet when acked, ended, cleared past, or an error tail exists', () => {
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       interruptAcked: true,
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
-      session: { activeTurnStartedAt: 1000, lastTurnEndedAt: 2000, clearedAt: null },
+      session: { ...interrupted, lastTurnEndedAt: 3000 },
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
       session: {
-        activeTurnStartedAt: 2000,
-        lastTurnEndedAt: 1000,
+        ...interrupted,
         clearedAt: new Date(3000).toISOString(),
       },
     }))).toBeNull();
     expect(resolveSessionTailBanner(baseInput({
       messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' })],
-      session: { activeTurnStartedAt: 2000, lastTurnEndedAt: 1000, clearedAt: null },
+      session: interrupted,
       hiddenErrorClientIds: new Set(['e1']),
     }))).toBeNull();
   });

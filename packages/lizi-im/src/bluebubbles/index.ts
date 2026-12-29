@@ -1,4 +1,6 @@
+import { openAsBlob } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
@@ -8,6 +10,7 @@ import type { IMHost, IMMessageEvent, IMStatus, SendFileResult } from '../types.
 import { classifyInboundAttachment, UnsupportedInboundMediaError } from '../inboundKind.js';
 import { isPrivateListener, LocalWebhookReceiver } from '../localWebhook.js';
 import { AUTOMATION_DENIED, BlueBubblesApi, BlueBubblesApiError, blueBubblesOrigin, BLUEBUBBLES_MAX_BYTES, type BlueBubblesAttachment, type BlueBubblesChat, type BlueBubblesMessage } from './api.js';
+import { markdownToBlueBubblesText } from './markdown.js';
 import { isHeicPhoto, localHeicPreview } from './heic.js';
 import { BlueBubblesReceipts, type BlueBubblesStateStorage } from './state.js';
 
@@ -152,7 +155,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   private readonly pendingInputs = new Map<string, IMMessageEvent>();
   private readonly cancelledEvents = new WeakSet<IMMessageEvent>();
   private readonly eventSentAt = new WeakMap<IMMessageEvent, number>();
-  private readonly pendingReplies = new Map<string, { requestId?: string; ownerOnly: boolean; createdAt: number; accept(text: string): boolean; cancel(): void }>();
+  private readonly pendingReplies = new Map<string, { requestId?: string; ownerOnly: boolean; createdAt: number; accept(text: string, isOwner?: boolean): boolean; cancel(): void }>();
 
   constructor(host: IMHost, private readonly options: BlueBubblesOptions) { super('imessage', host); }
   registerIpc(): void { }
@@ -243,7 +246,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     return parseBlueBubblesConfig(JSON.parse(raw));
   }
 
-  async updateCredentials(input: BlueBubblesConfig & { password?: string }): Promise<void> {
+  async updateCredentials(input: BlueBubblesConfig & { password?: string }, assertWritable?: () => void): Promise<void> {
     const config = parseBlueBubblesConfig(input);
     const previous = BLUEBUBBLES_SECRET_KEYS.map(key => {
       const result = this.host.secrets.readResult?.(this.key(key)) ?? { kind: 'error' as const };
@@ -262,12 +265,15 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       const api = this.api, url = this.webhookUrl;
       const disposedGeneration = this.generation + 1;
       await this.dispose();
-      if (api && url) await api.unregisterWebhook(url).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
+      assertWritable?.();
+      if (api && url) await api.unregisterWebhook(url, assertWritable).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
       this.webhookUrl = null;
       return disposedGeneration;
     };
+    assertWritable?.();
     expectedGeneration = await cleanup();
     if (!current()) throw new Error('BLUEBUBBLES_CONNECTION_CHANGED');
+    assertWritable?.();
     const edit = {};
     this.pendingEdit = edit;
     try {
@@ -281,6 +287,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       if (!current()) throw new Error('BLUEBUBBLES_CONNECTION_CHANGED');
       this.pendingEdit = null;
       expectedGeneration = await cleanup();
+      assertWritable?.();
       if (current()) {
         for (const [key, value] of previous) {
           if (value === null) this.host.secrets.remove(this.key(key));
@@ -298,13 +305,19 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
   }
 
-  async clearCredentials(): Promise<void> {
+  async clearCredentials(assertWritable?: () => void): Promise<void> {
+    assertWritable?.();
     const api = this.api, url = this.webhookUrl, account = this.account;
     await this.dispose();
-    if (api && url) await api.unregisterWebhook(url).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
+    assertWritable?.();
+    if (api && url) await api.unregisterWebhook(url, assertWritable).catch(() => this.log.warn('iMessage callback cleanup failed; local receiver is stopped'));
     if (this.host.accountScope && (account === null || !this.host.accountScope.isCurrent(account))) return;
+    assertWritable?.();
     this.webhookUrl = null;
-    for (const key of BLUEBUBBLES_SECRET_KEYS) this.host.secrets.remove(this.key(key));
+    for (const key of BLUEBUBBLES_SECRET_KEYS) {
+      assertWritable?.();
+      this.host.secrets.remove(this.key(key));
+    }
   }
 
   async init(): Promise<void> {
@@ -685,7 +698,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
           && !/^\s*\[?Q[0-9a-f]{8}\]?\s+/i.test(event.text) && receipts.receivedAfter(guid, pending.createdAt)
           && (this.eventSentAt.get(event) ?? 0) > pending.createdAt) {
           receipts.mark(guid, 'dispatching');
-          if (pending.accept(event.text)) {
+          if (pending.accept(event.text, event.speaker?.isOwner)) {
             receipts.mark(guid, 'accepted'); this.pendingInputs.delete(guid); this.retryAt.delete(guid); continue;
           }
           receipts.mark(guid, 'pending');
@@ -1090,29 +1103,41 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
     return this.send(chatId, text, (api, id) => api.sendText(chatId, text, id), requestId);
   }
-  sendMarkdownText(chatId: string, text: string): Promise<{ messageId: string }> { return this.sendText(chatId, text); }
+  sendMarkdownText(chatId: string, text: string): Promise<{ messageId: string }> {
+    return this.sendText(chatId, markdownToBlueBubblesText(text));
+  }
   async sendFile(chatId: string, absPath: string, displayName?: string): Promise<SendFileResult & { deliveryError?: typeof AUTOMATION_DENIED | 'BLUEBUBBLES_SEND_UNKNOWN' }> {
     const { generation } = this.target(chatId);
-    let bytes: Buffer;
     try {
       const stat = await fs.stat(absPath);
       if (!stat.isFile()) return { ok: false, reason: 'NOT_FOUND' };
       if (!stat.size) return { ok: false, reason: 'EMPTY' };
-      if (stat.size > BLUEBUBBLES_MAX_BYTES) return { ok: false, reason: 'TOO_LARGE' };
-      bytes = await fs.readFile(absPath);
     } catch { return { ok: false, reason: 'NOT_FOUND' }; }
-    this.assertLive(generation);
-    if (bytes.length > BLUEBUBBLES_MAX_BYTES) return { ok: false, reason: 'TOO_LARGE' };
-    const name = path.basename(displayName ?? absPath);
-    try { return { ok: true, ...await this.send(chatId, null, (api, id) => api.sendFile(chatId, bytes, name, id)) }; }
-    catch (error) {
-      const deliveryError = error instanceof BlueBubblesApiError && error.code === AUTOMATION_DENIED
-        ? AUTOMATION_DENIED : 'BLUEBUBBLES_SEND_UNKNOWN';
-      return { ok: false, reason: 'SEND_FAIL', deliveryError };
+    let snapshot: string | undefined;
+    try {
+      let file: Blob;
+      try {
+        snapshot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bb-send-'));
+        const copy = path.join(snapshot, 'attachment');
+        await fs.copyFile(absPath, copy, fs.constants.COPYFILE_FICLONE);
+        file = await openAsBlob(copy);
+      } catch { return { ok: false, reason: 'SEND_FAIL' }; }
+      if (!file.size) return { ok: false, reason: 'EMPTY' };
+      this.assertLive(generation);
+      const name = path.basename(displayName ?? absPath);
+      try { return { ok: true, ...await this.send(chatId, null, (api, id) => api.sendFile(chatId, file, name, id)) }; }
+      catch (error) {
+        const deliveryError = error instanceof BlueBubblesApiError && error.code === AUTOMATION_DENIED
+          ? AUTOMATION_DENIED : 'BLUEBUBBLES_SEND_UNKNOWN';
+        return { ok: false, reason: 'SEND_FAIL', deliveryError };
+      }
+    } finally {
+      if (snapshot) await fs.rm(snapshot, { recursive: true, force: true }).catch(() => {});
     }
   }
   async commitFinal(output: ImFinalOutput): Promise<void> {
-    if (output.text.trim() && output.text.trim() !== 'NO_REPLY') await this.sendText(output.userId, output.text);
+    const text = markdownToBlueBubblesText(output.text);
+    if (text.trim() && text.trim() !== 'NO_REPLY') await this.sendText(output.userId, text);
     for (const file of new Set(output.mediaAbsPaths ?? [])) {
       const result = await this.sendFile(output.userId, file);
       if (!result.ok) throw new Error(result.deliveryError ?? 'BLUEBUBBLES_FILE_SEND_FAILED');
@@ -1127,7 +1152,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
     return false;
   }
-  async requestTextReply<T>(chatId: string, prompt: string, parse: (text: string) => T | null, timeoutMs = 30 * 60_000,
+  async requestTextReply<T>(chatId: string, prompt: string, parse: (text: string, isOwner?: boolean) => T | null, timeoutMs = 30 * 60_000,
     shared?: { result: Promise<T>; decide(value: T): boolean }, requestId?: string,
     audience: 'owner' | 'chat' = shared ? 'owner' : 'chat'): Promise<T> {
     if (this.pendingReplies.has(chatId)) {
@@ -1143,8 +1168,8 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       clearTimeout(timer);
       if (this.pendingReplies.get(chatId) === pending) this.pendingReplies.delete(chatId);
     };
-    const pending = { requestId, ownerOnly: audience === 'owner', createdAt: this.now(), accept: (text: string) => {
-      const value = parse(text); if (value === null) return false;
+    const pending = { requestId, ownerOnly: audience === 'owner', createdAt: this.now(), accept: (text: string, isOwner?: boolean) => {
+      const value = parse(text, isOwner); if (value === null) return false;
       if (shared) shared.decide(value);
       else { answered = true; retire(); resolve(value); }
       return true;

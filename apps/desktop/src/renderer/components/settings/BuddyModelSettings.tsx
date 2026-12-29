@@ -6,6 +6,7 @@ import {
   capabilitiesFollowingDefault,
   capabilitiesWithModelChain,
   createBuddyModelSaveQueue,
+  modelSelectionPatch,
 } from '@/features/bots/botModelChainPatch';
 import {
   isBotGlobalModelChainCustomized,
@@ -41,7 +42,7 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
     }
     return [...byDevice.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [cloud, rosterRemote]);
-  const defaultChain = localBotSettingsTarget.useDefaultModelChain();
+  const { modelChain: defaultChain } = localBotSettingsTarget.useModelDefaults();
   const defaultCustomized = useSyncExternalStore(subscribeBotGlobalModel, isBotGlobalModelChainCustomized) !== false;
   const hiddenVendors = localBotSettingsTarget.useHiddenVendors();
   const failed = () => toast.error(t('modelGroups.buddies.saveFailed'));
@@ -56,7 +57,7 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
         const next = chain
           ? capabilitiesWithModelChain(bot.capabilities, chain)
           : capabilitiesFollowingDefault(bot.capabilities, latestRef.current.defaultChain);
-        if (next) await localBotSettingsTarget.profile.update(bot.id, { capabilities: next });
+        if (next) await localBotSettingsTarget.profile.update(bot.id, { capabilities: modelSelectionPatch(bot.capabilities, next) });
       },
       onError: () => latestRef.current.failed(),
     });

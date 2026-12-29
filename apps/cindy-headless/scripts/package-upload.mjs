@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
 
 const execFileAsync = promisify(execFile);
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,13 +20,18 @@ async function capture(command, args, options = {}) {
 }
 
 async function runPnpm(args) {
-  const pnpmScript = process.env.npm_execpath;
-  const scriptEntrypoint = pnpmScript && /\.(?:cjs|mjs|js)$/i.test(pnpmScript);
-  const command = scriptEntrypoint ? process.execPath : (pnpmScript || (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'));
-  const commandArgs = scriptEntrypoint ? [pnpmScript, ...args] : args;
+  const invocation = resolvePnpmInvocation(args, {
+    npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+  });
   console.log(`> pnpm ${args.join(' ')}`);
   await new Promise((resolve, reject) => {
-    const child = spawn(command, commandArgs, { cwd: repoRoot, stdio: 'inherit' });
+    const child = spawn(invocation.command, invocation.args, {
+      cwd: repoRoot,
+      stdio: 'inherit',
+      env: invocation.env ? { ...process.env, ...invocation.env } : process.env,
+      shell: invocation.shell,
+      ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
     child.once('error', reject);
     child.once('exit', (code, signal) => {
       if (code === 0) resolve();

@@ -1,6 +1,7 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import type { MobileSessionAgentSwitchIntent } from '@cindy/maker-shared/device-link-contract';
-import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
+import type { AgentInputReference, AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
 import type { RemoteMoney } from '@/session/remoteMoney';
 import type { MobileToolLoopErrorDetails } from '@/session/agentErrorI18n';
 import type { MobileToolInputProjection } from '@/session/messageToolPayloadProjection';
@@ -24,6 +25,7 @@ export type RemoteMessageRole =
   | 'agent_switch';
 
 export interface RemoteSession {
+  archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   localAppToolPolicy?: 'native' | 'client-only' | null;
   pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
@@ -58,11 +60,14 @@ export interface RemoteSession {
   activeTurnStartedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   status: RemoteSessionStatus;
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;
   agentSwitchIntent?: RemoteSessionAgentSwitchIntent | null;
   pluginEngineSwitchIntent?: import('./pluginEngines').MobilePluginEngineSwitchIntent | null;
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   source?: string | null;
   imChannel?: string | null;
@@ -101,6 +106,7 @@ export interface RemoteSession {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   createdAt: string;
@@ -114,7 +120,12 @@ export interface RemoteSession {
   cacheSeeded?: boolean;
   pendingLocalCreation?: boolean;
   creationPreviewOnly?: boolean;
-  sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+  sideChatCreationError?:
+    | 'session.sideChat.unsupported'
+    | 'session.sideChat.waitForReply'
+    | 'session.sideChat.unavailable'
+    | 'message.queue.codexResumeNotReady'
+    | 'session.sideChat.createFailed';
 }
 
 export interface RemoteSessionModelGroupBinding {
@@ -127,6 +138,7 @@ export interface RemoteSessionModelGroupBinding {
   pendingSwitch?: true;
   taskEffort?: true;
   taskEffortLevel?: string;
+  currentAccountId?: string;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
 }
@@ -217,6 +229,7 @@ export interface RemoteSerializedAttachment {
 export interface QueuedRemoteMessage {
   waitingForRemoteAccount?: true;
   durableDelivery?: true;
+  held?: true;
   clientId: string;
   text: string;
   persistedContent: string;
@@ -267,7 +280,16 @@ export interface QueuedRemoteMessage {
 
 export type ContinuationInFlightProjectionCapability = 'unknown' | 'legacy' | 'supported';
 
+export interface QueueProjectionSource {
+  deviceId: string;
+  connectionEpoch: number;
+}
+
 export interface InputProjection {
+  clearBoundary?: { deviceId: string; value: number | null };
+  restoredQuestionClientIds?: string[];
+  restoredQuestionBatch?: string;
+  queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
   unsentInputs?: UnsentInput<QueuedRemoteMessage>[];
@@ -275,18 +297,25 @@ export interface InputProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: boolean;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
   queueAbortPending: boolean;
   error: string | null;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
+  errorInstanceId?: string | null;
+  errorPersistId?: string | null;
   reconnectHandoff?: 'disabled' | 'exhausted';
   toolLoop?: MobileToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
   recovery?: unknown;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  tailRecovery?: AgentInputTailRecovery | null;
+  inputDeliveryVersion?: 1;
+  accepted?: boolean;
   autoResumePending?: Record<string, unknown> | null;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;

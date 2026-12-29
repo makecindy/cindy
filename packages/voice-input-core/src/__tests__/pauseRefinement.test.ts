@@ -25,7 +25,7 @@ afterEach(() => {
 
 function setup(
   enabled = true,
-  options: { refineRequestBudget?: () => RefineRequestBudget | undefined } = {},
+  options: { prefetchShortSentence?: boolean; refineRequestBudget?: () => RefineRequestBudget | undefined } = {},
 ) {
   let event: (value: AsrEvent) => void = () => {};
   const asr: AsrProvider = {
@@ -69,6 +69,7 @@ function setup(
     refiner: { refine },
     logger: new VoiceTimelineLogger((timelineEvent) => events.push(timelineEvent)),
     pauseRefinementEnabled: enabled,
+    prefetchShortSentence: options.prefetchShortSentence,
     refineRequestBudget: options.refineRequestBudget,
     callbacks: {
       onDraftChanged: drafts,
@@ -97,10 +98,105 @@ function setup(
     submitted,
     applied,
     events,
+    emit: (value: AsrEvent) => event(value),
     say,
     finish,
   };
 }
+
+describe("desktop short sentence prefetch", () => {
+  it.each([true, false])("reuses one request without changing the live draft (enabled %s)", async (enabled) => {
+    const h = setup(true, { prefetchShortSentence: enabled });
+    await h.controller.start();
+    h.say("明天十点见。");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.requests).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.requests).toHaveLength(enabled ? 1 : 0);
+    if (enabled) setTimeout(() => h.requests[0].resolve({
+      accepted: true, basedOnText: "明天十点见。", refinedText: "明天 10 点见。", sourceSegmentIds: [], elapsedMs: 400,
+    }), 400);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.drafts).toHaveBeenCalledTimes(1);
+    const released = performance.now();
+    await h.controller.stop();
+    expect(h.requests).toHaveLength(1);
+    if (enabled) expect(h.submitted.mock.calls[0][0]).toBe("明天 10 点见。");
+    else {
+      await vi.advanceTimersByTimeAsync(400);
+      await h.finish(0, "明天 10 点见。");
+      expect(h.applied).toHaveBeenCalledWith(expect.anything(), "明天 10 点见。");
+    }
+    expect(performance.now() - released).toBe(enabled ? 0 : 400);
+  });
+
+  it("reuses a finished prefetch when a later partial reverts to the same final text at flush", async () => {
+    const h = setup(true, { prefetchShortSentence: true });
+    await h.controller.start();
+    h.say("明天十点见。");
+    await vi.advanceTimersByTimeAsync(1000);
+    await h.finish(0, "明天 10 点见。");
+    h.say("明天十点见。再", "partial");
+    h.asr.flushAudio = async () => {
+      h.say("明天十点见。");
+    };
+    await h.controller.stop();
+    expect(h.refine).toHaveBeenCalledOnce();
+    expect(h.submitted.mock.calls[0][0]).toBe("明天 10 点见。");
+  });
+
+  it("ignores a prefetch that finishes after cancellation", async () => {
+    const h = setup(true, { prefetchShortSentence: true });
+    await h.controller.start();
+    h.say("明天见。");
+    await vi.advanceTimersByTimeAsync(1000);
+    await h.controller.cancel();
+    await h.finish(0, "明天见！");
+    expect(h.submitted).not.toHaveBeenCalled();
+    expect(h.applied).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed prefetch at release", async () => {
+    const h = setup(true, { prefetchShortSentence: true, refineRequestBudget: () => ({ sessionKey: "a", limit: 2 }) });
+    await h.controller.start();
+    h.say("明天见。");
+    await vi.advanceTimersByTimeAsync(1000);
+    h.requests[0].reject(new Error("disconnected"));
+    await vi.advanceTimersByTimeAsync(0);
+    await h.controller.stop();
+    expect(h.requests).toHaveLength(2);
+    await h.finish(1, "明天见！");
+    expect(h.applied).toHaveBeenCalledExactlyOnceWith(expect.anything(), "明天见！");
+  });
+
+  it("uses the reserved request for the complete revision and ignores late prefetch", async () => {
+    const h = setup(true, { prefetchShortSentence: true, refineRequestBudget: () => ({ sessionKey: "a", limit: 2 }) });
+    await h.controller.start();
+    h.say("明天见。");
+    await vi.advanceTimersByTimeAsync(1000);
+    h.say("改成后天见。");
+    await h.controller.stop();
+    expect(h.requests.map((r) => r.text)).toEqual(["明天见。", "改成后天见。"]);
+    await h.finish(0, "明天见！");
+    expect(h.applied).not.toHaveBeenCalled();
+    await h.finish(1, "后天见。");
+    expect(h.applied).toHaveBeenCalledExactlyOnceWith(expect.anything(), "后天见。");
+  });
+
+  it.each([
+    ["还没说完", "stable", 2],
+    ["暂定。", "partial", 2],
+    ["长".repeat(39) + "。", "stable", 2],
+    ["留给最后。", "stable", 1],
+  ] as const)("keeps ordinary timing for %s", async (text, source, limit) => {
+    const h = setup(true, { prefetchShortSentence: true, refineRequestBudget: () => ({ sessionKey: "a", limit }) });
+    await h.controller.start();
+    h.say(text, source);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(h.requests).toHaveLength(0);
+    await h.controller.cancel();
+  });
+});
 
 describe("sentence growth", () => {
   it("allows one short sentence and an unpunctuated sentence completed by a pause", () => {
@@ -138,6 +234,73 @@ describe("long dictation sentence boundaries", () => {
 });
 
 describe("pause refinement", () => {
+  it("keeps the preview tail visible across refinement and out of partial fallback", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.emit({ type: "partial", text: "第一句。第二句", submissionText: "第一句。", at: Date.now() });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.requests.map(request => request.text)).toEqual(["第一句。"]);
+    await h.finish(0, "第一句话。");
+    expect(h.drafts.mock.calls.at(-1)?.[0]).toBe("第一句话。第二句");
+    const stopping = h.controller.stop();
+    await vi.advanceTimersByTimeAsync(500);
+    await stopping;
+    expect(h.submitted).toHaveBeenCalledExactlyOnceWith(
+      "第一句话。",
+      expect.objectContaining({ basedOnText: "第一句。" }),
+    );
+  });
+
+  it("starts at the later quiet deadline between watchdog ticks and clears it on cancel", async () => {
+    const h = setup();
+    await h.controller.start();
+    await vi.advanceTimersByTimeAsync(225);
+    h.say("第一句。");
+    await vi.advanceTimersByTimeAsync(1150);
+    h.controller.appendAudio(new Int16Array(160).fill(512).buffer);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(h.refine).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.refine).toHaveBeenCalledOnce();
+    await h.controller.cancel();
+    await h.controller.start();
+    await vi.advanceTimersByTimeAsync(225);
+    h.say("第二句。");
+    await vi.advanceTimersByTimeAsync(1800);
+    await h.controller.cancel();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(h.refine).toHaveBeenCalledOnce();
+  });
+
+  it("drops a prepared stop result on cancel and never reuses it in the next run", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.say("原文");
+    h.controller.prepareStopRefinement();
+    h.controller.prepareStopRefinement();
+    expect(h.refine).toHaveBeenCalledOnce();
+    await h.controller.cancel();
+    await h.controller.start();
+    h.say("原文");
+    await h.finish(0, "过期结果");
+    expect(h.applied).not.toHaveBeenCalled();
+    await h.controller.stop();
+    expect(h.refine).toHaveBeenCalledTimes(2);
+    await h.finish(1, "新结果");
+    expect(h.applied).toHaveBeenCalledWith(expect.anything(), "新结果");
+  });
+
+  it("reserves the last request when preparing a stable draft during capture shutdown", async () => {
+    const h = setup(true, { refineRequestBudget: () => ({ sessionKey: "one", limit: 1 }) });
+    await h.controller.start();
+    h.say("原文");
+    h.controller.prepareStopRefinement();
+    expect(h.refine).not.toHaveBeenCalled();
+    await h.controller.stop();
+    expect(h.refine).toHaveBeenCalledOnce();
+    await h.finish(0, "最终结果");
+  });
+
   it("refines one sentence after two seconds and publishes immediately while still listening", async () => {
     const h = setup();
     await h.controller.start();
@@ -594,5 +757,37 @@ describe("refine request limit", () => {
     expect(h.requests).toHaveLength(1);
     expect(h.submitted.mock.calls[0][1].basedOnText ?? h.submitted.mock.calls[0][0]).toBe(raw);
     expect(h.applied).toHaveBeenCalledWith(expect.anything(), h.requests[0].text.replace("超长", "长") + tail);
+  });
+
+  it("keeps partial and stable draft sources after a pause refinement preview is active", async () => {
+    const h = setup();
+    await h.controller.start();
+    h.say("第一句。");
+    await vi.advanceTimersByTimeAsync(2000);
+    await h.finish(0, "第一句话。");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。",
+      expect.objectContaining({ basedOnText: "第一句。" }),
+      "refinement",
+    );
+
+    h.say("第一句。第二", "partial");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。第二",
+      expect.objectContaining({ basedOnText: "第一句。第二" }),
+      "partial",
+    );
+    h.say("第一句。第二句。", "stable");
+    expect(h.drafts).toHaveBeenLastCalledWith(
+      "第一句话。第二句。",
+      expect.objectContaining({ basedOnText: "第一句。第二句。" }),
+      "stable",
+    );
+
+    const draftEvents = h.events.filter((e) => e.type === "draft_changed");
+    expect(draftEvents.filter((e) => e.source === "refinement")).toHaveLength(1);
+    expect(draftEvents.at(-2)).toMatchObject({ source: "partial", reason: "asr_partial" });
+    expect(draftEvents.at(-1)).toMatchObject({ source: "stable", reason: "asr_stable" });
+    await h.controller.cancel();
   });
 });

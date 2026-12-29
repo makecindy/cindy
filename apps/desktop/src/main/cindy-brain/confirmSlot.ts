@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, type PluginOperation } from './pluginRetirement.js';
 import {
   GHOST_CONFIRM_BODY_MAX_CHARS,
   GHOST_CONFIRM_BUTTON_MAX_CHARS,
@@ -6,6 +7,7 @@ import {
   type InstalledGhost,
 } from '../../shared/ghost.js';
 import { sanitizeGhostNoticeText } from './notifySlot.js';
+import { uiText } from '../uiText.js';
 
 export interface GhostConfirmShowParams {
   ghostId: string;
@@ -19,7 +21,9 @@ export interface GhostConfirmShowParams {
 }
 
 export interface ConfirmSlotDeps {
+  beginOperation?(id: string): PluginOperation;
   getGhost(id: string): InstalledGhost | null;
+  isRemoteCallActive?(id: string, callId?: string): boolean;
   showConfirm(params: GhostConfirmShowParams): Promise<boolean>;
   now?(): number;
   log?: {
@@ -51,6 +55,19 @@ export class GhostConfirmSlot {
   constructor(private readonly deps: ConfirmSlotDeps) {}
 
   async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeConfirmResult> {
+    let operation: PluginOperation | undefined;
+    try {
+      operation = this.deps.beginOperation?.(ghostId);
+      const result = await this.handleCurrentRequest(ghostId, payload);
+      if (operation && !operation.current()) throw new PluginLifecycleInvalidated();
+      return result;
+    } catch (error) {
+      if (error instanceof PluginLifecycleInvalidated) return fail('LIFECYCLE_INVALIDATED', error.message);
+      throw error;
+    } finally { operation?.release(); }
+  }
+
+  private async handleCurrentRequest(ghostId: string, payload: unknown): Promise<GhostPipeConfirmResult> {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost?.enabled || ghost.manifest.confirm !== true) {
       return fail('PERMISSION_DENIED', '插件未申请确认弹窗权限(confirm),或当前未启用');
@@ -61,6 +78,10 @@ export class GhostConfirmSlot {
     const request = payload as Record<string, unknown>;
     if (request.mobilePageId !== undefined && (typeof request.mobilePageId !== 'string' || !/^[a-f0-9-]{36}$/.test(request.mobilePageId))) {
       return fail('INVALID_REQUEST', 'mobilePageId 无效');
+    }
+    const reqCallId = typeof request.callId === 'string' && request.callId ? request.callId : undefined;
+    if (request.mobilePageId === undefined && this.deps.isRemoteCallActive?.(ghostId, reqCallId)) {
+      return fail('UNAVAILABLE', uiText('remotePluginCall.confirmUiUnsupported', '远程插件调用暂不支持在本机弹出确认框，请到插件安装设备操作'));
     }
 
     if (typeof request.body !== 'string') {
@@ -115,6 +136,7 @@ export class GhostConfirmSlot {
         ...(typeof request.mobilePageId === 'string' ? { mobilePageId: request.mobilePageId } : {}),
       });
     } catch (error) {
+      if (error instanceof PluginLifecycleInvalidated) throw error;
       this.deps.log?.warn('ghost confirm dialog failed', {
         ghostId,
         err: error instanceof Error ? error.message : String(error),

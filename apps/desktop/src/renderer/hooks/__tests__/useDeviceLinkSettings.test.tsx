@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration, __testing as ownerTesting } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkSettings } from '../useDeviceLinkSettings';
 
 const translate = vi.hoisted(() => (key: string) => key);
-const effects = vi.hoisted(() => ({ removeDevice: vi.fn(), success: vi.fn(), error: vi.fn() }));
+const effects = vi.hoisted(() => ({ removeDevice: vi.fn(), info: vi.fn(), loading: vi.fn(() => 'pending'), dismiss: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { removeDevice: effects.removeDevice } }));
-vi.mock('@/lib/toast', () => ({ toast: { success: effects.success, error: effects.error } }));
+vi.mock('@/lib/toast', () => ({ toast: { info: effects.info, loading: effects.loading, dismiss: effects.dismiss, success: effects.success, error: effects.error } }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
@@ -26,10 +26,12 @@ vi.mock('@/lib/logger', () => ({
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((next) => {
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((next, fail) => {
     resolve = next;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 afterEach(() => {
@@ -38,6 +40,34 @@ afterEach(() => {
 });
 
 describe('useDeviceLinkSettings ownership state', () => {
+  it('keeps a revocation pending until the target confirms it', async () => {
+    const done = deferred<void>();
+    Object.assign(window, { electronAPI: { deviceLink: { revoke: () => done.promise } } });
+    const { result } = renderHook(() => useDeviceLinkSettings(false));
+    let operation: Promise<void>;
+    act(() => { operation = result.current.revoke('phone'); });
+    expect(effects.loading).toHaveBeenCalledWith('localAgent.revoking');
+    expect(effects.success).not.toHaveBeenCalled();
+    await act(async () => { done.resolve(); await operation; });
+    expect(effects.dismiss).toHaveBeenCalledWith('pending');
+    expect(effects.success).toHaveBeenCalledWith('settings.remoteControl.toast.revoked');
+  });
+
+  it('keeps the saved switch and retries only database confirmation', async () => {
+    const setEnabled = vi.fn<typeof window.electronAPI.deviceLink.setEnabled>().mockResolvedValue({ remoteControlEnabled: true, pending: true, confirmationId: 'original' });
+    const confirmMemberSettings = vi.fn<typeof window.electronAPI.deviceLink.confirmMemberSettings>().mockResolvedValue({ pending: false });
+    Object.assign(window, { electronAPI: { deviceLink: { setEnabled, confirmMemberSettings } } });
+    const { result } = renderHook(() => useDeviceLinkSettings(false));
+    await act(() => result.current.setEnabled(true));
+    expect(result.current.enabled).toBe(true);
+    expect(effects.info).toHaveBeenCalledWith('settings.remoteControl.toast.databasePending', expect.anything());
+    expect(effects.success).not.toHaveBeenCalled();
+    await act(() => effects.info.mock.calls[0][1].action.onClick());
+    expect(setEnabled).toHaveBeenCalledTimes(1);
+    expect(confirmMemberSettings.mock.calls).toEqual([['original']]);
+    expect(effects.success).toHaveBeenCalledWith('settings.devices.toast.enabled');
+  });
+
   it('keeps a newer ownership push when the initial getState snapshot resolves late', async () => {
     type State = Awaited<ReturnType<typeof window.electronAPI.deviceLink.getState>>;
     const state = deferred<State>();
@@ -106,6 +136,136 @@ describe('useDeviceLinkSettings ownership state', () => {
   });
 });
 
+describe('useDeviceLinkSettings device control toggles', () => {
+  type ToggleResult = Awaited<ReturnType<typeof window.electronAPI.deviceLink.setDeviceControlEnabled>>;
+  type TargetChanged = Parameters<typeof window.electronAPI.deviceLink.onControlTargetChanged>[0];
+
+  async function setup(listOnly = false) {
+    const calls: ReturnType<typeof deferred<ToggleResult>>[] = [];
+    let targetChanged!: TargetChanged;
+    const subscribe = () => () => {};
+    const setDeviceControlEnabled = vi.fn(() => {
+      const call = deferred<ToggleResult>();
+      calls.push(call);
+      return call.promise;
+    });
+    Object.assign(window, { electronAPI: { deviceLink: {
+      getState: vi.fn().mockRejectedValue(new Error('not ready')).mockImplementationOnce(async () => {
+        if (listOnly) throw new Error('not ready');
+        return {
+          remoteControlEnabled: true, keepAwake: false, linkStatus: 'online', connectionIssue: null, standby: false,
+          controlledBy: [], revokedControllers: [], disabledControlDeviceIds: [], unresponsiveDeviceIds: [],
+        };
+      }),
+      listDevices: async () => ({ devices: [{ deviceId: 'mac', name: 'Mac', controlEnabled: true, isSelf: false }] }),
+      setDeviceControlEnabled,
+      onOwnershipChanged: subscribe, onControlEnabledChanged: subscribe, onPresenceChanged: subscribe,
+      onStatusChanged: subscribe, onConnectionIssue: subscribe, onControlledState: subscribe,
+      onControlTargetChanged: (callback: TargetChanged) => { targetChanged = callback; return () => {}; },
+    } } });
+    const view = renderHook(({ active }) => useDeviceLinkSettings(active), { initialProps: { active: true } });
+    await waitFor(() => expect(view.result.current.devices).toHaveLength(1));
+    const toggle = (enabled: boolean) => {
+      let done!: Promise<void>;
+      act(() => { done = view.result.current.setDeviceControlEnabled('mac', enabled); });
+      return done;
+    };
+    const saved = (enabled: boolean): ToggleResult =>
+      ({ deviceId: 'mac', enabled, disabledControlDeviceIds: enabled ? [] : ['mac'] });
+    const shown = () => ({
+      disabled: view.result.current.disabledControlDeviceIds,
+      controlEnabled: view.result.current.devices?.[0].controlEnabled,
+    });
+    return { ...view, calls, toggle, saved, shown, setDeviceControlEnabled, push: (value: ToggleResult) => targetChanged(value) };
+  }
+
+  it.each([
+    { listOnly: false, succeeds: false },
+    { listOnly: true, succeeds: false },
+    { listOnly: false, succeeds: true },
+  ])('reopens during a save when getState fails: listOnly=$listOnly succeeds=$succeeds', async ({ listOnly, succeeds }) => {
+    const f = await setup(listOnly);
+    const done = f.toggle(false);
+    f.rerender({ active: false });
+    await act(async () => { f.rerender({ active: true }); });
+    expect(window.electronAPI.deviceLink.getState).toHaveBeenCalledTimes(2);
+    const pending = f.shown();
+    await act(async () => {
+      if (succeeds) f.calls[0].resolve(f.saved(false));
+      else f.calls[0].reject(new Error('busy'));
+      await done;
+    });
+    expect(f.shown()).toEqual(succeeds
+      ? { disabled: ['mac'], controlEnabled: false }
+      : { disabled: [], controlEnabled: true });
+    expect(pending).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
+
+  it('keeps a confirmed save when the list requested on reopen answers late', async () => {
+    const f = await setup();
+    const oldList = await window.electronAPI.deviceLink.listDevices();
+    const delayed = deferred<typeof oldList>();
+    vi.spyOn(window.electronAPI.deviceLink, 'listDevices').mockReturnValueOnce(delayed.promise);
+    const done = f.toggle(false);
+    f.rerender({ active: false });
+    f.rerender({ active: true });
+    await act(async () => { f.calls[0].resolve(f.saved(false)); await done; });
+    await act(async () => { delayed.resolve(oldList); });
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
+
+  it('keeps the second toggle visible while the first save reports back', async () => {
+    const f = await setup();
+    const first = f.toggle(false);
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    const second = f.toggle(true);
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    expect(f.setDeviceControlEnabled.mock.calls).toEqual([['mac', false], ['mac', true]]);
+
+    act(() => f.push(f.saved(false)));
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    await act(async () => { f.calls[0].resolve(f.saved(false)); await first; });
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+
+    act(() => f.push(f.saved(true)));
+    await act(async () => { f.calls[1].resolve(f.saved(true)); await second; });
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    act(() => f.push(f.saved(false)));
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
+
+  it.each([
+    { firstSaved: false, expected: { disabled: [], controlEnabled: true } },
+    { firstSaved: true, expected: { disabled: ['mac'], controlEnabled: false } },
+  ])('returns to the saved value when the second toggle fails: firstSaved=$firstSaved', async ({ firstSaved, expected }) => {
+    const f = await setup();
+    const first = f.toggle(false);
+    const second = f.toggle(true);
+    await act(async () => {
+      if (firstSaved) f.calls[0].resolve(f.saved(false));
+      else f.calls[0].reject(new Error('busy'));
+      await first;
+    });
+    await act(async () => { f.calls[1].reject(new Error('busy')); await second; });
+    expect(f.shown()).toEqual(expected);
+    f.unmount();
+  });
+
+  it('applies or rolls back a single toggle', async () => {
+    const f = await setup();
+    const saved = f.toggle(false);
+    await act(async () => { f.calls[0].resolve(f.saved(false)); await saved; });
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    const failed = f.toggle(true);
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    await act(async () => { f.calls[1].reject(new Error('busy')); await failed; });
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
+});
 
 describe('useDeviceLinkSettings deletion', () => {
   it.each(['refused', 'wrong-device', 'error', 'deleted'] as const)('clears cached remote sessions only on confirmed success: %s', async outcome => {
@@ -444,5 +604,321 @@ describe('useDeviceLinkSettings deletion', () => {
     } finally {
       ownerTesting.reset();
     }
+  });
+
+  it('stops 30s polling and presence refreshes after stopped or PERMISSION_DENIED and recovers on online without stale poisoning', async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-a', 1);
+    try {
+      let presenceCb: (() => void) | undefined;
+      let statusCb: ((p: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+      const staleDenied = deferred<{ devices: DeviceLinkDeviceView[] }>();
+      let rejectStaleDenied!: (err: Error) => void;
+      const staleDeniedPromise = new Promise<{ devices: DeviceLinkDeviceView[] }>((_resolve, reject) => {
+        rejectStaleDenied = reject;
+      });
+      void staleDenied;
+      const peer: DeviceLinkDeviceView = {
+        deviceId: 'mac-peer',
+        name: 'Mac Peer',
+        platform: 'darwin',
+        appVersion: '0.1.171',
+        lastSeenAt: null,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        isSelf: false,
+      };
+      const getState = vi.fn().mockResolvedValue({
+        remoteControlEnabled: true,
+        keepAwake: false,
+        linkStatus: 'online' as const,
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+      });
+      const listDevices = vi
+        .fn()
+        .mockResolvedValueOnce({ devices: [peer] })
+        .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'))
+        .mockReturnValueOnce(staleDeniedPromise)
+        .mockResolvedValue({ devices: [peer] });
+      const api = {
+        getState,
+        listDevices,
+        onOwnershipChanged: () => () => {},
+        onControlEnabledChanged: () => () => {},
+        onControlledState: () => () => {},
+        onPresenceChanged: (cb: () => void) => {
+          presenceCb = cb;
+          return () => { presenceCb = undefined; };
+        },
+        onStatusChanged: (cb: (p: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+          statusCb = cb;
+          return () => { statusCb = undefined; };
+        },
+        onConnectionIssue: () => () => {},
+        onControlTargetChanged: () => () => {},
+      };
+      (window as unknown as { electronAPI: { deviceLink: typeof api } }).electronAPI = { deviceLink: api };
+
+      const { result, unmount } = renderHook(() => useDeviceLinkSettings(true));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(1);
+      expect(result.current.devices).toHaveLength(1);
+
+      act(() => statusCb?.({ status: 'stopped' }));
+      expect(result.current.devices).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+        presenceCb?.();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(1);
+
+      act(() => statusCb?.({ status: 'online' }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(2);
+      expect(result.current.devices).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000);
+        presenceCb?.();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(2);
+
+      act(() => statusCb?.({ status: 'online' }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(3);
+
+      act(() => statusCb?.({ status: 'online' }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listDevices).toHaveBeenCalledTimes(4);
+      expect(result.current.devices).toHaveLength(1);
+
+      await act(async () => {
+        rejectStaleDenied(new Error('[PERMISSION_DENIED] Device Link requires a Cindy account.'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(listDevices).toHaveBeenCalledTimes(5);
+      expect(result.current.devices).toHaveLength(1);
+      unmount();
+    } finally {
+      ownerTesting.reset();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('useDeviceLinkSettings when the state of this computer cannot be read', () => {
+  const peer: DeviceLinkDeviceView = {
+    deviceId: 'mac-peer',
+    name: 'Mac Peer',
+    platform: 'darwin',
+    appVersion: '0.1.171',
+    lastSeenAt: null,
+    online: true,
+    busy: false,
+    remoteControlEnabled: true,
+    controlEnabled: true,
+    isSelf: false,
+  };
+  const allowed = {
+    remoteControlEnabled: true,
+    keepAwake: false,
+    linkStatus: 'online' as const,
+    connectionIssue: null,
+    standby: false,
+    controlledBy: [],
+    revokedControllers: [] as string[],
+    disabledControlDeviceIds: [],
+    unresponsiveDeviceIds: [],
+  };
+  type Status = 'stopped' | 'connecting' | 'online';
+  let statusChanged: ((payload: { status: Status }) => void) | undefined;
+  const getState = vi.fn<() => Promise<typeof allowed>>();
+  const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-a', 1);
+    getState.mockReset().mockResolvedValue(allowed);
+    const off = () => () => undefined;
+    Object.assign(window, {
+      electronAPI: {
+        deviceLink: {
+          getState,
+          listDevices: vi.fn(async () => ({ devices: [peer] })),
+          onOwnershipChanged: off,
+          onControlEnabledChanged: off,
+          onControlledState: off,
+          onPresenceChanged: off,
+          onStatusChanged: (callback: typeof statusChanged) => {
+            statusChanged = callback;
+            return () => undefined;
+          },
+          onConnectionIssue: off,
+          onControlTargetChanged: off,
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    ownerTesting.reset();
+  });
+
+  it.each([
+    ['with the next poll', () => settle(30_000)],
+    ['when the list is loaded again', (refresh: () => Promise<void>) => act(refresh)],
+  ])('leaves it unknown instead of off and reads it again %s', async (_name, again) => {
+    getState.mockRejectedValueOnce(new Error('unreadable'));
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    expect(result.current).toMatchObject({ stateKnown: false, devices: [peer] });
+    await again(() => result.current.refresh(true));
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ stateKnown: true, enabled: true, linkStatus: 'online' });
+    await settle(60_000);
+    expect(getState).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it('reads it again even while the device list has to wait', async () => {
+    getState.mockRejectedValueOnce(new Error('unreadable'));
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    act(() => statusChanged?.({ status: 'stopped' }));
+    await settle(30_000);
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(result.current.stateKnown).toBe(true);
+    unmount();
+  });
+
+  it('keeps what it knew when reading it once more fails', async () => {
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    getState.mockRejectedValueOnce(new Error('unreadable'));
+    act(() => statusChanged?.({ status: 'online' }));
+    await settle();
+    expect(result.current).toMatchObject({ stateKnown: true, enabled: true });
+    unmount();
+  });
+
+  it('waits for controller permissions even when the remembered list includes this computer', async () => {
+    const self = { ...peer, deviceId: 'self', name: 'Self', isSelf: true };
+    const devices = [self, peer];
+    vi.mocked(window.electronAPI.deviceLink.listDevices).mockResolvedValue({ devices });
+    getState
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockResolvedValue({ ...allowed, revokedControllers: [peer.deviceId] });
+    const first = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    first.unmount();
+
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    expect(result.current).toMatchObject({ devices, stateKnown: false });
+    await settle();
+    expect(result.current.stateKnown).toBe(false);
+    await settle(30_000);
+    expect(result.current).toMatchObject({ stateKnown: true, revokedControllers: [peer.deviceId] });
+    unmount();
+  });
+
+  it('does not take a remembered list without this computer for its state', async () => {
+    getState.mockReturnValue(new Promise(() => undefined));
+    const first = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    first.unmount();
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    expect(result.current).toMatchObject({ stateKnown: false, devices: [peer] });
+    unmount();
+  });
+});
+
+describe('useDeviceLinkSettings control baseline when the first getState fails', () => {
+  type ToggleResult = Awaited<ReturnType<typeof window.electronAPI.deviceLink.setDeviceControlEnabled>>;
+
+  async function setup(controlEnabled: boolean) {
+    const listed = { controlEnabled, hang: false };
+    const save = deferred<ToggleResult>();
+    const getState = vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error('not ready'));
+    const subscribe = () => () => {};
+    Object.assign(window, { electronAPI: { deviceLink: {
+      getState,
+      listDevices: async () => listed.hang
+        ? new Promise<never>(() => {})
+        : { devices: [{ deviceId: 'mac', name: 'Mac', controlEnabled: listed.controlEnabled, isSelf: false }] },
+      setDeviceControlEnabled: () => save.promise,
+      onOwnershipChanged: subscribe, onControlEnabledChanged: subscribe, onPresenceChanged: subscribe,
+      onStatusChanged: subscribe, onConnectionIssue: subscribe, onControlledState: subscribe,
+      onControlTargetChanged: subscribe,
+    } } });
+    const view = renderHook(() => useDeviceLinkSettings());
+    await waitFor(() => expect(view.result.current.devices).toHaveLength(1));
+    const toggle = (enabled: boolean) => {
+      let done!: Promise<void>;
+      act(() => { done = view.result.current.setDeviceControlEnabled('mac', enabled); });
+      return done;
+    };
+    const fail = (done: Promise<void>) => act(async () => { save.reject(new Error('busy')); await done; });
+    const shown = () => view.result.current.devices?.[0].controlEnabled;
+    return { ...view, listed, getState, toggle, fail, shown };
+  }
+
+  it.each([false, true])('restores the listed value after a failed save: controlEnabled=%s', async (saved) => {
+    const f = await setup(saved);
+    const done = f.toggle(!saved);
+    expect(f.shown()).toBe(!saved);
+    await f.fail(done);
+    expect(f.shown()).toBe(saved);
+    f.unmount();
+  });
+
+  it('does not treat a value listed during an unfinished save as saved', async () => {
+    const f = await setup(true);
+    const done = f.toggle(false);
+    f.listed.controlEnabled = false;
+    await act(() => f.result.current.refresh());
+    await f.fail(done);
+    expect(f.shown()).toBe(true);
+    f.unmount();
+  });
+
+  it.each([false, true])('lets a recovered getState replace the listed value: saved=%s', async (saved) => {
+    const f = await setup(!saved);
+    f.getState.mockResolvedValue({
+      remoteControlEnabled: true, keepAwake: false, linkStatus: 'online', connectionIssue: null, standby: false,
+      controlledBy: [], revokedControllers: [], disabledControlDeviceIds: saved ? [] : ['mac'], unresponsiveDeviceIds: [],
+    });
+    f.listed.hang = true;
+    await act(async () => { void f.result.current.refresh(); });
+    expect(f.shown()).toBe(saved);
+    await f.fail(f.toggle(!saved));
+    expect(f.shown()).toBe(saved);
+    f.unmount();
   });
 });

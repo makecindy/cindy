@@ -1,14 +1,27 @@
+import { PI_SUBAGENT_HOOK_TIMEOUT_MS, isPiInternalInput, piSubagentInputResponse } from './subagent-response.js';
 import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
+import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
+import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from './control-request-marker.js';
+import { fitPiSubagentApprovalPayload, PI_SUBAGENT_APPROVAL_BUDGET_BYTES, PI_SUBAGENT_APPROVAL_TOO_LARGE } from './permission-payload.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
 
 export const CINDY_SUBAGENT_RUNNER_SOURCE = String.raw`'use strict';
 
 const { spawn, spawnSync } = require('node:child_process');
-const { createHash, createHmac, randomUUID } = require('node:crypto');
+const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
+const isInternalInput = ${isPiInternalInput.toString()};
+const inputResponse = ${piSubagentInputResponse.toString()};
+const fitApprovalPayload = ${fitPiSubagentApprovalPayload.toString()};
+let controlMarkerKey = '';
+const controlRequestMarker = ${createControlRequestMarker.toString()}({
+  key: () => controlMarkerKey || undefined,
+  sign: (key, requestId) => createHmac('sha256', key).update(requestId).digest('hex').slice(0, 16),
+});
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
 const path = require('node:path');
 
 const thinkingLevels = new Set(${JSON.stringify(PI_SUBAGENT_THINKING_LEVELS)});
@@ -203,6 +216,7 @@ function terminateOwnedTree(child, signal) {
         const killed = spawnSync('taskkill', args, {
           windowsHide: true,
           stdio: 'ignore',
+          timeout: 5_000,
         });
         // taskkill fails by exit status, not by throwing, so without this check
         // the fallback below is unreachable on Windows.
@@ -217,7 +231,7 @@ function terminateOwnedTree(child, signal) {
 }
 
 function safeAppendTranscript(state, record) {
-  if (state.transcriptTruncated) return;
+  if (state.transcriptTruncated) return false;
   const line = JSON.stringify(record) + '\n';
   const bytes = Buffer.byteLength(line, 'utf8');
   if (state.transcriptBytes + bytes > MAX_TRANSCRIPT_BYTES) {
@@ -231,12 +245,15 @@ function safeAppendTranscript(state, record) {
       state.transcriptBytes += markerBytes;
     }
     state.transcriptTruncated = true;
-    return;
+    return false;
   }
   try {
     fs.appendFileSync(state.transcriptPath, line, { encoding: 'utf8', mode: 0o600 });
     state.transcriptBytes += bytes;
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function main() {
@@ -271,12 +288,30 @@ function main() {
   const controlReceiptDir = path.join(config.runDir, 'control-receipts');
   fs.mkdirSync(controlDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(controlReceiptDir, { recursive: true, mode: 0o700 });
+  const controlMarkerKeyPath = path.join(config.runDir, ${JSON.stringify(CONTROL_MARKER_KEY_FILENAME)});
+  const readControlMarkerKey = () => {
+    try {
+      return ${isControlMarkerKey.toString()}(fs.readFileSync(controlMarkerKeyPath, 'utf8').trim());
+    } catch (_) {
+      return undefined;
+    }
+  };
+  controlMarkerKey = readControlMarkerKey() || '';
+  if (!controlMarkerKey) {
+    try {
+      fs.writeFileSync(controlMarkerKeyPath, randomBytes(16).toString('hex'), { mode: 0o600, flag: 'wx' });
+    } catch (_) {}
+    controlMarkerKey = readControlMarkerKey() || '';
+  }
   const startedAt = Date.now();
   const runnerInstanceId = randomUUID();
   const timeoutMs = Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
     ? Math.floor(config.timeoutMs)
     : 30 * 60 * 1000;
   const concurrency = Math.max(1, Math.min(8, Number.isFinite(config.concurrency) ? Math.floor(config.concurrency) : 4));
+  // Every running child can publish one request, and the Host refuses a
+  // status.json over 2 MiB, so the lanes share one budget.
+  const approvalBudgetBytes = Math.floor(${PI_SUBAGENT_APPROVAL_BUDGET_BYTES} / Math.max(1, Math.min(concurrency, config.tasks.length)));
   const resultBudgetBytes = Math.max(4096, Math.floor(MAX_RESULT_BYTES / Math.max(1, config.tasks.length)));
   const tasks = config.tasks.map(function (task, index) {
     return {
@@ -308,12 +343,6 @@ function main() {
       resultReady: false,
       outputTruncated: false,
       error: undefined,
-      // Approval requests this child is still waiting on, oldest first. The
-      // status projection publishes only the head (the Host protocol stays one
-      // request at a time), but every entry here must be answered: a newer
-      // request must never displace an earlier unanswered one. That overwrite
-      // is exactly how a child used to wait forever on its first parallel tool
-      // call while the Host only ever saw the second.
       pendingApprovals: [],
       pendingControls: [],
       stopRequested: false,
@@ -336,6 +365,7 @@ function main() {
     lastControlSeq: 0,
     lastLegacyControlRequestId: '',
     processedControlIds: new Map(),
+    recordedControlRequests: new Set(),
     receiptCount: 0,
     lastReceiptSweepAt: 0,
     statusTimer: undefined,
@@ -346,6 +376,57 @@ function main() {
     terminal: false,
     resultWritten: false,
   };
+
+  function readRecordedControlRequestIds() {
+    const ids = new Set();
+    let raw = '';
+    try { raw = fs.readFileSync(transcriptPath, 'utf8'); } catch (_) { return ids; }
+    for (const line of raw.split('\n')) {
+      if (!line) continue;
+      let record = null;
+      try { record = JSON.parse(line); } catch (_) { continue; }
+      if (!record || record.type !== 'cindy.subagent.control') continue;
+      const requestId = record.control && typeof record.control.requestId === 'string'
+        ? record.control.requestId
+        : '';
+      if (!requestId) continue;
+      ids.add(requestId);
+      while (ids.size > MAX_PROCESSED_CONTROL_IDS) {
+        const oldest = ids.values().next().value;
+        if (typeof oldest !== 'string') break;
+        ids.delete(oldest);
+      }
+    }
+    return ids;
+  }
+  state.recordedControlRequests = readRecordedControlRequestIds();
+
+  const bridgeKnowsMarker = (() => {
+    try {
+      return fs.readFileSync(config.bridgeExtension, 'utf8').includes(controlRequestMarker.token);
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  function publishedRequests(task) {
+    let remaining = approvalBudgetBytes;
+    const pendingInternalRequests = [];
+    let pendingApproval;
+    for (const request of task.pendingApprovals) {
+      if (!isInternalInput(request.title)) {
+        if (!pendingApproval) pendingApproval = request;
+        continue;
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(request)) + 1;
+      if (bytes > remaining) continue;
+      pendingInternalRequests.push(request);
+      remaining -= bytes;
+    }
+    if (!pendingInternalRequests.length) return { pendingApproval };
+    if (pendingApproval && Buffer.byteLength(JSON.stringify(pendingApproval)) > remaining) pendingApproval = undefined;
+    return { pendingApproval, pendingInternalRequests };
+  }
 
   function statusPayload() {
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
@@ -407,10 +488,7 @@ function main() {
           resultReady: task.resultReady,
           outputTruncated: task.outputTruncated || undefined,
           error: task.error,
-          // Only the oldest unanswered request is published so the status
-          // schema and every consumer stay unchanged; the runner holds the rest
-          // of the queue and promotes the next entry as answers arrive.
-          pendingApproval: task.pendingApprovals.length > 0 ? task.pendingApprovals[0] : undefined,
+          ...publishedRequests(task),
           startedAt: task.startedAt,
           endedAt: task.endedAt,
         };
@@ -562,7 +640,15 @@ function main() {
       }
       return outcome;
     };
-    safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control });
+    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control });
+    if (recorded && requestId) {
+      state.recordedControlRequests.add(requestId);
+      while (state.recordedControlRequests.size > MAX_PROCESSED_CONTROL_IDS) {
+        const oldest = state.recordedControlRequests.values().next().value;
+        if (typeof oldest !== 'string') break;
+        state.recordedControlRequests.delete(oldest);
+      }
+    }
     const target = typeof control.childId === 'string' ? control.childId : undefined;
     const selected = target ? tasks.filter(function (task) { return task.childId === target; }) : tasks;
     if (control.action === 'stop') {
@@ -582,7 +668,7 @@ function main() {
     if (
       control.action === 'approval'
       && typeof control.approvalId === 'string'
-      && (typeof control.confirmed === 'boolean' || typeof control.value === 'string')
+      && (typeof control.confirmed === 'boolean' || typeof control.value === 'string' || control.cancelled === true)
     ) {
       // Fail closed on a stop that landed after this batch was read. The
       // control is consumed either way; it is simply never forwarded, and the
@@ -603,12 +689,13 @@ function main() {
           return pending.id === control.approvalId;
         });
         if (pendingIndex < 0) continue;
+        const value = typeof control.value === 'string'
+          ? inputResponse(task.pendingApprovals[pendingIndex].title, control.value) : undefined;
         const delivered = send(task, {
           type: 'extension_ui_response',
           id: control.approvalId,
-          ...(typeof control.value === 'string'
-            ? { value: control.value }
-            : { confirmed: control.confirmed }),
+          ...(control.cancelled === true || value === null ? { cancelled: true }
+            : typeof value === 'string' ? { value } : { confirmed: control.confirmed }),
         });
         if (delivered) {
           accepted = true;
@@ -636,7 +723,9 @@ function main() {
         const command = {
           id: control.action + '-' + randomUUID(),
           type: control.action === 'steer' ? 'steer' : 'follow_up',
-          message: control.message,
+          message: recorded && bridgeKnowsMarker
+            ? controlRequestMarker.append(control.message, requestId)
+            : control.message,
         };
         if (send(task, command)) accepted = true;
         else if (task.status === 'queued') {
@@ -688,6 +777,16 @@ function main() {
   }
 
   function pollControl() {
+    const now = Date.now();
+    for (const task of tasks) {
+      for (let i = task.pendingApprovals.length - 1; i >= 0; i--) {
+        const request = task.pendingApprovals[i];
+        if (!request.expiresAt || request.expiresAt > now) continue;
+        task.pendingApprovals.splice(i, 1);
+        send(task, { type: 'extension_ui_response', id: request.id, value: JSON.stringify({ error: 'Internal request expired' }) });
+        scheduleStatus();
+      }
+    }
     try {
       const legacyControl = readJson(controlPath);
       const legacyRequestId = legacyControl && typeof legacyControl.requestId === 'string'
@@ -900,6 +999,7 @@ function main() {
       let settled = false;
       let agentSettled = false;
       let terminalError = '';
+      let windowError = '';
       const cacheInputTracker = createPiCacheInputTracker(text => createHash('sha256').update(text).digest('hex'));
 
       function settle(code, signal, spawnError) {
@@ -921,9 +1021,9 @@ function main() {
         } else if (spawnError) {
           task.status = 'failed';
           task.error = String(spawnError && spawnError.message ? spawnError.message : spawnError);
-        } else if (terminalError) {
+        } else if (windowError || terminalError) {
           task.status = 'failed';
-          task.error = terminalError;
+          task.error = windowError || terminalError;
         } else if (agentSettled && code === 0) {
           task.status = 'completed';
         } else if (code === 0) {
@@ -964,8 +1064,51 @@ function main() {
           send(task, { type: 'extension_ui_response', id: event.id, value: JSON.stringify(receipt || {}) });
           return;
         }
+        const echoRequestId = controlRequestMarker.takeFromEvent(event);
+        if (echoRequestId && state.recordedControlRequests.has(echoRequestId)) return;
+        if (event.type === 'queue_update') {
+          for (const key of ['steering', 'followUp']) {
+            if (Array.isArray(event[key])) event[key] = event[key].map(function (text) { return controlRequestMarker.strip(text); });
+          }
+        }
         safeAppendTranscript(state, { type: 'cindy.subagent.child_event', at: Date.now(), childId: task.childId, event: event });
         if (event.type === 'extension_ui_request') {
+          if (event.method === 'setStatus' && event.statusKey === ${JSON.stringify(CINDY_PI_WINDOW_STATUS)}) {
+            if (event.statusText === 'overflow') {
+              windowError = 'The subagent request may exceed the context window even after shortening tool results. Retry with smaller inputs.';
+            }
+            return;
+          }
+          // The Host decides from this payload, so it must stay valid JSON:
+          // pass it whole, or shorten only the long text inside it.
+          const permission = event.title === 'cindy:permission';
+          const payloadKey = event.method === 'input' ? 'placeholder' : 'message';
+          let payload;
+          if ((permission || event.title === 'cindy:turn-change-capture') && typeof event[payloadKey] === 'string') {
+            payload = fitApprovalPayload(event[payloadKey], approvalBudgetBytes);
+            if (payload === null && permission) {
+              send(task, {
+                type: 'extension_ui_response',
+                id: event.id,
+                ...(event.method === 'input'
+                  ? { value: 'system-deny:' + ${JSON.stringify(PI_SUBAGENT_APPROVAL_TOO_LARGE)} }
+                  : { confirmed: false }),
+              });
+              return;
+            }
+            if (payload === null) payload = '{}';
+          }
+          if (typeof event.title === 'string' && event.title.startsWith('cindy:') && !permission
+            && !(event.title === 'cindy:turn-change-capture' && event.method === 'confirm')) {
+            const supported = event.method === 'input' && isInternalInput(event.title);
+            if (!supported || typeof event.placeholder !== 'string' || Buffer.byteLength(JSON.stringify(event.placeholder)) > approvalBudgetBytes) {
+              send(task, { type: 'extension_ui_response', id: event.id,
+                ...(event.method === 'input' ? { value: JSON.stringify({ error: supported ? 'Internal request too large' : 'Unsupported internal request' }) }
+                  : { cancelled: true }) });
+              return;
+            }
+            payload = event.placeholder;
+          }
           const pending = {
             id: typeof event.id === 'string' ? event.id : 'approval-' + randomUUID(),
             method: typeof event.method === 'string' ? event.method : 'confirm',
@@ -973,6 +1116,15 @@ function main() {
             message: typeof event.message === 'string' ? event.message.slice(0, 32000) : undefined,
             placeholder: typeof event.placeholder === 'string' ? event.placeholder.slice(0, 32000) : undefined,
           };
+          if (payload !== undefined) pending[payloadKey] = payload;
+          if (isInternalInput(pending.title)) {
+            if (pending.title === 'cindy:tool-lifecycle') pending.expiresAt = Date.now() + ${PI_SUBAGENT_HOOK_TIMEOUT_MS};
+            if (pending.title === 'cindy:request-preferences') pending.expiresAt = Date.now() + 5000;
+            if (Buffer.byteLength(JSON.stringify(pending)) + 1 > approvalBudgetBytes) {
+              send(task, { type: 'extension_ui_response', id: pending.id, value: JSON.stringify({ error: 'Internal request too large' }) });
+              return;
+            }
+          }
           // Parallel tool calls raise their approvals in the same turn, so a
           // single replacement slot silently orphaned every request but the
           // last. Queue them instead; the child is blocked on all of them.
@@ -996,9 +1148,17 @@ function main() {
           scheduleStatus();
           return;
         }
+        if (event.type === 'message_start' && (!event.message || event.message.role === 'assistant')) {
+          const ts = event.message && typeof event.message.timestamp === 'number'
+            && Number.isFinite(event.message.timestamp) && event.message.timestamp > 0
+            ? event.message.timestamp
+            : Date.now();
+          task.lastRequestStartedAt = ts;
+          return;
+        }
         if (event.type === 'message_end' && event.message && event.message.role === 'assistant') {
           const text = textOf(event.message);
-          task.resultReady = event.message.stopReason !== 'toolUse'
+          task.resultReady = !windowError && event.message.stopReason !== 'toolUse'
             && !(Array.isArray(event.message.content) && event.message.content.some(function (block) {
               return block && block.type === 'toolCall';
             }));
@@ -1006,13 +1166,18 @@ function main() {
             terminalError = typeof event.message.errorMessage === 'string' && event.message.errorMessage.trim()
               ? event.message.errorMessage.trim().slice(0, 4000)
               : 'PI child model request failed.';
-          } else if (text.trim()) {
+          } else if (!windowError && text.trim()) {
             terminalError = '';
             const bounded = truncateUtf8(text, resultBudgetBytes);
             task.output = bounded.value;
             task.outputTruncated = bounded.truncated;
           }
           const requestUsage = usageOf(event.message);
+          const requestedAt = typeof task.lastRequestStartedAt === 'number'
+            && Number.isFinite(task.lastRequestStartedAt) && task.lastRequestStartedAt > 0
+            ? task.lastRequestStartedAt
+            : undefined;
+          task.lastRequestStartedAt = undefined;
           addUsage(task.usage, requestUsage);
           task.usageSegments.push({
             id: task.childId + ':' + String(task.usageSegments.length + 1),
@@ -1024,6 +1189,7 @@ function main() {
             cacheRead: requestUsage.cacheRead,
             cacheWrite: requestUsage.cacheWrite,
             cost: requestUsage.cost,
+            ...(requestedAt !== undefined ? { requestedAt: requestedAt } : {}),
           });
           scheduleStatus();
           return;
@@ -1068,6 +1234,7 @@ function main() {
         if (stderr.length < 16000) stderr += chunk;
         safeAppendTranscript(state, { type: 'cindy.subagent.stderr', at: Date.now(), childId: task.childId, text: String(chunk).slice(0, 4000) });
       });
+      child.stdin.on('error', function () {});
       child.on('error', function (error) { settle(null, null, error); });
       child.on('close', function (code, signal) { settle(code, signal); });
       send(task, { id: stateRequestId, type: 'get_state' });
@@ -1161,10 +1328,83 @@ function main() {
     return days * 86400 + hours * 3600 + minutes * 60 + seconds;
   }
 
+  let windowsStartTimeProbeLoaded = false;
+  let windowsStartTimeProbe = null;
+  let lastFallbackStartProbeAt = 0;
+  const FALLBACK_START_TIME_PROBE_INTERVAL_MS = 30000;
+
+  function tryRequireFromRunner(specifier) {
+    try { return require(specifier); } catch (_) {}
+    const anchors = [];
+    if (require.main && typeof require.main.filename === 'string') anchors.push(require.main.filename);
+    anchors.push(path.join(path.dirname(process.execPath), '..', 'package.json'));
+    anchors.push(path.join(path.dirname(process.execPath), 'resources', 'app', 'package.json'));
+    anchors.push(path.join(process.cwd(), 'package.json'));
+    for (let i = 0; i < anchors.length; i += 1) {
+      try { return createRequire(anchors[i])(specifier); } catch (_) {}
+    }
+    return null;
+  }
+
+  function loadWindowsStartTimeProbe() {
+    if (windowsStartTimeProbeLoaded) return windowsStartTimeProbe;
+    windowsStartTimeProbeLoaded = true;
+    if (process.platform !== 'win32') return null;
+    try {
+      const koffi = tryRequireFromRunner('koffi');
+      if (koffi) {
+        const kernel32 = koffi.load('kernel32.dll');
+        const openProcess = kernel32.func('uintptr_t OpenProcess(uint32_t, int, uint32_t)');
+        const getProcessTimes = kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)');
+        const closeHandle = kernel32.func('int CloseHandle(uintptr_t)');
+        windowsStartTimeProbe = function (pid) {
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 4294967295) return null;
+          const handle = openProcess(0x1000, 0, pid);
+          if (BigInt(handle) === 0n) return null;
+          try {
+            const creation = Buffer.alloc(8);
+            const exit = Buffer.alloc(8);
+            const kernel = Buffer.alloc(8);
+            const user = Buffer.alloc(8);
+            if (!getProcessTimes(handle, creation, exit, kernel, user)) return null;
+            if (exit.readBigUInt64LE(0) !== 0n) return null;
+            const filetime = creation.readBigUInt64LE(0);
+            if (filetime <= 116444736000000000n) return null;
+            const seconds = Number((filetime - 116444736000000000n + 5000000n) / 10000000n);
+            return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+          } finally {
+            closeHandle(handle);
+          }
+        };
+        return windowsStartTimeProbe;
+      }
+    } catch (_) {}
+    try {
+      const addon = tryRequireFromRunner('napi-windows-process-start-time');
+      if (addon && typeof addon.getProcessStartTime === 'function') {
+        windowsStartTimeProbe = function (pid) {
+          if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 4294967295) return null;
+          const raw = addon.getProcessStartTime(pid);
+          if (typeof raw !== 'string') return null;
+          const match = /^win32:(\d+)$/.exec(raw);
+          if (!match) return null;
+          const ticks = BigInt(match[1]);
+          if (ticks <= 621355968000000000n) return null;
+          const seconds = Number((ticks - 621355968000000000n + 5000000n) / 10000000n);
+          return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+        };
+        return windowsStartTimeProbe;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function probeProcessStartTimeSec(pid) {
     const now = Date.now();
     try {
       if (process.platform === 'win32') {
+        const nativeProbe = loadWindowsStartTimeProbe();
+        if (nativeProbe) return nativeProbe(pid);
         const probe = spawnSync('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-Command',
           '[int64]((Get-Process -Id ' + pid + ').StartTime.ToUniversalTime() - [datetime]\'1970-01-01\').TotalSeconds',
@@ -1187,6 +1427,13 @@ function main() {
     try { process.kill(config.parentPid, 0); } catch (error) { alive = error && error.code === 'EPERM'; }
     if (!alive) return false;
     if (typeof config.parentStartTimeSec !== 'number') return true;
+    if (process.platform === 'win32' && !loadWindowsStartTimeProbe()) {
+      const now = Date.now();
+      if (lastFallbackStartProbeAt > 0 && now - lastFallbackStartProbeAt < FALLBACK_START_TIME_PROBE_INTERVAL_MS) {
+        return true;
+      }
+      lastFallbackStartProbeAt = now;
+    }
     const liveStart = probeProcessStartTimeSec(config.parentPid);
     if (liveStart === null) return true;
     return Math.abs(liveStart - config.parentStartTimeSec) <= 5;

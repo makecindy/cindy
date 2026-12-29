@@ -1,8 +1,9 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { placeAnsweredAskUserMessages } from './askUserMessagePlacement';
 import { deriveNavRailEntries, type NavRailEntry } from './messageNavRailModel';
 import { isStreamingTextOnlyUpdate } from './streamingMessageProjection';
 
-const SENDER_FIELDS = ['sourceDevice', 'sourcePlugin', 'automationOrigin', 'hookSource', 'sharedAuthorName', 'createdAt'] as const;
+const SENDER_FIELDS = ['sourceDevice', 'sourcePlugin', 'automationOrigin', 'hookSource', 'sharedAuthorName', 'sharedAuthorAccountId', 'createdAt'] as const;
 
 function sameSender(before: NavRailEntry, after: NavRailEntry): boolean {
   return before.isOwn === after.isOwn
@@ -10,21 +11,41 @@ function sameSender(before: NavRailEntry, after: NavRailEntry): boolean {
     && SENDER_FIELDS.every((field) => before.sender[field] === after.sender[field]);
 }
 
-function sameEntries(before: readonly NavRailEntry[], after: readonly NavRailEntry[]): boolean {
-  return (
-    before.length === after.length &&
-    before.every((entry, index) => {
-      const next = after[index];
-      return (
-        entry.id === next.id &&
-        sameSender(entry, next) &&
-        entry.preview === next.preview &&
-        entry.isAutomation === next.isAutomation &&
-        entry.attachmentsOnly === next.attachmentsOnly &&
-        entry.answerExcerpt === next.answerExcerpt
-      );
-    })
-  );
+function sameTailEntries(
+  before: readonly NavRailEntry[],
+  prefixCount: number,
+  after: readonly NavRailEntry[],
+): boolean {
+  if (before.length - prefixCount !== after.length) return false;
+  for (let index = 0; index < after.length; index++) {
+    const entry = before[prefixCount + index];
+    const next = after[index];
+    if (
+      entry.id !== next.id ||
+      !sameSender(entry, next) ||
+      entry.preview !== next.preview ||
+      entry.isAnswer !== next.isAnswer ||
+      entry.responderName !== next.responderName ||
+      entry.attachmentsOnly !== next.attachmentsOnly ||
+      entry.answerExcerpt !== next.answerExcerpt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function navigationTail(messages: readonly ChatMessage[], start: number): ChatMessage[] {
+  const tail: ChatMessage[] = [];
+  for (let index = start; index < messages.length; index++) {
+    const row = messages[index];
+    if (
+      index !== messages.length - 1 &&
+      (row.role === 'tool_use' || row.role === 'tool_result' || row.role === 'thinking')
+    ) continue;
+    tail.push(row);
+  }
+  return tail;
 }
 
 export function createMessageNavigationProjection(derive = deriveNavRailEntries) {
@@ -33,7 +54,7 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
     | {
         messages: readonly ChatMessage[];
         entries: NavRailEntry[];
-        tailStart: number;
+        tail: readonly ChatMessage[];
         prefixCount: number;
       }
     | undefined;
@@ -44,20 +65,36 @@ export function createMessageNavigationProjection(derive = deriveNavRailEntries)
     }
     if (previous?.messages === messages) return previous.entries;
     if (previous && isStreamingTextOnlyUpdate(previous.messages, messages)) {
-      const tail = derive(messages.slice(previous.tailStart));
-      const entries = sameEntries(previous.entries.slice(previous.prefixCount), tail)
+      const lastMessage = messages[messages.length - 1];
+      if (derive === deriveNavRailEntries && lastMessage.role === 'thinking') {
+        previous = { ...previous, messages };
+        return previous.entries;
+      }
+      const tail = [...previous.tail.slice(0, -1), lastMessage];
+      const tailEntries = derive(tail);
+      const entries = sameTailEntries(previous.entries, previous.prefixCount, tailEntries)
         ? previous.entries
-        : [...previous.entries.slice(0, previous.prefixCount), ...tail];
-      previous = { ...previous, messages, entries };
+        : [...previous.entries.slice(0, previous.prefixCount), ...tailEntries];
+      previous = { ...previous, messages, entries, tail };
       return entries;
     }
+    const ordered = placeAnsweredAskUserMessages(messages);
     const tailStart = Math.max(
       0,
-      messages.findLastIndex((row) => row.role === 'user' && row.delivery !== 'steer'),
+      ordered.findLastIndex((row) => row.role === 'user' && row.delivery !== 'steer'),
     );
-    const entries = derive(messages);
-    const tailCount = tailStart === 0 ? entries.length : derive(messages.slice(tailStart)).length;
-    previous = { messages, entries, tailStart, prefixCount: entries.length - tailCount };
+    const entries = derive(ordered);
+    const tail = navigationTail(ordered, tailStart);
+    const tailIds = new Set(tail.map((row) => row.clientId));
+    const prefixCount = entries.findIndex((entry) => tailIds.has(entry.id));
+    const tailEntryStart = prefixCount < 0 ? entries.length : prefixCount;
+    const canProjectTail = tailStart === 0 || sameTailEntries(entries, tailEntryStart, derive(tail));
+    previous = {
+      messages,
+      entries,
+      tail: canProjectTail ? tail : navigationTail(ordered, 0),
+      prefixCount: canProjectTail ? tailEntryStart : 0,
+    };
     return entries;
   };
 }

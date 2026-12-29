@@ -12,7 +12,7 @@ export type SettingsReadBoundary = 'immediate' | 'nextTask' | 'nextAgentStart' |
 export type SettingsReadPrivacy = 'value' | 'configured' | 'publicReference' | 'safeProjection';
 export const SETTINGS_READ_PLATFORMS = ['darwin', 'win32', 'linux'] as const;
 export const SETTINGS_READ_HARNESSES = ['claude-code', 'codex', 'pi'] as const;
-export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export const SETTINGS_READ_IM_CHANNELS = ['global', 'feishu', 'slack', 'discord', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
 export const SETTINGS_READ_SHORTCUT_IDS = [
   'command-palette', 'command-palette-commands', 'search-tasks', 'toggle-inbox',
@@ -24,7 +24,7 @@ export const SETTINGS_READ_SHORTCUT_IDS = [
   'increase-reasoning-effort', 'decrease-reasoning-effort',
   'toggle-right-sidebar', 'toggle-review-tab', 'open-file-browser',
   'switch-split-pane', 'open-browser-tab',
-  'session-history-back', 'session-history-forward', 'region-screenshot',
+  'session-history-back', 'session-history-forward', 'show-main-window', 'region-screenshot',
   'toggle-sidebar', 'open-settings', 'new-maker', 'close-tab-or-window', 'right-tab-prev', 'right-tab-next',
   'find-in-page', 'search-in-project', 'save-file', 'open-terminal', 'zoom-in', 'zoom-out', 'zoom-reset',
   'browser-focus-url', 'browser-back', 'browser-forward', 'browser-reload', 'cycle-permission-mode',
@@ -170,7 +170,7 @@ const core = {
   ...group('appearance', { uiFontSize: integer(12, 24), codeFontSize: integer(10, 24), zoomFactor: number(0.5, 3),
     uiFontCustomized: bool, codeFontCustomized: bool }, 'appearance', 'AppearanceSection', 'shared/appearanceSettings.ts#APPEARANCE_LIMITS', 'cloudDesktop'),
   ...group('collaboration', { workerSoftLimit: number(1, 20), workerHardLimit: number(1, 20), workerIdleReleaseMinutes: number(0, 120) }, 'general', 'CollaborationSection', 'main/maker-host/collaboration-settings-store.ts'),
-  ...group('agentResource', { maxConcurrentCommands: integer(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool }, 'general', 'AgentResourceSection', 'main/maker-host/agent-resource-settings-store.ts', 'profile', 'nextAgentStart'),
+  ...group('agentResource', { maxConcurrentCommands: integer(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool, maxDelegationDepth: integer(0, 16) }, 'general', 'AgentResourceSection', 'main/maker-host/agent-resource-settings-store.ts', 'profile', 'nextAgentStart'),
   ...group('gitSafety', { mode: z.enum(['off', 'existing-git', 'all-projects']), autoSnapshotEnabled: bool, autoInitProjectGit: bool }, 'general', 'GitSafetySection', 'main/maker-host/git-safety-settings-store.ts', 'profile', 'nextTask'),
   ...group('memory', { maker: bool, claudeCode: bool, codex: bool, pi: bool }, 'personalization', 'MemorySection', 'main/maker-host/memory-settings-store.ts', 'owner', 'nextAgentStart'),
   ...group('compaction', { claudeCodeAutoCompactPct: integer(50, 95), piAutoCompactPct: integer(50, 95) }, 'personalization', 'CompactionSection', 'main/maker-host/compaction-settings-store.ts', 'owner', 'nextAgentStart'),
@@ -187,6 +187,7 @@ const core = {
   ...group('windowBehavior', { windowsCloseBehavior: z.enum(['quit', 'tray']).nullable() }, 'general', 'WindowBehaviorSection', 'shared/windowBehavior.ts#WindowsCloseBehavior', 'cloudDesktop', 'immediate', 'value', ['win32']),
   ...group('windowBehavior', { linuxCloseBehavior: z.enum(['quit', 'minimize']).nullable() }, 'general', 'WindowBehaviorSection', 'shared/windowBehavior.ts#LinuxCloseBehavior', 'cloudDesktop', 'immediate', 'value', ['linux']),
   ...group('deviceLink', { remoteDesktopEnabled: bool, remoteControlEnabled: bool, keepAwake: bool }, 'remote-control', 'RemoteControlSection', 'main/device-link/settings-store.ts', 'profile', 'nextConnection'),
+  ...group('deviceLink', { keepAwakeOnBattery: bool }, 'general', 'AwayFromComputerSection', 'main/device-link/settings-store.ts'),
   ...group('updateChannel', { enableBeta: bool }, 'about', 'BetaChannelCell', 'shared/updateChannelCapability.ts', 'profile', 'nextConnection'),
   ...group('autoUpdate', { autoRelaunchOnIdle: bool }, 'about', 'AboutSection', 'main/auto-update-settings-store.ts'),
   ...group('analytics', { analyticsEnabled: bool }, 'about', 'AboutSection', 'shared/analyticsSettings.ts'),
@@ -300,6 +301,15 @@ export const SETTINGS_READ_COLLECTION_CATALOG = {
   modelPrices: collectionDefinition(z.strictObject({ ...entryBase, currency: z.enum(['USD', 'CNY']).optional(),
     inputPerMtok: number(0, Number.MAX_VALUE).optional(), outputPerMtok: number(0, Number.MAX_VALUE).optional(),
     cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(), cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+    timeOfUse: z.strictObject({
+      schedule: z.literal('deepseek-official'),
+      offPeak: z.strictObject({
+        inputPerMtok: number(0, Number.MAX_VALUE),
+        outputPerMtok: number(0, Number.MAX_VALUE),
+        cacheReadPerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+        cacheCreatePerMtok: number(0, Number.MAX_VALUE).nullable().optional(),
+      }),
+    }).optional(),
   }), 'providers', 'ModelPriceOverrideDialog', 'shared/modelPriceOverride.ts'),
   modelParameterHistory: collectionDefinition(z.strictObject({ ...entryBase, effort: effort.optional(), fast: bool.optional(), thinking: bool.optional(), lastSelected: bool }), 'providers', 'UnifiedModelList', 'shared/newTaskPreferenceHistory.ts'),
   visionBridgeTargets: collectionDefinition(z.strictObject({ ...entryBase, model: settingsReadReferenceSchema }), 'personalization', 'VisionBridgeSection', 'main/host-settings/readers/core.ts', 'profile'),
@@ -323,6 +333,7 @@ export const SETTINGS_READ_EXTERNAL_CATALOG = [
   { id: 'account.logout', tab: 'general', control: 'LogoutSection', kind: 'action', entry: 'account' },
   { id: 'general.newChatDefaultPermission', tab: 'general', control: 'NewChatDefaultPermissionSection', kind: 'external', entry: 'newTask' },
   { id: 'general.defaultNewTaskWorkingDir', tab: 'general', control: 'DefaultNewTaskWorkingDirSection', kind: 'external', entry: 'newTask' },
+  { id: 'general.taskEditor', tab: 'general', control: 'TaskEditorSection', kind: 'external', entry: 'taskEditor' },
   { id: 'general.setupMigration', tab: 'general', control: 'SetupMigrationSection', kind: 'action', entry: 'setupMigration' },
   { id: 'general.firstRunGuide', tab: 'general', control: 'FirstRunGuideSection', kind: 'action', entry: 'help' },
   { id: 'billing.account', tab: 'billing', control: 'BillingSettingsSection', kind: 'external', entry: 'billing' },

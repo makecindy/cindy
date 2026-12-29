@@ -4,6 +4,8 @@ export interface SocketUplink {
   readonly kind: 'agent-net';
   readonly devices: DeviceView[];
   readonly notifications?: boolean;
+  readonly relayRttMs?: number | null;
+  relayProbeAgeMs?(): number | null;
   probeRelay?(): void;
   readonly delegations?: Delegation[];
   readonly delegationRequests?: DelegationRequest[];
@@ -24,8 +26,15 @@ export interface SocketClient {
   connect(): Promise<SocketUplink>;
   directory?(signal?: AbortSignal): Promise<DeviceView[]>;
   directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
+  resetMediaRoutes?(): void;
 }
-export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
+export interface SocketDiscovery {
+  start(): void;
+  syncPeers?(): void;
+  networkChanged?(): void;
+  updatePort?(port: number): void;
+  close(): void;
+}
 export interface PeerRule {
   allowed: readonly string[] | null;
   refused: readonly string[];
@@ -33,8 +42,22 @@ export interface PeerRule {
 export interface DiscoveryOptions {
   networkId: string;
   port: number;
+  peers(): ReadonlyMap<string, 'direct' | 'online' | 'offline'>;
   certificateFor(deviceId: string): DeviceCertificate | undefined;
   onCandidate(deviceId: string, candidate: { address: string; port: number }): void;
+}
+export interface PeerDialReport {
+  outcome: 'connected' | 'failed' | 'superseded';
+  route: 'lan' | 'relay';
+  lanTried: boolean;
+  elapsedMs: number;
+  timeoutMs: number;
+  timeoutBasis: import('./relayDialBudget.js').RelayDialBasis;
+  rttMs: number | null;
+  reason: string | null;
+  attempt: number | null;
+  listedOnline: boolean;
+  relayConnected: boolean;
 }
 export interface PortableSocketOptions {
   client: SocketClient;
@@ -47,6 +70,7 @@ export interface PortableSocketOptions {
   initialCandidates?: ReadonlyMap<string, { address: string; port: number }>;
   initialPeerPathPreferences?: Readonly<Record<string, import('./types.js').PathPreference>>;
   deferRelay?: boolean;
+  verifyUpgradeRefusal?: boolean;
   peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
   onRelayConnected?(attempt: number): void;
@@ -56,6 +80,8 @@ export interface PortableSocketOptions {
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
   onPathChanged?(deviceId: string, path: 'direct' | 'relay' | null): void;
+  onPeerDialSlow?(deviceId: string): void;
+  onPeerDial?(deviceId: string, report: PeerDialReport): void;
   onDirectAddress?(deviceId: string, address: { address: string; port: number }): void;
   onUdpRebound?(reason: import('./types.js').UdpRebindReason): void;
   onIdentityRefused?(reason: string): boolean;

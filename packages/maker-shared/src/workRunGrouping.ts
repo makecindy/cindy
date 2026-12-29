@@ -35,6 +35,7 @@ export function collapseLegacyIdleGapCards<T extends object>(
 export interface WorkProcessFoldState {
   openTail: number;
   running: boolean;
+  activeTurn?: boolean;
 }
 
 export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
@@ -55,6 +56,7 @@ export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
     next: TItem | undefined,
     streaming: boolean,
     boundary: number | null,
+    activeTurn?: boolean,
   ): TItem;
   createCompletedGroup(
     run: TChild[],
@@ -150,13 +152,18 @@ function groupActivityRuns<TItem, TChild extends TItem>(
   adapter: WorkRunGroupingAdapter<TItem, TChild>,
 ): TItem[] {
   let lastCompletedBoundary = -1;
+  let streamingActivityIndex = -1;
   if (active) {
-    for (let index = 0; index < items.length; index++) {
+    for (let index = items.length - 1; index >= 0; index--) {
       if (
         adapter.isAnswer(items[index]) ||
         adapter.isCompactBoundary(items[index])
       ) {
         lastCompletedBoundary = index;
+        break;
+      }
+      if (streamingActivityIndex === -1 && adapter.isActivity(items[index])) {
+        streamingActivityIndex = index;
       }
     }
   }
@@ -170,8 +177,9 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     const group = adapter.createGroup(
       run,
       next,
-      active && runLastIndex > lastCompletedBoundary,
+      runLastIndex === streamingActivityIndex,
       previousBoundary,
+      active,
     );
     groups.add(group);
     out.push(group);
@@ -238,6 +246,7 @@ function foldProcessPhases<TItem, TChild extends TItem>(
     out.push(createFold(children, items[stop], boundary, {
       openTail,
       running: active && stop - 1 === lastWork,
+      activeTurn: active,
     }));
   };
   for (let index = 0; index < items.length; index++) {
@@ -399,26 +408,55 @@ export function groupTeammateProcess<T extends { key: string }>(
     end(item: T): number | null;
     streaming(item: T): boolean;
     create(children: T[], key: string, streaming: boolean, start: number | null, end: number | null): T;
+    isReply?(item: T): boolean;
+    isBoundaryStart?(item: T): boolean;
+    isHiddenBoundary?(item: T): boolean;
   },
 ): T[] {
   const result: T[] = [];
   let pending: T[] = [];
   let previousEnd: number | null = null;
   let anchor: string | undefined;
+  let boundaryStart: number | null = null;
   const firstKey = (item: T): string => item.key.replace(/^work-(?:summary-)?/, '').replace(/^(?:msg|thinking|tools)-/, '');
-  const flush = () => {
+  const flush = (nextReplyStart: number | null = null) => {
     if (!pending.length) return;
     const starts = pending.map(adapter.start).filter((v): v is number => v !== null);
+    const hasLeadingGroupStart = Boolean(adapter.children(pending[0]!)) && adapter.start(pending[0]!) !== null;
+    if (!hasLeadingGroupStart && boundaryStart !== null && (!starts.length || boundaryStart <= Math.min(...starts))) {
+      starts.push(boundaryStart);
+    }
+    const minStart = starts.length ? Math.min(...starts) : null;
     const ends = pending.map(adapter.end).filter((v): v is number => v !== null);
-    result.push(adapter.create(pending, `work-journal-${anchor ?? firstKey(pending[0]!)}`,
-      pending.some(adapter.streaming), starts.length ? Math.min(...starts) : null, ends.length ? Math.max(...ends) : null));
+    if (nextReplyStart !== null && (minStart === null || nextReplyStart >= minStart)) {
+      ends.push(nextReplyStart);
+    }
+    result.push(adapter.create(
+      pending,
+      `work-journal-${anchor ?? firstKey(pending[0]!)}`,
+      pending.some(adapter.streaming),
+      minStart,
+      ends.length ? Math.max(...ends) : null,
+    ));
     pending = [];
+    boundaryStart = null;
   };
   for (const item of items) {
     const start = adapter.start(item);
-    if (previousEnd !== null && start !== null && start - previousEnd > HISTORY_GAP_SPLIT_MS) { flush(); anchor = undefined; }
-    if (adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item)) pending.push(item);
-    else { flush(); result.push(item); anchor = item.key; }
+    if (previousEnd !== null && start !== null && start - previousEnd > HISTORY_GAP_SPLIT_MS) {
+      flush();
+      anchor = undefined;
+      boundaryStart = null;
+    }
+    const hiddenBoundary = adapter.isHiddenBoundary?.(item) === true;
+    if (!hiddenBoundary && (adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item))) {
+      pending.push(item);
+    } else {
+      flush(!hiddenBoundary && adapter.isReply?.(item) ? start : null);
+      if (!hiddenBoundary) result.push(item);
+      anchor = item.key;
+      boundaryStart = hiddenBoundary || adapter.isBoundaryStart?.(item) ? start : null;
+    }
     const end = adapter.end(item);
     if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
   }

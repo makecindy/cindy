@@ -238,7 +238,7 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
     atMs: switchTime(attribution?.at) ?? switchTime(message.createdAt),
     modelOnly: data.modelOnly === true,
     dispatchModelBoundary: data.modelOnly === true && !attribution && !legacyRebalance &&
-      !from.providerId && !to.providerId && !from.agentDeviceId && !to.agentDeviceId,
+      (data.dispatchModelBoundary === true || (!from.providerId && !to.providerId && !from.agentDeviceId && !to.agentDeviceId)),
     from,
     to,
     by: by || (legacyRebalance ? 'provider-group' : 'user'),
@@ -247,10 +247,13 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
 }
 
 function dispatchRepeatsRoute(dispatch: QuotaRouteChange, route: QuotaRouteChange): boolean {
-  if (!dispatch.dispatchModelBoundary || route.modelOnly) return false;
+  if (!dispatch.dispatchModelBoundary || route.dispatchModelBoundary) return false;
   const from = usageModelSelection(dispatch.from.model).routeId;
   const to = usageModelSelection(dispatch.to.model).routeId;
-  return Boolean(from && to && from !== to &&
+  const providerChanged = dispatch.from.providerId !== dispatch.to.providerId;
+  if ((dispatch.from.providerId && dispatch.from.providerId !== route.from.providerId) ||
+      (dispatch.to.providerId && dispatch.to.providerId !== route.to.providerId)) return false;
+  return Boolean(from && to && (from !== to || providerChanged) &&
     from === usageModelSelection(route.from.model).routeId && to === usageModelSelection(route.to.model).routeId);
 }
 
@@ -664,6 +667,12 @@ function selectUsageGroups(
   };
 }
 
+interface SessionQuotaUsage {
+  totalTokens: number;
+  cacheHitRate: number | null;
+  consumptionSummary: QuotaHoverCardConsumptionSummary | null;
+}
+
 export function projectSessionQuotaUsage(input: {
   messages?: readonly ChatMessage[];
   historyComplete?: boolean;
@@ -682,7 +691,7 @@ export function projectSessionQuotaUsage(input: {
   sessionTokens?: number | null;
   recordedTaskTokens?: number | null;
   t: TFunction;
-}): { totalTokens: number; consumptionSummary: QuotaHoverCardConsumptionSummary | null } {
+}): SessionQuotaUsage {
   const {
     messages = [],
     historyComplete = true,
@@ -706,7 +715,7 @@ export function projectSessionQuotaUsage(input: {
   const recordedSessionTokens = Math.max(0, ...[sessionTokens, recordedTaskTokens].filter(
     (tokens): tokens is number => typeof tokens === 'number' && Number.isFinite(tokens),
   ));
-  const overview = { totalTokens: recordedSessionTokens, consumptionSummary: null };
+  const overview: SessionQuotaUsage = { totalTokens: recordedSessionTokens, cacheHitRate: null, consumptionSummary: null };
   if (historyCleared || historyIncludesInheritedUsage) return overview;
 
   const unknownSource = { key: 'p:unknown', label: t('quotaCard.unknownProvider') };
@@ -763,6 +772,9 @@ export function projectSessionQuotaUsage(input: {
     msg.systemCardType === 'agent-switch' && msg.systemCardData && msg.systemCardData.modelOnly !== true,
   );
   const initialRouteChange = firstSwitch ? readQuotaRouteChange(firstSwitch) : null;
+  let cacheReadTokens = 0;
+  let inputTokens = 0;
+  let cacheCreateTokens = 0;
   let activeSegmentProvider = initialRouteChange ? providerFor(initialRouteChange.from) : null;
 
   for (const [index, msg] of messages.entries()) {
@@ -776,6 +788,10 @@ export function projectSessionQuotaUsage(input: {
     if (msg.role !== 'assistant' || !msg.turnUsageDetails) continue;
     const receiptOrder = index + 1;
     const details = msg.turnUsageDetails;
+    cacheReadTokens += details.cacheReadTokens;
+    inputTokens += details.inputTokens;
+    cacheCreateTokens += details.cacheCreateTokens;
+
     const msgProvider =
       providerFor(details) ?? activeSegmentProvider ?? billingProviderFor(details) ?? unknownSource;
     const msgModel = details.model ?? (details.models?.length === 1 ? details.models[0] : null);
@@ -832,6 +848,10 @@ export function projectSessionQuotaUsage(input: {
 
   const observedTokens = tokenFacts.reduce((total, fact) => total + fact.tokens, 0);
   const tokensComplete = historyComplete && recordedSessionTokens <= observedTokens;
+  const cacheDenominator = inputTokens + cacheReadTokens + cacheCreateTokens;
+  if (tokensComplete && cacheDenominator > 0) {
+    overview.cacheHitRate = cacheReadTokens / cacheDenominator;
+  }
   overview.totalTokens = Math.max(recordedSessionTokens, historyComplete ? observedTokens : 0);
 
   const projectedCosts = costsByKind(facts.flatMap((fact) => fact.money ? [fact.money] : []));
@@ -913,7 +933,7 @@ export function projectSessionQuotaUsage(input: {
   const formatCosts = (amounts: readonly RegionalMoney[]) =>
     amounts.map((money) => formatTurnCostMoney(money)).join(' + ') || null;
   return {
-    totalTokens: overview.totalTokens,
+    ...overview,
     consumptionSummary: {
       totalCostText,
       totalCostIsEstimate,

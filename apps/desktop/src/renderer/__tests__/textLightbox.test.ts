@@ -10,7 +10,10 @@ import { formatBytes as formatWorkdirFileBytes } from '../features/cc-agent/work
 import { detectRenderable, buildFence, isTextPreviewSupported, EXT_TO_LANG } from '../lib/textPreview';
 import { languageFromPath } from '../features/right-sidebar/plugins/review/DiffViewer/highlight';
 import { classHighlighter, highlightTree } from '@lezer/highlight';
-import { getCodeMirrorLanguage } from '../components/markdown/codemirrorLanguages';
+import {
+  hasCodeMirrorLanguage,
+  loadCodeMirrorLanguage,
+} from '../components/markdown/codemirrorLanguages';
 import { EditorState } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 
@@ -245,11 +248,11 @@ describe('TextLightbox — detectRenderable', () => {
     ...['graphql', 'gql', 'graphqls'].map(ext => [`schema.${ext}`, 'graphql', 'type Query { name: String }']),
     ...['http', 'rest'].map(ext => [`request.${ext}`, 'http', 'GET /items HTTP/1.1']),
     ['Index.vbhtml', 'xml', '<h1 class="title">Title</h1>'],
-  ])('recognizes and produces syntax tokens for %s', (path, lang, doc) => {
+  ])('recognizes and produces syntax tokens for %s', async (path, lang, doc) => {
     expect(isTextPreviewSupported(path)).toBe(true);
     expect(detectRenderable(path)).toEqual({ kind: 'code', lang });
     expect(languageFromPath(path)).toBe(lang);
-    const extension = getCodeMirrorLanguage(lang);
+    const extension = await loadCodeMirrorLanguage(lang);
     expect(extension).not.toBeNull();
     const state = EditorState.create({ doc, extensions: extension ? [extension] : [] });
     const tokens: string[] = [];
@@ -258,7 +261,7 @@ describe('TextLightbox — detectRenderable', () => {
   });
 
   it('keeps every advertised language connected to an editor parser or an explicit fallback', () => {
-    const unparsed = Object.values(EXT_TO_LANG).filter(lang => !getCodeMirrorLanguage(lang));
+    const unparsed = Object.values(EXT_TO_LANG).filter(lang => !hasCodeMirrorLanguage(lang));
     expect([...new Set(unparsed)].sort()).toEqual(['makefile', 'plaintext']);
   });
 
@@ -270,12 +273,12 @@ describe('TextLightbox — detectRenderable', () => {
     },
   );
 
-  it.each(['ErrorPage.razor', 'Index.CSHTML'])('highlights Razor markup in %s', (path) => {
+  it.each(['ErrorPage.razor', 'Index.CSHTML'])('highlights Razor markup in %s', async (path) => {
     expect(isTextPreviewSupported(path)).toBe(true);
     const renderable = detectRenderable(path);
     expect(renderable.kind).toBe('code');
     if (renderable.kind !== 'code') throw new Error('Expected code preview');
-    const language = getCodeMirrorLanguage(renderable.lang);
+    const language = await loadCodeMirrorLanguage(renderable.lang);
     expect(language).not.toBeNull();
     const state = EditorState.create({
       doc: '@page "/error"\n<PageTitle class="title">Error</PageTitle>',

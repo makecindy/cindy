@@ -10,7 +10,7 @@ vi.mock('@/i18n', async () => {
   return { default: instance };
 });
 import i18n from '@/i18n';
-import { getDraft, saveDraft, clearDraft, discardDraft, setComposerDraftOwner } from '@/lib/composerDraftStore';
+import { getDraft, saveDraft, clearDraft, discardDraft, plainTextToTiptapDoc, setComposerDraftOwner } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 const drafts = {
   get current() { return getDraft(NEW_MAKER_DRAFT_KEY); },
@@ -22,8 +22,13 @@ const drafts = {
 import { applyScreenshotComposeRequest } from '../screenshotTaskHandoff';
 import { registerComposerTarget } from '../composerScreenshot';
 import { resolveScreenshotTranslationLanguage } from '../../../../shared/screenshotTranslation';
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { takeComposerSubmitRequest } from '@/lib/composerActionsBus';
+import {
+  beginPendingCreatedTaskWorkspace,
+  endPendingCreatedTaskWorkspace,
+  resetPendingCreatedTaskWorkspacesForTests,
+} from '@/state/lastCreatedTaskWorkspace';
 
 const original: ComposerDraft = {
   text: {
@@ -145,6 +150,14 @@ describe('screenshot draft restoration', () => {
     expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:d', 'image:e']);
     expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
   });
+  it('keeps the creator skill intent and pending plugin when a screenshot is added for a question', () => {
+    const intent = { name: 'cindy-theme-creator', commandName: 'cindy:cindy-theme-creator' };
+    const text = plainTextToTiptapDoc('/cindy:cindy-theme-creator make it warmer');
+    drafts.current = { text, attachments: [], builtInSkillIntent: intent, pendingGhostId: 'plugin-1' };
+    applyScreenshotComposeRequest(request('ask-intent', 'ask'), vi.fn(), '/');
+    expect(drafts.current).toMatchObject({ text, builtInSkillIntent: intent, pendingGhostId: 'plugin-1', focusAtEnd: true });
+    expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:ask-intent']);
+  });
   it.each(['generation', 'account', 'discard'] as const)('preserves recovery boundaries after %s', async (change) => {
     drafts.current = original;
     applyScreenshotComposeRequest(request('recovery'), vi.fn(), '/');
@@ -224,7 +237,7 @@ describe('screenshot draft restoration', () => {
     expect(draft?.attachments.map((file) => file.url)).toEqual(['image:attach']);
     expect(takeComposerSubmitRequest(draftKey)).toBeNull();
     for (const [key] of composers) if (key !== draftKey) expect(getDraft(key)).toBeUndefined();
-    if (route) expect(navigate).toHaveBeenCalledWith(route);
+    if (route) expect(navigate).toHaveBeenCalledWith(route, { state: { workspacePrompt: 'generic' } });
     else expect(navigate).not.toHaveBeenCalled();
     clearDraft(draftKey);
   });
@@ -297,5 +310,28 @@ describe('screenshot draft restoration', () => {
     locked = false;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(getDraft('task-a')?.attachments.map((file) => file.url)).toEqual(['image:unlock']);
+  });
+
+  it('writes to the remote new-task draft key and passes restore state when last created workspace is remote', () => {
+    const remoteKey = remoteNewMakerDraftKey('remote-dev-9');
+    const token = beginPendingCreatedTaskWorkspace('owner-a', {
+      deviceId: 'remote-dev-9',
+      deviceName: 'Remote Dev 9',
+      remoteHostId: null,
+      workingDir: '/srv/work',
+    });
+    const navigate = vi.fn();
+    try {
+      applyScreenshotComposeRequest(request('remote-shot', 'translate'), navigate, '/settings');
+      expect(getDraft(remoteKey)?.attachments.map((file) => file.url)).toEqual(['image:remote-shot']);
+      expect(takeComposerSubmitRequest(remoteKey)?.attachmentUrl).toBe('image:remote-shot');
+      expect(navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
+      });
+    } finally {
+      endPendingCreatedTaskWorkspace(token);
+      resetPendingCreatedTaskWorkspacesForTests();
+      clearDraft(remoteKey);
+    }
   });
 });

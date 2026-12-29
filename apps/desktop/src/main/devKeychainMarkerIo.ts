@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 
 import { isDevProfileFreshnessArtifact, type KeychainIdentityIo } from './devKeychainName.js';
 
@@ -165,7 +166,9 @@ export function createKeychainMarkerIo(deps: KeychainMarkerIoDeps): KeychainIden
     },
     profileHasData: () => {
       try {
-        return fs.readdirSync(profileDir).some((entry) => !isDevProfileFreshnessArtifact(entry));
+        return fs.readdirSync(profileDir, { withFileTypes: true }).some((entry) =>
+          !isDevProfileFreshnessArtifact(entry.name) &&
+          !(entry.isFile() && entry.name === WRITER_ADMISSION_LEDGER_FILE));
       } catch (err) {
         return (err as NodeJS.ErrnoException)?.code !== 'ENOENT';
       }

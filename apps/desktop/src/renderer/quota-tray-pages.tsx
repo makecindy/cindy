@@ -216,7 +216,18 @@ export function Detail({ view, id, initialGroupId }: { view: MenubarView; id: st
 
 export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?: (sourceId: string) => void }) {
   const [range, setRange] = useState<7 | 30 | 90>(30);
-  const [selected, setSelected] = useState<number | null>(null);
+  const summary = useRef<HTMLDivElement>(null);
+  const legend = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<{ day: number; summaryHeight: number; legendHeight: number } | null>(null);
+  const selected = hover?.day ?? null;
+  const selectDay = (day: number | null) => {
+    if (day === selected) return;
+    if (day === null) setHover(null);
+    else if (hover) setHover({ ...hover, day });
+    else if (summary.current && legend.current) setHover({
+      day, summaryHeight: summary.current.getBoundingClientRect().height, legendHeight: legend.current.getBoundingClientRect().height,
+    });
+  };
   const [list, setList] = useState<'tasks' | 'plans'>('tasks');
   const [lens, setLens] = useState<MenubarUsageLens>('models');
   const plans = view.usage.plans ?? [];
@@ -237,17 +248,19 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
     .filter(({ slice, value }) => value > 0 || BUILT_IN_ENGINES.has(slice.id));
   return <div className="usage-page">
     <nav className="range">{([7, 30, 90] as const).map(n => <button key={n} aria-pressed={range === n}
-      onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
-    <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
-    <p className="secondary">{selected === null ? caption : dates[selected]}</p>
-    <small title={scope.devicesNote}>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
+      onClick={() => { setRange(n); setHover(null); }}>{view.strings['range' + n]}</button>)}</nav>
+    <div ref={summary} style={{ minHeight: hover?.summaryHeight }}>
+      <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
+      <p className="secondary">{selected === null ? caption : dates[selected]}</p>
+      <small title={scope.devicesNote}>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
+    </div>
     {scope.breakdowns && <nav className="tabs lens">
       <button aria-pressed={lens === 'models'} onClick={() => setLens('models')}>{view.strings.lensModels}</button>
       <button aria-pressed={lens === 'engines'} onClick={() => setLens('engines')}>{view.strings.lensEngines}</button>
     </nav>}
-    <Chart breakdown={breakdown} onSelect={setSelected}/>
+    <Chart breakdown={breakdown} onSelect={selectDay}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
-    <div className="tile">{split.length ? split.map(({ slice, value }) => <div className="setting" key={slice.id}>
+    <div ref={legend} style={{ minHeight: hover?.legendHeight }} className="tile">{split.length ? split.map(({ slice, value }) => <div className="setting" key={slice.id}>
       <span><i className="dot" style={{ background: `var(--${slice.color})` }}/>{slice.name}</span><b>{tokens(value)}</b>
     </div>) : <div className="setting"><span>{view.strings.noUsage}</span></div>}</div>
     {plans.length > 0 ? <nav className="tabs">

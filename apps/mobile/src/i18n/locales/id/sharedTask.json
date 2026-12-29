@@ -59,7 +59,7 @@
   "tabOwned": "Yang kamu bagikan",
   "startIntro": "Undang Rekan untuk melihat seluruh isi tugas ini dan bekerja bersama Agent yang sama.",
   "runsOnThisDevice": "Berjalan di perangkat ini",
-  "inviteNotice": "Siapa pun yang memegang undangan bisa bergabung setelah masuk, dengan akses Agent yang sama seperti host.",
+  "inviteNotice": "Siapa pun yang memegang undangan bisa bergabung setelah masuk. Pesan tamu mengikuti tingkat izin yang dipilih host untuk tugas ini, termasuk akses penuh. Pesan tamu tidak dapat memicu penugasan ke Worker. Minta host mengirim permintaan tersebut.",
   "offlineAutoClose": "Berbagi otomatis berhenti saat host offline.",
   "inviteBoxHint": "Kirim tautannya ke Rekan; mereka bisa membukanya untuk bergabung, atau menempelkannya di “Gabung tugas bersama” di Cindy.",
   "invitationMessage": "Undangan untuk bergabung ke “{{title}}”\n{{link}}\nBuka tautannya untuk bergabung; bila Cindy tidak terbuka, pilih “Gabung tugas bersama” di Cindy lalu tempel tautan ini.",
@@ -104,5 +104,14 @@
   "returnToTasks": "Kembali ke daftar tugas",
   "closeAllLabel": "Hentikan semua berbagi",
   "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan.",
-  "joinedManageIntro": "Setelah keluar, kamu tidak bisa lagi mengakses berbagi ini; host dan anggota lain tidak terpengaruh."
+  "joinedManageIntro": "Setelah keluar, kamu tidak bisa lagi mengakses berbagi ini; host dan anggota lain tidak terpengaruh.",
+  "agentNetRequired": "Tugas bersama ini menggunakan Agent-Net yang sedang mati di ponsel ini. Aktifkan Agent-Net di Pengaturan → Koneksi, lalu coba lagi.",
+  "agentNetUpdateRequired": "Tugas bersama ini menggunakan Agent-Net. Perbarui aplikasi untuk membuka tugas ini.",
+  "agentNetIdentityRequired": "Koneksi Agent-Net di ponsel ini belum siap. Periksa atau gabung ulang Agent-Net di Pengaturan → Koneksi, lalu coba lagi.",
+  "onlyEncryptedBlocksLegacy": "Tugas bersama ini menggunakan jalur lama yang diblokir saat «Hanya pakai koneksi terenkripsi» aktif. Nonaktifkan opsi tersebut atau minta host mengaktifkan Agent-Net.",
+  "relayBlocksLegacy": "Tugas bersama ini menggunakan jalur lama yang diblokir karena server relay saat ini mewajibkan koneksi terenkripsi Agent-Net. Ganti relay di Pengaturan → Koneksi atau minta host mengaktifkan Agent-Net.",
+  "legacyChannelBlocked": "Tugas bersama ini menggunakan jalur lama yang diblokir oleh relay atau pengaturan koneksi terenkripsi saat ini. Periksa Pengaturan → Koneksi atau minta host mengaktifkan Agent-Net.",
+  "hostOffline": "Komputer host sedang offline. Coba masuk lagi setelah komputer kembali online.",
+  "hostRemoteDisabled": "Kontrol jarak jauh sedang dimatikan di komputer host, sehingga tugas ini belum bisa dibuka.",
+  "openConnectionSettings": "Buka Pengaturan Koneksi"
 }

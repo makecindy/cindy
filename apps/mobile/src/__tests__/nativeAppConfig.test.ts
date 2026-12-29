@@ -148,6 +148,94 @@ describe('mobile native app config', () => {
     );
   });
 
+  it('registers regional Universal Links and Android App Links for /app/login in cn and global', () => {
+    const appJson = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
+    );
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+
+    const cn = buildConfig({
+      config: {
+        ...appJson.expo,
+        ios: {
+          ...appJson.expo.ios,
+          associatedDomains: ['applinks:cindy.cn', 'applinks:existing.example.com'],
+        },
+        android: {
+          ...appJson.expo.android,
+          intentFilters: [{ action: 'VIEW', data: [{ scheme: 'cindycn' }], category: ['DEFAULT'] }],
+        },
+      },
+    });
+    expect(cn.ios.associatedDomains).toEqual([
+      'applinks:cindy.cn',
+      'applinks:existing.example.com',
+    ]);
+    expect(cn.ios.associatedDomains).not.toContain('applinks:cindy.app');
+    expect(cn.android.intentFilters).toContainEqual({
+      action: 'VIEW',
+      data: [{ scheme: 'cindycn' }],
+      category: ['DEFAULT'],
+    });
+    expect(cn.android.intentFilters).toContainEqual(expect.objectContaining({
+      action: 'VIEW',
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.cn', pathPrefix: '/app/login' }],
+      category: ['BROWSABLE', 'DEFAULT'],
+    }));
+
+    process.env.EXPO_PUBLIC_CINDY_AUTH_REGION = 'global';
+    const global = buildConfig({ config: appJson.expo });
+    expect(global.ios.associatedDomains).toContain('applinks:cindy.app');
+    expect(global.ios.associatedDomains).not.toContain('applinks:cindy.cn');
+    expect(global.android.intentFilters).toContainEqual(expect.objectContaining({
+      action: 'VIEW',
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.app', pathPrefix: '/app/login' }],
+      category: ['BROWSABLE', 'DEFAULT'],
+    }));
+  });
+
+  it.each([
+    { iosBundleId: 'com.local.cindycn', androidPackage: 'com.xd.cindycn', iosLink: false, androidLink: true },
+    { iosBundleId: 'com.xd.cindycn', androidPackage: 'com.local.cindycn', iosLink: true, androidLink: false },
+    { iosBundleId: 'com.local.cindycn', androidPackage: 'com.local.cindycn', iosLink: false, androidLink: false },
+  ])('only adds official login links for matching self-host platform identities ($iosBundleId / $androidPackage)', ({ iosBundleId, androidPackage, iosLink, androidLink }) => {
+    const appJson = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
+    );
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    const configDir = mkdtempSync(join(tmpdir(), 'cindy-selfhost-login-links-'));
+    temporaryDirs.push(configDir);
+    const regionsPath = join(configDir, 'regions.json');
+    writeFileSync(regionsPath, JSON.stringify({
+      cn: { iosBundleId, androidPackage, tapdb: { clientId: 'json-id', clientToken: 'json-token' } },
+    }));
+    process.env.CINDY_SELF_HOST_REGIONS_FILE = regionsPath;
+    process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST = '1';
+    const existingIntent = { action: 'VIEW', data: [{ scheme: 'cindycn' }], category: ['DEFAULT'] };
+
+    const config = buildConfig({
+      config: {
+        ...appJson.expo,
+        ios: { ...appJson.expo.ios, associatedDomains: ['applinks:existing.example.com'] },
+        android: { ...appJson.expo.android, intentFilters: [existingIntent] },
+      },
+    });
+
+    expect(config.ios.associatedDomains).toEqual([
+      'applinks:existing.example.com',
+      ...(iosLink ? ['applinks:cindy.cn'] : []),
+    ]);
+    expect(config.android.intentFilters).toEqual([
+      existingIntent,
+      ...(androidLink ? [expect.objectContaining({
+        autoVerify: true,
+        data: [{ scheme: 'https', host: 'cindy.cn', pathPrefix: '/app/login' }],
+      })] : []),
+    ]);
+  });
+
   it('injects the peer manifest URL into Metro without adding it to the Expo fingerprint', () => {
     const appJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
@@ -286,6 +374,11 @@ describe('mobile native app config', () => {
     const selfHostedGlobal = buildConfig({ config: appJson.expo });
     expect(selfHostedGlobal.ios.bundleIdentifier).toBe('com.xd.cindy');
     expect(selfHostedGlobal.android.package).toBe('com.xd.cindy');
+    expect(selfHostedGlobal.ios.associatedDomains).toContain('applinks:cindy.app');
+    expect(selfHostedGlobal.android.intentFilters).toContainEqual(expect.objectContaining({
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.app', pathPrefix: '/app/login' }],
+    }));
     expect(selfHostedGlobal.android.permissions).toContain('android.permission.REQUEST_INSTALL_PACKAGES');
     expect(selfHostedGlobal.extra.cindy.tapdb.region).toBe('global');
     expect(selfHostedGlobal.extra.cindy.google).toEqual({
@@ -382,6 +475,8 @@ describe('mobile native app config', () => {
 
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.bundleIdentifier).toBe('com.local.cindycn');
+    expect(cn.ios).not.toHaveProperty('associatedDomains');
+    expect(cn.android).not.toHaveProperty('intentFilters');
     expect(cn.extra.cindy.regionConfigSource).toBe('self-host-regions');
     expect(cn.extra.cindy.tapdb.clientId).toBe('cn-json-id');
     expect(cn.extra.cindy).not.toHaveProperty('google');
@@ -479,6 +574,8 @@ describe('mobile native app config', () => {
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.bundleIdentifier).toBe('com.xd.cindycn');
     expect(cn.android.package).toBe('com.xd.cindycn');
+    expect(cn.ios).not.toHaveProperty('associatedDomains');
+    expect(cn.android).not.toHaveProperty('intentFilters');
     expect(cn.extra.cindy.regionConfigSource).toBe('self-host-regions');
     expect(cn.extra.cindy).not.toHaveProperty('tapdb');
     expect(cn.extra.cindy).not.toHaveProperty('google');
@@ -580,6 +677,23 @@ describe('mobile native app config', () => {
       { enabled: true },
     ]);
   });
+
+  it.each(['production', 'testflight', 'production-global', 'testflight-global'])(
+    'requires the store ID for opt-in Watch and CarPlay variants of %s',
+    (name) => {
+      const { build } = JSON.parse(readFileSync(resolve(process.cwd(), 'eas.json'), 'utf8'));
+      expect(build[name + '-watch']).toEqual({ extends: name, env: { CINDY_MOBILE_WATCH: '1' } });
+      expect(build[build[name].extends].env.CINDY_MOBILE_WATCH).toBeUndefined();
+      process.env.EAS_BUILD_PROFILE = name + '-watch';
+      process.env.EXPO_PUBLIC_CINDY_AUTH_REGION = name.includes('global') ? 'global' : 'cn';
+      const key = name.includes('global') ? 'CINDY_GLOBAL_APP_STORE_ID' : 'CINDY_CN_APP_STORE_ID';
+      delete process.env[key];
+      const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+      expect(() => buildConfig()).toThrow(key);
+      process.env.EAS_BUILD_PROFILE = name + '-carplay';
+      expect(() => buildConfig()).toThrow(key);
+    },
+  );
 
   it('keeps the Apple Watch config plugin out of ordinary resolved configs', () => {
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
@@ -763,9 +877,15 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
     const easJson = JSON.parse(readFileSync(resolve(process.cwd(), 'eas.json'), 'utf8')) as {
       build: Record<string, { env?: Record<string, string> }>;
     };
-    expect(easJson.build['store-cn-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
-    expect(easJson.build['store-global-base'].env?.CINDY_MOBILE_CARPLAY).toBe('1');
+    expect(easJson.build['store-cn-base'].env?.CINDY_MOBILE_CARPLAY).toBeUndefined();
+    expect(easJson.build['store-global-base'].env?.CINDY_MOBILE_CARPLAY).toBeUndefined();
     expect(easJson.build.adhoc.env?.CINDY_MOBILE_CARPLAY).toBeUndefined();
+    for (const base of ['testflight', 'testflight-global', 'production', 'production-global']) {
+      expect(easJson.build[base].env?.CINDY_MOBILE_CARPLAY).toBeUndefined();
+      expect(easJson.build[base + '-carplay']).toEqual({
+        extends: base, env: { CINDY_MOBILE_CARPLAY: '1' },
+      });
+    }
 
     const baseScene = `import Expo
 import UIKit

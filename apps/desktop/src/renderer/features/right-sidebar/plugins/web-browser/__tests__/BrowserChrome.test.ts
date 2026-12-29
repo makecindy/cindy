@@ -99,6 +99,39 @@ describe('BrowserChrome', () => {
     expect(onNavigate).toHaveBeenCalledWith('https://www.google.com');
   });
 
+  it.each([
+    ['C:/Users/alice/.codex/v1/x.html', 'file:///C:/Users/alice/.codex/v1/x.html'],
+    ['c:\\Users\\alice\\my page #1.html', 'file:///C:/Users/alice/my%20page%20%231.html'],
+    ['\\\\host\\share\\a.html', 'file://host/share/a.html'],
+    ['/Users/x/my file #1.html', 'file:///Users/x/my%20file%20%231.html'],
+    ['localhost:3000', 'https://localhost:3000'],
+    ['example.com', 'https://example.com'],
+    ['192.168.1.1:8080/a.b', 'https://192.168.1.1:8080/a.b'],
+    ['react hooks tutorial', 'https://www.google.com/search?q=react%20hooks%20tutorial'],
+  ])('navigates omnibox input %s to %s on Enter', (typed, expectedUrl) => {
+    const { onNavigate } = renderChrome();
+
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith(expectedUrl);
+  });
+
+  it('converts a pasted Windows local path to a file: URL on blur submit', () => {
+    const { onNavigate } = renderChrome();
+
+    fireEvent.click(screen.getByRole('button', { name: 'https://www.taptap.cn/' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'C:/Users/alice/.codex/v1/x.html' } });
+    fireEvent.blur(input);
+
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith('file:///C:/Users/alice/.codex/v1/x.html');
+  });
+
   it('renders the page-comment button by default (commentSupported defaults to true)', () => {
     renderChrome();
     expect(screen.getByRole('button', { name: 'rightSidebar.browser.comment' })).toBeTruthy();

@@ -7,7 +7,8 @@ import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../ac
 import { createTurnNotificationRegistry, setTurnSilenceProbe, stampTurnCompletionPolicy } from '../../../maker-ipc/turnNotificationState';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
-import type { ChannelIM } from '@cindy/im';
+import { BlueBubblesIM, type ChannelIM } from '@cindy/im';
+import type { AgentHandoffHistoryRow } from '../../../localDb/agentHandoffHistory';
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -52,6 +53,7 @@ const mocks = vi.hoisted(() => ({
   resolveXdtImageUrl: vi.fn(),
   generateAndPersistFbotTitle: vi.fn(),
   dbSelect: vi.fn(),
+  listPlanHistory: vi.fn<() => Promise<AgentHandoffHistoryRow[]>>(),
   readRemoteRoute: vi.fn(),
   materializeLocalMarkdownImages: vi.fn(),
 }));
@@ -71,6 +73,9 @@ vi.mock('../../../localDb/client/current', () => ({
   })),
 }));
 vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
+vi.mock('../../../localDb/agentHandoffHistory', () => ({
+  listMessagesForAgentHandoff: mocks.listPlanHistory,
+}));
 vi.mock('../../../imageCacheStore.desktop', () => ({ resolveSafe: mocks.resolveXdtImageUrl }));
 vi.mock('../sessionRepo', () => ({
   touchUserSent: mocks.touchUserSent,
@@ -275,6 +280,7 @@ function streamingHandleStub() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.listPlanHistory.mockReset().mockResolvedValue([]);
   rows.clear();
   harnesses.clear();
   mocks.readXdGatewayApiKey.mockReturnValue('sk-test');
@@ -340,6 +346,34 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
+it('reports pending inbound input only for the target session while a turn is in flight', async () => {
+  const maker = getMaker() as unknown as { createSession: ReturnType<typeof vi.fn> };
+  const originalCreate = maker.createSession.getMockImplementation()!;
+  let release!: (result: SessionSendResult) => void;
+  maker.createSession.mockImplementation(async (args: { id?: string }) => {
+    const session = await originalCreate(args);
+    const harness = harnesses.get(session.id)!;
+    harness.send.mockImplementationOnce(async (
+      _message: unknown,
+      opts?: { beforeProviderStart?: () => Promise<void>; onAccepted?: () => Promise<void> | void },
+    ) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      return await new Promise<SessionSendResult>((resolve) => { release = resolve; });
+    });
+    return session;
+  });
+  const sessionId = sessionIdFor('T1', 'U1', '200.1');
+  const turn = runTurn('200.1');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  expect(runner.hasPendingSessionInput?.(sessionId)).toBe(true);
+  expect(runner.hasPendingSessionInput?.('another-session')).toBe(false);
+  release({ accepted: true } as SessionSendResult);
+  harnesses.get(sessionId)!.emit({ type: 'done', data: null } as AgentEvent);
+  await turn;
+  await vi.waitFor(() => expect(runner.hasPendingSessionInput?.(sessionId)).toBe(false));
+});
+
 const questionCases = (['telegram', 'feishu', 'discord'] as const).flatMap(channel =>
   (['async', 'blocking'] as const).flatMap(mode =>
     (['button', 'text'] as const).map(method => ({ channel, mode, method }))));
@@ -356,6 +390,7 @@ it.each(questionCases)('$channel $mode question accepts $method through the requ
     });
   });
   runner = createTurnRunner({ ...fakeAdapter, channel }, fakeRepo, fakeCards);
+  const respondentIsOwner = mode === 'blocking';
   await runTurn('100.1');
   expect(listener).not.toBeNull();
   const request: InteractionRequest = {
@@ -371,9 +406,10 @@ it.each(questionCases)('$channel $mode question accepts $method through the requ
   await Promise.resolve();
   const spec = mocks.slackIm.sendInteractiveCard.mock.calls.at(-1)![1];
   const action = mocks.slackIm.onCardAction.mock.calls.at(-1)![0] as unknown as (event: unknown) => void;
-  action({ messageId: 'C1|hdr', senderId: 'U1', actorId: '222', buttonId: method === 'text' ? 'question:reply' : spec.buttons[0].id,
+  action({ messageId: 'C1|hdr', senderId: 'U1', actorId: '222', actorIsOwner: respondentIsOwner,
+    buttonId: method === 'text' ? 'question:reply' : spec.buttons[0].id,
     payload: method === 'text' ? { answerText: 'PDF' } : {} });
-  await expect(pending).resolves.toMatchObject({ answers: { 'Which format?': 'PDF' } });
+  await expect(pending).resolves.toMatchObject({ answers: { 'Which format?': 'PDF' }, answeredBy: { kind: respondentIsOwner ? 'owner' : 'im_guest' } });
   expect(mocks.registerPending).not.toHaveBeenCalled();
   if (mode === 'blocking') harnesses.get('slack_T1_U1_100_1')!.emit({ type: 'done', data: null } as AgentEvent);
 });
@@ -445,6 +481,38 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     expect(harnesses.get('slack_T1_U1_100_1')!.send).toHaveBeenCalledTimes(1);
   });
 
+  it('飞书私聊话题沿用私聊接管，回复仍发往当前根消息', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu', threadScoped: false }, fakeRepo, fakeCards);
+    mocks.bindingGet.mockImplementation((id: { userId: string; scopeKey?: string }) =>
+      id.userId === 'ou_owner' && !id.scopeKey ? 'desktop-sess-1' : null);
+    mocks.dbSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: async () => [{ ...rowFor('desktop-sess-1'), status: 'active' }] }) }),
+    });
+    const stream = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stream);
+    const scopeKey = 'feishu-root:om_top:oc_chat';
+    await runner.runAgentTurn({
+      botContextId: 'T1', userId: 'ou_owner', userMessageId: 'om_top', text: 'hello', attachments: [], scopeKey,
+    });
+    expect(fakeRepo.createSession).not.toHaveBeenCalled();
+    const h = harnesses.get('desktop-sess-1')!;
+    expect(h.send).toHaveBeenCalledTimes(1);
+    h.emit({ type: 'text', data: { text: 'answer', isFinal: true } });
+    await vi.waitFor(() => expect(mocks.slackIm.startStreamingText).toHaveBeenCalledWith(
+      'ou_owner', undefined, expect.objectContaining({ threadTs: scopeKey }),
+    ));
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledTimes(1));
+    mocks.slackIm.startStreamingText.mockClear();
+    const turnOrigin = { kind: 'scheduler' as const, scheduleId: 's', scheduleName: 'daily' };
+    h.emit({ type: 'text', turnOrigin, data: { text: 'daily report', isFinal: true } });
+    h.emit({ type: 'done', turnOrigin, data: {} });
+    await vi.waitFor(() => expect(stream.finalize).toHaveBeenCalledTimes(2));
+    expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith(
+      'ou_owner', undefined, { threadTs: undefined },
+    );
+  });
+
   it('binding(identity+scopeKey)命中 → attached 路由到 desktop session', async () => {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) => (id.scopeKey === '300.3' ? 'desktop-sess-1' : null),
@@ -455,6 +523,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -483,6 +552,21 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     );
   });
 
+  it.each(['archived', 'deleted'])('detaches a %s binding and creates a new task for the thread', async (status) => {
+    const scopeKey = '300.3';
+    mocks.bindingGet.mockReturnValue('desktop-sess-1');
+    mocks.dbSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: async () => [{ ...rowFor('desktop-sess-1'), status }] }) }),
+    });
+
+    await runTurn(scopeKey);
+
+    expect(mocks.bindingDetach).toHaveBeenCalledWith({ channel: 'slack', botContextId: 'T1', userId: 'U1', scopeKey });
+    expect(fakeRepo.createSession).toHaveBeenCalledTimes(1);
+    expect(harnesses.has('desktop-sess-1')).toBe(false);
+    expect(harnesses.get('slack_T1_U1_300_3')?.send).toHaveBeenCalledTimes(1);
+  });
+
   it('replacement detach keeps the old listener until its active turn drains', async () => {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) =>
@@ -494,6 +578,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -582,6 +667,7 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
           limit: async () => [
             {
               id: 'desktop-new-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -773,6 +859,265 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledExactlyOnceWith('U1', absPath, undefined, { threadTs: undefined }));
       expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(['rich-card', 'chunked-text'] as const)('%s 预启动转发不附带已显式交付的成品图', async (kind) => {
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    if (kind === 'chunked-text') {
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind, im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+      } }, fakeRepo, fakeCards);
+    }
+    const h = makeSessionHarness('delivered-artifact-background');
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    const absPath = path.resolve('original.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath });
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original' }),
+    } });
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ ok: true, messageId: 'media-1', deliveredArtifacts: [absPath] }),
+    } });
+    h.emit({ type: 'text', data: { text: '已单独发送原图', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    if (kind === 'rich-card') {
+      await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledOnce());
+      expect(stub.addExtraImageAbsPath).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
+        'U1', '已单独发送原图', { threadTs: undefined },
+      ));
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    { name: 'images over the limit', count: 6, results: [], unsent: 2 },
+    { name: 'a rejected size and a failed upload', count: 3, results: ['TOO_LARGE', 'UPLOAD_FAIL'], unsent: 2 },
+    { name: 'both', count: 5, results: ['SEND_REJECTED:-1'], unsent: 2 },
+    { name: 'nothing for an unknown delivery', count: 2, results: ['SEND_FAIL'], unsent: 0 },
+    { name: 'nothing when every image is sent', count: 4, results: [], unsent: 0 },
+  ])('chunked-text background output reports $name', async ({ count, results, unsent }) => {
+    runner = createTurnRunner({ ...fakeAdapter, output: {
+      kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+    } }, fakeRepo, fakeCards);
+    const h = makeSessionHarness('image-limit-background');
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({ absPath: path.resolve(url.slice('xdt-image://'.length)) }));
+    const reasons = [...results];
+    const steps: string[] = [];
+    mocks.slackIm.sendFile.mockImplementation(async () => {
+      steps.push('file');
+      const reason = reasons.shift();
+      return reason ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+    });
+    mocks.slackIm.sendMarkdownText.mockImplementation(async () => { steps.push('text'); });
+    try {
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({
+        xdt_image_urls: Array.from({ length: count }, (_, index) => `xdt-image://image-${index}.png`),
+      }) } });
+      h.emit({ type: 'done', data: {} });
+      const files = Array.from({ length: Math.min(count, 4) }, () => 'file');
+      await vi.waitFor(() => expect(steps).toEqual(unsent ? [...files, 'text'] : files));
+      await runner.disposeAllSessions();
+      expect(mocks.slackIm.sendMarkdownText.mock.calls).toEqual(unsent
+        ? [['U1', `有 ${unsent} 张图片未能作为附件发送。`, { threadTs: undefined }]] : []);
+    } finally {
+      mocks.slackIm.sendFile.mockImplementation(async () => ({ ok: true, messageId: 'file' }));
+      mocks.slackIm.sendMarkdownText.mockReset();
+    }
+  });
+
+  describe('images left out of both the reply text and the attachments', () => {
+    const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imageUrl = (name: string) => `cindy-media://blobs/${name}.png`;
+    const imagePath = (url: string) => path.resolve('/synthetic', url.replace(/^[\w-]+:\/\/blobs\//, ''));
+    const missing = new Set<string>();
+    let steps: string[];
+
+    beforeEach(async () => {
+      steps = [];
+      missing.clear();
+      const actual = await vi.importActual<typeof import('../localMarkdownImages')>('../localMarkdownImages');
+      mocks.materializeLocalMarkdownImages.mockImplementation((params: Parameters<typeof actual.materializeLocalMarkdownImages>[0]) =>
+        actual.materializeLocalMarkdownImages(params, {
+          realpath: async (value) => {
+            if (missing.has(value)) throw new Error('ENOENT');
+            return value;
+          },
+          stat: async () => ({ isFile: () => true, size: imageBytes.length }),
+          readFile: async () => imageBytes,
+          materialize: async (_sessionId, text) => text,
+          resolveMediaUrl: (url) => ({ absPath: imagePath(url) }),
+        }));
+      mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({ absPath: imagePath(url) }));
+      mocks.slackIm.sendMarkdownText.mockImplementation(async (_userId: string, text: string) => { steps.push(text); });
+      mocks.slackIm.sendFile.mockImplementation(async () => { steps.push('file'); return { ok: true, messageId: 'file' }; });
+    });
+    afterEach(async () => {
+      await runner.disposeAllSessions();
+      mocks.slackIm.sendFile.mockReset().mockImplementation(async () => ({ ok: true, messageId: 'file' }));
+      mocks.slackIm.sendMarkdownText.mockReset();
+    });
+
+    const emitImages = (h: SessionHarness, toolImages: number, text: string) => {
+      if (toolImages) h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({
+        xdt_image_urls: Array.from({ length: toolImages }, (_, index) => imageUrl(`tool${index}`)),
+      }) } });
+      h.emit({ type: 'text', data: { text, isFinal: true } });
+    };
+    const startBackground = () => {
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+      } }, fakeRepo, fakeCards);
+      const h = makeSessionHarness('merged-image-notice');
+      runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+      return h;
+    };
+    const bodyImage = `说明 ![图](${imageUrl('body')})`;
+
+    it.each([
+      { name: 'merges both counts', limit: 4, tools: 5, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 2 张图片未能作为附件发送。', reported: true },
+      { name: 'keeps the merged notice ahead of an error', limit: 4, tools: 6, text: bodyImage, ending: 'error',
+        expected: expect.stringMatching(/^说明 图\n\n有 3 张图片未能作为附件发送。\n\n[\s\S]*synthetic failure/), reported: true },
+      { name: 'keeps the text count when attachments fit', limit: 4, tools: 4, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 1 张图片未能作为附件发送。', reported: true },
+      { name: 'leaves a pure attachment overflow to the channel', limit: 4, tools: 6, text: '说明', ending: 'done', expected: '说明', reported: undefined },
+      { name: 'does not count an attached image again', limit: 4, tools: 5, text: `说明 ![图](${imageUrl('tool4')})`, ending: 'done', expected: '说明 图', reported: undefined },
+      { name: 'keeps the text count for a channel without a limit', limit: undefined, tools: 5, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 1 张图片未能作为附件发送。', reported: undefined },
+    ])('main reply $name', async ({ limit, tools, text, ending, expected, reported }) => {
+      const commitFinal = vi.fn(async (_output: Parameters<Extract<ImChannelAdapter['output'], { kind: 'chunked-text' }>['commitFinal']>[0]) => undefined);
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal, ...(limit ? { maxReplyImages: limit } : {}),
+      } }, fakeRepo, fakeCards);
+      await runTurn('100.1');
+      const h = harnesses.get(sessionIdFor('T1', 'U1', '100.1'))!;
+      Object.assign(h.session, { getStatus: () => 'active', hasStartedClosing: () => false });
+      emitImages(h, tools, text);
+      h.emit(ending === 'done' ? { type: 'done', data: {} } : { type: 'error', data: { message: 'synthetic failure', isTerminal: true } });
+      await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const committed = commitFinal.mock.calls[0]![0];
+      expect(committed.text).toEqual(expected);
+      expect(committed.unsentImagesReported).toBe(reported);
+      expect(committed.mediaAbsPaths).toHaveLength(tools);
+    });
+
+    it.each([
+      { name: 'text and overflow', tools: 5, text: bodyImage, reasons: [], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
+      { name: 'text, overflow and a rejected file', tools: 5, text: bodyImage, reasons: ['TOO_LARGE'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 3 张图片未能作为附件发送。'] },
+      { name: 'text and a rejected file', tools: 4, text: bodyImage, reasons: ['UPLOAD_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
+      { name: 'text and an unknown delivery', tools: 4, text: bodyImage, reasons: ['SEND_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 1 张图片未能作为附件发送。'] },
+      { name: 'text without any attachment', tools: 0, text: '说明 ![图](/synthetic/missing.png)', reasons: [], expected: ['说明 图\n\n有 1 张图片未能作为附件发送。'] },
+    ])('background output reports $name once', async ({ tools, text, reasons, expected }) => {
+      const pending: string[] = [...reasons];
+      mocks.slackIm.sendFile.mockImplementation(async () => {
+        steps.push('file');
+        const reason = pending.shift();
+        return reason ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+      });
+      const h = startBackground();
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(steps).toHaveLength(expected.length));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual(expected);
+    });
+
+    const overlapCases = [
+      { name: 'a missing overflow image', tools: 5, gone: ['tool4'], text: `![图](${imageUrl('tool4')})`, body: '图', unsent: 1 },
+      { name: 'repeats and aliases of a missing overflow image', tools: 5, gone: ['tool4'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('tool4')}) ![图](xdt-image://blobs/tool4.png) ![图](/synthetic/./tool4.png) ![图](/synthetic/sub/../tool4.png)`,
+        body: '图 图 图 图 图', unsent: 1 },
+      { name: 'an overflow image named by a rejected local path', tools: 5, gone: [], text: '![图](/synthetic/tool4.png)', body: '图', unsent: 1 },
+      { name: 'different missing images', tools: 5, gone: ['tool4', 'body'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('body')})`, body: '图 图', unsent: 2 },
+      { name: 'one of two overflow images', tools: 6, gone: ['tool4'], text: `![图](${imageUrl('tool4')})`, body: '图', unsent: 2 },
+      { name: 'both overflow images', tools: 6, gone: ['tool4', 'tool5'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('tool5')})`, body: '图 图', unsent: 2 },
+      { name: 'a missing image within the limit and another overflow image', tools: 5, gone: ['tool0'],
+        text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 2 },
+      { name: 'a missing overflow image beside external and relative images', tools: 5, gone: ['tool4'],
+        text: `![图](${imageUrl('tool4')}) ![外部](https://example.org/tool4.png) ![相对](./tool4.png)`,
+        body: '图 ![外部](https://example.org/tool4.png) ![相对](./tool4.png)', unsent: 1 },
+    ];
+
+    it.each(overlapCases)('main reply counts $name once', async ({ tools, gone, text, body, unsent }) => {
+      for (const name of gone) missing.add(imagePath(imageUrl(name)));
+      const commitFinal = vi.fn(async (_output: Parameters<Extract<ImChannelAdapter['output'], { kind: 'chunked-text' }>['commitFinal']>[0]) => undefined);
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal, maxReplyImages: 4,
+      } }, fakeRepo, fakeCards);
+      await runTurn('100.1');
+      const h = harnesses.get(sessionIdFor('T1', 'U1', '100.1'))!;
+      Object.assign(h.session, { getStatus: () => 'active', hasStartedClosing: () => false });
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const committed = commitFinal.mock.calls[0]![0];
+      expect(committed.text).toBe(`${body}\n\n有 ${unsent} 张图片未能作为附件发送。`);
+      expect(committed.unsentImagesReported).toBe(true);
+      expect(committed.mediaAbsPaths).toEqual(Array.from({ length: tools }, (_, index) => imagePath(imageUrl(`tool${index}`))));
+    });
+
+    it.each([
+      ...overlapCases.map((item) => ({ ...item, reason: 'UPLOAD_FAIL' })),
+      { name: 'a missing attachment that fails to upload', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'UPLOAD_FAIL' },
+      { name: 'a missing attachment with an unknown delivery', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'SEND_FAIL' },
+      { name: 'different images missing from the text and the upload', tools: 4, gone: ['tool0', 'body'],
+        text: `![图](${imageUrl('body')})`, body: '图', unsent: 2, reason: 'UPLOAD_FAIL' },
+    ])('background output counts $name once ($reason)', async ({ tools, gone, text, body, unsent, reason }) => {
+      for (const name of gone) missing.add(imagePath(imageUrl(name)));
+      const attempted: string[] = [];
+      mocks.slackIm.sendFile.mockImplementation((async (_userId: string, absPath: string) => {
+        steps.push('file');
+        attempted.push(absPath);
+        return missing.has(absPath) ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+      }) as unknown as typeof mocks.slackIm.sendFile);
+      const h = startBackground();
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(steps).toHaveLength(6));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual([body, 'file', 'file', 'file', 'file', `有 ${unsent} 张图片未能作为附件发送。`]);
+      expect(attempted).toEqual(Array.from({ length: 4 }, (_, index) => imagePath(imageUrl(`tool${index}`))));
+    });
+
+    it('background output still reports images missing from the text when an attachment throws', async () => {
+      mocks.slackIm.sendFile.mockRejectedValue(new Error('synthetic failure'));
+      const h = startBackground();
+      emitImages(h, 4, bodyImage);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('transpond finalize failed')));
+      expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1);
+      expect(steps).toEqual(['说明 图', '有 1 张图片未能作为附件发送。']);
+    });
+
+    it.each([
+      { name: 'a rejected file', tools: 3, reasons: ['UPLOAD_FAIL'], noticeFails: false, unsent: 1 },
+      { name: 'a rejected file and overflow', tools: 6, reasons: ['TOO_LARGE'], noticeFails: false, unsent: 3 },
+      { name: 'overflow alone', tools: 5, reasons: [], noticeFails: false, unsent: 1 },
+      { name: 'a rejected file while the notice fails too', tools: 3, reasons: ['UPLOAD_FAIL'], noticeFails: true, unsent: 1 },
+      { name: 'only an unknown delivery', tools: 3, reasons: ['SEND_FAIL'], noticeFails: false, unsent: 0 },
+    ])('background output keeps the known count when a later attachment throws after $name', async ({ tools, reasons, noticeFails, unsent }) => {
+      const pending: string[] = [...reasons];
+      mocks.slackIm.sendFile.mockImplementation(async () => {
+        steps.push('file');
+        const reason = pending.shift();
+        if (reason) return { ok: false, reason, messageId: '' };
+        throw new Error('synthetic attachment failure');
+      });
+      if (noticeFails) mocks.slackIm.sendMarkdownText.mockImplementation(async (_userId: string, text: string) => {
+        steps.push(text);
+        if (text !== '说明') throw new Error('synthetic notice failure');
+      });
+      const h = startBackground();
+      emitImages(h, tools, '说明');
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith('transpond finalize failed (non-fatal): synthetic attachment failure'));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual(['说明', ...Array.from({ length: reasons.length + 1 }, () => 'file'),
+        ...(unsent ? [`有 ${unsent} 张图片未能作为附件发送。`] : [])]);
+    });
   });
 
   it('远端后台轮次不把媒体路径作为本地文件发送', async () => {
@@ -1018,6 +1363,233 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } else expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('rechecks the recovered iMessage owner-dm destination before relaying text and image attachments (current=%s)', async current => {
+    const h = makeSessionHarness('imessage-owner-dm-recovery');
+    const commitFinal = vi.fn(async () => undefined);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    const finalRouteCurrent = vi.fn(async () => current);
+    const request = { sessionId: h.session.id, clientId: 'imessage-input-1' };
+    const toolImagePath = path.resolve('tool-result.png');
+    const markdownImagePath = path.resolve('markdown-result.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: toolImagePath });
+    mocks.materializeLocalMarkdownImages.mockResolvedValueOnce({
+      text: '异步任务完成\n\n成品图',
+      absPaths: [markdownImagePath],
+    });
+    const route = { attached: false, replyInputBound: true, replyRequest: request, finalRouteCurrent };
+    for (let i = 0; i < 2; i++) runner.attachSessionOutput(h.session, 'iMessage;-;+15551234567', route, 'other-task');
+    h.emit({ type: 'text', turnScope: 'background', data: { text: 'internal report' } });
+    h.emit({
+      type: 'tool_result_full',
+      data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://tool-result' }) },
+    });
+    h.emit({
+      type: 'text',
+      data: { text: '异步任务完成\n\n![成品图](/tmp/markdown-result.png)', isFinal: true },
+    });
+    h.emit({ type: 'done', data: {} });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(current ? 3 : 1));
+    if (current) {
+      await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(2));
+      expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledExactlyOnceWith(
+        'iMessage;-;+15551234567',
+        '异步任务完成\n\n成品图',
+        { threadTs: undefined },
+      );
+      expect(mocks.slackIm.sendFile).toHaveBeenNthCalledWith(
+        1,
+        'iMessage;-;+15551234567',
+        toolImagePath,
+        undefined,
+        { threadTs: undefined },
+      );
+      expect(mocks.slackIm.sendFile).toHaveBeenNthCalledWith(
+        2,
+        'iMessage;-;+15551234567',
+        markdownImagePath,
+        undefined,
+        { threadTs: undefined },
+      );
+    } else {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['route-changed', 'send-failed'] as const)('stops sending later callback attachments when %s occurs mid-batch', async mode => {
+    const h = makeSessionHarness(`imessage-owner-dm-mid-batch-${mode}`);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    let routeValid = true;
+    const finalRouteCurrent = vi.fn(async () => routeValid);
+    const firstImagePath = path.resolve('first-attachment.png');
+    const secondImagePath = path.resolve('second-attachment.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: firstImagePath });
+    mocks.materializeLocalMarkdownImages.mockResolvedValueOnce({
+      text: '多图回调',
+      absPaths: [secondImagePath],
+    });
+    mocks.slackIm.sendFile.mockImplementationOnce(async () => {
+      if (mode === 'route-changed') {
+        routeValid = false;
+        return { ok: true, messageId: 'file' };
+      }
+      return { ok: false, messageId: '' };
+    });
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-2' }, finalRouteCurrent },
+      'other-task',
+    );
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://first' }) } });
+    h.emit({ type: 'text', data: { text: '多图回调\n\n![第二张](/tmp/second-attachment.png)', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mocks.slackIm.sendFile).toHaveBeenCalledExactlyOnceWith(
+      'iMessage;-;+15551234567',
+      firstImagePath,
+      undefined,
+      { threadTs: undefined },
+    );
+    expect(finalRouteCurrent).toHaveBeenCalledTimes(mode === 'route-changed' ? 3 : 2);
+  });
+
+  it.each([false, true])('suppresses literal NO_REPLY sentinel in restored iMessage owner-dm callbacks (withAttachment=%s)', async withAttachment => {
+    const h = makeSessionHarness(`imessage-owner-dm-no-reply-${withAttachment}`);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    const finalRouteCurrent = vi.fn(async () => true);
+    const imagePath = path.resolve('no-reply-attachment.png');
+    if (withAttachment) {
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: imagePath });
+    }
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-no-reply' }, finalRouteCurrent },
+      'other-task',
+    );
+    if (withAttachment) {
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://only-file' }) } });
+    }
+    h.emit({ type: 'text', data: { text: '  NO_REPLY  ', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    if (withAttachment) {
+      await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1));
+      expect(mocks.slackIm.sendFile).toHaveBeenCalledExactlyOnceWith(
+        'iMessage;-;+15551234567',
+        imagePath,
+        undefined,
+        { threadTs: undefined },
+      );
+      expect(finalRouteCurrent).toHaveBeenCalledTimes(2);
+    } else {
+      await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+  });
+
+  it.each(['**NO_REPLY**', '```\n```'])('suppresses BlueBubbles-formatted empty or NO_REPLY callback text %j', async text => {
+    const im = new BlueBubblesIM({} as never, {} as never);
+    const sendText = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'text' });
+    try {
+      const h = makeSessionHarness(`imessage-owner-dm-formatted-${text.length}`);
+      runner = createTurnRunner(
+        {
+          ...fakeAdapter,
+          channel: 'imessage',
+          im: im as unknown as ChannelIM,
+          output: { kind: 'chunked-text', im: im as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+        },
+        fakeRepo,
+        fakeCards,
+      );
+      const finalRouteCurrent = vi.fn(async () => true);
+      runner.attachSessionOutput(
+        h.session,
+        'iMessage;-;+15551234567',
+        { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-formatted' }, finalRouteCurrent },
+        'other-task',
+      );
+      h.emit({ type: 'text', data: { text, isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(sendText).not.toHaveBeenCalled();
+    } finally {
+      sendText.mockRestore();
+      await im.dispose();
+    }
+  });
+
+  it('keeps subsequent desktop turns and desktop-initiated callbacks silent on an iMessage owner-dm session', async () => {
+    const h = makeSessionHarness('imessage-owner-dm-silent-followup');
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    const request = { sessionId: h.session.id, clientId: 'imessage-input-1' };
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: request, finalRouteCurrent: async () => true },
+      'other-task',
+    );
+    h.emit({ type: 'text', data: { text: '首次回调结果', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1));
+    mocks.slackIm.sendMarkdownText.mockClear();
+    mocks.slackIm.sendFile.mockClear();
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: path.resolve('desktop-only.png') });
+
+    runner.noteChannelTurnSource(h.session, undefined);
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://desktop' }) } });
+    h.emit({ type: 'text', data: { text: '桌面端新对话', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+
+    runner.noteChannelTurnSource(h.session, 'other-task');
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://desktop-task' }) } });
+    h.emit({ type: 'text', data: { text: '桌面端异步回调', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+    expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+  });
+
   it('重启后仅恢复输出监听，不新建会话；重复恢复不会重复回复', async () => {
     const h = makeSessionHarness('cold-session');
     const stub = streamingHandleStub();
@@ -1031,6 +1603,72 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(h.send).not.toHaveBeenCalled();
     expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
   });
+
+  it.each(['progress', 'done', 'cancelled', 'error', 'persisted-result'] as const)(
+    'recovers a prior task for a scheduled or relayed turn when history arrives after %s',
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards);
+        const harness = makeSessionHarness('background-plan');
+        const handle = streamingHandleStub();
+        mocks.slackIm.startStreamingText.mockResolvedValue(handle);
+        let resolveHistory!: (rows: AgentHandoffHistoryRow[]) => void;
+        mocks.listPlanHistory.mockReturnValueOnce(new Promise(resolve => { resolveHistory = resolve; }));
+        const origin = stage === 'done'
+          ? undefined
+          : { kind: 'scheduler' as const, scheduleId: 's', scheduleName: 'daily' };
+        runner.attachSessionOutput(harness.session, 'U1', { attached: Boolean(origin) }, 'other-task');
+        const emit = (event: AgentEvent) => harness.emit({ ...event, ...(origin ? { turnOrigin: origin } : {}) });
+        const persistedOnly = stage === 'persisted-result';
+        const update = persistedOnly
+          ? { toolName: 'TaskList', toolUseId: 'live-update', input: {} }
+          : { toolName: 'TaskUpdate', toolUseId: 'live-update', input: { taskId: '1', status: 'completed' } };
+        emit({ type: 'tool_use', data: update });
+        if (!persistedOnly) {
+          emit({ type: 'tool_result_full', data: { toolUseId: 'live-update', fullText: 'Updated task #1 status' } });
+        }
+        const finish = () => {
+          if (stage === 'error') emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
+          else emit({ type: 'done', data: stage === 'cancelled' ? { cancelled: true } : {} });
+        };
+        if (stage !== 'progress') finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.listPlanHistory).toHaveBeenCalledExactlyOnceWith(harness.session.id, 1000);
+        expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+        const historyRow = (role: 'tool_use' | 'tool_result', toolUseId: string, content: unknown, createdAt: number) =>
+          ({ clientId: 'row-' + createdAt, role, toolUseId, content, createdAt, agentMeta: null });
+        resolveHistory(persistedOnly ? [
+          historyRow('tool_use', 'live-update', update, 3),
+          historyRow('tool_result', 'live-update', { tasks: [{ id: '1', subject: '准备环境', status: 'completed' }] }, 4),
+        ] : [
+          historyRow('tool_use', 'old-create', { toolName: 'TaskCreate', input: { subject: '准备环境' } }, 1),
+          historyRow('tool_result', 'old-create', { content: 'Task #1 created successfully: 准备环境' }, 2),
+          historyRow('tool_use', 'live-update', update, 3),
+        ]);
+        await vi.advanceTimersByTimeAsync(0);
+
+        const plan = {
+          title: '1/1 · 准备环境',
+          items: [{ content: '准备环境', status: 'completed' }],
+        };
+        if (stage === 'progress') {
+          expect(handle.replace).toHaveBeenLastCalledWith(expect.not.stringContaining('准备环境'), { plan });
+          finish();
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          expect(handle.replace).not.toHaveBeenCalled();
+        }
+        const finalOptions = stage === 'cancelled' || stage === 'error'
+          ? { plan }
+          : { process: expect.objectContaining({ plan }) };
+        expect(handle.finalize).toHaveBeenCalledExactlyOnceWith(expect.not.stringContaining('准备环境'), finalOptions);
+      } finally {
+        await runner.disposeAllSessions();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])('cold takeover restores scheduler-only topic output (replace runtime: %s)', async (replace) => {
     const old = makeSessionHarness('cold-takeover');
@@ -1052,6 +1690,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledTimes(1));
     expect(stub.finalize).toHaveBeenCalledWith(expect.stringContaining('scheduled result'));
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { threadTs: '300.3' });
+    expect(mocks.listPlanHistory).not.toHaveBeenCalled();
     expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
     expect(h.session.setInteractionListener).not.toHaveBeenCalled();
     runner.detachFromSession(h.session.id);
@@ -1414,6 +2053,7 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
           limit: async () => [
             {
               id: 'desktop-sess-1',
+              status: 'active',
               agentKind: 'cc',
               workingDir: '/tmp/desktop-wd',
               model: 'claude-opus-4-7',
@@ -1540,6 +2180,56 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     h.emit(withOrigin({ type: 'done', data: {} }));
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith(''));
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1);
+  });
+
+  it('successful Feishu background work with only a plan keeps the structured plan in the final', async () => {
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards);
+    const h = await attachAndIdle();
+    h.emit(withOrigin({
+      type: 'tool_use',
+      data: { toolName: 'TaskCreate', toolUseId: 'task-create-1', input: { subject: '计划步骤' } },
+    }));
+    h.emit(withOrigin({
+      type: 'tool_result_full',
+      data: { toolUseId: 'task-create-1', fullText: 'Task #1 created successfully: 计划步骤' },
+    }));
+    await vi.waitFor(() => expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1));
+    h.emit(withOrigin({ type: 'done', data: {} }));
+    await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalled());
+    expect(stub.finalize).toHaveBeenCalledWith(expect.stringContaining('🤖 自动任务'), expect.objectContaining({
+      process: expect.objectContaining({
+        plan: expect.objectContaining({ items: [{ content: '计划步骤', status: 'pending' }] }),
+      }),
+    }));
+  });
+
+  it('successful chunked-text background work with only a plan keeps the checklist', async () => {
+    const previousOutput = fakeAdapter.output;
+    fakeAdapter.output = {
+      kind: 'chunked-text',
+      im: mocks.slackIm as unknown as ChannelIM,
+      commitFinal: vi.fn(async () => undefined),
+    };
+    await runner.disposeAllSessions();
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+    try {
+      const h = await attachAndIdle();
+      h.emit(withOrigin({
+        type: 'tool_use',
+        data: { toolName: 'update_plan', toolUseId: 'plan:chunk', input: { plan: [{ step: '计划步骤', status: 'in_progress' }] } },
+      }));
+      h.emit(withOrigin({ type: 'done', data: {} }));
+      await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
+        'U1', expect.stringContaining('计划步骤'), { threadTs: '300.3' },
+      ));
+      const sent = String(mocks.slackIm.sendMarkdownText.mock.calls.at(-1)?.[1] ?? '');
+      expect(sent.indexOf('🤖 自动任务')).toBeLessThan(sent.indexOf('计划步骤'));
+    } finally {
+      await runner.disposeAllSessions();
+      fakeAdapter.output = previousOutput;
+    }
   });
 
   it('does not forward child output or settle on a child terminal during scheduled turns', async () => {
@@ -1792,5 +2482,127 @@ describe('notification replies reuse the originating session without takeover', 
     await expect(reply('om_notification_a')).rejects.toThrow('Notification target session is unavailable');
     expect(fakeRepo.createSession).not.toHaveBeenCalled();
     expect(harnesses.size).toBe(0);
+  });
+});
+
+describe('mirroring desktop local turns to a personal WeChat peer', () => {
+  let wechatRunner: ImTurnRunner;
+  const commitFinal = vi.fn(async (_output: unknown) => undefined);
+
+  beforeEach(() => {
+    commitFinal.mockClear();
+    wechatRunner = createTurnRunner({
+      ...fakeAdapter,
+      channel: 'wechat',
+      output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal },
+    }, fakeRepo, fakeCards);
+  });
+
+  afterEach(async () => {
+    await wechatRunner.disposeAllSessions();
+  });
+
+  function attachMirror(h: SessionHarness, current: () => Promise<boolean> = async () => true) {
+    wechatRunner.attachSessionOutput(h.session, 'wx-peer', {
+      attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent: current,
+    }, undefined);
+  }
+
+  it('sends only the assistant final text to the bound peer once', async () => {
+    const h = makeSessionHarness('wechat-mirror-final');
+    attachMirror(h);
+    h.emit({ type: 'thinking', data: { text: 'private thought' } } as AgentEvent);
+    h.emit({ type: 'tool_use', data: { toolName: 'Read', input: { file_path: '/x/a.ts' } } } as AgentEvent);
+    h.emit({ type: 'tool_result_full', data: { fullText: 'tool output' } } as AgentEvent);
+    h.emit({ type: 'text', data: { text: 'final answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledExactlyOnceWith(
+      'wx-peer', 'final answer', { threadTs: undefined },
+    ));
+    expect(commitFinal).not.toHaveBeenCalled();
+    expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+  });
+
+  it('does not send when the route is no longer current', async () => {
+    const h = makeSessionHarness('wechat-mirror-stale');
+    attachMirror(h, async () => false);
+    h.emit({ type: 'text', data: { text: 'final answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+    expect(commitFinal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['aborted', { type: 'done', data: { cancelled: true } }],
+    ['error', { type: 'error', data: { message: 'boom', isTerminal: true } }],
+    ['silent stop', { type: 'done', data: { silentStop: true } }],
+  ] as const)('skips %s turns', async (_name, terminal) => {
+    const h = makeSessionHarness(`wechat-mirror-${_name.replace(' ', '-')}`);
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'partial answer', isFinal: true } } as AgentEvent);
+    h.emit(terminal as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+    expect(commitFinal).not.toHaveBeenCalled();
+  });
+
+  it('logs send failures without the reply text or peer id and does not throw', async () => {
+    const h = makeSessionHarness('wechat-mirror-failure');
+    mocks.slackIm.sendMarkdownText.mockRejectedValueOnce(new Error('network failed for wx-peer: secret reply'));
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'secret reply', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('mirrored local reply send failed')));
+    const logged = mocks.logger.warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).not.toContain('wx-peer');
+    expect(logged).not.toContain('secret reply');
+  });
+
+  it('does not mirror toggled-off or non-mirrored turns and resets after completion', async () => {
+    const h = makeSessionHarness('wechat-mirror-reset');
+    attachMirror(h);
+    wechatRunner.noteChannelTurnSource(h.session, undefined);
+    h.emit({ type: 'text', data: { text: 'hidden answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'first mirror', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1));
+    h.emit({ type: 'text', data: { text: 'later local turn', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a mirror send when the adapter reports a non-throwing failure', async () => {
+    const h = makeSessionHarness('wechat-mirror-unsent');
+    mocks.slackIm.sendMarkdownText.mockResolvedValueOnce({ ok: false, reason: 'SEND_FAIL' });
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'final answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1));
+    expect(mocks.logger.warn.mock.calls.map(call => String(call[0])).join('\n'))
+      .not.toContain('final answer');
+  });
+
+  it('keeps an inbound WeChat turn on the outbox path without sending a duplicate', async () => {
+    const h = makeSessionHarness('slack_T1_wx-peer');
+    harnesses.set(h.session.id, h);
+    attachMirror(h);
+    await wechatRunner.runAgentTurn({
+      botContextId: 'T1', userId: 'wx-peer', userMessageId: 'wx-input-1',
+      text: 'hello', attachments: [],
+    });
+    h.emit({ type: 'text', data: { text: 'inbound reply', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      userId: 'wx-peer', text: 'inbound reply', terminal: 'done',
+    })));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
   });
 });

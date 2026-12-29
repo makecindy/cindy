@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:dev-runtime",
+  "row": "| `ghosts:dev-runtime` | invoke | B（未打包的 Desktop 注册本机插件开发调试入口） | 窗口本地照常处理 | 0 | `cindy-brain/index.ts` |",
+  "retiredDebt": true
+}

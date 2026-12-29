@@ -1,6 +1,6 @@
 import { setModelVisibility, resetModelVisibilities, isModelEnabled, isModelVisibilityCustomized } from '@/state/modelVisibilityPrefs';
 import { clearModelEngineOverride, getModelEngineOverride, listModelEngineOverrides, setModelEngineOverride } from '@/state/modelEnginePrefs';
-import { getUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
+import { readUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
 import { clearProviderModelEffort, getProviderModelEffort, setProviderModelEffort } from '@/state/providerModelMemory';
 import { modelEffortSnapshot } from '@/state/modelEffortSnapshot';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -21,6 +21,7 @@ import { useMessageNavRailPreference } from '@/hooks/useMessageNavRailPreference
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { useHomeUsageDashboardPreference } from '@/hooks/useHomeUsageDashboardPreference';
 import { usePromptRecommendationPreference } from '@/hooks/usePromptRecommendationPreference';
+import { useSessionRecapPreference, SESSION_RECAP_STORAGE_KEY } from '@/hooks/useSessionRecapPreference';
 import { useWorktreeModelNamingPreference, WORKTREE_MODEL_NAMING_STORAGE_KEY } from '@/hooks/useWorktreeModelNamingPreference';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import { useFeishuNotificationSettings } from '@/hooks/useFeishuNotificationSettings';
@@ -40,6 +41,7 @@ const persisted: Record<Exclude<keyof AppPreferencePatch, 'language'>, { key: st
   showIgnoredDirectories: { key: 'fileBrowser.showIgnoredDirs', absent: false },
   homeUsageDashboard: { key: 'home.usageDashboard.enabled' },
   promptRecommendations: { key: 'prompt-recommendation-enabled' },
+  sessionRecap: { key: SESSION_RECAP_STORAGE_KEY, absent: true },
   worktreeModelNaming: { key: WORKTREE_MODEL_NAMING_STORAGE_KEY, absent: false },
   sidebarPinned: { key: 'sidebar.cardMode' }, sidebarTasks: { key: 'sidebar.mainListMode' },
   feishuNotifications: { key: 'notifications.feishuEnabled' },
@@ -53,6 +55,7 @@ export function AppPreferenceControl() {
   const local = useLinkOpenPreference('local'); const fade = useStreamFadePreference();
   const navigation = useMessageNavRailPreference(); const files = useFileBrowserPreference();
   const home = useHomeUsageDashboardPreference(); const recommendations = usePromptRecommendationPreference();
+  const sessionRecap = useSessionRecapPreference();
   const worktreeNaming = useWorktreeModelNamingPreference();
   const pinned = useSidebarCardMode(); const tasks = useSidebarMainViewMode(); const feishu = useFeishuNotificationSettings();
   const swallow = useSwallowActivationClickSettings(); const networkDebug = useExperimentalFlag('debug-network');
@@ -61,7 +64,7 @@ export function AppPreferenceControl() {
     webLinks: web.preference, localLinks: local.preference, streamFade: fade.preference,
     messageNavigation: navigation.enabled, showIgnoredDirectories: files.showIgnoredDirs,
     homeUsageDashboard: home.enabled, promptRecommendations: recommendations.enabled,
-    worktreeModelNaming: worktreeNaming.enabled,
+    sessionRecap: sessionRecap.enabled, worktreeModelNaming: worktreeNaming.enabled,
     sidebarPinned: pinned.mode, sidebarTasks: tasks.mode, feishuNotifications: feishu.enabled,
     swallowActivationClick: swallow.enabled, networkDebug: networkDebug.enabled };
   const current = useRef<{ state: Required<AppPreferencePatch>; apply: (patch: AppPreferencePatch, active: () => boolean) => Promise<void> | undefined }>({ state, apply: () => undefined });
@@ -78,6 +81,7 @@ export function AppPreferenceControl() {
       if (patch.showIgnoredDirectories !== undefined) files.setShowIgnoredDirs(patch.showIgnoredDirectories);
       if (patch.homeUsageDashboard !== undefined) home.setEnabled(patch.homeUsageDashboard);
       if (patch.promptRecommendations !== undefined) recommendations.setEnabled(patch.promptRecommendations);
+      if (patch.sessionRecap !== undefined) sessionRecap.setEnabled(patch.sessionRecap);
       if (patch.worktreeModelNaming !== undefined) worktreeNaming.setEnabled(patch.worktreeModelNaming);
       if (patch.sidebarPinned !== undefined) pinned.setMode(patch.sidebarPinned);
       if (patch.sidebarTasks !== undefined) tasks.setMode(patch.sidebarTasks);
@@ -146,10 +150,17 @@ export function AppPreferenceControl() {
         let userPrompt: string | undefined;
         if (request.operation === 'user-prompt') {
           if (request.userPrompt !== undefined) {
-            setUserPrompt(request.userPrompt);
-            if (getUserPrompt() !== request.userPrompt) throw new Error('USER_PROMPT_NOT_SAVED');
+            if (request.expectedUserPrompt === undefined) throw new Error('MISSING_EXPECTED_USER_PROMPT');
+            const active = () => isDataOwnerPushStampCurrent(request.ownerStamp) && Date.now() <= request.expiresAt;
+            const result = await setUserPrompt(request.userPrompt, request.expectedUserPrompt, active);
+            if (result === 'conflict') {
+              bridge.reply({ requestId: request.requestId, ok: false, code: 'CONFLICT' }); return;
+            }
+            if (!active()) throw new Error('REQUEST_EXPIRED');
+            userPrompt = request.userPrompt;
+          } else {
+            userPrompt = readUserPrompt();
           }
-          userPrompt = getUserPrompt();
         }
         let modelEfforts: Record<string, Record<string, string>> | undefined;
         if (request.operation === 'model-effort') {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createModelRequestIdentity, MODEL_REQUEST_USAGE } from '@cindy/maker-core/tool-lifecycle';
 
 import {
   GhostSubscriptionGateway,
@@ -31,10 +32,12 @@ import { createModelRequestPayloadRunner } from '../../maker-ipc/runtimeModelReq
 import { createToolResultRetention } from '../toolResultRetention.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createGhostSessionNotifier } from '../ghostTaskObserversCore.js';
 import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { decodeCursor } from '@cindy/mcps/history-cursor';
+import { GHOST_COMPOSER_STATE_TOPIC, GHOST_COMPOSER_STATE_EVENT, type GhostComposerState } from '@cindy/plugin-protocol';
 import type { Message } from '../../../renderer/lib/ccAgent.types.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -46,12 +49,12 @@ import type { RuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 
 const createSessionNotification = createGhostProductionCallbacks<{
   notifyGhostSessionEvent(
-    kind: 'created' | 'archived' | 'switched',
-    data: { sessionId: string },
+    kind: 'created' | 'archived' | 'switched' | 'updated',
+    data: { sessionId: string; changes?: { title?: string | null } },
     claim: () => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
   ): void;
-}>({ functions: ['notifyGhostSessionEvent'] });
+}>({ variables: ['notifyGhostSessionEvent'] });
 
 
 describe('did-session-switched primary session resolution', () => {
@@ -317,6 +320,50 @@ describe('indexed task content and state events', () => {
   const subscriber = (): InstalledGhost => ({ ...ghost('reader', { topics: ['message', 'task-state'] }),
     approval: { state: 'approved', revision: 'r1' } });
 
+  it('requires both approved capabilities and sends only current composer snapshots after waking', async () => {
+    const rosterEntry = (capabilities: string[]): InstalledGhost => {
+      const g = ghost('composer', { topics: [GHOST_COMPOSER_STATE_TOPIC] });
+      return { ...g, manifest: { ...g.manifest, schemaVersion: 3, mcpApps: { host: { capabilities } } } };
+    };
+    const data: GhostComposerState = { sessionId: 'first', draftText: 'first task', draftRevision: 1,
+      attachments: [], runtimeConfig: { agentKind: 'codex', model: 'model-a', effort: null, fastMode: false, permissionMode: 'default' },
+      contextTokens: 25 };
+    let live = rosterEntry(['draft', 'context']);
+    let finishWake!: () => void;
+    const { gw, running, sent } = makeGateway({ findGhostForDelivery: () => live,
+      wake: () => new Promise<void>(resolve => { finishWake = resolve; }) });
+    const index = new GhostTaskEventIndex(), gateway = vi.fn(() => gw);
+    for (const entry of [rosterEntry(['draft']), rosterEntry(['context']), { ...live, enabled: false }]) {
+      index.replace([entry], owner);
+      expect(index.wantsComposerSnapshot(owner)).toBe(false);
+      index.publishComposerSnapshot(data, owner, () => true, gateway);
+    }
+    expect(gateway).not.toHaveBeenCalled();
+
+    index.replace([live], owner);
+    let current = true;
+    index.publishComposerSnapshot(data, owner, () => current, gateway);
+    current = false;
+    const latest = { ...data, sessionId: 'second', draftText: 'second task', draftRevision: 2 };
+    index.publishComposerSnapshot(latest, owner, () => true, gateway);
+    running.add('composer');
+    finishWake();
+    await Promise.resolve();
+    expect(sent.map(event => event.payload)).toEqual([expect.objectContaining({
+      name: GHOST_COMPOSER_STATE_EVENT, topic: GHOST_COMPOSER_STATE_TOPIC, data: latest,
+    })]);
+
+    running.delete('composer');
+    await Promise.resolve();
+    await Promise.resolve();
+    index.publishComposerSnapshot(latest, owner, () => true, gateway);
+    live = rosterEntry(['draft']);
+    running.add('composer');
+    finishWake();
+    await Promise.resolve();
+    expect(sent).toHaveLength(1);
+  });
+
   it.each([
     ['message', 'did-message-created', false, 1], ['task-state', 'did-task-state-changed', false, 1],
     ['tool-execution', 'did-tool-execution', false, 2], ['message', 'did-message-created', true, 2],
@@ -334,6 +381,31 @@ describe('indexed task content and state events', () => {
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(send).toHaveBeenCalledOnce();
     expect(lookup).toHaveBeenCalledTimes(count);
+  });
+
+  it('counts each hook delivered even when the decision is allow, without counting topic fanout', async () => {
+    const g = ghost('reader', { hooks: ['will-user-message'], topics: ['message'] });
+    const observed = vi.fn();
+    const sent = vi.fn(() => true);
+    const gateway = createSubscriptionGatewayReader({ availableGhosts: () => [g],
+      listGhostNotificationCandidates: async () => [g], findGhostNotificationTarget: () => g,
+      getGhostRuntime: () => ({ stateOf: () => 'running', spawn: async () => ({ ok: true }) }),
+      sendToGhostLogic(id, payload) {
+        if ('hookId' in payload && payload.hookId) queueMicrotask(() => gateway.handleVerdict(id, {
+          type: 'event-verdict', hookId: payload.hookId, action: observed.mock.calls.length === 10 ? 'block' : 'allow',
+        }));
+        return sent();
+      },
+      onHookDelivered: observed, broadcastGhostWindowPush: vi.fn(), log: { info: vi.fn(), warn: vi.fn() },
+    }).getGhostSubscriptionGateway();
+    gateway.publishIndexed([g], 'message', 'did-message-created', { sessionId: 'task' });
+    for (let i = 0; i < 10; i++) {
+      const verdict = await gateway.screenUserMessage({ sessionId: 'task', text: 'test' });
+      expect(verdict.action).toBe(i === 9 ? 'block' : 'allow');
+    }
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent).toHaveBeenCalledTimes(11);
+    expect(observed).toHaveBeenCalledTimes(10);
   });
 
   it('delivers native recovery only to the exact running install without reading receipts', async () => {
@@ -670,7 +742,7 @@ describe('subscriptionGateway owner boundary', () => {
 const TURN_DATA = { sessionId: 's1', agent: 'claude-code' };
 
 describe('asynchronous notification discovery', () => {
-  it.each(['created', 'archived', 'switched'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
+  it.each(['created', 'archived', 'switched', 'updated'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
     const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('watch unavailable'); });
     const subscriber = ghost('a', { topics: ['session'] });
     const scan = vi.fn(async () => [subscriber]);
@@ -678,7 +750,7 @@ describe('asynchronous notification discovery', () => {
     try {
       const { gw, sent, running } = makeGateway({ listGhostsAsync: () => index.read() });
       running.add('a');
-      const { notifyGhostSessionEvent } = createSessionNotification({
+      const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
         ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
         getGhostSubscriptionGateway: () => gw,
         isGhostEligibleSession: async () => ({ outcome: 'eligible' }),
@@ -698,6 +770,23 @@ describe('asynchronous notification discovery', () => {
     }
   });
 
+  it('publishes did-session-updated with the changed fields and the resolved workdir', async () => {
+    const subscriber = ghost('a', { topics: ['session'] });
+    const { gw, sent, running } = makeGateway({ listGhosts: () => [subscriber] });
+    running.add('a');
+    const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
+      ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
+      getGhostSubscriptionGateway: () => gw,
+      isGhostEligibleSession: async () => ({ outcome: 'eligible', workdir: '/work' }),
+    });
+    notifyGhostSessionEvent('updated', { sessionId: 'A', changes: { title: 'New' } }, async () => true, () => {});
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.payload).toMatchObject({
+      topic: 'session', name: 'did-session-updated', data: { sessionId: 'A', workdir: '/work', changes: { title: 'New' } },
+    });
+  });
+
   it.each([false, true])('recovers after discovery fails (retry same focus: %s)', async (retrySameFocus) => {
     let failDiscovery = false;
     const subscriber = ghost('a', { topics: ['session'] });
@@ -709,7 +798,7 @@ describe('asynchronous notification discovery', () => {
     });
     running.add('a');
     const eligible = vi.fn(async () => ({ outcome: 'eligible' }));
-    const { notifyGhostSessionEvent } = createSessionNotification({
+    const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
       ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
       getGhostSubscriptionGateway: () => gw,
       isGhostEligibleSession: eligible,
@@ -747,7 +836,7 @@ describe('asynchronous notification discovery', () => {
     });
     running.add('a');
     const eligible = vi.fn(async () => ({ outcome: 'eligible' }));
-    const { notifyGhostSessionEvent } = createSessionNotification({
+    const { notifyGhostSessionEvent } = createSessionNotification({ createGhostSessionNotifier,
       ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
       getGhostSubscriptionGateway: () => gw,
       isGhostEligibleSession: eligible,
@@ -1498,6 +1587,34 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       html: '<div>卡片</div>',
       height: 180,
       text: '润色版',
+      rewriteBy: { ghostId: 'h1', ghostName: '意识h1' },
+    });
+  });
+
+  it('先渲染再改写也保留卡片和最后一次改写的来源', async () => {
+    const { gw, sent, running } = makeGateway({ listGhosts: () => OUT_GHOSTS });
+    running.add('h1').add('h2');
+    const result = gw.screenAssistantMessage({ sessionId: 's1', text: '原文' });
+    gw.handleVerdict('h1', {
+      type: 'event-verdict',
+      hookId: (sent[0].payload as { hookId: string }).hookId,
+      action: 'render',
+      html: '<div>图表</div>',
+    });
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    gw.handleVerdict('h2', {
+      type: 'event-verdict',
+      hookId: (sent[1].payload as { hookId: string }).hookId,
+      action: 'rewrite',
+      text: '最终正文',
+    });
+    expect(await result).toEqual({
+      action: 'render',
+      ghostId: 'h1',
+      ghostName: '意识h1',
+      html: '<div>图表</div>',
+      text: '最终正文',
+      rewriteBy: { ghostId: 'h2', ghostName: '意识h2' },
     });
   });
 
@@ -1625,6 +1742,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 2_500,
         endReason: 'completed',
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 7 },
@@ -1632,6 +1750,218 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     ]);
     vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(1);
+  });
+
+  it('终态 error 后随 done:挂起合并,单条 turnEnd(error)且 requests 保住(Codex 失败回合形态)', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    expect(ends).toHaveLength(0);
+    nowRef.t = 2_610;
+    tr.handleEvent({
+      type: 'done',
+      data: {
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          segments: [{ id: 'seg1', model: 'm', inputTokens: 3, outputTokens: 2 }],
+        },
+      },
+    });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        turnStartedAt: 100,
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          requests: [{ model: 'm', inputTokens: 3, outputTokens: 2 }],
+        },
+      },
+    ]);
+    vi.advanceTimersByTime(1_000);
+    expect(ends).toHaveLength(1);
+  });
+
+  it('Pi 结算双快照：error 与 done 带同一份 usage 时只计一次，不重复求和不重复行（Codex P2）', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    const settleSnapshot = {
+      input_tokens: 100,
+      output_tokens: 50,
+      segments: [
+        { id: 'seg1', model: 'm', inputTokens: 60, outputTokens: 30 },
+        { id: 'seg2', model: 'm', inputTokens: 40, outputTokens: 20 },
+      ],
+    };
+    tr.handleEvent({ type: 'error', data: { isTerminal: true, usage: settleSnapshot } });
+    nowRef.t = 2_610;
+    tr.handleEvent({ type: 'done', data: { usage: settleSnapshot } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        turnStartedAt: 100,
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 100,
+          outputTokens: 50,
+          requests: [
+            { model: 'm', inputTokens: 60, outputTokens: 30 },
+            { model: 'm', inputTokens: 40, outputTokens: 20 },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('挂起 error 后随无用量的 done：保留 error 自带用量，不丢快照', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({
+      type: 'error',
+      data: {
+        isTerminal: true,
+        usage: { inputTokens: 7, outputTokens: 3, segments: [{ id: 'seg9', model: 'm', inputTokens: 7, outputTokens: 3 }] },
+      },
+    });
+    nowRef.t = 2_610;
+    tr.handleEvent({ type: 'done', data: { status: 'failed' } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        turnStartedAt: 100,
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          requests: [{ model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    ]);
+  });
+
+  it('mergeTurnUsage 行拼接：跨续发边界两侧分段原样拼接，聚合按增量求和', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    tr.handleEvent({
+      type: 'done',
+      turnContinuationId: 0,
+      data: {
+        usage: {
+          inputTokens: 100,
+          outputTokens: 40,
+          segments: [{ id: 'req-a', model: 'm1', inputTokens: 100, outputTokens: 40 }],
+        },
+      },
+    });
+    tr.handleEvent({
+      type: 'done',
+      data: {
+        usage: {
+          inputTokens: 150,
+          outputTokens: 90,
+          segments: [{ id: 'req-b', model: 'm2', inputTokens: 150, outputTokens: 90 }],
+        },
+      },
+    });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        turnStartedAt: 100,
+        durationMs: 0,
+        endReason: 'completed',
+        usage: {
+          inputTokens: 250,
+          outputTokens: 130,
+          requests: [
+            { model: 'm1', inputTokens: 100, outputTokens: 40 },
+            { model: 'm2', inputTokens: 150, outputTokens: 90 },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('终态 error 后无 done:grace 超时按 error 无用量收尾,迟到 done 不再开尾', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    expect(ends).toHaveLength(0);
+    vi.advanceTimersByTime(500);
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        turnStartedAt: 100,
+        durationMs: 2_500,
+        endReason: 'error',
+      },
+    ]);
+    tr.handleEvent({ type: 'done', data: { usage: { inputTokens: 9, outputTokens: 1 } } });
+    expect(ends).toHaveLength(1);
+  });
+
+  it('挂起 error 期间新回合启动:先以 error 带回挂起用量收尾再开新回合,新回合正常完成', () => {
+    const nowRef = { t: 100 };
+    const { tr, starts, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 2_600;
+    tr.handleEvent({
+      type: 'error',
+      data: {
+        isTerminal: true,
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          segments: [{ id: 'seg-acp', model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    });
+    expect(ends).toHaveLength(0);
+    nowRef.t = 2_650;
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    expect(ends).toEqual([
+      {
+        sessionId: 's1',
+        agent: 'claude-code',
+        model: 'opus',
+        turnStartedAt: 100,
+        durationMs: 2_500,
+        endReason: 'error',
+        usage: {
+          inputTokens: 7,
+          outputTokens: 3,
+          requests: [{ model: 'm', inputTokens: 7, outputTokens: 3 }],
+        },
+      },
+    ]);
+    expect(starts).toHaveLength(2);
+    nowRef.t = 3_000;
+    tr.handleEvent({ type: 'done', data: { usage: { inputTokens: 4, outputTokens: 2 } } });
+    expect(ends).toHaveLength(2);
+    expect(ends[1]).toMatchObject({ endReason: 'completed' });
   });
 
   it('claimed SDK boundaries keep one plugin turn open and accumulate usage', () => {
@@ -1667,6 +1997,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 0,
         durationMs: 900,
         endReason: 'completed',
         usage: {
@@ -1698,6 +2029,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 0,
         durationMs: 0,
         endReason: 'completed',
       },
@@ -1714,6 +2046,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     const usage = { inputTokens: 10, outputTokens: 16_000, cacheReadTokens: 4, cacheCreationTokens: 6 };
     tr.handleEvent({ type: 'error', source: 'pi',
       data: { reason: 'output-limit', isTerminal: true, usage } });
+    vi.advanceTimersByTime(500);
     expect(ends).toEqual([expect.objectContaining({
       endReason: 'error', agent: 'pi',
       usage: { ...usage, inputTokens: continuation ? 12 : 10, outputTokens: continuation ? 16_003 : 16_000 },
@@ -1734,6 +2067,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'error', data: { isTerminal: false, usage: { inputTokens: 99 } } });
     expect(ends).toHaveLength(0);
     tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    vi.advanceTimersByTime(500);
     expect(ends).toEqual([expect.objectContaining({ endReason: 'error' })]);
     expect(ends[0]).not.toHaveProperty('usage');
   });
@@ -1750,6 +2084,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     tr.handleEvent({ type: 'status', data: { isRunning: true } });
     tr.handleEvent({ type: 'status', data: { isRunning: false } });
     tr.handleEvent({ type: 'error', data: { isTerminal: true } });
+    vi.advanceTimersByTime(500);
     expect(ends).toMatchObject([{ endReason: 'interrupted' }, { endReason: 'error' }]);
     vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(2);
@@ -1790,6 +2125,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 1_000,
         durationMs: 2_400,
         endReason: 'interrupted',
       },
@@ -1807,6 +2143,30 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     expect(ends).toMatchObject([{ endReason: 'interrupted', durationMs: 700 }]);
     vi.advanceTimersByTime(1_000);
     expect(ends).toHaveLength(1);
+  });
+
+  it('终态error挂起后dispose:冲刷error终因与收据,不再丢失', () => {
+    const nowRef = { t: 0 };
+    const { tr, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    nowRef.t = 100;
+    tr.handleEvent({ type: 'error', data: { isTerminal: true, usage: { inputTokens: 120, outputTokens: 40, segments: [{ inputTokens: 120, outputTokens: 40 }] } } });
+    nowRef.t = 200;
+    tr.dispose();
+    expect(ends).toMatchObject([{ endReason: 'error', usage: { inputTokens: 120, outputTokens: 40, requests: [{ inputTokens: 120, outputTokens: 40 }] } }]);
+    vi.advanceTimersByTime(1_000);
+    expect(ends).toHaveLength(1);
+  });
+
+  it('状态门宽限超时:续发窗口已入账的用量随 interrupted 收尾保留', () => {
+    const nowRef = { t: 0 };
+    const { tr, ends } = makeTranslator(nowRef);
+    tr.handleEvent({ type: 'status', data: { isRunning: true } });
+    tr.handleEvent({ type: 'done', source: 'pi', turnContinuationId: 7, data: { usage: { inputTokens: 90, outputTokens: 10, segments: [{ inputTokens: 90, outputTokens: 10 }] } } });
+    nowRef.t = 100;
+    tr.handleEvent({ type: 'status', data: { isRunning: false } });
+    vi.advanceTimersByTime(600);
+    expect(ends).toMatchObject([{ endReason: 'interrupted', usage: { inputTokens: 90, outputTokens: 10, requests: [{ inputTokens: 90, outputTokens: 10 }] } }]);
   });
 
   it('拆线:idle 态 dispose 不发事件(实例替换只在会话空闲时落实,这是常态路径)', () => {
@@ -1856,6 +2216,135 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     ).toEqual({ inputTokens: 100, outputTokens: 40, cacheReadTokens: 60 });
     expect(normalizeTurnUsage({})).toBeUndefined();
     expect(normalizeTurnUsage('x')).toBeUndefined();
+  });
+
+  it('keeps the original turn time and only joins host-tagged payloads through extra and malformed usage rows', () => {
+    const now = { t: 90 };
+    const { tr, ends } = makeTranslator(now);
+    tr.handleEvent({ type: 'status', data: { isRunning: true }, source: 'pi' });
+    const first = createModelRequestIdentity();
+    const last = createModelRequestIdentity();
+    now.t = 1200;
+    tr.handleEvent({ type: 'done', source: 'pi', data: { usage: { segments: [
+      { id: 'private', inputTokens: 50, ...first, requestId: 'from-provider', [MODEL_REQUEST_USAGE]: first },
+      { id: 'child', inputTokens: 1000, requestId: last.requestId, requestStartedAt: last.requestStartedAt },
+      { outputTokens: 10, [MODEL_REQUEST_USAGE]: last },
+      { inputTokens: 100, requestBoundaryUnknown: true, [MODEL_REQUEST_USAGE]: first },
+      { inputTokens: 50, [MODEL_REQUEST_USAGE]: last },
+    ] } } });
+    expect(ends).toMatchObject([{ turnStartedAt: 90, durationMs: 1110, usage: { segmentsComplete: false } }]);
+    expect(JSON.parse(JSON.stringify(ends[0])).usage.requests).toEqual([
+      { inputTokens: 50, ...first, agentRole: 'main', includedInTurnTotal: true }, { inputTokens: 1000 },
+      { inputTokens: 100, requestBoundaryUnknown: true, agentRole: 'main', includedInTurnTotal: true },
+      { inputTokens: 50, ...last, agentRole: 'main', includedInTurnTotal: true },
+    ]);
+  });
+
+  it('keeps Claude Code incomplete coverage without dropping its valid SDK rows', () => {
+    expect(normalizeTurnUsage({
+      usage: { input_tokens: 80 }, usageSegments: [{ inputTokens: 30 }], usageSegmentsComplete: false,
+    })).toEqual({ inputTokens: 80, requests: [{ inputTokens: 30 }], segmentsComplete: false });
+  });
+
+  it('preserves incomplete coverage when a continuation lacks rows or marks them incomplete', () => {
+    for (const earlier of [{ inputTokens: 7 }, { segments: [{ inputTokens: 7 }], segmentsComplete: false }]) {
+      const { tr, ends } = makeTranslator({ t: 100 });
+      tr.handleEvent({ type: 'status', data: { isRunning: true } });
+      tr.handleEvent({ type: 'done', turnContinuationId: 0, data: { usage: earlier } });
+      tr.handleEvent({ type: 'done', data: { segments: [{ inputTokens: 10 }] } });
+      expect(ends).toMatchObject([{ usage: { segmentsComplete: false } }]);
+    }
+  });
+
+  it('normalizeTurnUsage:usage.requests 三种引擎分段都投影为白名单扁平行', () => {
+    const piRow = {
+      id: 'req-1',
+      model: 'glm-5.3',
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 80,
+      priceVariant: 't1',
+      complete: true,
+    };
+    expect(normalizeTurnUsage({ inputTokens: 150, outputTokens: 30, segments: [piRow] })).toEqual({
+      inputTokens: 150,
+      outputTokens: 30,
+      requests: [{
+        model: 'glm-5.3',
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 80,
+        complete: true,
+      }],
+    });
+    expect(
+      normalizeTurnUsage({ usage: { inputTokens: 150, outputTokens: 30, segments: [piRow] } }),
+    ).toEqual({
+      inputTokens: 150,
+      outputTokens: 30,
+      requests: [{
+        model: 'glm-5.3',
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 80,
+        complete: true,
+      }],
+    });
+    expect(
+      normalizeTurnUsage({
+        usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 8 },
+        usageSegments: [{
+          inputTokens: 5,
+          model: 'step-5',
+          modelConfirmed: true,
+          cacheCreateTokens: 2,
+          cacheCreate1hTokens: 1,
+        }],
+      }),
+    ).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 8,
+      requests: [{
+        inputTokens: 5,
+        model: 'step-5',
+        modelConfirmed: true,
+        cacheCreationTokens: 2,
+        cacheCreate1hTokens: 1,
+      }],
+    });
+    const acpRow = {
+      usage: { inputTokens: 9, outputTokens: 2, cacheCreationTokens: 1 },
+      usageModel: 'glm',
+      requestBoundaryUnknown: true,
+    };
+    expect(normalizeTurnUsage({ usageParts: [acpRow] })?.requests).toEqual([
+      { inputTokens: 9, outputTokens: 2, cacheCreationTokens: 1, model: 'glm', requestBoundaryUnknown: true },
+    ]);
+  });
+
+  it('normalizeTurnUsage:usage.requests 行级清洗——脏行丢弃,全脏则整体缺省', () => {
+    const mixed = normalizeTurnUsage({
+      segments: ['garbage', null, { outputTokens: 3 }, { inputTokens: Number.NaN }, { inputTokens: 7 }],
+    });
+    expect(mixed?.requests).toEqual([{ inputTokens: 7 }]);
+    expect(normalizeTurnUsage({ segments: ['x', { outputTokens: 1 }] })).toBeUndefined();
+    expect(
+      normalizeTurnUsage({
+        usageParts: [
+          { usageModel: 'glm', usage: { inputTokens: 3, outputTokens: 1 } },
+          { usageModel: 'glm', usage: { cacheReadTokens: 5 } },
+          { usage: 'garbage' },
+        ],
+      })?.requests,
+    ).toEqual([{ inputTokens: 3, outputTokens: 1, model: 'glm' }]);
+    expect(
+      normalizeTurnUsage({ segments: [{ inputTokens: 1 }], usageSegments: [{ inputTokens: 2 }] })
+        ?.requests,
+    ).toHaveLength(1);
+    expect(normalizeTurnUsage({ usageSegments: [{ inputTokens: 4 }] })).toEqual({
+      requests: [{ inputTokens: 4 }],
+    });
   });
 });
 
@@ -1907,8 +2396,10 @@ describe('GhostTapPendingQueue', () => {
     request: { kind: 'permission' as const, requestId },
   });
 
+  type Item = ReturnType<typeof ev> | ReturnType<typeof act>;
+
   it('封顶前照收,drain 取快照并清空', () => {
-    const q = new GhostTapPendingQueue(3);
+    const q = new GhostTapPendingQueue<Item>(3);
     q.push(ev(1));
     q.push(ev(2));
     expect(q.size).toBe(2);
@@ -1919,7 +2410,7 @@ describe('GhostTapPendingQueue', () => {
 
   it('溢出丢最旧,首次溢出只回调一次', () => {
     const onFirstOverflow = vi.fn();
-    const q = new GhostTapPendingQueue(2, onFirstOverflow);
+    const q = new GhostTapPendingQueue<Item>(2, onFirstOverflow);
     q.push(ev(1));
     q.push(ev(2));
     q.push(ev(3));
@@ -1931,7 +2422,7 @@ describe('GhostTapPendingQueue', () => {
   });
 
   it('丢最旧不留孤儿 start:留下的一定是到达序的后缀', () => {
-    const q = new GhostTapPendingQueue(3);
+    const q = new GhostTapPendingQueue<Item>(3);
     q.push(act('start', 'p1'));
     q.push(ev(1));
     q.push(ev(2));
@@ -1946,7 +2437,7 @@ describe('GhostTapPendingQueue', () => {
   });
 
   it('普通 event 与 activity 同规则:收口事件永远留在队尾,不必按类型配对压缩', () => {
-    const q = new GhostTapPendingQueue(2);
+    const q = new GhostTapPendingQueue<Item>(2);
     q.push(ev(1));
     q.push(ev(2));
     q.push(act('start', 'p1'));
@@ -2217,15 +2708,18 @@ describe('control points', () => {
     const input = { sessionId: 'task', phase: 'payload' as const, route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' }, request: { model: 'm1', max_tokens: 100 } };
     const response = gw.screenControlPoint(requestPoint, input, { pluginId: 'r1', onFailure: 'block' });
     await vi.advanceTimersByTimeAsync(0);
-    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', request: { model: 'm1', max_tokens: 200 } });
-    expect(await response).toMatchObject({ action: 'transform', request: { model: 'm1', max_tokens: 200 } });
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', readbackTool: 'read_original', request: { model: 'm1', max_tokens: 200 } });
+    expect(await response).toMatchObject({ action: 'transform', readbackTool: 'read_original', request: { model: 'm1', max_tokens: 200 } });
     const invalid = gw.screenControlPoint(requestPoint, { ...input, phase: 'select' }, { pluginId: 'r1', onFailure: 'skip' });
     await vi.advanceTimersByTimeAsync(0);
     gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[1].payload as { hookId: string }).hookId, action: 'route', route: { agentKind: 'pi' } });
     expect(await invalid).toMatchObject({ action: 'skip', failure: true });
   });
 
-  it('checks companion scope before payload delivery and again before accepting a transform', async () => {
+  it.each([
+    { agentKind: 'pi', model: 'm1', providerId: 'p' },
+    { agentKind: 'acp', harnessId: 'engine:dsh', model: 'm1', providerId: 'p' },
+  ] as const)('checks the companion grant before delivery and transform on $agentKind', async route => {
     const point = 'will-model-request' as const;
     const { gw, sent, running } = makeGateway({
       listGhosts: () => [{ ...ghost('r1', { hooks: [point] }), approvedControlPoints: [point] }],
@@ -2234,7 +2728,7 @@ describe('control points', () => {
     const data = {
       sessionId: 'companion-chat',
       phase: 'payload' as const,
-      route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' },
+      route,
       request: { model: 'm1', input: '__cindy_retained__:aaaaaaaaaaaaaaaa' },
       retained: [{ token: 'aaaaaaaaaaaaaaaa', chars: 6, preview: 'marker' }],
     };
@@ -2266,6 +2760,7 @@ describe('control points', () => {
     const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true,
       screen: (...args) => gw.screenControlPoint(...args) });
     const runner = createModelRequestPayloadRunner({
+      diagnose: vi.fn(),
       control: () => control, readSettings: () => undefined, retention: createToolResultRetention(),
       rootDir: '.', readOwnerId: () => 'owner',
     });

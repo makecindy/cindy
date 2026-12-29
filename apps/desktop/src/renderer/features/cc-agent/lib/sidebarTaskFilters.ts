@@ -1,4 +1,5 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import {
   isSessionRightStatusWaitingOrError,
   type SessionRightStatus,
@@ -20,6 +21,7 @@ import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import {
   DIALOGUE_FILTER_KEY,
   harnessFilterPredicate,
@@ -57,6 +59,7 @@ export interface SidebarDisplayFilterRules {
   projects: FilterProjects;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
+  pluginSources?: PluginSessionFilter;
 }
 
 export type SidebarTaskLiveActivity = Omit<NonNullable<SidebarRightStatusInput['liveActivity']>, 'phase'> & {
@@ -84,7 +87,7 @@ export interface SidebarVisibilityContext {
   pinnedProjectKeys: ReadonlySet<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
   teammatesElsewhere?: readonly string[];
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   now?: number;
   attention?: SidebarTaskAttentionSignals;
 }
@@ -177,7 +180,7 @@ interface PreparedSidebarVisibility {
   pinnedProjectComparisonKeys: Set<string>;
   demotedFolders: Set<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   attention?: SidebarTaskAttentionSignals;
 }
 
@@ -265,6 +268,13 @@ function isSessionHiddenWithPrepared(
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
   if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;
   if (vendorPredicate && !vendorPredicate(normalized)) return true;
+  if (
+    rules.pluginSources !== undefined
+    && rules.pluginSources !== 'all'
+    && !matchesPluginSessionSource(normalized, rules.pluginSources)
+  ) {
+    return true;
+  }
 
   if (projectsSet !== null) {
     if (isDialogue) {
@@ -272,6 +282,7 @@ function isSessionHiddenWithPrepared(
     } else {
       const isAutoPlaced = Boolean(
         normalized.companion?.taskProjectDir
+        || (normalized.workspaceKind === 'project' && !!normalized.createdBySession?.sessionId)
         || normalized.source === 'scheduler'
         || normalized.source === 'plugin',
       );

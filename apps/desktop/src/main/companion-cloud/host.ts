@@ -1,7 +1,11 @@
+import { eq } from 'drizzle-orm';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { getDbClient } from '../localDb/client/current.js';
 import { broadcastBotProfileChanged, createBotProfile, getBotMemoryService, setBotProfileAvatar, updateBotProfile } from '../localDb/ipc/bots.js';
 import { decodeBotAvatarImage } from '../localDb/ipc/botAvatarSelection.js';
 import { createMessage } from '../localDb/ipc/messages.js';
+import { clearSessionContextInDb } from '../localDb/ipc/sessions.js';
+import { sessions } from '../localDb/schema.js';
 import { flushAssistantSamplingMetadata, getAssistantSamplingRuntimeId } from '../messagePersistBroadcaster.desktop.js';
 import { parseBlobUrl, resolveSafe } from '../cindy-media/blobStore.desktop.js';
 import { commitChatImageUrls } from '../cindy-media/chatAttachments.js';
@@ -10,6 +14,7 @@ import { listCustomMcpServers } from '../maker-host/custom-mcp-store.desktop.js'
 import { companionProjectIo, upgradeArrivedTeammate } from './projectHost.js';
 import { broadcastBotLinkedProjectsChanged } from '../maker-ipc/botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
+import { runRegisteredBotLifecycleAction } from '../maker-ipc/botLifecycleService.js';
 import { applyCompanionRoutines } from './routines.js';
 import { restoreCloudAvatar } from './avatarRestore.js';
 import { createCompanionCloudHostCore, createCompanionValuesReader, type CompanionCloudHostPorts } from './hostCore.js';
@@ -26,6 +31,7 @@ export const readCompanionValues = createCompanionValuesReader(valuesPorts);
 type DesktopPorts = Pick<CompanionCloudHostPorts, 'deliverToCanonical' | 'discardInvitationWelcome' |
   'rebuildContext' | 'isTurnActive' | 'listDevices' | 'probeCompanionCloud' | 'homeLink' | 'selfDeviceId' | 'stopTurn' | 'log'> & {
   ensureCanonicalSession(botId: string, options?: { allowMissingModel?: boolean }): Promise<string | { sessionId: string; missingModel?: boolean }>;
+  observeClearBoundary?: (sessionId: string, clearedAtMs: number) => void;
 };
 
 export function createCompanionCloudHost(input: DesktopPorts) {
@@ -41,6 +47,21 @@ export function createCompanionCloudHost(input: DesktopPorts) {
       if (image) await setBotProfileAvatar(id, image);
     },
     ensureCanonicalSession: (botId, _fence, options) => input.ensureCanonicalSession(botId, options),
+    async applySessionClearedAt(sessionId, clearedAtMs, fence) {
+      fence.assertCurrent();
+      const [row] = await getDbClient().drizzle
+        .select({ clearedAt: sessions.clearedAt })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      fence.assertCurrent();
+      const current = typeof row?.clearedAt === 'number' && Number.isFinite(row.clearedAt) ? row.clearedAt : null;
+      if (current !== null && current >= clearedAtMs) return false;
+      await clearSessionContextInDb(sessionId, clearedAtMs);
+      fence.assertCurrent();
+      input.observeClearBoundary?.(sessionId, clearedAtMs);
+      return true;
+    },
     restoreMemory: (botId, filename, raw) => getBotMemoryService().restoreRaw(botId, filename, raw),
     removeMemory: (botId, filename) => getBotMemoryService().removeRaw(botId, filename),
     applyRoutines: async (botId, routines, _remove, fence) => {
@@ -54,9 +75,17 @@ export function createCompanionCloudHost(input: DesktopPorts) {
       await carryLegacyTodos(botId, ownerScopedUserDataPath(), todos, fence.assertCurrent);
     },
     commitImages: (sessionId, urls) => commitChatImageUrls({ sessionId, urls }),
-    insertHistory: (sessionId, body) => createMessage(sessionId, body),
+    insertHistory: (sessionId, body, fence, expectedClearBoundaryMs) =>
+      createMessage(sessionId, body, { expectedClearBoundaryMs, assertCommit: fence.assertCurrent }),
     onLocalChange: onBotRemoteResourceChanged, onWorkbenchChanged: broadcastBotLinkedProjectsChanged,
     onProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
+    removeRetiredCompanion: async (botId, disposition, assertCurrent) => {
+      await runRegisteredBotLifecycleAction(
+        { botId, action: 'delete', keepLocalProject: disposition === 'keep_project' },
+        async () => { assertCurrent(); },
+        { skipCloudRetire: true },
+      );
+    },
     flushAssistantSamplingMetadata, getAssistantSamplingRuntimeId, resolveBlob: resolveSafe, parseBlobUrl,
     upgradeArrived: upgradeArrivedTeammate,
   });

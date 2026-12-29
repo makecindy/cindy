@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ai-virtual-display:route-window",
+  "row": "| `ai-virtual-display:route-window` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `ai-virtual-display/index.ts` |",
+  "retiredDebt": false
+}

@@ -5,6 +5,7 @@
   "openInstallFailedBody": "Salin alamat pemasangan secara manual, lalu buka di Safari.",
   "bundleAvailableBody": "Versi baru tersedia. Unduh dan pasang paket lengkap aplikasi untuk memperbarui.",
   "testFlightAvailableBody": "Build TestFlight baru ({{version}}) tersedia. Buka TestFlight untuk memperbarui.",
+  "testFlightNativeAvailableBody": "Build TestFlight baru ({{version}}) menyertakan pembaruan native. Buka TestFlight untuk memperbarui.",
   "releaseNotes": "\nYang baru:\n{{notes}}",
   "forcedTitle": "Perlu pembaruan",
   "goUpdate": "Perbarui",
@@ -51,5 +52,12 @@
     "loadFailedTitle": "Gagal Memuat Catatan Rilis",
     "loadFailedBody": "Periksa koneksi Anda lalu coba lagi.",
     "retry": "Coba Lagi"
+  },
+  "testFlight": {
+    "drawerTitle": "Pembaruan TestFlight",
+    "nativeUpdateSubtitle": "{{version}} · Pembaruan native",
+    "viewAction": "Lihat",
+    "dismiss": "Tutup pemberitahuan pembaruan",
+    "updateAvailableBadge": "Baru"
   }
 }

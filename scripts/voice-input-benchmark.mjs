@@ -29,8 +29,9 @@ import {
 const execFile = promisify(execFileCb);
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_FIXTURE = path.join(os.tmpdir(), 'xdt-voice-input-benchmark', 'fixture.wav');
+export const DEFAULT_FIXTURE = path.join(os.tmpdir(), 'xdt-voice-input-benchmark', 'fixture.wav');
 const DEFAULT_REPORT_OUT = path.join(os.tmpdir(), 'xdt-voice-input-benchmark', 'last-report.json');
+const MIN_FIXTURE_DURATION_MS = 250;
 const DEFAULT_PHRASE =
   'Voice input benchmark. Today we test realtime transcription latency for Cindy.';
 const OPENAI_REALTIME_URL = 'wss://api.openai.com/v1/realtime?intent=transcription';
@@ -171,7 +172,7 @@ ASR Hints A/B options (live OpenAI batch/realtime term-recognition A/B):
   --realtime-models <ids>           Comma list. Default: gpt-4o-transcribe (pass "none" to skip)
   --cases <path>                    Optional JSON array of { id, voice, spokenText, targetTerms, dictionaryEntries, recentHistory?, language? }
   --audio-dir <path>                Directory to cache synthesized WAV fixtures (macOS say)
-  --include-history-in-prompt       Include recentHistory sentences in OpenAI prompt (off by default to prevent echo hallucinations)
+  --include-history-in-prompt       Include recentHistory sentences in Qwen/OpenAI prompt (off by default to prevent echo hallucinations)
   --timeout-ms <n>                  Default: 25000
   --out <path>                      JSON report path
   --json                            Print JSON only
@@ -222,6 +223,7 @@ export function parseArgs(argv) {
     mode: 'both',
     iterations: 1,
     audio: DEFAULT_FIXTURE,
+    explicitAudio: false,
     text: DEFAULT_PHRASE,
     sourceLanguage: 'auto',
     chunkMs: 40,
@@ -278,6 +280,7 @@ export function parseArgs(argv) {
         break;
       case '--audio':
         opts.audio = path.resolve(next());
+        opts.explicitAudio = true;
         break;
       case '--text':
         opts.text = next();
@@ -385,20 +388,59 @@ export function parseArgs(argv) {
   return opts;
 }
 
-async function ensureFixture(audioPath, text) {
-  if (fs.existsSync(audioPath)) {
+export async function ensureFixture(audioPath, text, options = {}) {
+  const resolvedAudioPath = path.resolve(audioPath);
+  const defaultFixturePath = path.resolve(options.defaultFixturePath ?? DEFAULT_FIXTURE);
+  const explicitAudio = options.explicitAudio === true;
+  const isManagedDefaultFixture = !explicitAudio && resolvedAudioPath === defaultFixturePath;
+
+  if (!isManagedDefaultFixture) {
+    let audio;
     try {
-      if (readWavPcm16Mono(audioPath).durationMs >= 250) return;
+      audio = readWavPcm16Mono(resolvedAudioPath);
+    } catch (error) {
+      if (error && typeof error === 'object' && error.code === 'ENOENT') {
+        throw new Error(`Audio file does not exist: ${resolvedAudioPath}`);
+      }
+      if (error && typeof error === 'object' && typeof error.code === 'string') {
+        throw new Error(`Could not read audio file ${resolvedAudioPath}: ${error.message}`);
+      }
+      throw error;
+    }
+    if (!(audio.durationMs >= MIN_FIXTURE_DURATION_MS)) {
+      throw new Error(
+        `Audio file is too short (${Math.round(audio.durationMs)}ms < ${MIN_FIXTURE_DURATION_MS}ms): ${resolvedAudioPath}`,
+      );
+    }
+    return audio;
+  }
+
+  if (fs.existsSync(resolvedAudioPath)) {
+    try {
+      const existing = readWavPcm16Mono(resolvedAudioPath);
+      if (existing.durationMs >= MIN_FIXTURE_DURATION_MS) return existing;
     } catch {
     }
-    await fsp.rm(audioPath, { force: true });
+    await fsp.rm(resolvedAudioPath, { force: true });
   }
-  const latestRecording = findLatestVoiceInputRecording();
+  const findLatestRecording = options.findLatestRecording ?? findLatestVoiceInputRecording;
+  const latestRecording = findLatestRecording();
   if (latestRecording) {
-    await fsp.mkdir(path.dirname(audioPath), { recursive: true });
-    await fsp.copyFile(latestRecording, audioPath);
-    return;
+    await fsp.mkdir(path.dirname(resolvedAudioPath), { recursive: true });
+    await fsp.copyFile(latestRecording, resolvedAudioPath);
+    return readWavPcm16Mono(resolvedAudioPath);
   }
+  const synthesizeFixture = options.synthesizeFixture ?? synthesizeDefaultFixture;
+  await synthesizeFixture(resolvedAudioPath, text);
+  const generated = readWavPcm16Mono(resolvedAudioPath);
+  if (!(generated.durationMs >= MIN_FIXTURE_DURATION_MS)) {
+    await fsp.rm(resolvedAudioPath, { force: true });
+    throw new Error('Could not generate a usable speech fixture. Pass --audio <wav> or enable XDT_VOICE_INPUT_RECORD and run one dictation first.');
+  }
+  return generated;
+}
+
+async function synthesizeDefaultFixture(audioPath, text) {
   if (process.platform !== 'darwin') {
     throw new Error(`Audio fixture is missing: ${audioPath}. Pass --audio <wav> on non-macOS.`);
   }
@@ -407,10 +449,6 @@ async function ensureFixture(audioPath, text) {
   await execFile('/usr/bin/say', ['-o', aiffPath, text]);
   await execFile('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', aiffPath, audioPath]);
   await fsp.rm(aiffPath, { force: true });
-  if (readWavPcm16Mono(audioPath).durationMs < 250) {
-    await fsp.rm(audioPath, { force: true });
-    throw new Error('Could not generate a usable speech fixture. Pass --audio <wav> or enable XDT_VOICE_INPUT_RECORD and run one dictation first.');
-  }
 }
 
 function findLatestVoiceInputRecording() {
@@ -446,6 +484,9 @@ function readWavPcm16Mono(filePath) {
     const bodyStart = offset + 8;
     const bodyEnd = bodyStart + size;
     if (id === 'fmt ') {
+      if (size < 16 || bodyStart + 16 > buffer.length) {
+        throw new Error(`Invalid WAV fmt chunk: ${filePath}`);
+      }
       fmt = {
         audioFormat: buffer.readUInt16LE(bodyStart),
         channels: buffer.readUInt16LE(bodyStart + 2),
@@ -453,14 +494,17 @@ function readWavPcm16Mono(filePath) {
         bitsPerSample: buffer.readUInt16LE(bodyStart + 14),
       };
     } else if (id === 'data') {
-      data = buffer.subarray(bodyStart, bodyEnd);
+      data = buffer.subarray(bodyStart, Math.min(bodyEnd, buffer.length));
     }
     offset = bodyEnd + (size % 2);
   }
 
   if (!fmt || !data) throw new Error(`Invalid WAV fixture: ${filePath}`);
   if (fmt.audioFormat !== 1 || fmt.bitsPerSample !== 16) {
-    throw new Error(`Only PCM16 WAV fixtures are supported. Got format=${fmt.audioFormat}, bits=${fmt.bitsPerSample}`);
+    throw new Error(`Only PCM16 WAV fixtures are supported (${filePath}). Got format=${fmt.audioFormat}, bits=${fmt.bitsPerSample}`);
+  }
+  if (fmt.channels < 1 || fmt.sampleRate < 1) {
+    throw new Error(`Invalid WAV format (${filePath}): channels=${fmt.channels}, sampleRate=${fmt.sampleRate}`);
   }
 
   const samples = [];
@@ -485,6 +529,7 @@ function readWavPcm16Mono(filePath) {
 }
 
 function resampleLinear(samples, fromRate, toRate) {
+  if (samples.length === 0) return [];
   if (fromRate === toRate) return samples;
   const nextLength = Math.max(1, Math.round(samples.length * toRate / fromRate));
   const ratio = fromRate / toRate;
@@ -799,9 +844,9 @@ function joinProxyPath(baseUrl, pathname) {
   return `${normalizedBase}${normalizedPath}`;
 }
 
-export function buildQwenSessionUpdate(sourceLanguage, sampleRate, recognitionHints) {
+export function buildQwenSessionUpdate(sourceLanguage, sampleRate, recognitionHints, options = {}) {
   const language = resolveLanguageCode(sourceLanguage);
-  const corpusText = buildQwenCorpusTextFromHints(recognitionHints);
+  const corpusText = buildQwenCorpusTextFromHints(recognitionHints, options);
   return {
     event_id: `session_update_${Date.now()}_${Math.random().toString(16).slice(2)}`,
     type: 'session.update',
@@ -971,7 +1016,12 @@ async function runOpenAiCompatibleAsrIteration(spec, audio, opts, apiKey, iterat
 
     ws.send(JSON.stringify(
       spec.protocol === 'qwen-realtime'
-        ? buildQwenSessionUpdate(opts.sourceLanguage, spec.pcmSampleRate, recognitionHints)
+        ? buildQwenSessionUpdate(
+            opts.sourceLanguage,
+            spec.pcmSampleRate,
+            recognitionHints,
+            { includeRecentContext: opts.includeHistoryInPrompt },
+          )
         : buildOpenAiTranscriptionSessionUpdate(
             spec.model,
             opts.sourceLanguage,
@@ -1188,8 +1238,7 @@ async function resolveCliAsrHints(opts) {
 }
 
 async function runAsrBenchmark(opts) {
-  await ensureFixture(opts.audio, opts.text);
-  const audio = readWavPcm16Mono(opts.audio);
+  const audio = await ensureFixture(opts.audio, opts.text, { explicitAudio: opts.explicitAudio });
   const apiKey = await resolveLiteLlmApiKey(opts);
   const specs = resolveAsrProviderSpecs(opts.providers);
   const configuredHints = await resolveCliAsrHints(opts);
@@ -1972,8 +2021,7 @@ async function runReplay(opts) {
     throw new Error('--paste must be off or frontmost');
   }
 
-  await ensureFixture(opts.audio, opts.text);
-  const audio = readWavPcm16Mono(opts.audio);
+  const audio = await ensureFixture(opts.audio, opts.text, { explicitAudio: opts.explicitAudio });
   const modes = opts.mode === 'both' ? ['cold', 'preconnected'] : [opts.mode];
   const runs = [];
   for (const mode of modes) {
@@ -2299,8 +2347,7 @@ async function runScenario(opts) {
     throw new Error('--target must be frontmost or textedit');
   }
 
-  await ensureFixture(opts.audio, opts.text);
-  const audio = readWavPcm16Mono(opts.audio);
+  const audio = await ensureFixture(opts.audio, opts.text, { explicitAudio: opts.explicitAudio });
   let scenarioStartedAt = Date.now();
   if (opts.target === 'textedit') {
     await focusTextEditScratchpad();
@@ -2959,8 +3006,7 @@ async function main() {
     if (opts.json) console.log(JSON.stringify(report, null, 2));
     else printScenario(report);
   } else if (opts.command === 'fixture') {
-    await ensureFixture(opts.audio, opts.text);
-    const audio = readWavPcm16Mono(opts.audio);
+    const audio = await ensureFixture(opts.audio, opts.text, { explicitAudio: opts.explicitAudio });
     report = {
       kind: 'voice-input-fixture',
       generatedAt: new Date().toISOString(),

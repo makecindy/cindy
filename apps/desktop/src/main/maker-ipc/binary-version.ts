@@ -1,3 +1,4 @@
+import { localEngine } from '../agent-binaries/windows-local.js';
 import { registerPiKernelIpc } from './pi-kernel.js';
 import { ipcMain } from 'electron';
 
@@ -24,6 +25,19 @@ interface AgentBinaryVersionOptions {
 }
 
 const versionCache = new Map<string, string>();
+const inflightProbes = new Map<string, Promise<string>>();
+
+function readBinaryVersionCoalesced(binaryPath: string): Promise<string> {
+  const existing = inflightProbes.get(binaryPath);
+  if (existing) return existing;
+  const probe = readBinaryVersionOutput(binaryPath).finally(() => {
+    if (inflightProbes.get(binaryPath) === probe) {
+      inflightProbes.delete(binaryPath);
+    }
+  });
+  inflightProbes.set(binaryPath, probe);
+  return probe;
+}
 
 let latestManifestPromise: Promise<Manifest | null> | null = null;
 
@@ -57,7 +71,12 @@ function parseOptions(value: unknown): AgentBinaryVersionOptions {
 async function probeLocalVersion(
   agentKind: AgentBinaryKind,
   options?: { bypassCache?: boolean },
+  localOverride: ReturnType<typeof localEngine> = localEngine(agentKind),
 ): Promise<Omit<AgentBinaryVersionResult, 'latestVersion' | 'updateAvailable' | 'latestCheckFailed'>> {
+  if (localOverride) return { kind: agentKind, binaryPath: localOverride.binary, version: localOverride.version };
+  if (localOverride === null) {
+    return { kind: agentKind, binaryPath: null, version: null, error: 'binary_not_ready' };
+  }
   const binaryPath = resolveBinaryPath(agentKind);
   if (!binaryPath || !isVettedAgentBinaryPath(agentKind, binaryPath)) {
     return { kind: agentKind, binaryPath: null, version: null, error: 'binary_not_ready' };
@@ -69,7 +88,7 @@ async function probeLocalVersion(
   }
 
   try {
-    const version = await readBinaryVersionOutput(binaryPath);
+    const version = await readBinaryVersionCoalesced(binaryPath);
     if (agentKind !== 'pi') versionCache.set(binaryPath, version);
     return { kind: agentKind, binaryPath, version };
   } catch (err) {
@@ -104,16 +123,17 @@ export function registerMakerBinaryVersionIpc(): void {
       }
       const { checkLatest } = parseOptions(rawOptions);
 
-      if (!checkLatest) {
+      const localSelection = localEngine(agentKind);
+      if (!checkLatest || localSelection !== undefined) {
         return {
-          ...(await probeLocalVersion(agentKind)),
+          ...(await probeLocalVersion(agentKind, undefined, localSelection)),
           latestVersion: null,
           updateAvailable: false,
           latestCheckFailed: false,
         };
       }
       const onlineManifest = getLatestManifest();
-      const local = await probeLocalVersion(agentKind, { bypassCache: true });
+      const local = await probeLocalVersion(agentKind, { bypassCache: true }, localSelection);
       const manifest = await onlineManifest;
       const latestVersion = latestVersionFor(agentKind, manifest, getPlatformKey());
       return {

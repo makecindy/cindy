@@ -24,7 +24,8 @@
 如需测试插件尚未运行时的投递，在场景中传 `"runtime": "asleep"`。缺省模拟已运行。
 场景名称和字段沿用[事件订阅](plugin-event-subscriptions.md)与[工具执行旁听](plugin-tool-observation.md)。
 由模拟工具生成 `sessionId`、消息和活动 ID 以及时间。会话和活动边界传 `"data": {}`。
-消息事件用 `{ "role": "user", "content": "示例正文" }`，任务状态事件用 `{ "state": { "status": "active" } }`。
+- `"name": "did-message-created"` 搭配 `"data": { "role": "user", "content": "示例正文" }`。
+- `"name": "did-task-state-changed"` 搭配 `"data": { "state": { "status": "active" } }`。
 
 ### 控制节点
 

@@ -10,6 +10,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
   recordWorktreeRuntimeLeaseChild: () => {},
   releaseWorktreeRuntimeLease: async () => {},
   reclaimOrphanedWorktreeRuntimeLeases: reclaimOrphanedRuntimeLeasesMock,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import path from 'node:path';
@@ -390,7 +391,7 @@ describe('removeWorktreeForSession', () => {
       expect(gitExecMock).toHaveBeenCalledWith(
         ['rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD', '--git-dir', '--git-common-dir'],
         baseRepo,
-        expect.objectContaining({ timeoutMs: 10_000, deadlineAtMs: 10_000 }),
+        expect.objectContaining({ avoidMacGitInstallPrompt: true, timeoutMs: 10_000, deadlineAtMs: 10_000 }),
       );
     });
 
@@ -751,6 +752,7 @@ describe('removeWorktreeForSession', () => {
     const gitOperations: string[] = [];
     gitExecMock.mockImplementation(async (args: string[]) => {
       gitOperations.push(args[0] ?? '');
+      if (args[0] === 'for-each-ref') return { stdout: `refs/heads/${meta.branch}\0abc123\0\0\n`, stderr: '' };
       return {
         stdout:
           args[0] === 'symbolic-ref'
@@ -770,19 +772,25 @@ describe('removeWorktreeForSession', () => {
     });
 
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['rev-list', '--count', `${meta.sourceBranch}..${meta.branch}`],
+      ['rev-list', '--count', `refs/heads/${meta.sourceBranch}..refs/heads/${meta.branch}`],
       BASE_REPO,
     );
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123'],
+      ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', `refs/heads/${meta.branch}`],
+      BASE_REPO,
+    );
+    expect(gitExecMock).toHaveBeenCalledWith(
+      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123', '--no-deref'],
       BASE_REPO,
     );
     expect(gitOperations.filter((op) => op !== 'config')).toEqual([
       'symbolic-ref',
       'worktree',
       'rev-parse',
+      'rev-parse',
       'rev-list',
+      'for-each-ref',
       'update-ref',
     ]);
     expect(storeMap.has('s1')).toBe(false);
@@ -825,6 +833,7 @@ describe('removeWorktreeForSession', () => {
       }
       if (args[0] === 'rev-parse') return { stdout: 'abc123\n', stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      if (args[0] === 'for-each-ref') return { stdout: `refs/heads/${meta.branch}\0abc123\0\0\n`, stderr: '' };
       if (args[0] === 'update-ref') throw new Error('cannot lock ref: expected abc123');
       return { stdout: '', stderr: '' };
     });
@@ -835,7 +844,7 @@ describe('removeWorktreeForSession', () => {
     });
 
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123'],
+      ['update-ref', '-d', `refs/heads/${meta.branch}`, 'abc123', '--no-deref'],
       BASE_REPO,
     );
   });
@@ -1132,7 +1141,7 @@ describe('removeWorktreeForSession', () => {
     const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-bg-abort-'));
     try {
       const base = path.join(tmpRoot, 'repo');
-      fsSync.mkdirSync(base, { recursive: true });
+      fsSync.mkdirSync(path.join(base, '.claude'), { recursive: true });
       const recoveryKey = 'recovery-key-bg-abort-123456';
       let bgCheckoutSignal: AbortSignal | undefined;
       let sawBgCheckout = false;
@@ -1147,7 +1156,7 @@ describe('removeWorktreeForSession', () => {
         if (args[0] === 'branch') return { stdout: 'refs/heads/main\n', stderr: '' };
         if (args[0] === 'for-each-ref') return { stdout: 'main\n', stderr: '' };
         if (args[0] === 'worktree' && args[1] === 'list') return { stdout: '', stderr: '' };
-        if (args[0] === 'checkout' && args.includes(':(exclude).claude')) {
+        if (args[0] === 'checkout' && !args.includes('--')) {
           sawBgCheckout = true;
           bgCheckoutSignal = opts?.signal;
           return new Promise((_resolve, reject) => {

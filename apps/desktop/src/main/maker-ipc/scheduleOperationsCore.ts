@@ -1,3 +1,4 @@
+import { prepareTemplate, withTemplateWrite, type TemplateAuthority, type TemplateResources } from './scheduleTemplateCreateCore.js';
 import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, SchedulerRuntimeSnapshot, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
@@ -55,6 +56,22 @@ export function pauseSchedule(withScheduler: WithScheduler, events: ScheduleOper
       }
     } catch (readErr) {
       events.warn(`[pause] mark-all-runs-read failed (non-fatal): ${String(readErr)}`);
+    }
+    return result;
+  });
+}
+
+export function settleMovedSchedule(
+  withScheduler: WithScheduler, events: ScheduleOperationEvents, scheduleId: string,
+  decide: (current: Schedule | null) => 'delete' | 'pause' | 'keep',
+): Promise<'deleted' | 'paused' | 'kept'> {
+  return withScheduler(async ({ scheduler, storage, broadcast = events.broadcast }) => {
+    const result = await scheduler.settleMovedSchedule(scheduleId, decide);
+    if (result === 'kept') return result;
+    try {
+      if (result === 'deleted' || await storage.markAllRunsRead(scheduleId) > 0) broadcast({ type: 'read', scheduleId });
+    } catch (readErr) {
+      events.warn(`[task-move] unread refresh failed (non-fatal): ${String(readErr)}`);
     }
     return result;
   });
@@ -171,6 +188,18 @@ export async function createSchedule(
   });
 }
 
+export async function createFromScheduleTemplate(raw: unknown, authority: TemplateAuthority, resources: TemplateResources,
+  withScheduler: WithScheduler, desktopNotifications = true) {
+  const { input, check } = await prepareTemplate(raw, authority, resources);
+  check();
+  if (!desktopNotifications) input.notify = { ...input.notify, desktop: false };
+  return withScheduler(async ({ scheduler }) => {
+    const result = await withTemplateWrite(check, authority.deliver, () => scheduler.create(input));
+    authority.deliver();
+    return result;
+  });
+}
+
 export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext) {
   const { withScheduler, isRemoteInvoke, hookPathDeps, ...events } = options;
   return {
@@ -244,8 +273,14 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
       const scheduleId = requireString(id, 'id');
       const options = optionsRaw && typeof optionsRaw === 'object' && !Array.isArray(optionsRaw)
         ? optionsRaw as { expectedSchedule?: Schedule } : undefined;
-      return withScheduler(({ scheduler }) => scheduler.runNow(scheduleId,
-        options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : undefined));
+      const runOptions = {
+        ...(options?.expectedSchedule ? { expectedSchedule: options.expectedSchedule } : {}),
+        ...(isRemoteInvoke() ? { returnOnAccept: true } : {}),
+      };
+      return withScheduler(({ scheduler }) => scheduler.runNow(
+        scheduleId,
+        Object.keys(runOptions).length > 0 ? runOptions : undefined,
+      ));
     },
 
     [MAKER_INVOKE.SCHEDULE_LIST_RUNS]: async (scheduleId: unknown, limit: unknown) => {

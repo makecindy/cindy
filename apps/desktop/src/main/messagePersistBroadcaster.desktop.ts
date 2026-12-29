@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron';
 import { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import * as broadcastTap from './device-link/broadcast-tap.js';
 import { createMessagePersistence } from './messagePersistBroadcaster.js';
+import { orcaTeamRosterNotes } from './localDb/orcaTeamStore.js';
 import { assistantSamplingSettlements } from './assistantSamplingSettlement.js';
 import { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 export type { DeferredTurnErrorRow } from './messagePersistBroadcaster.js';
@@ -13,6 +14,7 @@ import {
   createMessage as createDbMessage,
   findVisibleToolUseMessageByAliases,
   patchMessageAgentMetaWithResult,
+  reconcilePendingAsyncAskUserByRequestId,
   updateMessageContent as updateDbMessageContent,
 } from './localDb/ipc/messages.js';
 
@@ -28,6 +30,7 @@ const persistence = createMessagePersistence({
   findVisibleToolUseMessageByAliases: (...args) => findVisibleToolUseMessageByAliases(...args),
   patchMessageAgentMetaWithResult: (...args) => patchMessageAgentMetaWithResult(...args),
   updateDbMessageContent: (...args) => updateDbMessageContent(...args),
+  reconcilePendingAsyncQuestionInDb: (...args) => reconcilePendingAsyncAskUserByRequestId(...args),
   materializeToolProcessMedia: (...args) => materializeToolProcessMedia(...args),
   onErrorPersisted(sessionId, persistId, ownerScope) {
     const ownerStamp = ownerScope ? ownerScope.ownerStamp : broadcastTap.getSafeDataOwnerPushStamp?.();
@@ -44,18 +47,24 @@ const persistence = createMessagePersistence({
   },
 });
 
+export function noteSessionClearBoundary(sessionId: string, clearedAt: string | number | null | undefined): boolean {
+  if (!persistence.noteSessionClearBoundary(sessionId, clearedAt)) return false;
+  orcaTeamRosterNotes.forgetLeadContext(sessionId);
+  return true;
+}
+
 export const {
   retryFailedWrites,
   hasFailedWrites,
   redactToolInputForUntrustedBoundary,
   getAssistantSamplingRuntimeId,
+  getPendingAssistantSamplingItemIds,
   flushAssistantSamplingMetadata,
   onAssistantSamplingAccepted,
   onAssistantAttemptFailure,
   clearSessionThinkingSnapshots,
   getSessionThinkingSnapshots,
   getSessionTextSnapshot,
-  noteSessionClearBoundary,
   backgroundTurnPredatesSessionClear,
   noteSessionAgentKind,
   getSessionDbAgentKind,
@@ -77,6 +86,7 @@ export const {
   preserveTurnPersistStateForBackground,
   onToolUseEvent,
   persistAcpPlanTerminal,
+  markPiToolResultsUnconfirmed,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   prepareSyntheticToolEventForBroadcast,
@@ -86,9 +96,12 @@ export const {
   onToolResultFullEvent,
   onInteractionMessage,
   onInteractionResolved,
+  reconcileAsyncQuestionNotPending,
+  pendingAsyncQuestionPersistId,
   flushOrphanToolResults,
   resetTurnPersistState,
   onStandaloneTextEvent,
+  onEngineUserMessage,
   onAssistantTextEvent,
   promotePluginProgress,
   flushAssistantBlock,
@@ -97,6 +110,7 @@ export const {
   releaseReservedTurnErrorPersistId,
   whenTurnErrorPersisted,
   onTurnErrorEvent,
+  recordStartupError,
   captureDeferredTurnError,
   persistDeferredTurnError,
   clearCodexPlanRowsForSession,

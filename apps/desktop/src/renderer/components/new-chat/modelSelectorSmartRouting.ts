@@ -24,7 +24,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups';
-import { isPluginEngineEffort } from '../../../shared/pluginEngines';
+import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import {
   buildModelGroupPickerRows,
   isModelGroupSelected,
@@ -379,6 +379,13 @@ export function resolveModelSelectorTriggerRouting(
 
   const pendingRoute = modelGroups?.managedMeta?.pendingSwitch === true;
   const supersededRoute = pendingRoute && input.pendingSelection;
+  const pendingLocalSourceRoute = pendingRoute
+    && modelGroups?.managedMeta?.isSourceRoute === true
+    && !modelGroups?.active?.deviceId
+    ? modelGroups.config.routes.find((route) => route.id === modelGroups.managedMeta?.selection.id)
+    : undefined;
+  const pendingSourceRouteUnavailable = !!pendingLocalSourceRoute
+    && !pendingLocalSourceRoute.candidates.some((candidate) => !candidate.off);
   const activeManagedRouteName = pendingRoute ? null : modelGroups?.managedMeta?.routeName ?? null;
   const isManagedCustomRoute = !!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute;
   const activeRouteBadgeName = supersededRoute ? null : activeSourceRouteName
@@ -403,7 +410,7 @@ export function resolveModelSelectorTriggerRouting(
 
   const shownModelGroupRow =
     supersededRoute ? null
-    : pendingRoute ? (modelGroups?.active?.deviceId && !activeModelGroupDevice ? null : activeModelGroupRow) ?? {
+    : pendingRoute ? (pendingSourceRouteUnavailable || (modelGroups?.active?.deviceId && !activeModelGroupDevice) ? null : activeModelGroupRow) ?? {
         selection: modelGroups!.managedMeta!.selection,
         name: modelGroups!.managedMeta!.routeName,
         hint: '',
@@ -496,7 +503,11 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         (homeSourceRouteConfig?.sourceRoutes ?? [])
           .filter((route) => !route.hidden)
           .flatMap((route) =>
-            route.sources.flatMap((source) => (!source.off && source.agentDeviceId ? [source.agentDeviceId] : [])),
+            route.sources.flatMap((source) => (
+              !source.off && source.agentDeviceId && !pluginEngineKeyFromProviderId(source.providerId)
+                ? [source.agentDeviceId]
+                : []
+            )),
           ),
       ),
     ],
@@ -572,6 +583,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       || sourceRoutePluginEngines.shownAs(null, effectiveModelGroupsActive.id) !== null);
 
   const attachSourceRoute = modelGroupsProp?.onAttach;
+  const attachSourceModel = modelGroupsProp?.onAttachSourceModel;
   const pickMerged = modelGroupsProp?.onPickMerged;
 
   const customRouteActive =
@@ -579,6 +591,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     || (!!effectiveModelGroupsActive && !!modelGroupsProp?.active && !activeSourceRoute && !modelGroupsProp.managedMeta?.isSourceRoute);
   const pendingManagedRoute = modelGroupsProp?.managedMeta?.pendingSwitch === true && !pendingSelection;
   const deferredManagedEffort = pendingManagedRoute ? modelGroupsProp?.managedMeta?.deferredEffort : undefined;
+  const deferredManagedFastMode = pendingManagedRoute ? modelGroupsProp?.managedMeta?.deferredFastMode : undefined;
   const pendingSourceRouteAgent = useMemo<AgentKind | null>(() => {
     if (!pendingManagedRoute || !modelGroupsProp?.managedMeta?.isSourceRoute || !isSourceRouteProviderId(currentProviderId)) {
       return null;
@@ -605,6 +618,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           providerId: pendingProviderId,
           modelId: pendingModelId,
           ...(isPluginEngineEffort(deferredManagedEffort) ? { effort: deferredManagedEffort } : {}),
+          ...(deferredManagedFastMode ? { fastMode: deferredManagedFastMode } : {}),
         };
       }
       return mapSelection(pluginEngines.active);
@@ -621,7 +635,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         return invokeMergedRoutePick(
           pickMerged,
           hit.route.id,
-          selection.effort ? { effort: selection.effort, taskEffort: true } : {},
+          buildMergedPickContext(selection.effort, selection.fastMode, true),
         );
       }
       const activeEngineMatchesHitRoute =
@@ -650,7 +664,9 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           modelId: currentActive.modelId,
           ...(currentActive.deviceId ? { deviceId: currentActive.deviceId } : { deviceId: undefined }),
         });
-        return applyDraftRouteTaskEffort(applied, selection.effort, routeTaskEffortOnChange);
+        const speedOnly = selection.effort === currentActive.effort
+          && (selection.fastMode ?? false) !== (currentActive.fastMode ?? false);
+        return applyDraftRouteTaskEffort(applied, speedOnly ? undefined : selection.effort, routeTaskEffortOnChange);
       }
       const concreteSelection = {
         ...selection,
@@ -682,6 +698,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     activeSourceRoute,
     pendingManagedRoute,
     deferredManagedEffort,
+    deferredManagedFastMode,
   ]);
 
   const resolveStoredProviderAlias = useCallback(
@@ -728,9 +745,11 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
             ? { agentDevice: { deviceId: location, name: deviceDisplayName(location, undefined, remoteAgent?.devices ?? []) } }
             : {}),
         });
-        return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
+        return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceModel
+          ? (route) => attachSourceModel(route, selection)
+          : attachSourceRoute);
       }),
-    [onUnifiedSelectProp, sourceRoutes, attachSourceRoute, pickMerged, remoteAgent?.devices],
+    [onUnifiedSelectProp, sourceRoutes, attachSourceRoute, attachSourceModel, pickMerged, remoteAgent?.devices],
   );
 
   const checkSourceRouteVisibility = useCallback(

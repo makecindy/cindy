@@ -1,8 +1,10 @@
-import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current';
+import type { DbClient } from './client/DbClient';
 import { listInterruptedPendingRows, type InterruptedBotTaskLink } from './sessionActiveTurn';
 import { messages } from './schema';
+import { interruptedAskCardState, isBlockingAskUserToolName, type InterruptedAwaitingAnswer } from '../../shared/interruptedTurn';
 
 export interface InterruptedTurnToolUse {
   toolName: string;
@@ -29,12 +31,95 @@ function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
   }
 }
 
+function parseJsonRecord(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readAskResolvedAt(agentMeta: string | null): number | null {
+  const review = parseJsonRecord(agentMeta).autoReviewUserText;
+  const acceptedAt = review && typeof review === 'object' ? (review as Record<string, unknown>).acceptedAt : null;
+  return typeof acceptedAt === 'number' ? acceptedAt : null;
+}
+
+async function hasAgentWorkAfter(db: DbClient['drizzle'], sessionId: string, after: number): Promise<boolean> {
+  const rows = await db
+    .select({ role: messages.role, content: messages.content })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        isNull(messages.rewindAt),
+        gt(messages.createdAt, after),
+        inArray(messages.role, ['assistant', 'thinking', 'tool_use', 'ask_user', 'plan_review']),
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(4);
+  return rows.some((row) => row.role !== 'tool_use'
+    || !isBlockingAskUserToolName(parseJsonRecord(row.content).toolName));
+}
+
+export async function findInterruptedAwaitingAnswerCards(
+  rows: readonly { sessionId: string; startedAt: number }[],
+  client?: DbClient,
+): Promise<Map<string, string>> {
+  if (rows.length === 0) return new Map();
+  const db = (client ?? getDbClient()).drizzle;
+  const isBlockingAskCard = sql`CASE WHEN json_valid(${messages.content}) THEN
+    COALESCE(json_extract(${messages.content}, '$.delivery') <> 'async', 1)
+    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'async-question:*', 1)
+    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
+    ELSE 0 END`;
+  const matches = await Promise.all(
+    rows.map(async ({ sessionId, startedAt }) => {
+      const [card] = await db
+        .select({ clientId: messages.clientId, content: messages.content, agentMeta: messages.agentMeta })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            isNull(messages.rewindAt),
+            gte(messages.createdAt, startedAt),
+            eq(messages.role, 'ask_user'),
+            isBlockingAskCard,
+          ),
+        )
+        .orderBy(desc(messages.createdAt), desc(messageRowid))
+        .limit(1);
+      if (!card) return null;
+      const state = interruptedAskCardState(parseJsonRecord(card.content));
+      if (state === 'settled') return null;
+      if (state === 'open') return [sessionId, card.clientId] as const;
+      const resolvedAt = readAskResolvedAt(card.agentMeta);
+      if (resolvedAt !== null && (await hasAgentWorkAfter(db, sessionId, resolvedAt))) return null;
+      return [sessionId, card.clientId] as const;
+    }),
+  );
+  return new Map(matches.filter((match) => match !== null));
+}
+
+export async function listInterruptedAwaitingAnswer(client: DbClient): Promise<InterruptedAwaitingAnswer[]> {
+  const rows = await listInterruptedPendingRows({ client, includeBotTasks: true });
+  const cards = await findInterruptedAwaitingAnswerCards(rows, client);
+  return Array.from(cards, ([sessionId, askClientId]) => ({ sessionId, askClientId }));
+}
+
 export async function listInterruptedResumeCandidateRows(
   canResumeBotTask: (task: InterruptedBotTaskLink) => boolean,
+  includeNonBotTasks = true,
 ): Promise<InterruptedResumeCandidateRow[]> {
-  const pending = (await listInterruptedPendingRows({ includeBotTasks: true })).filter(
-    (row) => !row.botTask || canResumeBotTask(row.botTask),
+  const interrupted = (await listInterruptedPendingRows({ includeBotTasks: true })).filter(
+    (row) => row.botTask ? canResumeBotTask(row.botTask) : includeNonBotTasks,
   );
+  if (interrupted.length === 0) return [];
+  const awaitingAnswer = await findInterruptedAwaitingAnswerCards(interrupted);
+  const pending = interrupted.filter((row) => !awaitingAnswer.has(row.sessionId));
   if (pending.length === 0) return [];
   const db = getDbClient().drizzle;
   return Promise.all(

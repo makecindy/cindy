@@ -14,6 +14,7 @@ import {
   parseMultiboxAddResult,
   shouldUseMultibox,
 } from './multibox';
+import { applyWorktreeSparseProfile, requireWorktreeSparseProfile, type ResolvedWorktreeSparseProfile } from './sparseProfiles';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { applyWorktreeIncludeFile } from './includePatternsEngine';
 import { pathKey } from './liveSessionRefs';
@@ -26,15 +27,19 @@ import {
   originBranchRef,
   parseManagedWorktreePath,
   type ParsedManagedPath,
+  type WorktreeRestoreFailureReason,
 } from './restorePlanCore';
 import * as store from './worktreeStore';
-import { createLogger } from '../logger';
+import { createLogger, maskPath } from '../logger';
+import { describeErrorChain } from '../utils/errorChain';
 
+import type { RecordedWorktreeRestoreResult } from './restoreRecoveryCore';
 import type { WorktreeMeta } from './types';
 
 const log = createLogger('worktreeRestore');
 
 interface RestoredWorktreeExtras {
+  sparseProfile?: string;
   multibox?: boolean;
   multiboxEnv?: Record<string, string>;
   multiboxWarnings?: string[];
@@ -49,7 +54,7 @@ function pendingExtrasKey(sessionId: string, worktreePath: string, owner: string
 export interface WorktreeRestoreResult {
   ok: boolean;
   snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error';
+  reason?: 'gone' | 'no-worktree' | WorktreeRestoreFailureReason;
   detail?: string;
 }
 
@@ -83,9 +88,28 @@ async function addRestoredWorktree(
   branch: string,
   snapshot: string | undefined,
   assertWritable: () => void,
+  sparseProfile?: ResolvedWorktreeSparseProfile,
 ): Promise<RestoredWorktreeExtras> {
   assertWritable();
   await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
+  if (sparseProfile) {
+    const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', '--no-checkout', worktreePath, branch];
+    try {
+      assertWritable();
+      await gitExec(addArgs, baseRepo);
+    } catch (err) {
+      if (!(err instanceof GitExecError) || !/filename too long|core\.longpaths/i.test(err.stderr)) {
+        throw err;
+      }
+      assertWritable();
+      await gitExec(['config', '--global', 'core.longpaths', 'true']);
+      assertWritable();
+      await gitExec(addArgs, baseRepo);
+    }
+    assertWritable();
+    await applyWorktreeSparseProfile(worktreePath, sparseProfile);
+    return { sparseProfile: sparseProfile.id };
+  }
   if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
     const { stdout } = await withMultiboxHeavyOpQueue(
       () => {
@@ -167,6 +191,7 @@ function restoredWorktreeMeta(
     branch,
     sourceBranch: branch,
     createdAt: new Date().toISOString(),
+    ...(extras?.sparseProfile ? { sparseProfile: extras.sparseProfile } : {}),
     ...(extras?.multibox ? { multibox: true } : {}),
     ...(extras?.multiboxEnv ? { multiboxEnv: extras.multiboxEnv } : {}),
     ...(extras?.multiboxWarnings?.length ? { multiboxWarnings: extras.multiboxWarnings } : {}),
@@ -205,7 +230,7 @@ async function finishRestoredWorktree(
 
 export async function restoreWorktreeFromPlan(
   sessionId: string, plan: Awaited<ReturnType<typeof getWorktreeRestorePlan>>,
-  restoreRecordedWorktree: (sessionId: string, worktreePath: string) => Promise<boolean | null>,
+  restoreRecordedWorktree: (sessionId: string, worktreePath: string) => Promise<RecordedWorktreeRestoreResult>,
   owner = '',
   assertWritable: () => void = () => {},
 ): Promise<WorktreeRestoreResult & { rebuilt?: true }> {
@@ -213,14 +238,19 @@ export async function restoreWorktreeFromPlan(
   if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);
-      if (restored !== null) {
-        return {
-          ok: restored,
-          snapshotApplied: restored,
-          ...(restored ? (status.state === 'restorable' ? { rebuilt: true } : {}) : { reason: 'git-error' as const }),
-        };
+      if (restored === 'references-unverified' || restored === 'in-use') {
+        log.warn(`[restore] recorded worktree restore paused for ${maskPath(status.worktreePath)}: ${restored}`);
+        return { ok: false, snapshotApplied: false, reason: restored };
+      }
+      if (restored === false) {
+        log.warn(`[restore] recorded worktree restore refused for ${maskPath(status.worktreePath)}: saved state no longer matches`);
+        return { ok: false, snapshotApplied: false, reason: 'state-changed' };
+      }
+      if (restored === true) {
+        return { ok: true, snapshotApplied: true, ...(status.state === 'restorable' ? { rebuilt: true } : {}) };
       }
     } catch (error) {
+      log.warn(`[restore] recorded worktree restore failed for ${maskPath(status.worktreePath)}:`, describeErrorChain(error));
       return { ok: false, reason: 'git-error', detail: error instanceof Error ? error.message : String(error) };
     }
   }
@@ -272,11 +302,21 @@ export async function restoreWorktreeFromPlan(
   let snapshotApplied: boolean;
 
   try {
+    const sparseProfile = plan.sparseProfile === undefined
+      ? undefined
+      : await requireWorktreeSparseProfile(parsed.baseRepo, plan.sparseProfile);
     assertWritable();
     await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
     await ensureLocalBranchForRestore(parsed.baseRepo, branch, assertWritable);
     const pending = await findPendingSnapshot({ getRestorableSnapshotSha, getRestorableAutoStashSha }, parsed.baseRepo, sessionId, parsed.name);
-    const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha, assertWritable);
+    const restoredExtras = await addRestoredWorktree(
+      parsed.baseRepo,
+      status.worktreePath,
+      branch,
+      pending?.sha,
+      assertWritable,
+      sparseProfile,
+    );
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath, owner);
     snapshotApplied = await applyPendingSnapshot(
       parsed.baseRepo,
@@ -286,7 +326,12 @@ export async function restoreWorktreeFromPlan(
       assertWritable,
     );
     if (!snapshotApplied) {
-      if (restoredExtras.multibox || restoredExtras.multiboxEnv || restoredExtras.multiboxWarnings?.length) {
+      if (
+        restoredExtras.sparseProfile
+        || restoredExtras.multibox
+        || restoredExtras.multiboxEnv
+        || restoredExtras.multiboxWarnings?.length
+      ) {
         pendingRestoredExtras.set(extrasKey, restoredExtras);
       } else {
         pendingRestoredExtras.delete(extrasKey);

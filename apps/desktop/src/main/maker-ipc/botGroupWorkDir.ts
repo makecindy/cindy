@@ -191,9 +191,12 @@ export function createBotGroupWorkDir(deps: BotGroupWorkDirDeps) {
       .map(([file]) => file);
   };
 
-  const trashGroupFolder = async (groupId: string): Promise<void> => {
+  const trashGroupFolder = async (groupId: string, assertWritable?: () => void): Promise<void> => {
     const groupRoot = path.dirname(botGroupFolderPath(deps.ownerRoot(), groupId));
-    if (await isDirectory(groupRoot)) await deps.trashItem(groupRoot);
+    if (await isDirectory(groupRoot)) {
+      assertWritable?.();
+      await deps.trashItem(groupRoot);
+    }
   };
 
   return { prepare, snapshot, changedFiles, trashGroupFolder };

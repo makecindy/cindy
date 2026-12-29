@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveMobileE2eProfile } from './mobile-e2e-profile.mjs';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
 import {
   clearMetroOwner,
   gitSourceIdentity,
@@ -76,7 +77,9 @@ const flows = resolveFlows({
 const configuredMockHostScenario = options.mockHostScenario
   ?? process.env.XDT_MOBILE_E2E_MOCK_SCENARIO;
 const mockHostScenario = configuredMockHostScenario
-  ?? defaultMockHostScenarioForSuite(flowSuite);
+  ?? (flows.length === 1 && ['session_list_controls.yaml', 'visual_session_list_controls.yaml', 'visual_session_states.yaml', 'visual_session_queue.yaml'].includes(flows[0])
+    ? 'visual'
+    : defaultMockHostScenarioForSuite(flowSuite));
 const mockHostRealDb = options.mockHostRealDb ?? process.env.XDT_MOBILE_E2E_REAL_DB_PATH;
 const probeDeviceId = options.probeDeviceId ?? process.env.XDT_MOBILE_E2E_PROBE_DEVICE_ID ?? 'mobile-e2e-probe';
 const mockHostDeviceId = options.mockHostDeviceId ?? process.env.XDT_MOBILE_E2E_HOST_DEVICE_ID ?? 'mobile-e2e-host';
@@ -508,13 +511,17 @@ async function waitForText(url, options = {}) {
 }
 
 function startServerProcess() {
-  const child = spawn(pnpmBin(), ['dev:server'], {
+  const invocation = pnpmInvocation(['dev:server']);
+  const child = spawn(invocation.command, invocation.args, {
     cwd: repoRoot,
     env: {
       ...process.env,
       XDT_DEV_AUTH_ENABLED: process.env.XDT_DEV_AUTH_ENABLED ?? '1',
       REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:6379',
+      ...invocation.env,
     },
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -584,7 +591,8 @@ async function startExpoProcess(url) {
   }
 
   const sourceIdentity = gitSourceIdentity(repoRoot);
-  const child = spawn(pnpmBin(), ['start', '--', '--host', expoServer.startHost, '--port', expoServer.port], {
+  const invocation = pnpmInvocation(['start', '--', '--host', expoServer.startHost, '--port', expoServer.port]);
+  const child = spawn(invocation.command, invocation.args, {
     cwd: mobileRoot,
     env: {
       ...process.env,
@@ -600,7 +608,10 @@ async function startExpoProcess(url) {
       } : {}),
       XDT_MOBILE_E2E_API_BASE_URL: apiBase,
       XDT_MOBILE_E2E_DEVICE_LINK_API_BASE_URL: deviceLinkApiBase,
+      ...invocation.env,
     },
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -803,8 +814,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function pnpmBin() {
-  return process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+function pnpmInvocation(args) {
+  return resolvePnpmInvocation(args, {
+    npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+  });
 }
 
 function sanitizeTestIdSegment(value) {

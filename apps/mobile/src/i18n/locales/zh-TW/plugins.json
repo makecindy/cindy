@@ -102,6 +102,7 @@
   "computerAuthorization": "需要電腦上的回呼",
   "oauthUpdateRequired": "請更新此手機上的 Cindy，以完成瀏覽器授權。",
   "computerAuthorizationHint": "此帳號連接方式使用電腦本機回呼。請使用此卡片的電腦入口完成連接，再回到這裡查看狀態。",
+  "authorizationDisconnected": "與電腦的連線中斷，無法確認授權結果。請重新連線後再試。",
   "authorizationCheckHint": "請查看此設定步驟的狀態；未確認的操作不會自動重送。",
   "connectionHost": "連接地址（HTTPS 網域）",
   "connectionToken": "連接金鑰",
@@ -127,6 +128,9 @@
   "automationBoundModelSelectionUnsupported": "這台裝置暫不支援覆寫已繫結任務的模型、供應商或推理設定",
   "automationUnconfirmed": "儲存結果尚未確認。請在電腦上查看自動化清單；此處不會重複建立。",
   "returnToPlugin": "返回插件",
+  "minimizePlay": "收起，回到對話",
+  "resumePlay": "繼續玩 · {{title}}",
+  "endPlay": "結束試玩",
   "computerPreview": "來自電腦的網頁預覽",
   "previewFailed": "預覽載入失敗，請檢查電腦連線和網頁服務。",
   "unsupportedOperation": "目前版本不支援此操作。請在電腦上的插件詳情中查看可用操作。",
@@ -148,6 +152,10 @@
     "computerSettings": "請在電腦端 Cindy 的「插件」中開啟此插件詳情，完成設定。",
     "computerSettingsTitle": "需在電腦上完成設定",
     "runtimeIssue": "插件上次執行異常，可重新開啟或在任務中重試。",
+    "accountReconnect": {
+      "here": "請在「{{device}}」的 Cindy 中開啟此插件重新連線，也可以稍後重試。",
+      "source": "此帳號由另一個插件提供。請在「{{device}}」的 Cindy 中到那個插件裡重新連線，也可以稍後重試。"
+    },
     "runtimeFused": "插件多次停止。關閉後重新啟用，再試一次。",
     "status": {
       "offline": "電腦未連線，連線後可使用插件。",
@@ -187,6 +195,8 @@
   "mailAttaching": "正在新增附件…",
   "mailAttachFailed": "無法新增附件，請檢查連線後重試。",
   "mailAttachTooLarge": "單個郵件附件不能超過 16 MB。",
+  "mailBodyTooLong": "內文超出長度上限，請刪減後再傳送。",
+  "mailBodyInvalidCharacter": "內文包含不支援的控制字元，請移除後再傳送。",
   "mailRemoveAttachment": "移除 {{name}}",
   "management": {
     "checkResult": "核實結果",
@@ -293,6 +303,7 @@
       "networkSecretGhCliDetail": "主機按需讀取本機 gh 登入令牌，並且只注入 GitHub API 請求；插件程式碼無法讀取或儲存令牌。若 gh 不可用，可在插件設定中填入備用 Personal Access Token。",
       "networkSecretOrganizationIdentity": "將使用你的 Cindy 企業身分作為憑證「{{name}}」",
       "networkSecretOrganizationIdentityDetail": "Cindy 會按需簽發短時身分斷言，僅由主機傳送給明確列出的服務網域；插件程式碼無法讀取或儲存令牌。",
+      "networkSecretPublicIdentity": "使用 Cindy 身分：向插件後端提供此插件專屬的固定 ID（不含電子郵件、手機號碼等聯絡方式）",
       "networkSecretOauth": "將引導你在 {{host}} 完成 OAuth 授權({{name}})",
       "networkSecretOauthDetail": "授權流程與全部令牌由主機代管，插件程式碼無法讀取；客戶端憑證由你在本插件詳情頁自填。下方為其申請的權限範圍(scopes)原文，請確認後再放行。",
       "networkConnections": "可連線你新增的 {{label}}",
@@ -364,6 +375,7 @@
       "resultUnknown": "結果待確認",
       "writeFailed": "設定操作未完成",
       "readFailed": "設定讀取失敗",
+      "accountReconnect": "帳號可能需要重新連線",
       "managementFailed": "操作失敗",
       "confirmation": "確認插件權限"
     },
@@ -426,11 +438,11 @@
     "draft": "草稿"
   },
   "taskArchive": {
-    "now": "立即封存",
-    "pending": "離開此任務後將自動封存",
+    "now": "立即歸檔",
+    "pending": "離開此任務後將自動歸檔",
     "cancel": "取消",
-    "cancelled": "本次不會自動封存",
-    "archived": "已封存「{{title}}」",
+    "cancelled": "本次不會自動歸檔",
+    "archived": "已歸檔「{{title}}」",
     "undo": "撤銷"
   },
   "market": {

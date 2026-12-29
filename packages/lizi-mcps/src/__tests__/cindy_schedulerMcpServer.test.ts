@@ -14,6 +14,7 @@ import type { ScheduleStorage } from '@cindy/maker-scheduler';
 import type { FireContext, ScheduleRunner } from '@cindy/maker-scheduler';
 
 import { createSchedulerMcpServer } from '../cindy_schedulerMcpServer.js';
+import { createLiziMcpProviders } from '../providers.js';
 import { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import { registerScheduleDeleteTool } from '../scheduler/delete.js';
 import { registerScheduleNotifyCurrentRunTool } from '../scheduler/notifyCurrentRun.js';
@@ -267,6 +268,9 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       const created = await call('schedule_create', { ...baseCreate }) as Schedule;
       const id = created.id;
       expect(await call('schedule_list')).toEqual([created]);
+      const optedIn = await call('schedule_list', { limit: 1 });
+      expect(optedIn).toMatchObject([{ id, promptChars: created.prompt.length }]);
+      expect((optedIn as Schedule[])[0]).not.toHaveProperty('prompt');
       expect(await call('schedule_update', { id, name: 'updated' })).toMatchObject({ id, name: 'updated' });
       expect(await call('schedule_pause', { id })).toMatchObject({ id, status: 'paused' });
       expect(await call('schedule_resume', { id })).toMatchObject({ id, status: 'active' });
@@ -421,7 +425,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     }
   });
 
-  it('call_tool(schedule_create) creates a schedule and call_tool(schedule_list) returns it (same payload as scheduler.list)', async () => {
+  it('call_tool(schedule_create) creates a schedule and schedule_list with compact=false returns it (same payload as scheduler.list)', async () => {
     const created = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_create', args: baseCreate as unknown as Record<string, unknown> },
@@ -441,7 +445,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
 
     const listed = await h.client.callTool({
       name: 'call_tool',
-      arguments: { name: 'schedule_list', args: {} },
+      arguments: { name: 'schedule_list', args: { compact: false } },
     });
     const listedEnv = parseToolResult(listed as { content: unknown[]; isError?: boolean }).envelope;
     if (!listedEnv.ok) throw new Error('unreachable');
@@ -477,6 +481,87 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     }
 
     await h.cleanup();
+  });
+
+  it('bounds the default page, walks tied timestamps exactly once and recovers the complete schedule by id', async () => {
+    try {
+      const prompt = '构造的长提示词'.repeat(220);
+      const first = await h.scheduler.create({ ...baseCreate, prompt, manual: true });
+      for (let i = 303; i >= 0; i--) {
+        await h.storage.insert({ ...first, id: `row-${i}`, name: '长'.repeat(1000), workingDir: 'x'.repeat(5000) });
+      }
+      const ids: string[] = [];
+      let offset = 0;
+      do {
+        const result = await h.client.callTool({ name: 'call_tool', arguments: {
+          name: 'schedule_list', args: offset ? { offset } : {},
+        } });
+        const text = (result.content as Array<{ text: string }>)[0].text;
+        expect(text.length).toBeLessThan(16000);
+        expect(text).not.toContain(prompt);
+        const { data, page } = JSON.parse(text);
+        expect(page).toMatchObject({ total: 305, offset, limit: 10, compact: true });
+        expect(data).toHaveLength(Math.min(10, 305 - offset));
+        for (const row of data) {
+          ids.push(row.id);
+          expect(row.promptChars).toBe(prompt.length);
+          if (row.id !== first.id) expect(row.truncatedFields).toEqual(['name', 'workingDir']);
+        }
+        expect(page.hasMore).toBe(ids.length < 305);
+        expect(page.nextOffset).toBe(page.hasMore ? ids.length : null);
+        offset = page.nextOffset;
+      } while (offset);
+      expect(ids).toEqual([...h.storage.schedules.keys()].sort((a, b) => a.localeCompare(b)));
+      const detail = await h.hostTools.call('schedule_get', { id: ids[0] });
+      expect(parseToolResult(detail).envelope).toMatchObject({ ok: true, data: { id: ids[0], prompt } });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('filters before slicing, handles past-end offsets and rejects invalid page bounds', async () => {
+    try {
+      const seed = await h.scheduler.create({ ...baseCreate, manual: true });
+      for (const id of ['a', 'b', 'c']) {
+        await h.storage.insert({ ...seed, id, status: 'paused', targetSessionId: 'target', prompt: 'Match ' + id });
+      }
+      const args = { targetSessionId: 'target', status: 'paused', query: 'MATCH', offset: 1, limit: 1 };
+      const read = async (params: Record<string, unknown>) =>
+        parseToolResult(await h.hostTools.call('schedule_list', params)).envelope;
+      expect(await read(args)).toMatchObject({ data: [{ id: 'b' }], page: { total: 3, hasMore: true, nextOffset: 2 } });
+      expect(await read({ ...args, offset: 4 })).toMatchObject({ data: [], page: { total: 3, hasMore: false, nextOffset: null } });
+      for (const invalid of [{ limit: 0 }, { limit: 51 }, { offset: -1 }, { offset: 0.5 }]) {
+        expect(await read(invalid)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('preserves model selection warnings in compact lists and omits cleared warnings', async () => {
+    try {
+      const schedule = await h.scheduler.create(baseCreate);
+      const warning = 'Clear the model override to use the ACP companion model.';
+      await h.storage.update(schedule.id, { modelSelectionWarning: warning });
+      for (const expectedWarning of [warning, undefined]) {
+        for (const compact of [false, true]) {
+          const result = await h.client.callTool({ name: 'call_tool', arguments: {
+            name: 'schedule_list', args: { compact },
+          } });
+          const { envelope } = parseToolResult(result as { content: unknown[] });
+          if (!envelope.ok) throw new Error('schedule_list failed');
+          const rows = envelope.data as Array<Record<string, unknown>>;
+          expect(rows).toHaveLength(1);
+          expect(rows[0].id).toBe(schedule.id);
+          if (expectedWarning) expect(rows[0].modelSelectionWarning).toBe(expectedWarning);
+          else expect(rows[0]).not.toHaveProperty('modelSelectionWarning');
+          if (compact) expect(rows[0]).not.toHaveProperty('prompt');
+        }
+        await h.storage.update(schedule.id, { modelSelectionWarning: undefined });
+      }
+    } finally {
+      await h.cleanup();
+    }
   });
 
   it('saves the creating task project independently of the requested checkout', async () => {
@@ -1435,8 +1520,6 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     try {
       const sched = await scheduler.create({
         name: 'silent-real-test',
-        kind: 'cron',
-        useWorktree: false,
         prompt: 'check',
         kind: 'cron',
         cronExpr: '*/5 * * * *',
@@ -1564,7 +1647,13 @@ describe('Webhook 触发需要可用的接收方', () => {
 });
 
 describe('schedule_create — bindToCurrentSession', () => {
-  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
+  function setup(
+    sessionId?: string,
+    withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin'],
+    vendorOptions?: LiziMcpSessionContext['vendorOptions'],
+    isWechatCaller?: SchedulerMcpDeps['isWechatCaller'],
+    sessionInstanceId?: string,
+  ) {
     const created: { input?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       create: (input: { targetSessionId?: string }) => {
@@ -1577,10 +1666,12 @@ describe('schedule_create — bindToCurrentSession', () => {
       agentKind: 'claude-code',
       workingDir: '/x',
       sessionId,
+      ...(sessionInstanceId ? { sessionInstanceId } : {}),
+      ...(vendorOptions ? { vendorOptions } : {}),
     };
     registerScheduleCreateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
+      { getScheduler: () => fakeScheduler as never, withReplyOrigin, isWechatCaller },
       () => sessionCtx,
     );
     return { created, registry };
@@ -1601,6 +1692,13 @@ describe('schedule_create — bindToCurrentSession', () => {
     return JSON.parse((res.content[0] as { text: string }).text) as {
       ok: boolean;
       code?: string;
+      data?: {
+        id?: string;
+        targetSessionId?: string;
+        wechatDeliveryNotice?: string;
+        groupNeedsConfirmation?: boolean;
+        groupDeliveryNotice?: string;
+      };
     };
   }
 
@@ -1612,6 +1710,117 @@ describe('schedule_create — bindToCurrentSession', () => {
     });
     expect(env.ok).toBe(true);
     expect(created.input?.targetSessionId).toBe('sess-current');
+  });
+
+  it('微信来源绑定当前会话创建成功时提示未配置自动回发微信且执行成功不能证明送达', async () => {
+    const { created, registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const env = await callCreate(registry, { bindToCurrentSession: true });
+    expect(env.ok).toBe(true);
+    expect(created.input?.targetSessionId).toBe('sess-current');
+    expect(env.data?.id).toBe('new-sched');
+    expect(env.data?.targetSessionId).toBe('sess-current');
+    expect(env.data?.wechatDeliveryNotice).toContain('绑定当前会话');
+    expect(env.data?.wechatDeliveryNotice).toContain('只在应用内回复');
+    expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(env.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
+  });
+
+  it('普通来源绑定当前会话创建成功时结果不变', async () => {
+    const { registry } = setup('sess-current');
+    const env = await callCreate(registry, { bindToCurrentSession: true });
+    expect(env.ok).toBe(true);
+    expect(env.data).not.toHaveProperty('wechatDeliveryNotice');
+  });
+
+  it('微信来源未绑定当前会话创建成功时不追加提示', async () => {
+    const { registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const env = await callCreate(registry, {});
+    expect(env.ok).toBe(true);
+    expect(env.data).not.toHaveProperty('wechatDeliveryNotice');
+    const explicitOther = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const otherEnv = await callCreate(explicitOther.registry, { targetSessionId: 'sess-other' });
+    expect(otherEnv.ok).toBe(true);
+    expect(otherEnv.data).not.toHaveProperty('wechatDeliveryNotice');
+  });
+
+  it('微信来源绑定当前会话且需群确认时同时保留两项提示', async () => {
+    const { registry } = setup('sess-current', undefined, { source: 'wechat', wechatPeerId: 'peer-1' });
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const env = await callCreate(registry, {
+      bindToCurrentSession: true,
+      groupDelivery: { groupId },
+    });
+    expect(env.ok).toBe(true);
+    expect(env.data?.groupNeedsConfirmation).toBe(true);
+    expect(env.data?.groupDeliveryNotice).toContain('发到群聊前仍需确认');
+    expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(env.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
+  });
+
+  it('无 vendorOptions 但 isWechatCaller 返回 true 时绑定当前会话同样提示未自动回发微信', async () => {
+    const isWechatCaller = vi.fn(() => true);
+    const { registry } = setup('sess-canonical', undefined, undefined, isWechatCaller, 'inst-1');
+    const env = await callCreate(registry, { bindToCurrentSession: true });
+    expect(env.ok).toBe(true);
+    expect(isWechatCaller).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-canonical',
+      sessionInstanceId: 'inst-1',
+    }));
+    expect(env.data?.wechatDeliveryNotice).toContain('绑定当前会话');
+    expect(env.data?.wechatDeliveryNotice).toContain('只在应用内回复');
+    expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(env.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
+
+    const nonWechat = setup('sess-canonical', undefined, undefined, () => false, 'inst-1');
+    const nonEnv = await callCreate(nonWechat.registry, { bindToCurrentSession: true });
+    expect(nonEnv.ok).toBe(true);
+    expect(nonEnv.data).not.toHaveProperty('wechatDeliveryNotice');
+
+    const unbound = setup('sess-canonical', undefined, undefined, () => true, 'inst-1');
+    const unboundEnv = await callCreate(unbound.registry, {});
+    expect(unboundEnv.ok).toBe(true);
+    expect(unboundEnv.data).not.toHaveProperty('wechatDeliveryNotice');
+  });
+
+  it('createLiziMcpProviders toClaudeSdkConfig forwards sessionInstanceId to isWechatCaller without getSessionContext', async () => {
+    const isWechatCaller = vi.fn((ctx: LiziMcpSessionContext) => ctx.sessionInstanceId === 'inst-sdk');
+    const provider = createLiziMcpProviders({
+      enabled: ['cindy_scheduler'],
+      scheduler: {
+        getScheduler: () => ({
+          create: (input: { targetSessionId?: string }) => ({ id: 'sdk-sched', ...input }),
+        }) as never,
+        isWechatCaller,
+      },
+    })[0]!;
+    const sdkCfg = provider.toClaudeSdkConfig({
+      agentKind: 'claude-code',
+      workingDir: '/x',
+      sessionId: 'sess-sdk',
+      sessionInstanceId: 'inst-sdk',
+    }) as { instance: ReturnType<typeof createSchedulerMcpServer> };
+    const client = new Client({ name: 'test-sdk', version: '0.0.0' });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    try {
+      await Promise.all([client.connect(clientTx), sdkCfg.instance.connect(serverTx)]);
+      const res = await client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_create', args: { ...baseArgs, bindToCurrentSession: true } },
+      });
+      const env = JSON.parse((res.content as Array<{ text: string }>)[0]!.text) as {
+        ok: boolean;
+        data?: { wechatDeliveryNotice?: string };
+      };
+      expect(env.ok).toBe(true);
+      expect(isWechatCaller).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'sess-sdk',
+        sessionInstanceId: 'inst-sdk',
+      }));
+      expect(env.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    } finally {
+      await client.close();
+      await sdkCfg.instance.close();
+    }
   });
 
   it('requires host provenance admission for the current task without stamping another task', async () => {
@@ -1736,6 +1945,30 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
     expect(plain.updated.patch?.workspaceKind).toBe('dialogue');
   });
 
+  it('targetSessionId: null 且无 workingDir 时归一化 workspaceKind 为 dialogue;有目录保留 project', async () => {
+    const noDir = setup({ targetSessionId: 'sess-1', workspaceKind: 'project', useWorktree: false });
+    const env1 = await callUpdate(noDir.registry, { targetSessionId: null });
+    expect(env1.ok).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(noDir.updated.patch ?? {}, 'targetSessionId')).toBe(true);
+    expect(noDir.updated.patch?.targetSessionId).toBeUndefined();
+    expect(noDir.updated.patch?.workspaceKind).toBe('dialogue');
+
+    const withDir = setup({
+      targetSessionId: 'sess-1',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      useWorktree: false,
+    });
+    const env2 = await callUpdate(withDir.registry, { targetSessionId: null });
+    expect(env2.ok).toBe(true);
+    expect(withDir.updated.patch?.workspaceKind).toBeUndefined();
+
+    const legacyUnbound = setup({ workspaceKind: 'project', useWorktree: false });
+    const env3 = await callUpdate(legacyUnbound.registry, { prompt: 'refresh prompt' });
+    expect(env3.ok).toBe(true);
+    expect(legacyUnbound.updated.patch?.workspaceKind).toBe('dialogue');
+  });
+
   it('省略 model / providerId → patch 不带 key(真 partial);非法 effort 仍被拒', async () => {
     const { updated, registry } = setup({ model: 'gpt-6-astra', providerId: 'openai' });
     const env = await callUpdate(registry, { prompt: 'only prompt' });
@@ -1789,28 +2022,45 @@ describe('schedule_update — partial 语义的 JSON 边界翻译', () => {
 });
 
 describe('schedule_update — bindToCurrentSession', () => {
-  function setup(sessionId?: string, withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin']) {
+  function setup(
+    sessionId?: string,
+    withReplyOrigin?: SchedulerMcpDeps['withReplyOrigin'],
+    options?: {
+      vendorOptions?: LiziMcpSessionContext['vendorOptions'];
+      isWechatCaller?: SchedulerMcpDeps['isWechatCaller'];
+      sessionInstanceId?: string;
+      existingTargetSessionId?: string;
+    },
+  ) {
     const updated: { id?: string; patch?: { targetSessionId?: string } } = {};
     const fakeScheduler = {
       update: (id: string, patch: { targetSessionId?: string }) => {
         updated.id = id;
         updated.patch = patch;
-        return { id, ...patch };
+        const targetSessionId = Object.prototype.hasOwnProperty.call(patch, 'targetSessionId')
+          ? patch.targetSessionId
+          : options?.existingTargetSessionId;
+        return { id, ...patch, ...(targetSessionId !== undefined ? { targetSessionId } : {}) };
       },
       updateFromCurrent: async (
         id: string,
         buildPatch: (current: Schedule) => Promise<{ targetSessionId?: string }>,
-      ) => fakeScheduler.update(id, await buildPatch({ id } as Schedule)),
+      ) => fakeScheduler.update(id, await buildPatch({
+        id,
+        ...(options?.existingTargetSessionId ? { targetSessionId: options.existingTargetSessionId } : {}),
+      } as Schedule)),
     };
     const registry = new SchedulerToolRegistry();
     const sessionCtx: LiziMcpSessionContext = {
       agentKind: 'claude-code',
       workingDir: '/x',
       sessionId,
+      ...(options?.sessionInstanceId ? { sessionInstanceId: options.sessionInstanceId } : {}),
+      ...(options?.vendorOptions ? { vendorOptions: options.vendorOptions } : {}),
     };
     registerScheduleUpdateTool(
       registry,
-      { getScheduler: () => fakeScheduler as never, withReplyOrigin },
+      { getScheduler: () => fakeScheduler as never, withReplyOrigin, isWechatCaller: options?.isWechatCaller },
       () => sessionCtx,
     );
     return { updated, registry };
@@ -1818,7 +2068,11 @@ describe('schedule_update — bindToCurrentSession', () => {
 
   async function callUpdate(registry: SchedulerToolRegistry, extra: Record<string, unknown>) {
     const res = await registry.call('schedule_update', { id: 'sch-1', ...extra });
-    return JSON.parse((res.content[0] as { text: string }).text) as { ok: boolean; code?: string };
+    return JSON.parse((res.content[0] as { text: string }).text) as {
+      ok: boolean;
+      code?: string;
+      data?: { targetSessionId?: string; wechatDeliveryNotice?: string };
+    };
   }
 
   it('bindToCurrentSession=true + ctx 有 sessionId → patch.targetSessionId 改绑当前会话(覆盖 agent 传的旧值)', async () => {
@@ -1846,6 +2100,46 @@ describe('schedule_update — bindToCurrentSession', () => {
     expect((await callUpdate(registry, { bindToCurrentSession: true })).ok).toBe(false);
     expect(updated.patch).toBeUndefined();
     expect(gate).toHaveBeenCalledWith('sess-current', expect.any(Function));
+  });
+
+  it('微信来源改绑当前会话或更新已绑定当前会话的计划时返回未自动回发微信提示', async () => {
+    const fromVendor = setup('sess-current', undefined, {
+      vendorOptions: { source: 'wechat', wechatPeerId: 'peer-1' },
+    });
+    const vendorEnv = await callUpdate(fromVendor.registry, { bindToCurrentSession: true });
+    expect(vendorEnv.ok).toBe(true);
+    expect(vendorEnv.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+    expect(vendorEnv.data?.wechatDeliveryNotice).toContain('执行成功不能证明微信送达');
+
+    const fromCaller = setup('sess-canonical', undefined, {
+      sessionInstanceId: 'inst-canonical',
+      isWechatCaller: (ctx) => ctx.sessionInstanceId === 'inst-canonical',
+    });
+    const callerEnv = await callUpdate(fromCaller.registry, { targetSessionId: 'sess-canonical' });
+    expect(callerEnv.ok).toBe(true);
+    expect(callerEnv.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+
+    const alreadyBound = setup('sess-canonical', undefined, {
+      sessionInstanceId: 'inst-canonical',
+      existingTargetSessionId: 'sess-canonical',
+      isWechatCaller: () => true,
+    });
+    const patchPromptEnv = await callUpdate(alreadyBound.registry, { prompt: 'updated reminder' });
+    expect(patchPromptEnv.ok).toBe(true);
+    expect(patchPromptEnv.data?.wechatDeliveryNotice).toContain('未配置自动回发微信');
+
+    const unboundEnv = await callUpdate(alreadyBound.registry, { targetSessionId: null });
+    expect(unboundEnv.ok).toBe(true);
+    expect(unboundEnv.data).not.toHaveProperty('wechatDeliveryNotice');
+
+    const otherEnv = await callUpdate(fromCaller.registry, { targetSessionId: 'sess-other' });
+    expect(otherEnv.ok).toBe(true);
+    expect(otherEnv.data).not.toHaveProperty('wechatDeliveryNotice');
+
+    const normal = setup('sess-canonical', undefined, { isWechatCaller: () => false });
+    const normalEnv = await callUpdate(normal.registry, { bindToCurrentSession: true });
+    expect(normalEnv.ok).toBe(true);
+    expect(normalEnv.data).not.toHaveProperty('wechatDeliveryNotice');
   });
 });
 
@@ -2115,6 +2409,7 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     providerId?: string;
     agentKind?: 'codex' | 'claude-code';
     model?: string;
+    keepCurrentLocation?: boolean;
   }
 
   function setup(opts: {
@@ -2232,6 +2527,7 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
       scheduleName: 'PR 巡检',
       workingDir: '/repo',
       currentCommand: 'node scripts/schedule-checks/old.mjs',
+      keepCurrentLocation: true,
       providerId: 'custom-claude',
       agentKind: 'claude-code',
       model: 'claude-connect-4-6',
@@ -2985,11 +3281,11 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
   });
 
   it('defaults companion schedule_create groupDelivery to caller bot, authorizes owner plan, and clears on update', async () => {
-    const grant = vi.fn(async () => undefined);
+    const grant = vi.fn(async (): Promise<'confirm'> => 'confirm');
     const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
     const groupUuid = '20000000-0000-4000-8000-000000000100';
     const h = await makeHarness({
-      context: { sessionId: 'companion-dm-1' },
+      context: { sessionId: 'companion-dm-1', agentKind: 'codex', workingDir: '' },
       captureCindyGroupDeliveryOwner,
       resolveCallerCompanionBotId: async () => 'bot-helper-1',
     });
@@ -3014,6 +3310,8 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       expect(created.envelope).toMatchObject({
         ok: true,
         data: {
+          groupNeedsConfirmation: true,
+          groupDeliveryNotice: expect.stringContaining('自动化'),
           groupDelivery: {
             groupId: groupUuid,
             sender: 'bot',
@@ -3022,7 +3320,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
           },
         },
       });
-      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1', agentKind: 'codex', workingDir: '' });
       expect(grant).toHaveBeenCalledTimes(1);
 
       const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
@@ -3087,7 +3385,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       resolveCallerCompanionBotId: async () => 'my-bot',
       remote: { invoke, listDevices: async () => [] },
     };
-    const context = () => ({ sessionId: 'companion-dm' });
+    const context = (): LiziMcpSessionContext => ({ sessionId: 'companion-dm', agentKind: 'codex', workingDir: '' });
     registerScheduleCreateTool(registry, deps, context);
     registerScheduleUpdateTool(registry, deps, context);
     const groupId = '20000000-0000-4000-8000-000000000100';
@@ -3099,6 +3397,51 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery }]);
     await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: null });
     expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery: null }]);
+  });
+
+  it('forwards expectedRepo from GitHub prTrigger.url when provisioning a dedicated session without workingDir', async () => {
+    const provisionDedicatedSession = vi.fn(async () => ({
+      sessionId: 'dedicated-pr-602',
+      title: 'PR #602',
+      workingDir: '/repos/cindy-official-plugins/.cindy-worktrees/pr-602',
+      worktreePath: '/repos/cindy-official-plugins/.cindy-worktrees/pr-602',
+      worktreeStatus: 'ready' as const,
+      commit: vi.fn(),
+      rollback: vi.fn(async () => {}),
+    }));
+    const h = await makeHarness({
+      provisionDedicatedSession,
+      context: { sessionId: 'src-session', agentKind: 'claude-code', workingDir: '/repos/cindy' },
+    });
+    try {
+      const { workingDir: _omitWorkingDir, ...withoutWorkingDir } = baseCreate;
+      const res = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            ...withoutWorkingDir,
+            name: 'PR #602',
+            prTrigger: {
+              url: 'https://github.com/MakeCindy/cindy-official-plugins/pull/602',
+              change: 'any',
+            },
+            dedicatedSession: {
+              title: '#602 feat(slack)',
+              useWorktree: 'auto',
+            },
+          },
+        },
+      });
+      const parsed = parseToolResult(res as { content: unknown[]; isError?: boolean });
+      expect(parsed.isError).toBe(false);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith(expect.objectContaining({
+        sourceSessionId: 'src-session',
+        expectedRepo: 'makecindy/cindy-official-plugins',
+      }));
+    } finally {
+      await h.cleanup();
+    }
   });
 
 });

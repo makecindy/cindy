@@ -47,7 +47,6 @@ mountPage({
         instancePower: ctx.data.several ? async () => undefined : forbid('cloudSettings.instancePower'),
         instanceUpgrade: forbid('cloudSettings.instanceUpgrade'),
         instancePolicy: forbid('cloudSettings.instancePolicy'),
-        instanceInitialize: forbid('cloudSettings.instanceInitialize'),
       },
       openRemoteDesktop: forbid('openRemoteDesktop'),
       openDeviceTerminal: forbid('openDeviceTerminal'),

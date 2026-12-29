@@ -1,4 +1,57 @@
-import { matchPath } from 'react-router-dom';
+import { useCallback, useContext } from 'react';
+import {
+  matchPath, UNSAFE_DataRouterContext, UNSAFE_LocationContext, useLocation, useNavigate,
+} from 'react-router-dom';
+import { sessionBrowseHistory } from '../sessionBrowseHistory';
+
+export function useSessionRemovalOriginKey(): string | undefined {
+  const visit = useContext(UNSAFE_LocationContext);
+  const key = visit?.navigationType === 'REPLACE' ? visit.location.state?.sessionRemovalOriginKey : undefined;
+  return typeof key === 'string' ? key : undefined;
+}
+
+export function useClearSessionRouteIntent() {
+  const router = useContext(UNSAFE_DataRouterContext)?.router;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const origin = useSessionRemovalOriginKey() ?? location.key;
+  return useCallback((search: string, consumed: Record<string, undefined>) => {
+    if (router && (router.state.location.key !== location.key || router.state.navigation.state !== 'idle')) return;
+    navigate({ pathname: location.pathname, search, hash: location.hash }, {
+      replace: true,
+      state: { ...location.state, ...consumed, sessionRemovalOriginKey: origin },
+    });
+  }, [router, location, navigate, origin]);
+}
+
+export function useDeletedSessionExit() {
+  const navigate = useNavigate();
+  const { key } = useLocation();
+  const origin = useSessionRemovalOriginKey() ?? key;
+  const canRedirect = useCanRedirectAfterDelete();
+  return useCallback((view?: { sessionId: string; ownsWindowRoute: boolean }) => {
+    if (view) sessionBrowseHistory.forget(view.sessionId);
+    if (view?.ownsWindowRoute !== false && canRedirect()) {
+      navigate('/cc-agent', { replace: true, state: { sessionRemovalOriginKey: origin } });
+    }
+  }, [canRedirect, origin, navigate]);
+}
+
+export function useCanRedirectAfterDelete() {
+  const router = useContext(UNSAFE_DataRouterContext)?.router;
+  const originKey = useContext(UNSAFE_LocationContext)?.location.key;
+  const origin = router ? originKey : window.location.hash;
+  const removalOrigin = useSessionRemovalOriginKey() ?? origin;
+  return useCallback(() => {
+    if (!router) return window.location.hash === origin;
+    const { location, navigation, historyAction } = router.state;
+    const atOrigin = location.key === origin ||
+      (historyAction === 'REPLACE' && location.state?.sessionRemovalOriginKey === removalOrigin);
+    return atOrigin && (
+      navigation.state === 'idle' || navigation.location?.state?.sessionRemovalOriginKey === removalOrigin
+    );
+  }, [router, origin, removalOrigin]);
+}
 
 export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
   const pathname = window.location.hash.slice(1).split(/[?#]/, 1)[0];
@@ -91,15 +144,21 @@ function isRenderedVisible(
 function hasVisibleStyleChain(node: HTMLElement, cache: Map<HTMLElement, boolean>): boolean {
   const cached = cache.get(node);
   if (cached !== undefined) return cached;
+  if (node.hasAttribute?.('hidden')) {
+    cache.set(node, false);
+    return false;
+  }
+  if (node.parentElement && !hasVisibleStyleChain(node.parentElement, cache)) {
+    cache.set(node, false);
+    return false;
+  }
   const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
   const visible =
-    !node.hasAttribute?.('hidden') &&
-    (!style ||
-      (style.display !== 'none' &&
-        style.visibility !== 'hidden' &&
-        style.visibility !== 'collapse' &&
-        (style.opacity === '' || Number(style.opacity) !== 0))) &&
-    (!node.parentElement || hasVisibleStyleChain(node.parentElement, cache));
+    !style ||
+    (style.display !== 'none' &&
+      style.visibility !== 'hidden' &&
+      style.visibility !== 'collapse' &&
+      (style.opacity === '' || Number(style.opacity) !== 0));
   cache.set(node, visible);
   return visible;
 }
