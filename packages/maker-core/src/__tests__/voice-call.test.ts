@@ -935,4 +935,84 @@ describe("realtime voice AI harness helpers", () => {
       message: expect.stringContaining("rate-limited"),
     });
   });
+
+  it("dispatches multiple distinct requests from one native turn while still deduplicating identical content", async () => {
+    const dispatched: Array<{ id: string; inputId: string; original: string; supplement: string; delivery?: string }> = [];
+    const results: Array<{ id: string; text: string }> = [];
+    let failSecond = false;
+    const call = new VoiceCallContext({
+      callId: "call-multi",
+      identity: "Cindy",
+      reference: "",
+      generate: vi.fn(async () => '{"say":"ok"}'),
+      handoff: vi.fn(async (input) => {
+        dispatched.push({ ...input });
+        if (failSecond && input.original === "把会议纪要发给小李") {
+          return false;
+        }
+        return true;
+      }),
+      changed: () => {},
+      result: (id, text) => results.push({ id, text }),
+    });
+
+    call.recordNativeTurn("u1", "user", "查一下明天的天气，再给小王发消息说会议改到三点");
+    const [firstOk, secondOk, dupFirstOk, dupSecondOk] = await Promise.all([
+      call.handoffNativeTurn("u1", "天气", "查一下明天的天气"),
+      call.handoffNativeTurn("u1", "通知小王", "给小王发消息说会议改到三点", "queue"),
+      call.handoffNativeTurn("u1", "重复线索", "查一下明天的天气"),
+      call.handoffNativeTurn("u1", "重复通知", "  给小王发消息说会议改到三点  ", "queue"),
+    ]);
+
+    expect([firstOk, secondOk, dupFirstOk, dupSecondOk]).toEqual([true, true, true, true]);
+    expect(dispatched).toEqual([
+      {
+        id: "voice-task:call-multi:u1",
+        inputId: "u1",
+        original: "查一下明天的天气",
+        supplement: "天气",
+      },
+      {
+        id: "voice-task:call-multi:2:u1",
+        inputId: "u1",
+        original: "给小王发消息说会议改到三点",
+        supplement: "通知小王",
+        delivery: "queue",
+      },
+    ]);
+    expect(call.record.handoffs).toEqual([
+      { id: "voice-task:call-multi:u1", inputId: "u1", text: "查一下明天的天气", state: "accepted" },
+      { id: "voice-task:call-multi:2:u1", inputId: "u1", text: "给小王发消息说会议改到三点", state: "accepted" },
+    ]);
+
+    call.deliverResult("voice-task:call-multi:u1", "明天晴，22度。");
+    call.deliverResult("voice-task:call-multi:2:u1", "已给小王发消息。");
+    expect(results).toEqual([
+      { id: "voice-task:call-multi:u1", text: "明天晴，22度。" },
+      { id: "voice-task:call-multi:2:u1", text: "已给小王发消息。" },
+    ]);
+
+    call.recordNativeTurn("u2", "user", "顺便查下机票并把会议纪要发给小李");
+    expect(await call.handoffNativeTurn("u2", "", "查下明天机票")).toBe(true);
+    failSecond = true;
+    expect(await call.handoffNativeTurn("u2", "", "把会议纪要发给小李")).toBe(false);
+    expect(call.record.turns.find((t) => t.id === "u2")?.failed).toBeFalsy();
+
+    failSecond = false;
+    expect(await call.handoffNativeTurn("u2", "", "把会议纪要发给小李")).toBe(true);
+    expect(call.record.handoffs.filter((item) => item.inputId === "u2")).toEqual([
+      { id: "voice-task:call-multi:u2", inputId: "u2", text: "查下明天机票", state: "accepted" },
+      { id: "voice-task:call-multi:2:u2", inputId: "u2", text: "把会议纪要发给小李", state: "accepted" },
+    ]);
+
+    expect(call.cancelHandoff("voice-task:call-multi:2:u2")).toBe(true);
+    expect(call.record.handoffs.filter((item) => item.inputId === "u2").map((item) => item.id)).toEqual([
+      "voice-task:call-multi:u2",
+    ]);
+    expect(await call.handoffNativeTurn("u2", "", "把会议纪要发给小李")).toBe(true);
+    expect(call.record.handoffs.filter((item) => item.inputId === "u2").map((item) => item.id)).toEqual([
+      "voice-task:call-multi:u2",
+      "voice-task:call-multi:3:u2",
+    ]);
+  });
 });
