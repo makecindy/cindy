@@ -338,6 +338,10 @@ export function shadowAliases(
       } else {
         aliases.push({ from: shortRoot, to: target });
       }
+      const canonicalTarget = realPathOrAncestor(target);
+      if (realPath.resolve(target) !== realPath.resolve(canonicalTarget)) {
+        aliases.push({ from: native.join(started.mirrorRoot, `${name}-entry`), to: target, exact: true });
+      }
       for (const key of targetKeys) dedicatedAncestorKeys.add(key);
     }
   }

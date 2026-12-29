@@ -20,6 +20,7 @@ import {
   collectProjectInstructionFiles,
 } from '../controller/projectFiles';
 import { managedAliasSources, shadowAliases, startRemoteAgentSession } from '../controller/startRemote';
+import { mapExecServerParams } from '../controller/execServerRelay';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../controller/runClient';
 import { EXEC_SERVER_NOT_FOUND_CODE } from '../host/execServerShortcut';
 import { createRemoteAgentHost, mirrorSegments, type HostedStartInput } from '../host/runHost';
@@ -443,6 +444,35 @@ describe('shadowAliases', () => {
         expect(workspace.mapTextForAgent(`Write ${requested}`)).toBe(`Write ${expected}`);
       }
       expect(workspace.resolve(expected)).toBe(path.join(home, '.claude', 'skills', 'foo', 'new.txt'));
+    } finally {
+      homedir.mockRestore();
+    }
+  });
+
+  it('round-trips a final home symlink entry separately from its target through outbound projection', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const home = path.join(root, 'real-home');
+    const homeLink = path.join(root, 'home-link');
+    const project = path.join(home, 'project');
+    fs.mkdirSync(project, { recursive: true });
+    linkDir(home, homeLink);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: project });
+      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, project, []));
+      workspace.setVirtualRoot(mirrorRoot);
+
+      const homeEntry = path.posix.join(mirrorRoot, 'home-entry');
+      const shortHome = path.posix.join(mirrorRoot, 'home');
+      expect(workspace.toAgentPath(homeLink)).toBe(homeEntry);
+      expect(workspace.mapTextForAgent(`Remove ${homeLink}`)).toBe(`Remove ${homeEntry}`);
+      expect(workspace.toAgentPath(path.join(homeLink, 'project'))).toBe(path.posix.join(shortHome, 'project'));
+      expect(workspace.toAgentPath(home)).toBe(shortHome);
+      expect(workspace.resolve(homeEntry)).toBe(homeLink);
+      expect(mapExecServerParams({ path: pathToFileURL(homeEntry).href }, workspace, 'fs/remove'))
+        .toEqual({ path: pathToFileURL(homeLink).href });
+      expect(fs.lstatSync(homeLink).isSymbolicLink()).toBe(true);
     } finally {
       homedir.mockRestore();
     }
