@@ -1529,6 +1529,29 @@ describe('binary version checks after an applied update', () => {
     }
   });
 
+  it('asks the Host to continue interrupted tasks when attached, naming the version and account being updated', async () => {
+    const service = await freshUpdateService('darwin');
+    const { applyAttachedClientElectronPaths } = await import('../attachedClientDataCore');
+    const profileDir = path.join(TEST_ROOT, 'profile');
+    applyAttachedClientElectronPaths({ setPath: vi.fn() }, {
+      profileDir, scope: 'scope', root: TEST_USER_DATA, sessionDataDir: TEST_USER_DATA, crashDumpsDir: TEST_USER_DATA,
+    });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService({ hostClientMode: true, currentOwnerId: () => 'owner-a' });
+    try {
+      await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
+      const marker = 'resume-interrupted-tasks-on-startup.json';
+      expect(JSON.parse(fs.readFileSync(path.join(profileDir, marker), 'utf8')))
+        .toMatchObject({ resume: true, version: '0.0.65', ownerId: 'owner-a' });
+      expect(fs.existsSync(path.join(TEST_USER_DATA, marker))).toBe(false);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('blocks automatic apply during confirmed system sleep but keeps the staged update ready for wake', async () => {
     const service = await freshUpdateService('darwin');
     const { installSleepAware } = await import('../sleepAware.js');

@@ -3316,6 +3316,50 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.close().catch(() => undefined);
   });
 
+  it.each(['enter', 'fallback', 'restore'])('cleans up a compact bridge during Plan cancellation at %s', async (stage) => {
+    const { handle, stream, events, fakeQueries } = await startSessionWithStream(
+      undefined,
+      { autoCompactThresholdPct: 50, capturePrompts: true },
+    );
+
+    await handle.send({ type: 'user', content: 'spawn background work' });
+    stream.emit(taskStarted('task-agent', 'local_agent'));
+    await waitFor(() => taskEvents(events).length >= 1, 'wake task observed');
+    stream.emit({ ...turnResult('waiting'), usage: { input_tokens: 400_000, output_tokens: 1 } });
+    await waitFor(() => events.some((event) => event.type === 'done'), 'parent done observed');
+    await handle.abort();
+    await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
+    await waitFor(() => handle.isTurnRunning?.() === false, 'synthetic terminal acknowledged');
+
+    await handle.setModel?.('claude-sonnet-5');
+    const controller = new AbortController();
+    const build = sdkMock.query.getMockImplementation()!;
+    sdkMock.query.mockImplementationOnce((options: unknown) => {
+      const query = build(options);
+      const mode = fakeQueries.at(-1)!.setPermissionMode;
+      mode.mockImplementationOnce(async () => {
+        controller.abort();
+        if (stage !== 'enter') throw new Error('entry rejected');
+      });
+      if (stage === 'restore') mode.mockRejectedValueOnce(new Error('restore rejected'));
+      return query;
+    });
+    await expect(handle.send({ type: 'user', content: 'Plan' }, {
+      planMode: true, signal: controller.signal,
+    })).rejects.toThrow('cancelled before acceptance');
+    expect(fakeQueries[1]?.close).toHaveBeenCalledOnce();
+    await waitFor(() => events.filter(isProductTerminal).length === 2, 'cancelled Plan terminal');
+    expect(handle.isTurnRunning?.()).toBe(false);
+    await handle.send({ type: 'user', content: 'Retry' });
+    expect(fakeQueries).toHaveLength(3);
+    const prompt = (sdkMock.query.mock.calls[2]?.[0] as { prompt: AsyncIterable<unknown> }).prompt;
+    const inputs = prompt[Symbol.asyncIterator]();
+    expect((await inputs.next()).value?.message?.content).toBe('/compact');
+    expect((await inputs.next()).value?.message?.content).toBe('Retry');
+    stream.end();
+    await handle.close();
+  });
+
   it('Stop during a cancellation compact bridge retries with a fresh query and no rewind target', async () => {
     const { handle, stream, streams, events, fakeQueries } = await startSessionWithStream(
       undefined,

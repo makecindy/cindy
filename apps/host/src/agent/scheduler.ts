@@ -79,7 +79,7 @@ import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
 import { hostScheduleGap, hostScheduleGapMessage, hostScheduleGapText, type HostScheduleShape } from './hostScheduleGapCore.js';
-import { createHostScheduleNotifier, type HostScheduleNotificationPorts } from './hostScheduleNotifierCore.js';
+import { createHostScheduleNotifier, type HostScheduleNotificationPorts, type HostScheduleNotifier } from './hostScheduleNotifierCore.js';
 import { createSchedulePluginCheck, SchedulePluginNotReadyError, type SchedulePluginCheckPorts } from './schedulePluginCheckCore.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
@@ -168,6 +168,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunSilenced = (_runId: string): boolean => false;
   let isRunQuietFailure = (_runId: string): boolean => false;
   let hasInflightRunForSession = (_sessionId: string, _excludeRunId?: string): boolean => false;
+  let activeNotifier: HostScheduleNotifier | null = null;
   class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const { terminalErrorText } = createTurnRetryNotices(
@@ -321,9 +322,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       const notifier = createHostScheduleNotifier({
         ports: () => ports.notifications?.(),
         assertWritable: assertFireWritable,
+        holdGeneration: ports.profileHoldGeneration,
         hasUnrecoveredMatchingFailure: run => storage.hasUnrecoveredMatchingFailure(run),
         logger: ports.logger,
       });
+      activeNotifier = notifier;
       const isPrWebhookHealthy = (schedule: Schedule) => {
         const urls = schedulePrTriggers(schedule).map(rule => rule.url).filter(isGithubPrTriggerUrl);
         return urls.length > 0 && urls.every(url => ports.githubEventsHealthy?.(url) === true);
@@ -641,7 +644,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         try { listener(); } catch { }
       }
     },
-    async beforeReset() {},
+    async beforeReset() { activeNotifier = null; },
   });
   isRunSilenced = runId => host.getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false;
   isRunQuietFailure = runId => host.getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false;
@@ -921,6 +924,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         ...deps,
         logger: ports.logger,
       });
+    },
+    flushPendingNotifications() {
+      if (stopping || ports.profileHold() || !activeNotifier) return Promise.resolve();
+      return activeNotifier.flushPending();
     },
     beginStop() { stopping = true; },
     onStarted(listener: () => void) {

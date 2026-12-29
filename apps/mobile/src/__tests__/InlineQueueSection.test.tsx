@@ -531,4 +531,25 @@ describe('ACP model not offered notice', () => {
     expect(notice.textContent).toContain('session.tail.replyFailed');
     expect(notice.textContent).not.toContain('message.queue.acpModelNotOffered');
   });
+
+  it('displays sanitized acp-policy-refusal explanation without retry or model-switch controls', async () => {
+    await show({
+      projection: {
+        ...projection,
+        error: 'Policy declined guest turn: quota exceeded or unauthorized.',
+        errorReason: 'acp-policy-refusal',
+        errorRetryText: 'original prompt',
+        tailRecovery: { id: 'rec-1', action: 'retry' },
+      },
+      onChangeModel: vi.fn(),
+      onSwitchModelAndRetry: vi.fn(),
+      modelGroupSwitchOffer: { label: 'Switch model', onPress: vi.fn() },
+    });
+    const notice = host.querySelector('[data-testid="queue.inline.error"]')!;
+    expect(notice.textContent).toContain('Policy declined guest turn: quota exceeded or unauthorized.');
+    expect(button('retry')).toBeNull();
+    expect(button('switchModelAndRetry')).toBeNull();
+    expect(button('modelGroupSwitch')).toBeNull();
+    expect(button('changeModel')).toBeNull();
+  });
 });

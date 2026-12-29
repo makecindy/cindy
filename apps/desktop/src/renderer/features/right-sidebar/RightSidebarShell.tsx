@@ -49,6 +49,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
+import { supersedeDmThreadOpen } from './lib/dmThreadOpenIntent';
 import { openGroupThreadListTab } from './lib/openTopicTab';
 import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import { GroupThreadEditProvider } from '@/features/bots/BotGroupMessageEditState';
@@ -557,6 +558,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 
   const handleActivate = useCallback(
     (tabId: string) => {
+      supersedeDmThreadOpen();
       const selection = tabId === activeTabId ? undefined : tabs.find(tab => tab.id === tabId);
       const kind = selection?.kind === 'plugin-view' ? 'panel'
         : selection?.kind === 'plugin-task' && !deviceLinkDeviceId && !remoteHostId ? 'task-view' : undefined;

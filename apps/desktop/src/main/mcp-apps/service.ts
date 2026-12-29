@@ -17,6 +17,7 @@ import type { AppServerConfig } from './connection.js';
 import type { createMessage } from '../localDb/ipc/messages.js';
 
 export interface McpAppsServicePorts {
+  onPluginInteraction?(id: string): void;
   retentionV2?: McpAppsHostDeps['retentionV2'];
   paused?: McpAppsHostDeps['paused'];
   currentOwner(): CurrentDbClientSnapshot | undefined;
@@ -188,6 +189,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
     }
   };
   const host = new McpAppsHost({
+    onPluginInteraction: ports.onPluginInteraction,
     retentionV2: ports.retentionV2,
     paused: ports.paused,
     downloadFile: ports.downloadFile,

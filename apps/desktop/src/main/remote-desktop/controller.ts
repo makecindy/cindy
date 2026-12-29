@@ -249,7 +249,7 @@ export interface DesktopControllerDeps {
     options?: { transient?: boolean },
   ): Promise<string | void>;
   clipboardContent?(
-    action: 'copy' | 'paste',
+    action: 'copy' | 'paste' | 'clear',
     content: RemoteClipboardContent | undefined,
     isCurrent: () => boolean,
     options?: { sync?: boolean; version?: string },
@@ -420,6 +420,10 @@ export class RemoteDesktopController {
   private stopping: Promise<void> | null = null;
   private startingPeer: string | null = null;
   private clipboardPending = false;
+  private readonly pendingFileActivities = new Map<
+    object,
+    { lease: ActiveLease; generation: number; at: number; transferCurrent?: () => boolean }
+  >();
   private syncGeneration = 0;
   private pendingPrivacy: { peer: string; current(): boolean; cancel(): void } | null = null;
   private readonly protectedPeers = new Set<string>();
@@ -742,10 +746,24 @@ export class RemoteDesktopController {
       void this.stopLease(item, false, 'heartbeat-expired');
     }
   }
-  private latestInputAt(): number {
+  private latestInputAt(includePending = false): number {
     let latest = -Infinity;
     for (const item of this.leases.values()) {
       if (item.lastInputAt > latest) latest = item.lastInputAt;
+    }
+    if (includePending) {
+      for (const pending of this.pendingFileActivities.values()) {
+        if (
+          this.hasActiveLease(pending.lease) &&
+          pending.lease.controlling &&
+          pending.lease.controlGeneration === pending.generation &&
+          !pending.lease.backgroundViewing &&
+          (!pending.transferCurrent || pending.transferCurrent()) &&
+          pending.at > latest
+        ) {
+          latest = pending.at;
+        }
+      }
     }
     return latest;
   }
@@ -759,7 +777,7 @@ export class RemoteDesktopController {
         minTimeoutMinutes = item.idleTimeoutMinutes;
       }
     }
-    const lastInputAt = this.latestInputAt();
+    const lastInputAt = this.latestInputAt(true);
     if (!hostIdle) {
       return Number.isFinite(minTimeoutMinutes) &&
         this.idleNow() - lastInputAt >= minTimeoutMinutes * 60_000;
@@ -2755,17 +2773,43 @@ export class RemoteDesktopController {
           return this.hasActiveLease(active) && active.controlling && generation === active.controlGeneration &&
             !active.backgroundViewing && !this.locking && this.deps.authorized(peer);
         };
+        const activityToken = {};
+        let committed = false;
+        const touch = (stage: 'pending' | 'commit' = 'commit', transferCurrent?: () => boolean) => {
+          if (!this.hasActiveLease(active) || !active.controlling || generation !== active.controlGeneration ||
+              active.backgroundViewing || this.locking || this.now() >= active.expires || this.idleExpired()) return;
+          if (stage === 'commit') committed = true;
+          this.pendingFileActivities.set(activityToken, {
+            lease: active,
+            generation,
+            at: this.idleNow(),
+            transferCurrent,
+          });
+        };
+        const commit = () => {
+          if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+          if (committed) active.lastInputAt = this.idleNow();
+        };
         const files = this.deps.files;
         const handle = () => files.handle(request, current, events => this.deps.input(events, undefined, active.display.id, active.lease),
-          JSON.stringify([peer, active.authenticationSession]), active.display.id, () => this.deps.directFiles?.(peer) === true);
-        if (request.action === 'read' || request.action === 'write') return handle();
-        if (request.action === 'begin' || request.action === 'offer' || request.action === 'resume')
-          active.lastInputAt = this.idleNow();
+          JSON.stringify([peer, active.authenticationSession]), active.display.id, () => this.deps.directFiles?.(peer) === true, touch);
+        if (request.action === 'read' || request.action === 'write') {
+          try {
+            const result = await handle();
+            commit();
+            return result;
+          } finally {
+            this.pendingFileActivities.delete(activityToken);
+          }
+        }
         if (this.clipboardPending) throw new Error('DESKTOP_CLIPBOARD_BUSY');
         this.clipboardPending = true;
         try {
-          return await handle();
+          const result = await handle();
+          if (request.action !== 'cancel' && request.action !== 'pause') commit();
+          return result;
         } finally {
+          this.pendingFileActivities.delete(activityToken);
           this.clipboardPending = false;
         }
       }
