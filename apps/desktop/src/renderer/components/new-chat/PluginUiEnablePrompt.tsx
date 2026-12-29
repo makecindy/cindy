@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { InteractionPromptCardShell } from '@/components/interaction-portal';
+import { useOwnsWindowSurface } from '@/features/cc-agent/embeddedSessionNavigation';
 
 import { RemotePluginUiEnablePrompt } from './RemotePluginUiEnablePrompt';
 
 export function PluginUiEnablePrompt({ deviceId }: { deviceId?: string } = {}) {
+  const ownsSurface = useOwnsWindowSurface();
+  if (!ownsSurface) return null;
   return deviceId ? <RemotePluginUiEnablePrompt key={deviceId} deviceId={deviceId} /> : <LocalPluginUiEnablePrompt />;
 }
 function LocalPluginUiEnablePrompt() {

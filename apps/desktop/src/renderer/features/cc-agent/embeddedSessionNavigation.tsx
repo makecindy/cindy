@@ -1,4 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { useSplitPaneFocus } from './splitPaneFocus';
 
 export type SessionNavigationMode = 'route-owner' | 'sidebar-embedded' | 'split-pane';
 
@@ -47,6 +49,12 @@ export function useSessionNavigationIntent(): SessionNavigationIntentReporter | 
 
 export function isInteractiveSessionNavigationMode(mode: SessionNavigationMode): boolean {
   return mode !== 'sidebar-embedded';
+}
+
+export function useOwnsWindowSurface(): boolean {
+  const navigationMode = useSessionNavigationMode();
+  const paneFocused = useSplitPaneFocus();
+  return navigationMode === 'route-owner' && paneFocused && !isSidebarWindow();
 }
 
 export function useSidebarTargetSessionId(contentSessionId?: string): string | undefined {

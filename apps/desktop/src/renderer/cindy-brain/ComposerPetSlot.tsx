@@ -1,5 +1,6 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode, type RefObject } from 'react';
 import type { Editor } from '@tiptap/react';
+import { useOwnsWindowSurface } from '@/features/cc-agent/embeddedSessionNavigation';
 import { useComposerPet } from './PluginUiContributions';
 import { usePluginUiRegions } from './pluginUiVisibility';
 
@@ -15,8 +16,9 @@ export interface PetTarget {
 
 export function ComposerPetSlot({ scope, ...target }: PetTarget & { scope: string | null }) {
   const entry = useComposerPet();
+  const ownsPet = useOwnsWindowSurface();
   const revision = entry?.ghost.approval.state === 'approved' ? entry.ghost.approval.revision : null;
-  const key = entry && scope && revision ? JSON.stringify([scope, entry.instanceId, revision]) : null;
+  const key = entry && ownsPet && scope && revision ? JSON.stringify([scope, entry.instanceId, revision]) : null;
   if (!entry || !key) return null;
   return <Suspense fallback={null}>
     <ComposerPet key={key} {...entry} {...target} />
@@ -31,7 +33,8 @@ export function TaskComposerPet({ scope, activity, children }: {
 }) {
   const [input, setInput] = useState<InputTarget | null>(null);
   const entry = useComposerPet();
-  const enabled = usePluginUiRegions().composer && scope && entry;
+  const ownsPet = useOwnsWindowSurface();
+  const enabled = usePluginUiRegions().composer && ownsPet && Boolean(scope && entry);
   return <>
     <InputContext.Provider value={enabled ? setInput : null}>{children}</InputContext.Provider>
     <ComposerPetSlot scope={enabled ? scope : null} activity={activity} {...input} />

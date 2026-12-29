@@ -31,6 +31,8 @@ vi.mock('@/lib/makerChatStore', () => ({
 }));
 
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import {
   dismissProviderOnboarding,
   resetProviderOnboardingDismissal,
@@ -181,6 +183,22 @@ describe('ConnectProviderBanner', () => {
     renderBanner();
     expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
     act(() => dismissProviderOnboarding());
+    expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+  });
+
+  it('侧边任务与非焦点分屏不重复渲染全局引导横幅', () => {
+    render(
+      <MemoryRouter>
+        <SessionNavigationModeProvider mode="sidebar-embedded">
+          <ConnectProviderBanner />
+        </SessionNavigationModeProvider>
+        <SplitPaneFocusContext.Provider value={false}>
+          <SessionNavigationModeProvider mode="split-pane">
+            <ConnectProviderBanner />
+          </SessionNavigationModeProvider>
+        </SplitPaneFocusContext.Provider>
+      </MemoryRouter>,
+    );
     expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
   });
 });

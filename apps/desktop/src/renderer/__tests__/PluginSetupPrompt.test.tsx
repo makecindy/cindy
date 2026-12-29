@@ -7,6 +7,8 @@ import '@/i18n';
 import i18n from '@/i18n';
 import { PluginSetupPrompt } from '@/components/new-chat/PluginSetupPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import { parsePendingPluginSetup, type PendingPluginSetup } from '@/lib/makerChatStore';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
@@ -744,5 +746,22 @@ describe('local interactive-page enable prompt', () => {
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('newChat.pluginUi.enable') }));
     await waitFor(() => expect(screen.queryByRole('button', { name: i18n.t('newChat.pluginUi.enable') })).toBeNull());
     expect(screen.queryByText(i18n.t('newChat.pluginUi.ready'))).toBeNull();
+  });
+  it('stays hidden and unsubscribed in sidebar-embedded and unfocused split panes', () => {
+    const api = host();
+    render(
+      <>
+        <SessionNavigationModeProvider mode="sidebar-embedded">
+          <PluginUiEnablePrompt />
+        </SessionNavigationModeProvider>
+        <SplitPaneFocusContext.Provider value={false}>
+          <SessionNavigationModeProvider mode="split-pane">
+            <PluginUiEnablePrompt />
+          </SessionNavigationModeProvider>
+        </SplitPaneFocusContext.Provider>
+      </>,
+    );
+    expect(screen.queryByRole('button', { name: i18n.t('newChat.pluginUi.enable') })).toBeNull();
+    expect(api.uiPrompts).not.toHaveBeenCalled();
   });
 });

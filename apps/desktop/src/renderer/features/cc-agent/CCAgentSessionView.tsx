@@ -7077,7 +7077,7 @@ function CCAgentSessionContent({
       onAlreadyDetached={sessionBinding.refresh}
     />
   ) : null;
-  const petScope = localTaskComposer && viewVisible && sessionId && composerDraftKey === sessionId && !getSessionDeviceId(sessionId) &&
+  const petScope = ownsWindowRoute && localTaskComposer && viewVisible && sessionId && composerDraftKey === sessionId && !getSessionDeviceId(sessionId) &&
     (composerBlocked || (!takeoverMask && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive))
     ? sessionId : null;
   const petWaiting = composerBlocked || pendingAskUser || pendingIssueConfirm || pendingGhostGrantConfirm ||
@@ -7929,13 +7929,15 @@ function CCAgentSessionContent({
                 />
               )}
 
-            <ConnectProviderBanner
-              style={{ width: inputWidth }}
-              className="py-1"
-              remote={!!remoteDeviceId || !!session?.remoteHostId || !!(
-                pendingAgentDeviceId !== undefined ? pendingAgentDeviceId : agentDeviceId
-              )}
-            />
+            {ownsWindowRoute && viewVisible && (
+              <ConnectProviderBanner
+                style={{ width: inputWidth }}
+                className="py-1"
+                remote={!!remoteDeviceId || !!session?.remoteHostId || !!(
+                  pendingAgentDeviceId !== undefined ? pendingAgentDeviceId : agentDeviceId
+                )}
+              />
+            )}
 
             <div
               className="relative mx-auto flex flex-col items-center gap-2.5"
@@ -7943,7 +7945,7 @@ function CCAgentSessionContent({
               data-chat-composer-stack
             >
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
-              {!hideRuntimeControls && !readOnly && !session?.remoteHostId && (
+              {ownsWindowRoute && viewVisible && !hideRuntimeControls && !readOnly && !session?.remoteHostId && (
                 <PluginUiEnablePrompt key={`${sessionId}:${remoteDeviceId ?? agentDeviceId ?? 'local'}`} deviceId={remoteDeviceId ?? agentDeviceId ?? undefined} />
               )}
               <div className="contents" data-plugin-ui-keep-visible>

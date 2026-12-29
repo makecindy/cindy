@@ -4,20 +4,29 @@ import { useTranslation } from 'react-i18next';
 import type { CSSProperties } from 'react';
 
 import { cn } from '@/lib/utils';
+import { useOwnsWindowSurface } from '@/features/cc-agent/embeddedSessionNavigation';
 import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { isPluginEngineSelectable, isPureHostRoutedPluginEngine } from '../../../shared/pluginEngines';
 
-export function ConnectProviderBanner({
-  className,
-  style,
-  remote,
-}: {
+interface ConnectProviderBannerProps {
   className?: string;
   style?: CSSProperties;
   remote?: boolean;
-}) {
+}
+
+export function ConnectProviderBanner(props: ConnectProviderBannerProps) {
+  const ownsSurface = useOwnsWindowSurface();
+  if (!ownsSurface) return null;
+  return <ConnectProviderBannerContent {...props} />;
+}
+
+function ConnectProviderBannerContent({
+  className,
+  style,
+  remote,
+}: ConnectProviderBannerProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const signInToCindy = useSignInToCindy();

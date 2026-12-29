@@ -2,7 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
+import { ComposerPetSlot, TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
+import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import { webcrypto } from 'node:crypto';
 import { composerPetApproval, messageActionApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
 import { MessageActionContext, MessageLayoutContext, MessageSpan, PluginMessageBody, PluginMessageSurface } from '../PluginMessageSurface';
@@ -1285,6 +1287,79 @@ it('keeps one authorized pet across prompt changes, offers a retry on failure an
   view.rerender(task());
   expect(screen.queryByText('Local page')).toBeNull();
   expect(page.released).toHaveBeenCalledTimes(2);
+});
+
+it('renders the composer pet only in the focused route-owning main view across side chat, split panes and sidebar windows', async () => {
+  const host = { views: [{ id: 'buddy', title: 'Buddy', resourceUri: 'ui://pet' }],
+    composerPet: { view: 'buddy', width: 48, height: 60, overhang: 12 } };
+  const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    approvedComposerPet: composerPetApproval(host),
+    manifest: { schemaVersion: 3, id: 'buddy', name: 'Buddy', kind: 'chip', entry: 'main.js', version: '1', tools: [],
+      mcpApps: { host, ui: { resources: [{ uri: 'ui://pet', file: 'view.html' }], tools: {} } } } };
+  installed.ghosts = [ghost];
+
+  const mainAndSide = render(<PluginUiProvider>
+    <SessionNavigationModeProvider mode="route-owner">
+      <section data-testid="main-pane" data-pet-bounds="">
+        <TaskComposerPet scope="main-task" activity="idle"><div /></TaskComposerPet>
+      </section>
+    </SessionNavigationModeProvider>
+    <SessionNavigationModeProvider mode="sidebar-embedded">
+      <section data-testid="side-pane" data-pet-bounds="">
+        <TaskComposerPet scope="side-task" activity="running"><div /></TaskComposerPet>
+      </section>
+    </SessionNavigationModeProvider>
+  </PluginUiProvider>);
+  expect(await screen.findAllByText('Local page')).toHaveLength(1);
+  expect(screen.getByTestId('main-pane').textContent).toContain('Local page');
+  expect(screen.getByTestId('side-pane').textContent).not.toContain('Local page');
+  expect(page.mounted).toHaveBeenCalledTimes(1);
+  mainAndSide.unmount();
+
+  const splitScene = (focused: 'left' | 'right') => <PluginUiProvider>
+    <SplitPaneFocusContext.Provider value={focused === 'left'}>
+      <SessionNavigationModeProvider mode={focused === 'left' ? 'route-owner' : 'split-pane'}>
+        <section data-testid="left-pane" data-pet-bounds="">
+          <TaskComposerPet scope="left-task" activity="idle"><div /></TaskComposerPet>
+        </section>
+      </SessionNavigationModeProvider>
+    </SplitPaneFocusContext.Provider>
+    <SplitPaneFocusContext.Provider value={focused === 'right'}>
+      <SessionNavigationModeProvider mode={focused === 'right' ? 'route-owner' : 'split-pane'}>
+        <section data-testid="right-pane" data-pet-bounds="">
+          <ComposerPetSlot scope="right-group" activity="idle" />
+        </section>
+      </SessionNavigationModeProvider>
+    </SplitPaneFocusContext.Provider>
+  </PluginUiProvider>;
+
+  const split = render(splitScene('left'));
+  expect(await screen.findAllByText('Local page')).toHaveLength(1);
+  expect(screen.getByTestId('left-pane').textContent).toContain('Local page');
+  expect(screen.getByTestId('right-pane').textContent).not.toContain('Local page');
+
+  split.rerender(splitScene('right'));
+  await waitFor(() => {
+    expect(screen.getAllByText('Local page')).toHaveLength(1);
+    expect(screen.getByTestId('left-pane').textContent).not.toContain('Local page');
+    expect(screen.getByTestId('right-pane').textContent).toContain('Local page');
+  });
+  split.unmount();
+
+  const previousPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  window.history.replaceState({}, '', `${window.location.pathname}?sidebarWindow=1`);
+  try {
+    const poppedOut = render(<PluginUiProvider>
+      <section data-pet-bounds="">
+        <ComposerPetSlot scope="detached-group" activity="idle" />
+      </section>
+    </PluginUiProvider>);
+    await act(async () => {});
+    expect(screen.queryByText('Local page')).toBeNull();
+    poppedOut.unmount();
+  } finally {
+    window.history.replaceState({}, '', previousPath);
+  }
 });
 
 it.each(['statusbar', 'statusbar.trailing'] as const)('isolates opted-in remote %s status from actions and local controls', async position => {
