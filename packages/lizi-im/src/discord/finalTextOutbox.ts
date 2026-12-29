@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ConnectionRetry } from '../connectionRetry.js';
+import { ConnectionBackoff, ConnectionRetry } from '../connectionRetry.js';
 import { chunkDiscordFinalText } from './chunk.js';
 import { discordOperationFailure } from './operations.js';
 
@@ -25,15 +25,51 @@ interface Entry {
 interface Ledger { version: 1; entries: Entry[] }
 const TTL = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 4096;
+const RETRY_OPTIONS = { baseMs: 2000, maxMs: 30_000 } as const;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+
+interface LaneBackoffState {
+  notBefore: number;
+  backoff: ConnectionBackoff;
+}
+
+function isGlobalRateLimit(error: unknown): boolean {
+  const e = error as {
+    global?: unknown;
+    scope?: unknown;
+    rawError?: { global?: unknown } | null;
+  } | null;
+  if (e?.global === true || e?.rawError?.global === true || e?.scope === 'global') return true;
+  if (
+    e?.global === false ||
+    e?.rawError?.global === false ||
+    e?.scope === 'user' ||
+    e?.scope === 'shared'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function rateLimitRetryAfterSeconds(error: unknown): number {
+  const e = error as {
+    retry_after?: unknown;
+    retryAfter?: unknown;
+    rawError?: { retry_after?: unknown } | null;
+  } | null;
+  const raw = e?.retry_after ?? e?.retryAfter ?? e?.rawError?.retry_after;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 1;
+}
 
 export class DiscordFinalTextOutbox {
   private draining: Promise<void> | null = null;
   private drainRequested = false;
   private stopped = false;
-  private retryNotBefore = 0;
+  private backoffGeneration = 0;
+  private globalRetryNotBefore = 0;
+  private readonly laneBackoffs = new Map<string, LaneBackoffState>();
   private readonly activeSegments = new Set<string>();
-  private readonly retry = new ConnectionRetry({ baseMs: 2000, maxMs: 30_000 });
+  private readonly retry = new ConnectionRetry(RETRY_OPTIONS);
   constructor(private readonly deps: {
     storage(): DiscordFinalTextStorage | null;
     identity(): string;
@@ -79,8 +115,7 @@ export class DiscordFinalTextOutbox {
     const store = this.deps.storage();
     if (!store) return;
     this.mutate(store, ledger => { for (const e of ledger.entries) { e.state = 'cancelled'; e.segments = []; delete e.progressMessageId; } });
-    this.retry.reset();
-    this.retryNotBefore = 0;
+    this.resetBackoffs();
   }
   restoreCredentialStamp(previous: string): void {
     const store = this.deps.storage();
@@ -124,7 +159,77 @@ export class DiscordFinalTextOutbox {
     return state;
   }
   start() { this.stopped = false; }
-  stop() { this.stopped = true; this.drainRequested = false; this.retry.reset(); }
+  stop() { this.stopped = true; this.drainRequested = false; this.resetBackoffs(); }
+  private resetBackoffs(): void {
+    this.backoffGeneration += 1;
+    this.retry.reset();
+    this.globalRetryNotBefore = 0;
+    this.laneBackoffs.clear();
+  }
+  private backoffLane(lane: string, minimumDelayMs = 0, exactDelayMs?: number): void {
+    let state = this.laneBackoffs.get(lane);
+    if (!state) {
+      state = { notBefore: 0, backoff: new ConnectionBackoff(RETRY_OPTIONS) };
+      this.laneBackoffs.set(lane, state);
+    }
+    const delay = exactDelayMs !== undefined
+      ? Math.max(0, exactDelayMs)
+      : state.backoff.nextDelay(minimumDelayMs);
+    state.notBefore = Math.max(state.notBefore, this.now() + delay);
+  }
+  private clearLaneBackoff(lane: string): void {
+    this.laneBackoffs.delete(lane);
+  }
+  private scheduleEarliestWake(entries: Entry[], referenceNow = this.now()): void {
+    if (this.stopped) return;
+    const activeLanes = new Set<string>();
+    for (const entry of entries) {
+      if (entry.state === 'pending' || (entry.state === 'delivered' && entry.progressMessageId)) {
+        activeLanes.add(entry.lane);
+      }
+    }
+    for (const lane of this.laneBackoffs.keys()) {
+      if (!activeLanes.has(lane)) this.laneBackoffs.delete(lane);
+    }
+    if (activeLanes.size === 0) {
+      this.retry.reset();
+      return;
+    }
+    let earliest = Number.POSITIVE_INFINITY;
+    if (this.globalRetryNotBefore > referenceNow) {
+      earliest = this.globalRetryNotBefore;
+    } else {
+      for (const [lane, state] of this.laneBackoffs) {
+        if (activeLanes.has(lane) && state.notBefore > referenceNow) earliest = Math.min(earliest, state.notBefore);
+      }
+    }
+    if (!Number.isFinite(earliest)) {
+      this.retry.reset();
+      return;
+    }
+    this.retry.reset();
+    this.retry.schedule(() => { void this.drain(); }, { fixedDelayMs: Math.max(0, earliest - this.now()) });
+  }
+  private deferLaneOrGlobal(
+    store: DiscordFinalTextStorage,
+    lane: string,
+    error: unknown,
+    failure: { errorCode: string; retryAfter?: number },
+  ): 'global' | 'lane' {
+    if (failure.errorCode === 'DISCORD_RATE_LIMITED') {
+      const delayMs = Math.max(1, rateLimitRetryAfterSeconds(error)) * 1000;
+      if (isGlobalRateLimit(error)) {
+        const referenceNow = this.now();
+        this.globalRetryNotBefore = Math.max(this.globalRetryNotBefore, referenceNow + delayMs);
+        this.scheduleEarliestWake(this.read(store).entries, referenceNow);
+        return 'global';
+      }
+      this.backoffLane(lane, 0, delayMs);
+      return 'lane';
+    }
+    this.backoffLane(lane, (failure.retryAfter ?? 0) * 1000);
+    return 'lane';
+  }
   drain(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     if (this.draining) { this.drainRequested = true; return this.draining; }
@@ -141,14 +246,25 @@ export class DiscordFinalTextOutbox {
     if (!this.deps.ready()) return;
     for (;;) {
       if (this.stopped || !this.deps.ready()) return;
-      if (this.now() < this.retryNotBefore) {
-        this.retry.schedule(() => { void this.drain(); }, { minimumDelayMs: this.retryNotBefore - this.now() });
-        return;
-      }
       store.assertCurrent();
       const entries = this.read(store).entries;
-      const entry = entries.find(e => e.state === 'pending') ?? entries.find(e => e.state === 'delivered' && e.progressMessageId);
-      if (!entry) { this.retry.reset(); return; }
+      const now = this.now();
+      if (now < this.globalRetryNotBefore) {
+        this.scheduleEarliestWake(entries, now);
+        return;
+      }
+      const blockedLanes = new Set<string>();
+      for (const [lane, state] of this.laneBackoffs) {
+        if (state.notBefore > now) blockedLanes.add(lane);
+      }
+      const entry =
+        entries.find(e => e.state === 'pending' && !blockedLanes.has(e.lane)) ??
+        entries.find(e => e.state === 'delivered' && !!e.progressMessageId && !blockedLanes.has(e.lane));
+      if (!entry) {
+        this.scheduleEarliestWake(entries, now);
+        return;
+      }
+      const backoffGen = this.backoffGeneration;
       const valid = () => {
         if (this.stopped) throw new Error('DISCORD_OUTBOX_STOPPED');
         store.assertCurrent();
@@ -161,8 +277,10 @@ export class DiscordFinalTextOutbox {
         target = await this.deps.prepare(entry.lane);
         if (!this.deps.ready()) return;
         valid(); target.assertCurrent();
+        if (backoffGen !== this.backoffGeneration) continue;
       } catch (error) {
         if (this.stopped || !this.deps.ready()) return;
+        if (backoffGen !== this.backoffGeneration) continue;
         const code = error instanceof Error ? error.message : '';
         const failure = discordOperationFailure(error);
         if (code === 'DISCORD_OUTBOX_EXPIRED') { this.mutate(store, () => undefined); continue; }
@@ -171,8 +289,8 @@ export class DiscordFinalTextOutbox {
           this.mutate(store, ledger => { const current = ledger.entries.find(e => e.key === entry.key); if (current) { current.state = 'cancelled'; current.segments = []; } });
           continue;
         }
-        this.retry.schedule(() => { void this.drain(); }, { minimumDelayMs: (failure.retryAfter ?? 0) * 1000 });
-        return;
+        if (this.deferLaneOrGlobal(store, entry.lane, error, failure) === 'global') return;
+        continue;
       }
       if (entry.state === 'delivered' && entry.progressMessageId) {
         try {
@@ -180,6 +298,8 @@ export class DiscordFinalTextOutbox {
           await target.removeProgress?.(entry.progressMessageId);
           valid(); target.assertCurrent();
         } catch (error) {
+          if (this.stopped || !this.deps.ready()) return;
+          if (backoffGen !== this.backoffGeneration) continue;
           const failure = discordOperationFailure(error);
           if (failure.errorCode !== 'DISCORD_NOT_FOUND') {
             this.deps.warn('DISCORD_PROGRESS_CLEANUP_FAILED');
@@ -188,13 +308,16 @@ export class DiscordFinalTextOutbox {
               failure.errorCode === 'DISCORD_LANE_DENIED' || failure.errorCode === 'DISCORD_NOT_OWN_MESSAGE' ||
               status === 400 || status === 401;
             if (!rejected) {
-              if (failure.errorCode === 'DISCORD_RATE_LIMITED') this.retryNotBefore = this.now() + Math.max(1, failure.retryAfter ?? 1) * 1000;
-              this.retry.schedule(() => { void this.drain(); }, { minimumDelayMs: (failure.retryAfter ?? 0) * 1000 });
-              return;
+              if (this.deferLaneOrGlobal(store, entry.lane, error, failure) === 'global') return;
+              continue;
             }
           }
         }
-        this.mutate(store, ledger => { delete ledger.entries.find(e => e.key === entry.key)!.progressMessageId; });
+        if (backoffGen === this.backoffGeneration) this.clearLaneBackoff(entry.lane);
+        this.mutate(store, ledger => {
+          const current = ledger.entries.find(e => e.key === entry.key);
+          if (current) delete current.progressMessageId;
+        });
         continue;
       }
       const index = entry.segments.findIndex(s => s.state === 'pending' && !isSettledSegment(s));
@@ -225,14 +348,15 @@ export class DiscordFinalTextOutbox {
             current.state = 'uncertain'; current.segments[index].state = 'uncertain';
           });
           if (failure.status === 429) {
-            this.retryNotBefore = this.now() + Math.max(1, failure.retry_after ?? 1) * 1000;
-            this.retry.reset();
-            this.retry.schedule(() => { void this.drain(); }, { minimumDelayMs: this.retryNotBefore - this.now() });
-            return;
+            if (this.stopped || !this.deps.ready()) return;
+            if (backoffGen !== this.backoffGeneration) continue;
+            if (this.deferLaneOrGlobal(store, entry.lane, error, { errorCode: 'DISCORD_RATE_LIMITED', retryAfter: failure.retry_after }) === 'global') return;
+            continue;
           }
           this.deps.warn(failure.status && failure.status < 500 ? 'DISCORD_DELIVERY_REJECTED' : 'DISCORD_DELIVERY_UNCERTAIN');
           continue;
         }
+        if (backoffGen === this.backoffGeneration) this.clearLaneBackoff(entry.lane);
         this.mutate(store, ledger => {
           const current = ledger.entries.find(e => e.key === entry.key)!;
           if (current.state === 'cancelled' || !current.segments[index]) return;
