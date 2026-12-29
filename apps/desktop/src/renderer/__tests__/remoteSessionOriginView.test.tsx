@@ -4,7 +4,7 @@ import { transferableAbortController } from 'node:util';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import * as focusScroll from '@/components/chat/animateFocusScroll';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -846,11 +846,11 @@ describe('a companion topic of another computer that loses the connection', () =
   let holdHistory: Promise<void> | null;
   let holdRoster: Promise<void> | null;
   let readFails: boolean;
-  let invoke: ReturnType<typeof installSessionViewApi>['invoke'];
-  const reports = () => (invoke.mock.calls as unknown as Array<[string, string, Array<{ input: unknown }>]>)
-    .filter(([, channel]) => channel === REMOTE_RESOURCE_INVOKE_CHANNEL).map(([, , args]) => args[0]!.input);
+  let invoke: Mock<(device: string, channel: string, ...rest: unknown[]) => Promise<unknown>>;
+  const reports = () => invoke.mock.calls.filter(([, channel]) => channel === REMOTE_RESOURCE_INVOKE_CHANNEL)
+    .map(([, , args]) => (args as Array<{ input: unknown }>)[0]!.input);
   const seen = { at: Date.parse(at(2)), threadSessionId: topicId };
-  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(200); });
   const link = async (up: boolean) => {
     linked = up;
     act(() => { for (const notify of [...listeners]) notify({ status: up ? 'online' : 'reconnecting' }); });
@@ -876,6 +876,7 @@ describe('a companion topic of another computer that loses the connection', () =
   };
 
   beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     listeners.clear();
     messages = [question];
     unread = 1;
@@ -885,7 +886,7 @@ describe('a companion topic of another computer that loses the connection', () =
     readFails = false;
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const topic = { ...session('Topic'), id: topicId };
-    ({ invoke } = installSessionViewApi(undefined, topic));
+    invoke = installSessionViewApi(undefined, topic).invoke as unknown as typeof invoke;
     const base = invoke.getMockImplementation()!;
     invoke.mockImplementation(async (device: string, channel: string, ...rest: unknown[]) => {
       if (!linked) throw new Error('offline');
@@ -922,6 +923,7 @@ describe('a companion topic of another computer that loses the connection', () =
   afterEach(() => {
     cleanup();
     makerChatStore.purgeSession(topicId);
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
