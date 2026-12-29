@@ -11040,6 +11040,7 @@
         "cindyTextOneshot": "Bisa bertanya ke jalur cepat Cindy dan mendapat jawaban teks",
         "cindyTextOneshotDetail": "Memakai rantai model utilitas ringan sistem (jalur yang sama dengan judul otomatis), tanpa Agent dan tanpa menyentuh berkasmu, dan mungkin menimbulkan biaya model.",
         "cindyEmbedText": "Bisa mengirim teks untuk dihitung menjadi vektor (untuk pencarian semantik)",
+        "cindyModelsAccountText": "Dapat membuat teks satu kali dengan akun langganan OpenAI yang dipilih di komputer ini (memakai kuota; hanya menerima alias buram)",
         "cindyModelsDecisions": "Bisa memanggil model keputusan (memakai kuota modelmu)",
         "cindyModelsRerank": "Bisa memanggil model rerank (memakai kuota modelmu)",
         "cindyModelsMediaRequest": "Dapat memanggil Cindy AI untuk pembuatan gambar dan video, sintesis suara, dan transkripsi (memakai kuota model kamu)",

@@ -358,7 +358,7 @@ export type GhostCindyMediaAction = (typeof GHOST_CINDY_MEDIA_ACTIONS)[number];
 export const GHOST_CINDY_TEXT_ACTIONS = ['oneshot'] as const;
 export type GhostCindyTextAction = (typeof GHOST_CINDY_TEXT_ACTIONS)[number];
 
-export const GHOST_CINDY_MODELS_ACTIONS = ['decisions', 'rerank', 'media_request'] as const;
+export const GHOST_CINDY_MODELS_ACTIONS = ['decisions', 'rerank', 'media_request', 'account_text'] as const;
 export type GhostCindyModelsAction = (typeof GHOST_CINDY_MODELS_ACTIONS)[number];
 
 export function declaredGhostCindyModelActions(manifest: GhostManifest): GhostCindyModelsAction[] {
@@ -1264,6 +1264,7 @@ const GHOST_CINDY_PERM_LABEL: Record<string, string> = {
   'media.deposit': 'cindyMediaDeposit',
   'text.oneshot': 'cindyTextOneshot',
   'embed.text': 'cindyEmbedText',
+  'models.account_text': 'cindyModelsAccountText',
   'models.decisions': 'cindyModelsDecisions',
   'models.rerank': 'cindyModelsRerank',
   'models.media_request': 'cindyModelsMediaRequest',
@@ -7014,6 +7015,7 @@ export type GhostPipeCindyRequest =
       callId: string;
       callerTool: string;
     }
+  | { type: 'cindy-request'; kind: 'account_text'; providerId: string; model: string; prompt: string; callId?: string }
   | { type: 'cindy-request'; kind: 'list_models'; api: 'decisions' | 'rerank' }
   | { type: 'cindy-request'; kind: 'decisions' | 'rerank'; model?: string; providerId?: string;
       questions?: Record<string, unknown>; state?: unknown; query?: string; documents?: string[]; top_n?: number; callId?: string }
@@ -7072,7 +7074,27 @@ interface GhostCindyEmbedResultMeta {
   modelLabel: string;
 }
 
+export type AccountTextReceipt =
+  | {
+      ok: true;
+      text: string;
+      providerId: string;
+      model: string;
+      accountRef: string;
+      accountLabel: string;
+      usage: import('./auxiliaryUsage.js').AuxiliaryTokens | null;
+      reportedModel?: string;
+    }
+  | {
+      ok: false;
+      errorCode: string;
+      message: string;
+      usage?: import('./auxiliaryUsage.js').AuxiliaryTokens | null;
+      reportedModel?: string;
+    };
+
 export type GhostPipeModelResult =
+  | AccountTextReceipt
   | GhostDirectMediaResponse
   | { ok: true; models: Array<Partial<DecisionModelExecution> & {
       model: string; providerId: string; name: string;

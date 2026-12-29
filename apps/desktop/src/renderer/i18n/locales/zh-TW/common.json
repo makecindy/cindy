@@ -10993,6 +10993,7 @@
         "cindyTextOneshot": "可向 Cindy 的快速通道提問並獲得文字回答",
         "cindyTextOneshotDetail": "走系統的輕量任務模型鏈（與自動起標題同一條通道），不動用 Agent、碰不到你的檔案，可能產生模型費用。",
         "cindyEmbedText": "可把文字送去算成向量（用於語義檢索）",
+        "cindyModelsAccountText": "可透過你在本機選定的 OpenAI 訂閱帳號單次生成文字（消耗配額；僅接收不透明別名）",
         "cindyModelsDecisions": "可呼叫決策模型（使用你的模型配額）",
         "cindyModelsRerank": "可呼叫重排模型（使用你的模型配額）",
         "cindyModelsMediaRequest": "可直接呼叫 Cindy AI 生成圖片、影片、合成語音及轉錄（使用你的模型配額）",

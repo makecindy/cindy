@@ -260,6 +260,33 @@ await cindy.send({ type: 'cindy-request', kind: 'release_media', hash: r.hash })
 媒体库」并写明上限——这是唯一一条"不花钱就能写用户媒体库"的能力,所以要用户
 单独点头。别为了省事把它当默认能力申请:不做面板素材加工的插件不要声明。
 
+### 经用户确认的单次订阅账号文本调用（account_text）
+
+桌面插件可在清单中单独申请 `"cindy": { "models": ["account_text"] }`。该能力与 `oneshot`、`decisions`、`rerank`、`media_request` 授权隔离；已有授权不包含此项，升级新增 `account_text` 时须重新由用户确认。
+
+当前仅支持本机桌面 Cindy 交互窗口内的 OpenAI 订阅 Codex 文本模型。无交互窗口的纯 Node Host、当前未接线的 Host 客户端模式、远端路由及其他供应商或引擎均明确拒绝（返回 `ok: false` 与 `errorCode: 'UNSUPPORTED_CAPABILITY'`）。插件应通过 `minCindyVersion` 声明已验证的最低宿主版本，并在运行时处理不支持响应，绝不能把 `PERMISSION_DENIED` 或账号不可用当成不支持而绕过。
+
+允许的请求字段仅限：`type: 'cindy-request'`、`kind: 'account_text'`、`providerId`、`model`、`prompt`（单个非空字符串，最多 8192 个字符）与可选 `callId`（工具调用触发时请透传 `msg.callId` 以便取消联动与归因）。旧原型的 `prompts` 数组、`action`、`selection`、账号 ID 及其他多余字段一律以 `INVALID_INPUT` 明确拒绝，不会被静默忽略。
+
+```js
+const result = await cindy.send({
+  type: 'cindy-request',
+  kind: 'account_text',
+  providerId,
+  model,
+  prompt: '简述日食的形成过程',
+  callId: msg.callId,
+})
+```
+
+执行与隐私边界：
+
+- 每次调用均在宿主原生弹窗中由用户选定账号后仅执行一次，消耗所选账号配额且不走 credits 兜底；无跨调用授权令牌。
+- 登录身份变化、账号不可用、达到限额、繁忙或授权被撤回时必须中止，绝不静默换号；失败后请勿自动重试。
+- 成功回执为 `{ ok: true, text, providerId, model, accountRef, accountLabel, usage }`，上游回报了模型名时附带 `reportedModel`；无法取得用量时 `usage` 为 `null`。`model` 表示路由型号，具体后端模型身份仍需另行核实。
+- `accountRef` 为每次调用新生成的随机 UUID，仅限本次调用有效；`accountLabel` 为不透明别名（形如 `Account XXXXXXXX`），在同一宿主进程、同一插件授权作用域与同一账号登录身份下保持一致，进程重启、作用域或登录身份变化后会改变，不含邮箱、内部槽位 ID、池序号或套餐信息（未提供作用域时同样为单次随机）。插件不得指定账号 ID、读取账号目录、重用 `accountRef`，或将 `accountLabel` 解析/持久化为真实账号身份。
+- 用户取消弹窗或工具调用中止时返回 `CANCELLED`（不发请求）；其他失败请检查 `ok: false` 下的 `errorCode`（如 `INVALID_INPUT`、`PERMISSION_DENIED`、`UNSUPPORTED_CAPABILITY`、`UNAVAILABLE`、`ACCOUNT_UNAVAILABLE`、`ACCOUNT_LIMITED`、`TOO_MANY_ACCOUNTS`、`BUSY`、`GENERATION_FAILED`、`SOURCE_MISMATCH`、`ACCOUNT_TEXT_FAILED`）与 `message`。派发后失败且用量可归属于所选账号时，失败回执可能附带 `usage` 与 `reportedModel`。
+
 ### 4.0.2 快问快答:向 Cindy 的快速通道要一段文字(oneshot_text)
 
 需要"问一句、拿一段文字答案"(总结、分类、改写、抽取)而不需要 Agent 动用

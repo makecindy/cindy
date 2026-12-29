@@ -123,6 +123,7 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     : null;
   const kinds = new Set([
     ...HOST_CINDY_REQUEST_KINDS,
+    'account_text',
     ...(ports.oneshot ? ['oneshot_text'] : []),
     ...(images ? HOST_CINDY_IMAGE_KINDS : []),
     ...(ports.embed ? HOST_CINDY_EMBED_KINDS : []),
@@ -192,6 +193,9 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
       const request = payload as { kind?: unknown; callId?: unknown } | null;
       const callId = typeof request?.callId === 'string' ? request.callId : undefined;
       return calls.run({ isLive, ...(signal ? { signal } : {}), ...(prepareSignal ? { prepareSignal } : {}), ghostId: id, ...(callId !== undefined ? { callId } : {}) }, async () => {
+        if (request?.kind === 'account_text' && !isLive()) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: PAGE_UNAVAILABLE };
+        }
         if (ports.evaluation && typeof request?.kind === 'string' && HOST_CINDY_EVALUATE_KINDS.has(request.kind)) {
           const sessionId = callId !== undefined ? ports.evaluation.sessionIdFor(id, callId) : undefined;
           return slot.handleModelRequest(id, payload, sessionId);

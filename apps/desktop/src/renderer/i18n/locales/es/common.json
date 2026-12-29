@@ -11163,6 +11163,7 @@
         "cindyTextOneshot": "Puede hacer una pregunta a la vía rápida de Cindy y recibir una respuesta en texto",
         "cindyTextOneshotDetail": "Usa la cadena de modelos auxiliares ligeros del sistema (el mismo canal que los títulos automáticos). No interviene ningún Agent ni hay acceso a archivos. Pueden aplicarse cargos por uso del modelo.",
         "cindyEmbedText": "Puede enviar texto para convertirlo en vectores (para búsqueda semántica)",
+        "cindyModelsAccountText": "Puede generar texto una vez con una cuenta de suscripción de OpenAI elegida en este equipo (consume cuota; solo recibe un alias opaco)",
         "cindyModelsDecisions": "Puede usar modelos de decisión (consume tu cuota de modelos)",
         "cindyModelsRerank": "Puede usar modelos de reordenación (consume tu cuota de modelos)",
         "cindyModelsMediaRequest": "Puede generar imágenes y vídeos, sintetizar voz y transcribir audio con Cindy AI (consume tu cuota de modelos)",
