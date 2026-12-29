@@ -1657,4 +1657,71 @@ describe('session file send draft sync', () => {
     expect(reopened.inputText()).toBe('offline text-only draft @src/a.ts ');
     expect(host.drafts.get(sessionId)?.text).toBe('offline text-only draft @src/a.ts ');
   });
+
+  it('invalidates draft sync authorization on reconnect until the reconnect GET completes', async () => {
+    const sessionId = 'mounted-reconnect-before-get-chat-file-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'old desktop draft');
+
+    let getCount = 0;
+    let resolveReconnectGet: ((value: unknown) => void) | undefined;
+    const reconnectGateInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        getCount += 1;
+        if (getCount === 2) {
+          return new Promise((resolve) => {
+            resolveReconnectGet = resolve;
+          });
+        }
+      }
+      return host.invoke(targetDeviceId, channel, args);
+    }) as unknown as RemoteInvoke;
+
+    const session = await mountSyncedSession(sessionId, host, {}, true, { invoke: reconnectGateInvoke });
+    expect(session.inputText()).toBe('old desktop draft');
+    expect(session.current().syncedComposerDraft.hydrated).toBe(true);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    await session.disconnect();
+
+    vi.advanceTimersByTime(1000);
+    const newerHostDraft = host.seedDesktopDraft(sessionId, 'newer desktop draft edited while offline');
+    vi.advanceTimersByTime(1000);
+
+    host.calls.length = 0;
+    await session.render({ remoteHistoryAvailable: true });
+    expect(resolveReconnectGet).toBeDefined();
+    expect(session.current().syncedComposerDraft.hydrated).toBe(false);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    await session.longPressChatFile('src/a.ts');
+    await settleAsync(500);
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    mergePathIntoComposerDraft(sessionId, 'src/b.ts', 'file', deviceId);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    await act(async () => {
+      resolveReconnectGet!({
+        sessionKey: sessionId,
+        revision: newerHostDraft.revision,
+        draft: { ...newerHostDraft, attachments: [] },
+      });
+      await Promise.resolve();
+    });
+    await settleAsync(500);
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('newer desktop draft edited while offline');
+    expect(session.inputText()).toBe('newer desktop draft edited while offline');
+    expect(session.current().syncedComposerDraft.hydrated).toBe(true);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    await session.longPressChatFile('src/c.ts');
+    await settleAsync(500);
+    expect(session.inputText()).toBe('newer desktop draft edited while offline @src/c.ts ');
+    expect(host.drafts.get(sessionId)?.text).toBe('newer desktop draft edited while offline @src/c.ts ');
+  });
 });

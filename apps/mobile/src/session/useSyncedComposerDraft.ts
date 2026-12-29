@@ -428,6 +428,40 @@ export function useSyncedComposerDraft(
     scopeTokenRef.current = { key: activeScopeKey, token: scopeTokenRef.current.token + 1 };
   }
   const currentScopeToken = scopeTokenRef.current.token;
+  const remoteSyncTokenRef = useRef<{
+    key: string | null;
+    connected: boolean;
+    connecting: boolean;
+    token: number;
+  }>({
+    key: null,
+    connected: false,
+    connecting: false,
+    token: 0,
+  });
+  if (
+    remoteSyncTokenRef.current.key !== activeScopeKey
+    || (connected && !remoteSyncTokenRef.current.connected)
+    || (!connected && connecting && !remoteSyncTokenRef.current.connecting)
+  ) {
+    remoteSyncTokenRef.current = {
+      key: activeScopeKey,
+      connected,
+      connecting,
+      token: remoteSyncTokenRef.current.token + 1,
+    };
+  } else if (
+    remoteSyncTokenRef.current.connected !== connected
+    || remoteSyncTokenRef.current.connecting !== connecting
+  ) {
+    remoteSyncTokenRef.current = {
+      key: activeScopeKey,
+      connected,
+      connecting,
+      token: remoteSyncTokenRef.current.token,
+    };
+  }
+  const currentRemoteSyncToken = remoteSyncTokenRef.current.token;
   const [localHydratedToken, setLocalHydratedToken] = useState(0);
   const [remoteHydratedToken, setRemoteHydratedToken] = useState(0);
   const [connectWaitTimedOutToken, setConnectWaitTimedOutToken] = useState(0);
@@ -1739,6 +1773,16 @@ export function useSyncedComposerDraft(
     const epoch = scopeEpochRef.current;
     const owner = authOwnerGeneration.getMobileAuthOwner();
     let cancelled = false;
+    const cachedAtReconnect = readSyncedComposerDraftSync(deviceId, sessionKey);
+    const hasLocalPendingAtReconnect = Boolean(
+      getPendingText(deviceId, sessionKey)
+      || localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey))?.textEdit
+      || cachedAtReconnect?.dirtyText
+      || cachedAtReconnect?.pendingClear,
+    );
+    if (!hasLocalPendingAtReconnect) {
+      forgetObservedSyncedComposerDraft(deviceId, sessionKey);
+    }
 
     const preserveDraft = optionsRef.current.preserveLocalDraftOnRebind;
     const syncWithHost = async () => {
@@ -1897,7 +1941,7 @@ export function useSyncedComposerDraft(
           authOwnerGeneration.isMobileAuthOwnerCurrent(owner) &&
           scopeEpochRef.current === epoch
         ) {
-          setRemoteHydratedToken(currentScopeToken);
+          setRemoteHydratedToken(currentRemoteSyncToken);
         }
       }
     };
@@ -1954,7 +1998,7 @@ export function useSyncedComposerDraft(
     sessionKey,
     paused,
     connected,
-    currentScopeToken,
+    currentRemoteSyncToken,
     invokeMutate,
     flushPendingClearOnHost,
     flushTextNow,
@@ -1971,13 +2015,25 @@ export function useSyncedComposerDraft(
       activeScopeKey === null ||
       connected ||
       !connecting ||
-      remoteHydratedToken === currentScopeToken ||
-      connectWaitTimedOutToken === currentScopeToken
+      remoteHydratedToken === currentRemoteSyncToken ||
+      connectWaitTimedOutToken === currentRemoteSyncToken
     ) {
       return undefined;
     }
+    if (deviceId && sessionKey && !paused) {
+      const cachedAtConnecting = readSyncedComposerDraftSync(deviceId, sessionKey);
+      const hasLocalPendingAtConnecting = Boolean(
+        getPendingText(deviceId, sessionKey)
+        || localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey))?.textEdit
+        || cachedAtConnecting?.dirtyText
+        || cachedAtConnecting?.pendingClear,
+      );
+      if (!hasLocalPendingAtConnecting) {
+        forgetObservedSyncedComposerDraft(deviceId, sessionKey);
+      }
+    }
     const timer = setTimeout(() => {
-      setConnectWaitTimedOutToken(currentScopeToken);
+      setConnectWaitTimedOutToken(currentRemoteSyncToken);
     }, CONNECT_READY_TIMEOUT_MS);
     return () => {
       clearTimeout(timer);
@@ -1986,9 +2042,13 @@ export function useSyncedComposerDraft(
     activeScopeKey,
     connected,
     connecting,
-    currentScopeToken,
+    currentRemoteSyncToken,
+    deviceId,
+    getPendingText,
+    paused,
     remoteHydratedToken,
     connectWaitTimedOutToken,
+    sessionKey,
   ]);
 
   const syncText = useCallback(
@@ -2281,11 +2341,11 @@ export function useSyncedComposerDraft(
   );
 
   const waitingForRemoteHydration =
-    connected || (connecting && connectWaitTimedOutToken !== currentScopeToken);
+    connected || (connecting && connectWaitTimedOutToken !== currentRemoteSyncToken);
   const hydrated =
     activeScopeKey !== null &&
     localHydratedToken === currentScopeToken &&
-    (!waitingForRemoteHydration || remoteHydratedToken === currentScopeToken);
+    (!waitingForRemoteHydration || remoteHydratedToken === currentRemoteSyncToken);
 
   return {
     hydrated,
