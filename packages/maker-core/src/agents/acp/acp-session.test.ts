@@ -2242,6 +2242,52 @@ describe('AcpSession same-turn steering', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
   });
+
+  it('dispatches queued prompts in order after all between-turn interaction replies are sent', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    const permission = deferred<InteractionDecision>();
+    const question = deferred<InteractionDecision>();
+    const resolveInteraction = vi.fn((request: InteractionRequest) =>
+      request.kind === 'permission' ? permission.promise : question.promise);
+    session.setInteractionResolver(resolveInteraction);
+
+    await session.send({ type: 'user', content: 'initial report' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+    const permissionReply = agent.requestPermission({
+      toolCall: { toolCallId: 'background', title: 'Run a command', kind: 'execute' },
+      options: PERMISSION_OPTIONS,
+    });
+    const questionReply = agent.requestElicitation({
+      mode: 'form',
+      requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean', title: 'Proceed?' } } },
+    });
+    await vi.waitFor(() => expect(resolveInteraction).toHaveBeenCalledTimes(2));
+
+    await session.send({ type: 'user', content: 'second report' });
+    await session.send({ type: 'user', content: 'third report' });
+    expect(agent.methods().filter(method => method === 'session/prompt')).toHaveLength(1);
+
+    permission.resolve({ kind: 'permission', behavior: 'allow' });
+    await expect(permissionReply).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(agent.methods().filter(method => method === 'session/prompt')).toHaveLength(1);
+
+    question.resolve({ kind: 'ask_user_question', answers: {} });
+    const reply = await questionReply;
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect(agent.sent.indexOf(agent.sent.find(message => message.id === reply.id)!)).toBeLessThan(
+      agent.sent.findLastIndex(message => message.method === 'session/prompt'),
+    );
+    expect(agent.prompts[1]!.params.prompt).toEqual([{ type: 'text', text: 'second report' }]);
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params.prompt).toEqual([{ type: 'text', text: 'third report' }]);
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(3));
+  });
 });
 
 describe('AcpSession native compaction (the agent\'s own /compact)', () => {
