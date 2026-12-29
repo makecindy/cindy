@@ -1138,4 +1138,285 @@ describe('collaboration results across the plugin task pipe', () => {
     }], { registry: BUNDLED_CATALOG.modelRegistry });
     expect(resolvePluginSessionCostUsage(null, stillUnknown).costUSD).toBeNull();
   });
+
+  it('fails closed on zero-receipt hasUnpricedUsage turns when pricing is non-standard or ambiguous', () => {
+    const at = Date.parse('2026-12-10T00:00:00Z');
+    const claudeNonStandard = summarizePluginSessionMessages([{
+      sessionId: 'cc-unpriced-1h-cache',
+      role: 'assistant',
+      createdAt: at,
+      agentKind: 'claude-code',
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          model: 'claude-opus-4-6',
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 50_000,
+          totalTokens: 61_000,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, claudeNonStandard)).toEqual({
+      costUSD: null,
+      approximate: false,
+      costBasis: 'unknown',
+      reason: 'Session contains unpriced model usage',
+    });
+
+    const claudeStdOnlyModelAmbiguous = summarizePluginSessionMessages([{
+      sessionId: 'cc-unpriced-std-model',
+      role: 'assistant',
+      createdAt: at,
+      agentKind: 'claude-code',
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          model: 'claude-sonnet-5-5',
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 11_000,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, claudeStdOnlyModelAmbiguous).costUSD).toBeNull();
+
+    const modelWithFastVariant = summarizePluginSessionMessages([{
+      sessionId: 'unpriced-fast-variant',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          model: 'claude-opus-5-5',
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 11_000,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, modelWithFastVariant).costUSD).toBeNull();
+
+    const modelWithBatchVariant = summarizePluginSessionMessages([{
+      sessionId: 'unpriced-batch-variant',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          model: 'claude-sonnet-4-6',
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 11_000,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, modelWithBatchVariant).costUSD).toBeNull();
+
+    const singleTurnBandedUnpriced = summarizePluginSessionMessages([{
+      sessionId: 'astra-unpriced',
+      role: 'assistant',
+      createdAt: at,
+      agentKind: 'codex',
+      agentMeta: JSON.stringify({
+        nativeForkAnchor: { agentKind: 'codex' },
+        turnUsageDetails: {
+          providerId: 'openai',
+          billingSource: 'unknown',
+          model: 'gpt-6.3-astra',
+          inputTokens: 35_332,
+          outputTokens: 6_016,
+          cacheReadTokens: 396_160,
+          cacheCreateTokens: 0,
+          totalTokens: 437_508,
+          firstUserRound: true,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], {
+      registry: BUNDLED_CATALOG.modelRegistry,
+      sessionContext: {
+        contextWindow: 258_400,
+        contextWindowRuntime: 258_400,
+        contextTokens: 38_926,
+        clearedAt: null,
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+        agentKind: 'codex',
+        parentSessionId: null,
+        forkedAtMessageId: null,
+        pendingModelChoice: null,
+        hasCustomContextWindowBudget: false,
+      },
+    });
+    expect(resolvePluginSessionCostUsage(null, singleTurnBandedUnpriced).costUSD).toBeNull();
+
+    const modelWith1hCacheDiffNoAgentKind = summarizePluginSessionMessages([{
+      sessionId: 'unpriced-1h-cache-no-kind',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          model: 'claude-sonnet-5-5',
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 50_000,
+          totalTokens: 61_000,
+          hasUnpricedUsage: true,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, modelWith1hCacheDiffNoAgentKind).costUSD).toBeNull();
+  });
+
+  it.each([
+    ['gemini-helium', 0, 0.0225],
+    ['claude-opus-5-6', 0, 0.06],
+    ['gpt-6.3-astra', 0, 0.12],
+    ['claude-sonnet-5-5', 5_000, 0.0425],
+    ['muse-ember-1.1', 0, 0.00105],
+  ])('backfills zero-receipt ACP hasUnpricedUsage turns for %s using standard reference pricing', (model, cacheCreateTokens, costUSD) => {
+    const at = Date.parse('2026-12-22T00:00:00Z');
+    const summary = summarizePluginSessionMessages([{
+      sessionId: `acp-backfill-${model}`,
+      role: 'assistant',
+      createdAt: at,
+      agentKind: 'acp',
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'acp-plugin',
+          billingSource: 'subscription',
+          hasUnpricedUsage: true,
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens,
+          totalTokens: 11_000 + cacheCreateTokens,
+          model,
+          models: [model],
+          perModelTokens: [{
+            model,
+            inputTokens: 10_000,
+            outputTokens: 1_000,
+            cacheReadTokens: 0,
+            cacheCreateTokens,
+          }],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, summary)).toEqual({
+      costUSD,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+  });
+
+  it('keeps failing closed for unpriceable or zero-token ACP hasUnpricedUsage turns', () => {
+    const at = Date.parse('2026-12-22T00:00:00Z');
+    const unknownAcp = summarizePluginSessionMessages([{
+      sessionId: 'acp-still-unknown',
+      role: 'assistant',
+      createdAt: at,
+      agentKind: 'acp',
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'acp-plugin',
+          billingSource: 'subscription',
+          hasUnpricedUsage: true,
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 11_000,
+          model: 'private-unlisted-model',
+          models: ['private-unlisted-model'],
+          perModelTokens: [{
+            model: 'private-unlisted-model',
+            inputTokens: 10_000,
+            outputTokens: 1_000,
+            cacheReadTokens: 0,
+            cacheCreateTokens: 0,
+          }],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, unknownAcp)).toEqual({
+      costUSD: null,
+      approximate: false,
+      costBasis: 'unknown',
+      reason: 'Session contains unpriced model usage',
+    });
+
+    const zeroTokenFlagged = summarizePluginSessionMessages([{
+      sessionId: 'acp-zero-token-flagged',
+      role: 'assistant',
+      createdAt: at,
+      agentKind: 'acp',
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          providerId: 'acp-plugin',
+          billingSource: 'subscription',
+          hasUnpricedUsage: true,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 0,
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, zeroTokenFlagged)).toEqual({
+      costUSD: null,
+      approximate: false,
+      costBasis: 'unknown',
+      reason: 'Session contains unpriced model usage',
+    });
+
+    const partialAcp = summarizePluginSessionMessages([{
+      sessionId: 'acp-partial-flagged',
+      role: 'assistant',
+      createdAt: at,
+      agentKind: 'acp',
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 0.02, currency: 'USD', kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'acp-plugin',
+          billingSource: 'subscription',
+          hasUnpricedUsage: true,
+          inputTokens: 10_000,
+          outputTokens: 1_000,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 11_000,
+          model: 'gemini-helium',
+          models: ['gemini-helium'],
+          perModelTokens: [{
+            model: 'gemini-helium',
+            inputTokens: 10_000,
+            outputTokens: 1_000,
+            cacheReadTokens: 0,
+            cacheCreateTokens: 0,
+          }],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, partialAcp).costUSD).toBeNull();
+  });
 });

@@ -163,13 +163,21 @@ export async function readRemotePoolUsageLimit(
   const args = route.family === 'codex' ? ['codex', route.providerId] : [route.providerId, true];
   const reply = await invoke(route.deviceId, channel, args);
   if (!reply.ok || !reply.result || typeof reply.result !== 'object') return null;
-  const data = reply.result as { providerId?: unknown; appServerBuckets?: unknown };
+  const data = reply.result as {
+    providerId?: unknown;
+    appServerBuckets?: unknown;
+    nativeAccountPool?: unknown;
+    webSnapshot?: unknown;
+  };
   const defaultId = NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS[route.family];
   if (data.providerId !== undefined ? data.providerId !== route.providerId : route.providerId !== defaultId) return null;
   if (route.family === 'claude') {
     return claudeAccountUsageLimit(data as import('../../shared/claudeSubscriptionUsage.js').ClaudeSubscriptionUsageSnapshot, route.modelId);
   }
-  const codexPayload = data.appServerBuckets
+  const codexPayload = data.appServerBuckets && (
+    data.nativeAccountPool === true
+    || (route.providerId === defaultId && data.providerId === defaultId && data.webSnapshot == null)
+  )
     ? ({ ...data, nativeAccountPool: true } as unknown as CodexAccountUsagePayload)
     : (data as CodexAccountUsagePayload);
   return codexAccountUsageLimit(codexPayload, route);

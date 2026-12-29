@@ -238,6 +238,69 @@ describe('automatic recovery and preflight routing', () => {
 });
 
 describe('computeModelGroupSwitchOffer', () => {
+  it.each([false, true])('limits retry exhaustion to the retried candidate on a lost connection (discard %s)', async discard => {
+    const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:b:b', model: 'two' };
+    const previous = { ...current, model: 'one' };
+    const other = { ...current, model: 'opencode/other-untried-model' };
+    const candidates = [previous, current, other, { ...current, model: 'four', off: true }];
+    const d = deps({ config: { routes: [{ ...route('order'), candidates }] }, row: current, pickedKey: modelGroupCandidateKey(current) });
+    const failures = new Map([[modelGroupCandidateKey(previous), 'limited' as const]]);
+    const recordStop = vi.fn();
+    const recordUnavailable = vi.fn();
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current, visited: new Set(failures.keys()), accountUnavailable: true, connectionUnreachable: true,
+      discardUnavailableOnNull: discard || undefined, recordUnavailable,
+      diagnostics: { failureReason: 'retryLimit', failures, recordStop },
+    })).toBeNull();
+    expect(recordStop).toHaveBeenCalledExactlyOnceWith({ stop: 'candidates-exhausted', candidates: [
+      { modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' },
+      { modelName: other.model, reason: 'unavailable' }, { modelName: 'four', reason: 'off' },
+    ] });
+    expect(failures.get(modelGroupCandidateKey(other))).toBe(discard ? undefined : 'unavailable');
+    expect(recordUnavailable).toHaveBeenCalledTimes(discard ? 0 : candidates.length);
+  });
+
+  it('explains an exhausted route even when every entry is excluded before checking quota', async () => {
+    const one = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
+    const two = { ...one, model: 'two' };
+    const three = { ...one, model: 'three', off: true };
+    const d = deps({
+      config: { routes: [{ ...route('order'), candidates: [one, two, three] }] },
+      row: two, pickedKey: modelGroupCandidateKey(two),
+    });
+    const recordStop = vi.fn();
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current: two, visited: new Set([modelGroupCandidateKey(one)]),
+      accountUnavailable: false, recordUnavailable: vi.fn(),
+      diagnostics: { failureReason: 'retryLimit', failures: new Map([[modelGroupCandidateKey(one), 'limited']]), recordStop },
+    })).toBeNull();
+    expect(d.candidateFacts).not.toHaveBeenCalled();
+    expect(recordStop).toHaveBeenCalledExactlyOnceWith({ stop: 'candidates-exhausted', candidates: [
+      { modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' }, { modelName: 'three', reason: 'off' },
+    ] });
+  });
+
+  it('reports why each ordered candidate was skipped when recovery runs out of candidates', async () => {
+    const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
+    const visited = { ...current, providerId: 'acp-plugin:b:b', model: 'two' };
+    const unavailable = { agentKind: 'pi' as const, providerId: 'pi', model: 'three' };
+    const limited = { ...current, model: 'four' };
+    const recordExhaustion = vi.fn();
+    const request = { current: { ...current, effort: 'high' }, visited: new Set([modelGroupCandidateKey(visited)]),
+      recordUnavailable: vi.fn(), recordExhaustion, accountUnavailable: false };
+    const d = deps({
+      config: { routes: [{ ...route('order'), candidates: [current, visited, unavailable, limited] }] },
+      row: current, pickedKey: modelGroupCandidateKey(current),
+      facts: [fact('One', null), fact('Two', null), { ...fact('Three', null), available: false }, fact('Four', used(100))],
+    });
+
+    expect(await computeModelGroupSwitchOffer(d, 's1', request)).toBeNull();
+    expect(request.recordUnavailable.mock.calls).toEqual([[current]]);
+    expect(recordExhaustion).toHaveBeenCalledWith({
+      stop: 'candidates-exhausted', candidates: ['failed', 'visited', 'unavailable', 'limited'],
+    });
+  });
+
   it('skips all models on an incompatible plugin engine for the group turn, without marking the account down', async () => {
     const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:p:h', model: 'one', agentDeviceId: 'mini' };
     const other = { ...current, model: 'two' };
@@ -1615,6 +1678,7 @@ describe('model group session bindings', () => {
         providerId: input.providerId,
         model: input.model || 'default',
         effort: '',
+        fastMode: false,
         permissionMode: 'auto',
       }),
       pendingSwitches,

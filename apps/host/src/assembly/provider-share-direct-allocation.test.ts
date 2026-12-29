@@ -104,11 +104,11 @@ async function fixture(t: TestContext, limits?: Parameters<typeof createHostShar
 test('allocation has no production importers or global writers', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
-    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') &&
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-direct-allocation|createHostShareDirectAllocation|createShareDirectAllocationCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(readers.sort(), ['agent/wave4/providerShareDirectAllocationCore.ts',
-    'assembly/provider-share-direct-allocation.ts'].map(file => path.normalize(file)));
+    'assembly/provider-share-direct-allocation.ts', 'assembly/provider-share-direct-guest.ts'].map(file => path.normalize(file)));
 });
 
 test('records before delivery and commits only after policy and grant', async t => {
@@ -142,6 +142,44 @@ test('release matches the generation, preserves history and refuses a relay of n
   await cold.acceptRelay(peer, sessionId, false);
   assert.equal(await cold.locate(peer, locate), null);
 });
+
+for (const boundary of ['caps', 'authorize'] as const) {
+  test('keeps a historical assignment across eviction during ' + boundary, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const f = await fixture(t);
+    const first = await f.allocate();
+    await f.direct.release(peer, release(first));
+    t.mock.timers.tick(120 * 86_400_000 - 1);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const pause = async () => {
+      entered.resolve();
+      await resume.promise;
+    };
+    if (boundary === 'caps') {
+      const caps = f.ports.caps;
+      f.ports.caps = async (...args) => { await pause(); return caps(...args); };
+    } else {
+      f.ports.authorize = async () => { await pause(); throw new Error('authorization failed'); };
+    }
+    const cold = f.start().direct;
+    const pending = cold.allocate(peer, request);
+    await Promise.race([entered.promise, pending]);
+    t.mock.timers.tick(1);
+    await f.open().flush();
+    const during = await f.start().direct.locate(peer, locate);
+    resume.resolve();
+    const result = await pending;
+    assert.deepEqual(during, { deviceId: 'first' });
+    if (boundary === 'caps') {
+      assert.equal(result?.deviceId, 'first');
+      assert.notEqual(result?.generation, first);
+    } else {
+      assert.equal(result, null);
+      assert.equal(await f.start().direct.locate(peer, locate), null);
+    }
+  });
+}
 
 test('only the current generation updates running load after restart', async t => {
   const f = await fixture(t);
@@ -344,6 +382,21 @@ test('a relay waits for allocation to settle on the same queue', async t => {
   assert.equal(await f.direct.locate(peer, locate), null);
   assert.equal(f.active().length, 0);
   assert.ok(f.calls.includes('revoke-' + generation));
+});
+
+test('ordinary relay retains its location while revocation crosses the pruning deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = await fixture(t);
+  await f.allocate();
+  let revoked = false;
+  f.scope.transport.revoke = async () => {
+    t.mock.timers.tick(120 * 86_400_000);
+    await f.open().flush();
+    revoked = true;
+  };
+  await f.direct.acceptRelay(peer, sessionId, false);
+  assert.equal(revoked, true);
+  assert.equal(await f.direct.locate(peer, locate), null);
 });
 
 test('a queued allocation cannot follow the same member into a new epoch', async t => {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler, withWechatDeliveryNotice } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { deviceScope, isLocalDevice, remoteUnsupported, runOnDevice, writeDeviceShape } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -341,7 +341,8 @@ export function registerScheduleUpdateTool(
           ? deps.withReplyOrigin(caller, update) : update());
         await authorizeDelivery?.(updated);
         await authorizeGroupDelivery?.(updated);
-        return attachPrWarnings(scheduler, updated);
+        const saved = await attachPrWarnings(scheduler, updated);
+        return withWechatDeliveryNotice(saved, deps, getSessionContext?.(), updated.targetSessionId);
       });
     },
   });

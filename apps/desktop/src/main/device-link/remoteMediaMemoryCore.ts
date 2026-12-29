@@ -18,6 +18,7 @@ export interface LocalEntry {
 }
 export interface StreamEntry {
   kind: 'stream';
+  version?: string;
   ossKey: string;
   mimeType: string;
   size: number;

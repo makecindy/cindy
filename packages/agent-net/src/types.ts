@@ -45,7 +45,7 @@ export interface PeerChannel {
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
-  setPathPreference?(preference: PathPreference): void;
+  setPathPreference?(preference: PathPreference, retryWebRtc?: boolean): void;
   directStalled?(): void;
   directAddress?(): { address: string; port: number } | null;
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
@@ -80,6 +80,13 @@ export interface SessionWire {
   onDrain?(handler: () => void): void;
 }
 export const DRAIN_LOW_WATER_BYTES = 128 * 1024;
+export const DEFAULT_DIAL_TIMEOUT_MS = 3_000;
+export const MAX_DIAL_TIMEOUT_MS = 30_000;
+export function dialTimeoutMs(requested: unknown): number {
+  return typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+    ? Math.min(MAX_DIAL_TIMEOUT_MS, Math.max(100, Math.round(requested)))
+    : DEFAULT_DIAL_TIMEOUT_MS;
+}
 export interface RelayRoute {
   via: 'udp' | 'websocket';
   rttMs: number | null;
@@ -129,15 +136,25 @@ export function isUsableIpv6Candidate(address: string): boolean {
   if (/^(fe[89ab][0-9a-f]:|ff)/i.test(address)) return false;
   return true;
 }
+const EXPLICIT_VPN_ADDRESS = /^(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fd7a:115c:a1e0:)/i;
+const EXPLICIT_VPN_INTERFACE = /^(tailscale|wg|wireguard|zerotier|zt|wt\d+|vpn)/i;
+const GENERIC_TUNNEL_INTERFACE = /^(utun|tun|tap)/i;
+const VIRTUAL_BRIDGE_INTERFACE = /^(docker|br-|br\d|veth|vboxnet|vmnet|virbr|bridge|vEthernet)/i;
+export function isVpnInterfaceName(interfaceName: string): boolean {
+  return EXPLICIT_VPN_INTERFACE.test(interfaceName) || GENERIC_TUNNEL_INTERFACE.test(interfaceName);
+}
+export function isVirtualBridgeInterfaceName(interfaceName: string): boolean {
+  return VIRTUAL_BRIDGE_INTERFACE.test(interfaceName);
+}
 export function isVpnCandidate(address: string, interfaceName = ''): boolean {
-  return /^(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fd7a:115c:a1e0:)/i.test(address)
-    || /^(tailscale|utun|tun|tap|wg|wireguard|zerotier|zt|vpn)/i.test(interfaceName);
+  return EXPLICIT_VPN_ADDRESS.test(address) || isVpnInterfaceName(interfaceName);
 }
 export function candidatePriorityRank(address: string, interfaceName = ''): number {
-  if (isVpnCandidate(address, interfaceName)) return -1;
+  if (EXPLICIT_VPN_ADDRESS.test(address) || EXPLICIT_VPN_INTERFACE.test(interfaceName)) return -2;
+  if (GENERIC_TUNNEL_INTERFACE.test(interfaceName)) return -1;
   const priv = isPrivateCandidateAddress(address);
   const v6 = address.includes(':');
-  if (priv && /^(docker|br-|br\d|veth|vboxnet|vmnet|virbr|bridge|vEthernet)/i.test(interfaceName)) return 4;
+  if (priv && isVirtualBridgeInterfaceName(interfaceName)) return 4;
   if (!priv && !v6) return 0;
   if (!priv && v6) return 1;
   if (priv && !v6) return 2;
@@ -242,6 +259,8 @@ export interface TransportOptions {
   bindPort?: number;
   stunServers?: string[];
   publicCandidatesOnly?: boolean;
+  hasRoute?: (address: string) => boolean;
+  routes?: readonly string[];
   identity?: KeyObject;
   module?: WebAssembly.Module;
   tap?(datagram: Uint8Array, via: 'udp' | 'relay'): void;

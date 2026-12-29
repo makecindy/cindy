@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "초안에 같은 이미지가 이미 있습니다"
     },
+    {"name": "feedback_resume_neutral", "value": "다시 연결"},
+    {"name": "feedback_resume_succeeded", "value": "다시 연결되었습니다"},
+    {"name": "feedback_resume_failed", "value": "다시 연결하지 못했습니다"},
     {
       "name": "feedback_action_unavailable",
       "value": "이 컴퓨터 또는 작업에서는 사용할 수 없습니다"

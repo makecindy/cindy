@@ -29,6 +29,7 @@ const roster = [
   device('blocked', 'remote-disabled'),
   device(sharedTaskHostPeer('task', 'shared')),
   { ...device('phone'), platform: 'ios' },
+  { ...device('harmony-phone'), platform: 'harmonyos' },
 ];
 
 afterEach(() => {

@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { chmodSync, linkSync, lstatSync, mkdirSync, renameSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
-import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
-import { prepareRetirementCutover, type RetirementBarrier } from './retirement-coordinator.js';
+import test, { type TestContext } from 'node:test';
+import { acquireHostAdmission, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { createRecoveryStore, grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
+import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
+import { RemoteDaemonEdgeManager } from '../../../remote-daemon/src/edge/edgeManager.js';
+import { prepareRetirementCutover, sharedProfileFingerprint, type RetirementBarrier } from './retirement-coordinator.js';
+import { admitHostProfile } from './handover-admission.js';
 import { acquireHostServiceLease } from '../runtime-lock.js';
 import { openRebootWitness } from './reboot-witness.js';
 
@@ -126,7 +131,7 @@ test('only the two legacy maintenance files leave the shared profile reboot witn
   const sidebar = join(root, 'right-sidebar-window-settings.json');
   const pending = join(versions, 'pending.json');
   writeFileSync(sidebar, '{}');
-  const markerTemp = join(root, '.writer-admission.adopted.json.4242-0123456789abcdef.tmp');
+  const markerTemp = join(root, '.writer-admission.adopted.json.4242-' + randomBytes(8).toString('hex') + '.tmp');
   writeFileSync(markerTemp, '{}');
   const witness = openRebootWitness(root);
   t.after(() => {
@@ -193,4 +198,558 @@ test('reacquiring the real Host service lease across boots preserves the shared 
   await verify('third');
   writeFileSync(join(root, 'cindy-host-runtime-other.lock.db-journal'), 'unowned sidecar');
   await assert.rejects(verify('third'), { code: 'WRITER_RESTART_REQUIRED' });
+});
+
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+const handoverUnverified = { code: 'HANDOVER_UNVERIFIED' };
+
+function setupManagedDaemonDir(profile: string, name: 'remote-daemon' | 'remote-desktop-service', versions: string[]) {
+  const dir = join(profile, name);
+  const versionsDir = join(dir, 'versions');
+  mkdirSync(versionsDir, { recursive: true });
+  mkdirSync(join(dir, 'state'), { recursive: true });
+  mkdirSync(join(dir, 'logs'), { recursive: true });
+  for (const version of versions) {
+    const versionDir = join(versionsDir, version);
+    mkdirSync(versionDir, { recursive: true });
+    writeFileSync(join(versionDir, 'daemon.mjs'), `// ${version}\n`);
+  }
+  const currentTarget = join(versionsDir, versions[0]);
+  symlinkSync(currentTarget, join(dir, 'current'), directoryLinkType);
+  if (versions[1]) {
+    symlinkSync(join(versionsDir, versions[1]), join(dir, 'previous'), directoryLinkType);
+  }
+  return { dir, versionsDir };
+}
+
+test('managed remote-daemon and remote-desktop-service current/previous symlinks allow first handover including 0-byte ledger', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-remote-daemon-')));
+  let witness: ReturnType<typeof openRebootWitness> | undefined;
+  t.after(() => {
+    witness?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const daemon = setupManagedDaemonDir(root, 'remote-daemon', ['0.1.200', '0.1.192']);
+  setupManagedDaemonDir(root, 'remote-desktop-service', ['0.1.200', '0.1.192']);
+  writeFileSync(join(root, WRITER_ADMISSION_LEDGER_FILE), '');
+
+  const initial = await sharedProfileFingerprint(root);
+  assert.equal(await sharedProfileFingerprint(root), initial);
+
+  if (process.platform !== 'win32') {
+    unlinkSync(join(daemon.dir, 'current'));
+    symlinkSync('versions/0.1.200', join(daemon.dir, 'current'), directoryLinkType);
+    const relative = await sharedProfileFingerprint(root);
+    assert.notEqual(relative, initial);
+  }
+
+  unlinkSync(join(daemon.dir, 'current'));
+  symlinkSync(join(daemon.versionsDir, '0.1.192'), join(daemon.dir, 'current'), directoryLinkType);
+  const switched = await sharedProfileFingerprint(root);
+  assert.notEqual(switched, initial);
+  unlinkSync(join(daemon.dir, 'current'));
+  symlinkSync(join(daemon.versionsDir, '0.1.200'), join(daemon.dir, 'current'), directoryLinkType);
+
+  witness = openRebootWitness(root);
+  const cutover = await prepareRetirementCutover({
+    target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: 'boot-1' }),
+    barrier: {
+      assertCurrent() {}, observedTreeExited: async () => true, assertRebootWindowCovered() {},
+      writers: async () => ({ complete: true, pids: [] }),
+      transports: async () => ({ telegram: 'unused', discord: 'unused', feishu: 'unused' }),
+    },
+  });
+  if (process.platform === 'linux') {
+    const occupancy = await acquireHostAdmission(root, {
+      verifyRetirement: async profile => { await cutover.verifyRetirement(profile); },
+      fenceDatabases: async () => {},
+      sealRetirement: cutover.sealRetirement,
+    }, true);
+    occupancy.release();
+  } else {
+    const occupancy = await admitHostProfile(root, join(root, 'migrations'), cutover);
+    occupancy.release();
+  }
+  assert.ok(statSync(join(root, WRITER_ADMISSION_LEDGER_FILE)).size > 0);
+});
+
+for (const name of ['remote-daemon', 'remote-desktop-service'] as const) {
+  test(`${name} restarting at login preserves reboot evidence for first admission`, async t => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-login-')));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const { dir } = setupManagedDaemonDir(root, name, ['0.1.200']);
+    const state = join(dir, 'state');
+    const ledger = join(root, WRITER_ADMISSION_LEDGER_FILE);
+    writeFileSync(ledger, '');
+    const token = join(state, 'daemon-api-token');
+    async function start(boot: string) {
+      writeFileSync(token + '.tmp', randomBytes(32).toString('hex') + '\n', { mode: 0o600 });
+      renameSync(token + '.tmp', token);
+      for (const file of ['daemon-endpoint.json', 'upgrade-state.json']) {
+        writeFileSync(join(state, file + '.tmp'), JSON.stringify({ boot }));
+        renameSync(join(state, file + '.tmp'), join(state, file));
+      }
+      for (const log of ['remote-daemon.stdout.log', 'remote-daemon.stderr.log', 'startup.log']) {
+        writeFileSync(join(dir, 'logs', log), boot, { flag: 'a' });
+      }
+      const witness = openRebootWitness(root);
+      try {
+        const cutover = await prepareRetirementCutover({
+          target: root, witness, readBoot: async () => ({ machine: 'local', boot }),
+          barrier: {
+            assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
+            writers: async () => ({ complete: true, pids: [] }),
+            transports: async () => ({ telegram: 'unused', discord: 'unused', feishu: 'unused' }),
+          },
+        });
+        const occupancy = await acquireHostAdmission(root, {
+          verifyRetirement: async profile => { await cutover.verifyRetirement(profile); },
+          fenceDatabases: async () => {},
+          sealRetirement: cutover.sealRetirement,
+        }, true);
+        occupancy.release();
+      } finally { witness.close(); }
+    }
+    await assert.rejects(start('first'), { code: 'WRITER_RESTART_REQUIRED' });
+    assert.equal(statSync(ledger).size, 0);
+    await start('second');
+    assert.ok(statSync(ledger).size > 0);
+  });
+}
+
+test('Windows startup log rotation preserves the fingerprint only in managed logs', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-rotation-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { dir } = setupManagedDaemonDir(root, 'remote-desktop-service', ['0.1.200']);
+  const log = join(dir, 'logs', 'startup.log');
+  writeFileSync(log, 'x'.repeat(64 * 1024));
+  const before = await sharedProfileFingerprint(root);
+  renameSync(log, log + '.1');
+  writeFileSync(log, 'started');
+  assert.equal(await sharedProfileFingerprint(root), before);
+  writeFileSync(join(dir, 'state', 'startup.log'), 'other');
+  assert.notEqual(await sharedProfileFingerprint(root), before);
+});
+
+test('a daemon token renewed at startup keeps the fingerprint only as a private regular file of the same size', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-token-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { dir } = setupManagedDaemonDir(root, 'remote-desktop-service', ['0.1.200']);
+  const token = join(dir, 'state', 'daemon-api-token');
+  const write = (value: string) => {
+    writeFileSync(token + '.tmp', value, { mode: 0o600 });
+    renameSync(token + '.tmp', token);
+  };
+  write('a'.repeat(64));
+  const before = await sharedProfileFingerprint(root);
+  write('b'.repeat(64));
+  assert.equal(await sharedProfileFingerprint(root), before);
+  write('b'.repeat(65));
+  assert.notEqual(await sharedProfileFingerprint(root), before);
+  write('b'.repeat(64));
+  if (process.platform !== 'win32') {
+    chmodSync(token, 0o644);
+    assert.notEqual(await sharedProfileFingerprint(root), before);
+  }
+  unlinkSync(token);
+  assert.notEqual(await sharedProfileFingerprint(root), before);
+  const other = join(dir, 'state', 'settings.json');
+  writeFileSync(other, 'b'.repeat(64));
+  linkSync(other, token);
+  await assert.rejects(sharedProfileFingerprint(root), handoverUnverified);
+});
+
+test('daemon runtime exceptions reject aliases and retain unrelated writes', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-alias-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { dir } = setupManagedDaemonDir(root, 'remote-daemon', ['0.1.200']);
+  const before = await sharedProfileFingerprint(root);
+  const other = join(dir, 'state', 'settings.json');
+  writeFileSync(other, '{}');
+  assert.notEqual(await sharedProfileFingerprint(root), before);
+  for (const file of [join(dir, 'state', 'daemon-endpoint.json'), join(dir, 'logs', 'remote-daemon.stdout.log'),
+    join(dir, 'logs', 'startup.log'), join(dir, 'logs', 'startup.log.1')]) {
+    symlinkSync(dir, file, directoryLinkType);
+    await assert.rejects(sharedProfileFingerprint(root), handoverUnverified);
+    unlinkSync(file);
+    linkSync(other, file);
+    await assert.rejects(sharedProfileFingerprint(root), handoverUnverified);
+    unlinkSync(file);
+  }
+});
+
+test('other symlinks, escaping targets, and forged same-name entries around managed daemon dirs stay rejected', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-remote-daemon-reject-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const outside = join(base, 'outside');
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, 'daemon.mjs'), '// outside\n');
+  const outsideFakeVersions = join(base, 'fake-remote-daemon', 'versions', '0.1.200');
+  mkdirSync(outsideFakeVersions, { recursive: true });
+
+  const cases: Array<[string, (profile: string) => void]> = [
+    ['other symlink in remote-daemon root', (profile) => {
+      const { versionsDir, dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      symlinkSync(join(versionsDir, '0.1.200'), join(dir, 'other'), directoryLinkType);
+    }],
+    ['symlink inside remote-daemon/state', (profile) => {
+      const { versionsDir, dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      symlinkSync(join(versionsDir, '0.1.200'), join(dir, 'state', 'current'), directoryLinkType);
+    }],
+    ['symlink inside remote-daemon/logs', (profile) => {
+      const { versionsDir, dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      symlinkSync(join(versionsDir, '0.1.200'), join(dir, 'logs', 'current'), directoryLinkType);
+    }],
+    ['symlink inside remote-daemon/versions', (profile) => {
+      const { versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      symlinkSync(outside, join(versionsDir, '0.1.201'), directoryLinkType);
+    }],
+    ['symlink inside remote-daemon/versions/<ver>', (profile) => {
+      const { versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      symlinkSync(outside, join(versionsDir, '0.1.200', 'link'), directoryLinkType);
+    }],
+    ['current symlink at profile root', (profile) => {
+      const { versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      symlinkSync(join(versionsDir, '0.1.200'), join(profile, 'current'), directoryLinkType);
+    }],
+    ['forged nested owners/remote-daemon/current', (profile) => {
+      const nested = join(profile, 'owners', 'local-v1');
+      mkdirSync(nested, { recursive: true });
+      setupManagedDaemonDir(nested, 'remote-daemon', ['0.1.200']);
+    }],
+    ['current pointing outside profile', (profile) => {
+      const { dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(outside, join(dir, 'current'), directoryLinkType);
+    }],
+    ['current pointing to state dir inside managed dir', (profile) => {
+      const { dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(join(dir, 'state'), join(dir, 'current'), directoryLinkType);
+    }],
+    ['remote-daemon/current cross-pointing to remote-desktop-service/versions', (profile) => {
+      const daemon = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      const desktop = setupManagedDaemonDir(profile, 'remote-desktop-service', ['0.1.200']);
+      unlinkSync(join(daemon.dir, 'current'));
+      symlinkSync(join(desktop.versionsDir, '0.1.200'), join(daemon.dir, 'current'), directoryLinkType);
+    }],
+    ['current pointing to forged outside same-name versions dir', (profile) => {
+      const { dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(outsideFakeVersions, join(dir, 'current'), directoryLinkType);
+    }],
+    ['current using relative dot-dot traversal', (profile) => {
+      const { dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      unlinkSync(join(dir, 'current'));
+      symlinkSync('versions/../versions/0.1.200', join(dir, 'current'), directoryLinkType);
+    }],
+    ['previous pointing outside profile', (profile) => {
+      const { dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200', '0.1.192']);
+      unlinkSync(join(dir, 'previous'));
+      symlinkSync(outside, join(dir, 'previous'), directoryLinkType);
+    }],
+    ['remote-desktop-service/current pointing outside profile', (profile) => {
+      const { dir } = setupManagedDaemonDir(profile, 'remote-desktop-service', ['0.1.200']);
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(outside, join(dir, 'current'), directoryLinkType);
+    }],
+    ['current pointing through an outside alias to versions', (profile) => {
+      const { dir, versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      const alias = join(base, `versions-alias-${Math.random().toString(16).slice(2)}`);
+      symlinkSync(versionsDir, alias, directoryLinkType);
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(join(alias, '0.1.200'), join(dir, 'current'), directoryLinkType);
+    }],
+    ['current pointing to version dir that is itself a symlink', (profile) => {
+      const { dir, versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      rmSync(join(versionsDir, '0.1.200'), { recursive: true, force: true });
+      symlinkSync(outside, join(versionsDir, '0.1.200'), directoryLinkType);
+      assert.equal(statSync(join(dir, 'current')).isDirectory(), true);
+    }],
+    ['current pointing to nested subdirectory of version', (profile) => {
+      const { dir, versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      const sub = join(versionsDir, '0.1.200', 'sub');
+      mkdirSync(sub, { recursive: true });
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(sub, join(dir, 'current'), directoryLinkType);
+    }],
+    ['current with unsafe version name', (profile) => {
+      const { dir, versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      const hidden = join(versionsDir, '.hidden');
+      mkdirSync(hidden, { recursive: true });
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(hidden, join(dir, 'current'), directoryLinkType);
+    }],
+    ['broken previous symlink', (profile) => {
+      const { dir, versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      symlinkSync(join(versionsDir, '0.1.199'), join(dir, 'previous'), directoryLinkType);
+    }],
+    ['current pointing to regular file', (profile) => {
+      const { dir, versionsDir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      const fileVersion = join(versionsDir, '0.1.201');
+      writeFileSync(fileVersion, 'not a dir');
+      unlinkSync(join(dir, 'current'));
+      symlinkSync(fileVersion, join(dir, 'current'), 'file');
+    }],
+    ['forged symlinked remote-daemon root directory', (profile) => {
+      const real = join(base, 'real-daemon-root');
+      mkdirSync(join(real, 'versions', '0.1.200'), { recursive: true });
+      symlinkSync(join(real, 'versions', '0.1.200'), join(real, 'current'), directoryLinkType);
+      symlinkSync(real, join(profile, 'remote-daemon'), directoryLinkType);
+    }],
+    ['forged symlinked remote-desktop-service/versions directory', (profile) => {
+      const dir = join(profile, 'remote-desktop-service');
+      mkdirSync(dir, { recursive: true });
+      const fakeVersions = join(base, 'real-versions');
+      mkdirSync(join(fakeVersions, '0.1.200'), { recursive: true });
+      symlinkSync(fakeVersions, join(dir, 'versions'), directoryLinkType);
+      symlinkSync(join(dir, 'versions', '0.1.200'), join(dir, 'current'), directoryLinkType);
+    }],
+    ['regular file named current inside remote-daemon', (profile) => {
+      const { dir } = setupManagedDaemonDir(profile, 'remote-daemon', ['0.1.200']);
+      unlinkSync(join(dir, 'current'));
+      writeFileSync(join(dir, 'current'), 'forged');
+    }],
+  ];
+
+  for (let i = 0; i < cases.length; i++) {
+    const [label, setup] = cases[i];
+    if (process.platform === 'win32' && label === 'current using relative dot-dot traversal') continue;
+    const profile = join(base, `case-${i}`);
+    mkdirSync(profile, { recursive: true });
+    setup(profile);
+    await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, label);
+  }
+});
+
+function setupAuthorizedDesktopService(root: string, revokedCount = 0) {
+  const { dir } = setupManagedDaemonDir(root, 'remote-desktop-service', ['0.1.200']);
+  const grant = {
+    id: randomUUID(),
+    scope: 'a'.repeat(64),
+    installDir: root,
+    serviceName: 'cindy' as const,
+  };
+  const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: Array.from({ length: revokedCount }, () => randomUUID()) };
+  writeFileSync(grantPath(dir), JSON.stringify(grant));
+  writeFileSync(join(root, 'app-session.json'), JSON.stringify({ activeMode: 'cloud' }));
+  writeFileSync(join(root, 'device-link-settings.json'), JSON.stringify(settings));
+  return { dir, grant, settings, recoveryFile: join(dir, 'state', 'recovery-' + grant.id) };
+}
+
+for (const revokedCount of [0, 1700, 4096]) {
+  test(`remote-desktop-service rewriting authorized recovery file on login preserves reboot evidence with ${revokedCount} revoked controllers`,
+    t => verifyRecoveryAcrossBoots(t, revokedCount));
+}
+
+async function verifyRecoveryAcrossBoots(t: TestContext, revokedCount: number) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-recovery-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { dir, grant, settings, recoveryFile } = setupAuthorizedDesktopService(root, revokedCount);
+  if (revokedCount === 4096) {
+    writeFileSync(join(root, 'device-link-settings.json'), JSON.stringify({
+      ...settings,
+      controllerRevocationSeq: revokedCount,
+      controllerRevocationVersions: Object.fromEntries(settings.revokedControllers.map((id, i) => [id, i + 1])),
+    }, null, 2));
+  }
+  const key = randomBytes(32);
+  const ledger = join(root, WRITER_ADMISSION_LEDGER_FILE);
+  writeFileSync(ledger, '');
+  const store = () => createRecoveryStore(dir, grant, async () => key);
+  await store().write({
+    mode: 'self-hosted-relay',
+    deviceName: 'test-host',
+    relayId: 'test-relay',
+    baseUrl: 'http://127.0.0.1:1',
+    wsUrl: 'ws://127.0.0.1:1/api/device-link/ws',
+    deviceId: 'test-device',
+    ownerPublicKey: '',
+    credential: 'fixture-credential',
+  });
+  let lastIno = lstatSync(recoveryFile, { bigint: true }).ino;
+
+  async function start(boot: string) {
+    const server = new RemoteDaemonServer({
+      rootDir: dir,
+      version: '0.1.200',
+      port: 0,
+      initialSettings: settings,
+      adapter: {
+        platform: process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin',
+        canControl: async () => false,
+        listDisplays: async () => [],
+      },
+    });
+    const edge = new RemoteDaemonEdgeManager({ daemon: server, credentialStore: store() });
+    server.attachEdgeManager(edge);
+    try {
+      await server.start({ requireMedia: false });
+      assert.equal(await edge.startFromEnvOrStore(), true);
+    } finally {
+      await server.close();
+    }
+    const nextIno = lstatSync(recoveryFile, { bigint: true }).ino;
+    assert.notEqual(nextIno, lastIno);
+    lastIno = nextIno;
+
+    const witness = openRebootWitness(root);
+    try {
+      const cutover = await prepareRetirementCutover({
+        target: root, witness, readBoot: async () => ({ machine: 'local', boot }),
+        barrier: {
+          assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
+          writers: async () => ({ complete: true, pids: [] }),
+          transports: async () => ({ telegram: 'unused', discord: 'unused', feishu: 'unused' }),
+        },
+      });
+      const occupancy = await acquireHostAdmission(root, {
+        verifyRetirement: async profile => { await cutover.verifyRetirement(profile); },
+        fenceDatabases: async () => {},
+        sealRetirement: cutover.sealRetirement,
+      }, true);
+      occupancy.release();
+    } finally { witness.close(); }
+  }
+
+  await assert.rejects(start('first'), { code: 'WRITER_RESTART_REQUIRED' });
+  assert.equal(statSync(ledger).size, 0);
+  await start('second');
+  assert.ok(statSync(ledger).size > 0);
+}
+
+test('recovery file stays fingerprinted outside valid authorization and rejects aliases or tampering', async t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-recovery-guard-')));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  const rewriteSameSize = (file: string, content: string) => {
+    writeFileSync(file + '.tmp', content, { mode: 0o600 });
+    renameSync(file + '.tmp', file);
+  };
+
+  const trackedCases: Array<[string, (root: string) => string]> = [
+    ['missing grant.json', root => {
+      const { dir, recoveryFile } = setupAuthorizedDesktopService(root);
+      unlinkSync(grantPath(dir));
+      return recoveryFile;
+    }],
+    ['invalid grant id', root => {
+      const { dir, grant, recoveryFile } = setupAuthorizedDesktopService(root);
+      writeFileSync(grantPath(dir), JSON.stringify({ ...grant, id: 'not-a-uuid' }));
+      return recoveryFile;
+    }],
+    ['hardlinked grant.json', root => {
+      const { dir, recoveryFile } = setupAuthorizedDesktopService(root);
+      linkSync(grantPath(dir), join(dir, 'state', 'grant-copy.json'));
+      return recoveryFile;
+    }],
+    ['stop-requested present', root => {
+      const { dir, grant, recoveryFile } = setupAuthorizedDesktopService(root);
+      writeFileSync(stopRequestPath(dir), grant.id);
+      return recoveryFile;
+    }],
+    ['removed scope present', root => {
+      const { dir, grant, recoveryFile } = setupAuthorizedDesktopService(root);
+      writeFileSync(removedScopePath(dir, grant.scope), grant.id);
+      return recoveryFile;
+    }],
+    ['app-session signed out', root => {
+      const { recoveryFile } = setupAuthorizedDesktopService(root);
+      writeFileSync(join(root, 'app-session.json'), JSON.stringify({ activeMode: 'signed-out' }));
+      return recoveryFile;
+    }],
+    ['remote desktop disabled', root => {
+      const { settings, recoveryFile } = setupAuthorizedDesktopService(root);
+      writeFileSync(join(root, 'device-link-settings.json'), JSON.stringify({ ...settings, remoteDesktopEnabled: false }));
+      return recoveryFile;
+    }],
+    ['settings over 1 MiB', root => {
+      const { settings, recoveryFile } = setupAuthorizedDesktopService(root);
+      writeFileSync(join(root, 'device-link-settings.json'), JSON.stringify(settings).padEnd(1024 * 1024 + 1));
+      return recoveryFile;
+    }],
+    ['revokedControllers invalid', root => {
+      const { settings, recoveryFile } = setupAuthorizedDesktopService(root);
+      writeFileSync(join(root, 'device-link-settings.json'), JSON.stringify({ ...settings, revokedControllers: [''] }));
+      return recoveryFile;
+    }],
+    ['recovery file for a different grant id', root => {
+      const { dir } = setupAuthorizedDesktopService(root);
+      return join(dir, 'state', 'recovery-' + randomUUID());
+    }],
+    ['recovery file under remote-daemon instead of remote-desktop-service', root => {
+      const { dir } = setupManagedDaemonDir(root, 'remote-daemon', ['0.1.200']);
+      const grant = { id: randomUUID(), scope: 'b'.repeat(64), installDir: root, serviceName: 'cindy' };
+      writeFileSync(grantPath(dir), JSON.stringify(grant));
+      writeFileSync(join(root, 'app-session.json'), JSON.stringify({ activeMode: 'cloud' }));
+      writeFileSync(join(root, 'device-link-settings.json'), JSON.stringify({
+        remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [],
+      }));
+      return join(dir, 'state', 'recovery-' + grant.id);
+    }],
+  ];
+
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    for (const name of ['grant.json', 'app-session.json', 'device-link-settings.json']) {
+      trackedCases.push([`unreadable ${name}`, root => {
+        const { dir, recoveryFile } = setupAuthorizedDesktopService(root);
+        chmodSync(name === 'grant.json' ? grantPath(dir) : join(root, name), 0);
+        return recoveryFile;
+      }]);
+    }
+  }
+
+  for (let i = 0; i < trackedCases.length; i++) {
+    const [label, setup] = trackedCases[i];
+    const root = join(base, `tracked-${i}`);
+    mkdirSync(root, { recursive: true });
+    const file = setup(root);
+    writeFileSync(file, 'old recovery note', { mode: 0o600 });
+    const before = await sharedProfileFingerprint(root);
+    rewriteSameSize(file, 'new recovery note');
+    assert.notEqual(await sharedProfileFingerprint(root), before, label);
+  }
+
+  const sizeRoot = join(base, 'tamper-size');
+  mkdirSync(sizeRoot, { recursive: true });
+  const sizeCase = setupAuthorizedDesktopService(sizeRoot);
+  writeFileSync(sizeCase.recoveryFile, 'old recovery note', { mode: 0o600 });
+  const sizeBefore = await sharedProfileFingerprint(sizeRoot);
+  rewriteSameSize(sizeCase.recoveryFile, 'old recovery note!');
+  assert.notEqual(await sharedProfileFingerprint(sizeRoot), sizeBefore, 'size change');
+
+  if (process.platform !== 'win32') {
+    const modeRoot = join(base, 'tamper-mode');
+    mkdirSync(modeRoot, { recursive: true });
+    const modeCase = setupAuthorizedDesktopService(modeRoot);
+    writeFileSync(modeCase.recoveryFile, 'old recovery note', { mode: 0o600 });
+    const modeBefore = await sharedProfileFingerprint(modeRoot);
+    chmodSync(modeCase.recoveryFile, 0o644);
+    assert.notEqual(await sharedProfileFingerprint(modeRoot), modeBefore, 'mode change');
+  }
+
+  const aliasRoot = join(base, 'alias');
+  mkdirSync(aliasRoot, { recursive: true });
+  const aliasCase = setupAuthorizedDesktopService(aliasRoot);
+  const decoy = join(aliasCase.dir, 'state', 'decoy');
+  writeFileSync(decoy, 'decoy');
+  linkSync(decoy, aliasCase.recoveryFile);
+  await assert.rejects(sharedProfileFingerprint(aliasRoot), handoverUnverified, 'hardlinked recovery file');
+  unlinkSync(aliasCase.recoveryFile);
+  symlinkSync(decoy, aliasCase.recoveryFile, 'file');
+  await assert.rejects(sharedProfileFingerprint(aliasRoot), handoverUnverified, 'symlinked recovery file');
+  unlinkSync(aliasCase.recoveryFile);
+  unlinkSync(grantPath(aliasCase.dir));
+  symlinkSync(decoy, grantPath(aliasCase.dir), 'file');
+  await assert.rejects(sharedProfileFingerprint(aliasRoot), handoverUnverified, 'symlinked grant.json');
+
+  const changeAuthRoot = join(base, 'change-auth');
+  mkdirSync(changeAuthRoot, { recursive: true });
+  const changeAuth = setupAuthorizedDesktopService(changeAuthRoot);
+  writeFileSync(changeAuth.recoveryFile, 'old recovery note', { mode: 0o600 });
+  const authBefore = await sharedProfileFingerprint(changeAuthRoot);
+  writeFileSync(join(changeAuthRoot, 'device-link-settings.json'), JSON.stringify({
+    ...changeAuth.settings, revokedControllers: ['revoked-phone'],
+  }));
+  assert.notEqual(await sharedProfileFingerprint(changeAuthRoot), authBefore, 'settings change');
 });
