@@ -725,6 +725,130 @@ it('resumes an incomplete persisted deployment with the same relay identity', as
   expect(deploymentOf()?.complete).toBe(true);
 });
 
+it('keeps an existing completed deployment usable when in-place redeploy fails before configure', async () => {
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.2.0' });
+  await command(deployCommand);
+  await vi.runAllTimersAsync();
+  const existing = structuredClone(deploymentOf()!);
+  expect(existing.complete).toBe(true);
+
+  h.deploy.mockImplementationOnce(async (params: DeployParams & { onStep?: (step: string) => void }) => {
+    params.onStep?.('check');
+    params.onServerChange?.();
+    params.onStep?.('runtime');
+    throw new Error('runtime download failed');
+  });
+  await command({ ...deployCommand, name: 'Updated relay' });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({
+    relayId: existing.relayId,
+    name: existing.name,
+    relayVersion: '0.2.0',
+    complete: true,
+  });
+  expect(deploymentOf()?.updateIncomplete).toBeUndefined();
+  expect(getState().deployments[0]).toMatchObject({
+    relayId: existing.relayId,
+    relayVersion: '0.2.0',
+  });
+  expect(getState().deployments[0]?.updateIncomplete).toBeUndefined();
+  expect(getState().deployJob).toMatchObject({
+    action: 'deploy',
+    status: 'failed',
+    step: 'runtime',
+    relayId: existing.relayId,
+    serverChanged: true,
+  });
+
+  const switched = await command({ type: 'use-deployment', relayId: existing.relayId });
+  expect(switched.error).toBeUndefined();
+  expect(h.config.get('account-a')?.active?.relayId).toBe(existing.relayId);
+});
+
+it('marks updateIncomplete without breaking the existing deployment when in-place redeploy fails after configure', async () => {
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.2.0' });
+  await command(deployCommand);
+  await vi.runAllTimersAsync();
+  const existing = structuredClone(deploymentOf()!);
+
+  h.deploy.mockImplementationOnce(async (params: DeployParams & { onStep?: (step: string) => void }) => {
+    params.onStep?.('check');
+    params.onServerChange?.();
+    params.onStep?.('runtime');
+    params.onStep?.('upload');
+    params.onStep?.('configure');
+    params.onStep?.('certificate');
+    throw new Error('certificate timed out');
+  });
+  await command({ ...deployCommand, address: '203.0.113.11', name: 'Updated relay' });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({
+    relayId: existing.relayId,
+    address: existing.address,
+    name: existing.name,
+    relayVersion: '0.2.0',
+    complete: true,
+    updateIncomplete: true,
+  });
+  expect(getState().deployments[0]).toMatchObject({
+    relayId: existing.relayId,
+    relayVersion: '0.2.0',
+    updateIncomplete: true,
+  });
+
+  await command({ type: 'dismiss-deploy-job' });
+  expect(getState().deployJob).toBeNull();
+  expect(getState().deployments[0]).toMatchObject({
+    relayId: existing.relayId,
+    relayVersion: '0.2.0',
+    updateIncomplete: true,
+  });
+
+  const switched = await command({ type: 'use-deployment', relayId: existing.relayId });
+  expect(switched.error).toBeUndefined();
+
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.3.0' });
+  await command({ ...deployCommand, address: '203.0.113.11', name: 'Updated relay' });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({
+    relayId: existing.relayId,
+    address: '203.0.113.11',
+    name: 'Updated relay',
+    relayVersion: '0.3.0',
+    complete: true,
+  });
+  expect(deploymentOf()?.updateIncomplete).toBeUndefined();
+  expect(getState().deployments[0]?.updateIncomplete).toBeUndefined();
+});
+
+it('marks updateIncomplete when upgrade fails after configure and clears it after retry succeeds', async () => {
+  h.deploy.mockResolvedValueOnce({ relayVersion: '0.2.0' });
+  await command(deployCommand);
+  await vi.runAllTimersAsync();
+  const relayId = deploymentOf()!.relayId;
+
+  h.deploy.mockImplementationOnce(async (params: DeployParams & { onStep?: (step: string) => void }) => {
+    params.onServerChange?.();
+    params.onStep?.('configure');
+    throw new Error('restart failed');
+  });
+  await command({ type: 'upgrade-deployment', relayId });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({ relayId, relayVersion: '0.2.0', complete: true, updateIncomplete: true });
+  expect(getState().deployments[0]).toMatchObject({ relayId, relayVersion: '0.2.0', updateIncomplete: true });
+
+  h.deploy.mockResolvedValueOnce({ relayVersion: RELAY_VERSION });
+  await command({ type: 'upgrade-deployment', relayId });
+  await vi.runAllTimersAsync();
+
+  expect(deploymentOf()).toMatchObject({ relayId, relayVersion: RELAY_VERSION, complete: true });
+  expect(deploymentOf()?.updateIncomplete).toBeUndefined();
+});
+
 it.each(['resolve', 'reject'] as const)('ignores an old deployment that later %s after a new account starts its own', async (outcome) => {
   const old = deferred<{ relayVersion: string }>();
   const next = deferred<{ relayVersion: string }>();
@@ -859,6 +983,80 @@ it('keeps the last complete local relay settings when quit interrupts the final 
     await expect(saving).rejects.toThrow('PRECONDITION_FAILED');
     expect(h.write).not.toHaveBeenCalled();
   });
+  await expectLocalRelayAfterRestart(47820);
+});
+
+it.each(['disable-host', 'use-official'] as const)('keeps the listener stopped when %s interrupts a local relay restart', async type => {
+  await runningLocalRelay();
+  const starting = deferred<{ port: number; close: ReturnType<typeof vi.fn> }>();
+  const entered = deferred<void>();
+  h.startServer.mockClear().mockImplementationOnce(() => { entered.resolve(); return starting.promise; });
+  const saving = saveLocalRelay(47822).catch((error: Error) => error.message);
+  await entered.promise;
+  const stopping = command({ type });
+  await vi.advanceTimersByTimeAsync(0);
+  starting.resolve({ port: 47822, close: vi.fn(async () => {}) });
+  const [result] = await Promise.all([saving, stopping]);
+  expect(getState()).toMatchObject({ mode: 'official', host: { enabled: false, running: false } });
+  expect(h.startServer).toHaveBeenCalledOnce();
+  expect(result).toBe('PRECONDITION_FAILED');
+});
+
+it('does not let an older interrupted restart overwrite a newer local relay save', async () => {
+  await runningLocalRelay();
+  const starting = deferred<{ port: number; close: ReturnType<typeof vi.fn> }>();
+  const entered = deferred<void>();
+  const lateClose = vi.fn(async () => {});
+  h.startServer.mockImplementationOnce(() => { entered.resolve(); return starting.promise; });
+  const outcome = (saving: Promise<SelfHostedRelayCommandResult>) =>
+    saving.then(result => ({ result }), (error: unknown) => ({ error: (error as Error).message }));
+  const older = outcome(saveLocalRelay(47822));
+  await entered.promise;
+  const newer = outcome(saveLocalRelay(47821));
+  await vi.advanceTimersByTimeAsync(0);
+  starting.resolve({ port: 47822, close: lateClose });
+  const [olderOutcome, newerOutcome] = await Promise.all([older, newer]);
+  expect(olderOutcome).toMatchObject({ error: 'PRECONDITION_FAILED' });
+  expect(newerOutcome).toMatchObject({
+    result: {
+      state: {
+        mode: 'self-hosted',
+        relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47821' },
+        host: { enabled: true, running: true, port: 47821 },
+      },
+    },
+  });
+  expect('error' in newerOutcome).toBe(false);
+  expect(lateClose).toHaveBeenCalledWith({ retire: false });
+  expect(h.write).toHaveBeenCalledOnce();
+  expect(h.config.get(h.owner)).toMatchObject({
+    host: { enabled: true, port: 47821 },
+    active: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47821' },
+  });
+  expect(getState()).toMatchObject({
+    mode: 'self-hosted',
+    relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47821' },
+    host: { enabled: true, running: true, port: 47821 },
+  });
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47821);
+});
+
+it('keeps the running local relay when saving a port that cannot start fails', async () => {
+  await runningLocalRelay();
+  h.startServer.mockImplementation(async ({ port }: { port: number }) => {
+    if (port === 47821) throw Object.assign(new Error('address already in use'), { code: 'EADDRINUSE' });
+    return { port, close: vi.fn(async () => {}) };
+  });
+  const result = await saveLocalRelay(47821);
+  expect(result.error).toBe('PORT_IN_USE');
+  expect(result.state).toMatchObject({
+    mode: 'self-hosted',
+    relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47820' },
+    host: { enabled: true, running: true, port: 47820 },
+  });
+  expect(h.write).not.toHaveBeenCalled();
+  await disposeRelay();
   await expectLocalRelayAfterRestart(47820);
 });
 

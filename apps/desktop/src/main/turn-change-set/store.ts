@@ -1308,6 +1308,7 @@ async function canApplyRecordedPatch(
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      settleAfterExit: true,
     });
     return true;
   } catch (error) {
@@ -1337,6 +1338,7 @@ async function applyRecordedPatch(
       cwd: value.cwd,
       stdin: directed.patch,
       timeoutMs: 30_000,
+      settleAfterExit: true,
     });
   } catch (error) {
     if (isGitMissingError(error)) {

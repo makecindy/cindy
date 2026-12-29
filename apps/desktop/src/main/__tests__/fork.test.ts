@@ -2475,7 +2475,7 @@ describe('forkSessionAtMessage', () => {
     const nativeFork = vi.fn(async () => {
       throw new Error('Message pre-compact-reply not found in session native-after-compact');
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => { throw new Error('not used'); },
       forkHosted: nativeFork,
@@ -2610,7 +2610,7 @@ describe('forkSessionAtMessage', () => {
     const nativeFork = vi.fn(async () => ({ newSdkSessionId: 'native-child-on-m', uuidMap: new Map<string, string>() }));
     const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-f-'));
     tempDirs.push(fixtureRoot);
-    const createHost = (name: string) => createRemoteAgentHost({
+    const createHost = (name: string) => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async input => {
         let finish!: () => void;

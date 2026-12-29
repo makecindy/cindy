@@ -1,19 +1,27 @@
 import { useEffect, useState } from 'react';
+import { hasPendingSessionInterruption, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 
 import { getSessionTurnActiveOn } from '@/lib/makerTransport';
 
 export function useSessionTurnActiveTruth({
-  sessionId,
-  activeTurnStartedAt,
+  session,
   deviceId,
   online,
 }: {
-  sessionId: string | undefined;
-  activeTurnStartedAt: number | null;
+  session: (SessionInterruptionState & { id: string }) | null;
   deviceId: string | null;
   online: boolean;
 }): boolean | null {
-  const [truth, setTruth] = useState<{ sessionId: string; inTurn: boolean } | null>(null);
+  const sessionId = session?.id;
+  const activeTurnStartedAt = deviceId && !hasPendingSessionInterruption(session ?? undefined)
+    ? null
+    : session?.activeTurnStartedAt ?? null;
+  const [truth, setTruth] = useState<{
+    sessionId: string;
+    deviceId: string | null;
+    activeTurnStartedAt: number;
+    inTurn: boolean;
+  } | null>(null);
   useEffect(() => {
     if (!sessionId || activeTurnStartedAt == null || !online) {
       setTruth(null);
@@ -23,7 +31,7 @@ export function useSessionTurnActiveTruth({
     setTruth(null);
     getSessionTurnActiveOn(sessionId, deviceId)
       .then((inTurn) => {
-        if (!cancelled) setTruth({ sessionId, inTurn });
+        if (!cancelled) setTruth({ sessionId, deviceId, activeTurnStartedAt, inTurn });
       })
       .catch(() => {
         if (!cancelled) setTruth(null);
@@ -32,5 +40,6 @@ export function useSessionTurnActiveTruth({
       cancelled = true;
     };
   }, [sessionId, activeTurnStartedAt, deviceId, online]);
-  return truth && truth.sessionId === sessionId ? truth.inTurn : null;
+  return online && truth && truth.sessionId === sessionId && truth.deviceId === deviceId
+    && truth.activeTurnStartedAt === activeTurnStartedAt ? truth.inTurn : null;
 }

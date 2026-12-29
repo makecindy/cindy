@@ -21,6 +21,7 @@ export interface ProviderGroupGuestRelayDeps {
   readGroup(providerId: string): ProviderGroupConfig | null;
   connect(agentDeviceId: string): { invoke: RemoteAgentInvoke; poller: RemoteAgentPoller };
   readResetAt?(failure: RelayRunFailure): number | null;
+  readLocalReservePercent(providerId: string): number;
   reshareAllows?(agentDeviceId: string, reshareKey: string | undefined): boolean;
   noteReshareDenied?(agentDeviceId: string, reshareKey: string): void;
   reshareNeedsUpdate?(agentDeviceId: string): boolean;
@@ -159,11 +160,13 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         }));
       if (!scope.isCurrent()) return { kind: 'unavailable' };
       let load: GroupRelayLoad | undefined;
+      const localReserve = deps.readLocalReservePercent(providerId);
       const pick = await scope.router.pick({
         providerId,
         agentKind: kind as AgentKind,
         model,
         ...(capability ? { capability } : {}),
+        ...(localReserve > 0 ? { localReservePercent: localReserve } : {}),
         exclude: skip,
         ...(exclude.size > 0 ? { fresh: true } : {}),
         ...(reserve ? { onPicked: (memberKey: string) => { load = scope.externalLoad.trackRelay(providerId, memberKey); } } : {}),

@@ -34,6 +34,7 @@ import { dbToMakerAgentKind, dbToMakerEngineKind, normalizeDbAgentKind } from '.
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { copySessionContextWindowBudget, inheritForkBudget, pruneSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
+import type { TaskAccountSession } from '../subscription-accounts/taskAccount.js';
 import { readBoundClaudeConfigDir } from '../subscription-accounts/store.js';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import { buildHandoff, handoffPreviewText, isHandoffSafetyRefusal } from '../maker-ipc/agentHandoff.js';
@@ -52,6 +53,8 @@ const log = createLogger('maker-orchestration/fork');
 export interface ForkOrchestrationPorts {
   getMaker(): Pick<Maker, 'forkSdkSession'>;
   resolveHandoffWindow: typeof resolveDesktopHandoffWindow;
+  inheritTaskAccount?(source: TaskAccountSession & { id: string }, forkPoint: Pick<TaskAccountSession, 'providerId' | 'agentKind' | 'sdkSessionId'>,
+    childId: string, assertCurrent?: () => void): Promise<void>;
   sharedTask: {
     authorizeHistory: typeof authorizeSharedTaskHistory;
     authorizeExecutor: typeof authorizeSharedTaskExecutor;
@@ -1610,6 +1613,7 @@ async function forkSessionAtMessage(
   const inheritedBudget = options.beforeEffect
     ? await inheritForkBudget(sourceSessionId, newSessionId, options.beforeEffect)
     : copySessionContextWindowBudget(sourceSessionId, newSessionId);
+  await ports.inheritTaskAccount?.(source, forkSource, newSessionId, options.beforeEffect);
   const row = await commitForkSession(
     dbClient,
     inheritedBudget,
@@ -1854,6 +1858,7 @@ async function stripFork(ports: ForkOrchestrationPorts, sourceSessionId: string,
   writer?.assertCurrent();
   const inheritedBudget = writer ? await inheritForkBudget(sourceSessionId, newSessionId, writer.assertCurrent)
     : copySessionContextWindowBudget(sourceSessionId, newSessionId);
+  await ports.inheritTaskAccount?.(source, source, newSessionId, writer?.assertCurrent);
   const row = await commitForkSession(
     dbClient,
     inheritedBudget,

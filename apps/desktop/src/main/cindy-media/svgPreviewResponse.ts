@@ -40,7 +40,7 @@ async function withTemporaryFile(svg: Uint8Array, render: RenderPreview): Promis
   }
 }
 
-function takeTurnsNewestFirst(max: number): <T>(work: () => Promise<T>) => Promise<T> {
+export function takeTurnsNewestFirst(max: number): <T>(work: () => Promise<T>) => Promise<T> {
   const waiting: Array<() => void> = [];
   let active = 0;
   return async (work) => {

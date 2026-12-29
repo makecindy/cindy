@@ -1,4 +1,5 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { remoteModelWindowPair } from '@cindy/maker-shared/agent-input-projection';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import type { MobilePluginEngine } from './pluginEngines';
@@ -32,7 +33,7 @@ import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
-import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
+import { inputProjectionErrorNotice } from '@/session/inputProjectionError';
 import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
 import {
   fontWeight,
@@ -51,6 +52,8 @@ export interface InlineQueueSectionProps {
   projection: InputProjection;
   isRunning?: boolean;
   sessionSource?: string | null;
+  currentModel?: string | null;
+  pendingModel?: string | null;
   providerId?: string | null;
   providerName?: string | null;
   busy?: boolean;
@@ -73,6 +76,8 @@ export function InlineQueueSection({
   projection,
   isRunning,
   sessionSource,
+  currentModel,
+  pendingModel,
   providerId,
   providerName,
   busy,
@@ -128,6 +133,7 @@ export function InlineQueueSection({
   const controlsDisabled = busy || !!readOnlyReason;
   const errorDisabledReason = readOnlyReason
     || (busy ? t('message.queuePresentation.row.busy') : null);
+  const isPolicyRefusal = projection.errorReason === ACP_POLICY_REFUSAL_REASON;
   const isProviderSafetyRefusal = isProviderSafetyRefusalError(projection.error ?? '', projection.errorReason);
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const baseRetryable = projection.tailRecovery
@@ -135,10 +141,15 @@ export function InlineQueueSection({
       || (projection.tailRecovery.action === 'continue' && describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null)
     : !requiresAgentErrorConfigurationChange(projection.error ?? '')
       && (!!projection.errorRetryText || describeNonRetryableAgentError(projection.error ?? '', projection.errorReason) === null);
-  const retryable = !safetyRefusalNeedsModelSwitch && baseRetryable;
-  const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
+  const retryable = !isPolicyRefusal && !safetyRefusalNeedsModelSwitch && baseRetryable;
+  const showSwitchModelAndRetry = !isPolicyRefusal && safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
   const retryDisabledReason = errorDisabledReason
     || (!projection.errorRetryText && !onContinueAfterError ? t('message.queue.noRetryContent') : null);
+  const { key: projectionErrorKey, windowRefusal } =
+    projection.errorReason !== ACP_ACTION_REQUIRED_REASON && !isPolicyRefusal && projection.error
+      ? inputProjectionErrorNotice(projection.error, projection)
+      : { key: null, windowRefusal: null };
+  const modelPair = remoteModelWindowPair(windowRefusal, currentModel, pendingModel);
   const localizedAgentError = localizeAgentError(
     projection.errorReason,
     projection.toolLoop ?? null,
@@ -147,17 +158,17 @@ export function InlineQueueSection({
     projection.reconnectHandoff,
     {
       providerId, providerName, actionRequired: projection.actionRequired,
+      networkRecoveryWait: projection.networkRecoveryWait,
+      queuedModelUnavailable: projectionErrorKey === 'models.unified.draftModelUnavailable',
       ...(boundByokLoginEngine ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
     },
   );
-  const projectionErrorKey = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
-    ? inputProjectionErrorI18nKey(projection.error, projection)
-    : null;
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
     : null;
-  const errorExplain = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
-    ? resolveMobileErrorExplain(
+  const errorExplain =
+    projection.errorReason !== ACP_ACTION_REQUIRED_REASON && !isPolicyRefusal && projection.error
+      ? resolveMobileErrorExplain(
         {
           message: projection.error,
           reason: projection.errorReason,
@@ -174,7 +185,7 @@ export function InlineQueueSection({
   const projectionError = projection.error
     ? localizedAgentError
       ?? (projectionErrorKey
-        ? t(projectionErrorKey)
+        ? modelPair + t(projectionErrorKey)
         : (describeAgentAuthError(projection.error) ?? t(
           usageLimitResumeAt && unclassifiedErrorKey === 'session.tail.replyFailed'
             ? 'session.tail.usageLimitReached'
@@ -182,19 +193,20 @@ export function InlineQueueSection({
         )))
     : null;
 
-  const autoContinue = !!projection.error && !pluginLoginMessage && Boolean(usageLimitResumeAt || projection.networkRecoveryWait);
+  const effectiveModelGroupSwitchOffer = isPolicyRefusal ? null : modelGroupSwitchOffer;
+  const autoContinue = !!projection.error && !isPolicyRefusal && !pluginLoginMessage && Boolean(usageLimitResumeAt || projection.networkRecoveryWait);
   const minuteLimit = usageLimitResumeAt && projection.error && parseGeminiInputRateLimit(projection.error) !== null;
-  const changeModel = modelGroupSwitchOffer
-    ? { ...modelGroupSwitchOffer, testID: 'queue.inline.modelGroupSwitchButton' }
+  const changeModel = effectiveModelGroupSwitchOffer
+    ? { ...effectiveModelGroupSwitchOffer, testID: 'queue.inline.modelGroupSwitchButton' }
     : usageLimitResumeAt && !minuteLimit && onChangeModel
       ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
       : undefined;
-  const queueErrorChangeModel = !autoContinue && !modelGroupSwitchOffer && !pluginLoginMessage && !localizedAgentError
-    && (projectionErrorKey === 'message.queue.targetModelWindowUnverified' || projectionErrorKey === 'models.unified.draftModelUnavailable')
+  const queueErrorChangeModel = !autoContinue && !effectiveModelGroupSwitchOffer && !pluginLoginMessage && !localizedAgentError
+    && (windowRefusal || projectionErrorKey === 'models.unified.draftModelUnavailable')
     && onChangeModel
     ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
     : undefined;
-  const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
+  const suggestion = usageLimitResumeAt && onChangeModel && !effectiveModelGroupSwitchOffer && retryable
     && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
     ? t('session.tail.geminiSwitchSuggestion') : undefined;
   const diagnose = onDiagnose ? () => onDiagnose({
@@ -204,13 +216,13 @@ export function InlineQueueSection({
   }) : undefined;
   const explainButton = errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined;
   const errorActions = (<>
-    {!autoContinue && modelGroupSwitchOffer ? <ErrorNoticeAction
+    {!autoContinue && effectiveModelGroupSwitchOffer ? <ErrorNoticeAction
       primary
       disabled={!!errorDisabledReason}
       busy={busy}
       hint={errorDisabledReason ?? undefined}
-      label={modelGroupSwitchOffer.label}
-      onPress={modelGroupSwitchOffer.onPress}
+      label={effectiveModelGroupSwitchOffer.label}
+      onPress={effectiveModelGroupSwitchOffer.onPress}
       testID="queue.inline.modelGroupSwitchButton"
     /> : null}
     {queueErrorChangeModel ? <ErrorNoticeAction

@@ -21,6 +21,7 @@ import {
   createOSSClient,
   uploadToOSS,
 } from '../../../../scripts/shared/oss.mjs';
+import { LINUX_STARTUP_PACKAGES } from './package-lib.mjs';
 
 export {
   CDN_BASE,
@@ -289,6 +290,7 @@ export function logLinuxPackagingRequirements() {
   console.log('    - Current packaging target is .deb (MakerDeb), not AppImage.');
   console.log('    - Linux builders need Debian packaging tools: fakeroot, dpkg, desktop-file-utils.');
   console.log('    - Native rebuild still needs the usual Electron toolchain: python3, make, gcc/g++.');
+  console.log(`    - The release startup check needs ${LINUX_STARTUP_PACKAGES}; no desktop session is required.`);
 }
 
 export function findInstallerArtifact(makeBaseDir, extension) {

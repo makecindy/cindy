@@ -375,14 +375,21 @@ export function createImRegionalWechat(ports: Ports) {
           && (activeAuth.callerDocument !== callerDocument || activeAuth.registration !== docScope.registration)) {
           throwIpcError('PERMISSION_DENIED', 'Wrong WeChat authorization document');
         }
-        clearActiveAuth(undefined, true);
+        const targetAuth = activeAuth;
+        let entered = false;
         const cancelRequest = {
           operationId,
           signal: AbortSignal.any([lifetime, signal, grant.signal]),
-          assertCurrent() { docCheck(); writable(); },
+          assertCurrent() { docCheck(); writable(); entered = true; },
           assertDeliveryCurrent: docCheck,
         };
-        return track(requests.run(cancelRequest, () => current.invoke(channel, args, undefined, cancelRequest)));
+        return track(requests.run(cancelRequest, async () => {
+          try {
+            return await current.invoke(channel, args, undefined, cancelRequest);
+          } finally {
+            if (entered && targetAuth) clearActiveAuth(targetAuth, true);
+          }
+        }));
       }
       if (activeAuth && !activeAuth.registration.signal.aborted
         && (activeAuth.callerDocument !== callerDocument || activeAuth.registration !== docScope.registration)) {
@@ -394,10 +401,8 @@ export function createImRegionalWechat(ports: Ports) {
       )) {
         throwIpcError('PRECONDITION_FAILED', 'WECHAT_AUTHORIZATION_SCREEN_UNAVAILABLE');
       }
-      if (activeAuth) {
-        clearActiveAuth(activeAuth, true);
-        try { current.runtime.cancelAuthorization(); } catch {}
-      }
+      const previousAuth = activeAuth;
+      if (previousAuth) clearActiveAuth(previousAuth, false);
       wechatPush?.subscribe('wechatBot', docScope, current.runtime);
       const attemptAbort = new AbortController();
       const registration = docScope.registration;
@@ -458,6 +463,8 @@ export function createImRegionalWechat(ports: Ports) {
           signal.removeEventListener('abort', onReqAbort);
           if (!attempt.committed && activeAuth === attempt) clearActiveAuth(attempt, true);
           throw error;
+        } finally {
+          if (previousAuth && !previousAuth.abort.signal.aborted) previousAuth.abort.abort();
         }
       }));
     }

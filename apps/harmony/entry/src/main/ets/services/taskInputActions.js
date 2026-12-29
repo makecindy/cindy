@@ -16,7 +16,8 @@ export function buildTaskError(projection) {
   const reason = typeof projection.errorReason === 'string' && projection.errorReason.trim() ? projection.errorReason.trim() : undefined;
   const hasRetryText = typeof projection.errorRetryText === 'string' && projection.errorRetryText.trim().length > 0;
   const retryable = !requiresAgentErrorConfigurationChange(rawError);
-  return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText };
+  const waitingForComputer = projection.networkRecoveryWait?.reason === 'remote-device';
+  return { rawError, ...(reason ? { reason } : {}), ...(waitingForComputer ? { waitingForComputer } : {}), retryable, hasRetryText };
 }
 export function queueProjection(ws,projection) {
   if (!projection || typeof projection !== 'object') return;
