@@ -828,6 +828,7 @@ export class AgentNetWebRtcOverlay {
     }
     for (const peer of this.peers.values()) {
       if (resetBackoff) {
+        if (peer.active && peer.attempt) peer.attempt.baselineRelayRttMs = peer.port.relayRttMs();
         this.clearRetryBackoff(peer);
         peer.negotiationFailures = 0;
         this.resetRelayTlsState(peer);

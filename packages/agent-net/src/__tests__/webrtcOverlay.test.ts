@@ -3769,12 +3769,13 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       }
     });
 
-    it('downgrades active webrtc(direct) to relay after 2 consecutive slow keepalive pongs unless direct is preferred', async () => {
+    it('downgrades active webrtc(direct) after repeated slow pongs but refreshes its relay baseline on network reset', async () => {
       vi.useFakeTimers();
       try {
         let clock = 1_000;
         let pingDelayMs = 5;
         let directPreferred = false;
+        let relayRttMs = 10;
         const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
         const responderActiveEvents: Array<boolean> = [];
         let pendingRespond: Array<() => void> = [];
@@ -3831,10 +3832,11 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
           },
         };
 
-        const runCase = async (preferDirect: boolean) => {
+        const runCase = async (preferDirect: boolean, resetNetwork = false) => {
           logs.length = 0;
           responderActiveEvents.length = 0;
           directPreferred = preferDirect;
+          relayRttMs = 10;
           pingDelayMs = 5;
           const initiator = new AgentNetWebRtcOverlay({
             runtime: initiatorRuntime,
@@ -3856,7 +3858,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             initiator.attachPeer('peer-degrade', {
               sendControl: (m) => responder.onControl('peer-degrade', m),
               deliverDatagram: () => {},
-              relayRttMs: () => 10,
+              relayRttMs: () => relayRttMs,
               isDirectPreferred: () => directPreferred,
             });
             responder.attachPeer('peer-degrade', {
@@ -3869,6 +3871,10 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             expect(initiator.isActive('peer-degrade')).toBe(true);
             expect(logs.some((l) => l.message.includes('agent-net webrtc(direct) active') && l.message.includes('pair=srflx-srflx'))).toBe(true);
             expect(logs.some((l) => l.message.includes('agent-net webrtc(direct) responder active') && l.message.includes('pair=srflx-srflx'))).toBe(true);
+            if (resetNetwork) {
+              relayRttMs = 500;
+              initiator.networkChanged({ resetBackoff: true });
+            }
 
             pingDelayMs = 120;
             clock += 1_000;
@@ -3888,7 +3894,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
             pingDelayMs = 125;
             clock += 1_000;
             await vi.advanceTimersByTimeAsync(1_200);
-            if (preferDirect) {
+            if (preferDirect || resetNetwork) {
               expect(initiator.isActive('peer-degrade')).toBe(true);
             } else {
               expect(initiator.isActive('peer-degrade')).toBe(false);
@@ -3903,6 +3909,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
 
         await runCase(false);
         await runCase(true);
+        await runCase(false, true);
       } finally {
         vi.useRealTimers();
       }

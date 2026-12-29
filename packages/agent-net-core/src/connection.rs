@@ -2230,6 +2230,7 @@ impl Connection {
             && !oversized_retransmit
             && self.config.recovery_policy != RecoveryPolicy::Lean
             && count > 0
+            && !parity_sent
             && bundling
             && (!small_copied || burst_losses)
         {

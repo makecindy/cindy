@@ -1686,6 +1686,48 @@ fn fast_recovery_recomputes_parity_readiness_during_packet_assembly() {
 }
 
 #[test]
+fn fast_recovery_parity_is_last_in_a_packet_with_mixed_segment_sizes() {
+    let mut pair = Pair::new(908, Config { recovery_policy: agent_net_core::RecoveryPolicy::Fast, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    let mut streams = Vec::new();
+    for index in 0..4 {
+        let stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("small stream");
+        let bytes = vec![index as u8; 1];
+        assert_eq!(pair.initiator.send_stream(pair.now, stream, &bytes), bytes.len());
+        streams.push((stream, bytes));
+    }
+    for index in 0..4 {
+        let stream = pair.initiator.open_stream(agent_net_core::Priority::Normal).expect("large stream");
+        let bytes = vec![0x80 + index as u8; 500];
+        assert_eq!(pair.initiator.send_stream(pair.now, stream, &bytes), bytes.len());
+        streams.push((stream, bytes));
+    }
+    let mut sent_to_responder = 0;
+    let _ = pair.run_until(
+        pair.now + 500_000,
+        &mut |to_responder, packet| {
+            if to_responder {
+                sent_to_responder += 1;
+                if matches!(sent_to_responder, 1 | 2 | 4) { return None; }
+            }
+            Some(packet.to_vec())
+        },
+        &|_| false,
+    );
+    assert!(pair.initiator.stats().parity_packets > 0);
+    let responder = pair.responder.as_mut().expect("responder");
+    for (stream, expected) in streams {
+        let mut actual = vec![0; expected.len()];
+        assert_eq!(responder.recv_stream(pair.now, stream, &mut actual), expected.len());
+        assert_eq!(actual, expected, "recovered bytes for stream {stream}");
+    }
+}
+
+#[test]
 fn flow_control_blocked_stream_does_not_report_transport_stall() {
     let mut pair = Pair::new(903, Config::default(), b"client hello");
     pair.run_until(
