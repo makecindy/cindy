@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
 import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
@@ -78,6 +78,10 @@ export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
     reason === 'codex_reconnect_stalled' ||
     reason === 'acp-agent-exited'
   );
+}
+
+export function isMalformedToolMarkupReason(reason: unknown): boolean {
+  return reason === 'malformed-tool-markup' || reason === 'unexecuted-tool-markup';
 }
 
 export function isUnexpectedWorkerStreamEnd(signals: InterruptedTurnErrorSignals): boolean {
@@ -325,7 +329,7 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 }
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
-  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === ACP_POLICY_REFUSAL_REASON) return false;
   if (isAcpUnreadableMediaError(signals)) return false;
   if (isOAuthAccountPoolUnavailableError(signals) || isGatewayBudgetRejection(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
@@ -342,7 +346,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
     reason === 'empty-response' ||
-    reason === 'malformed-tool-markup' ||
+    isMalformedToolMarkupReason(reason) ||
     isAcceptedTurnContinuationOnlyReason(reason)
   ) {
     return true;
@@ -640,7 +644,7 @@ export class InterruptedTurnAutoResumeGuard {
   noteAttemptSettled(sessionId: string, attemptToken: number, terminalReason?: string): boolean {
     const s = this.sessions.get(sessionId);
     if (!s || s.currentAttemptToken !== attemptToken) return false;
-    if (terminalReason === 'malformed-tool-markup') {
+    if (isMalformedToolMarkupReason(terminalReason)) {
       s.consecutiveAttempts = Math.max(s.consecutiveAttempts, s.attemptsAtDispatch);
     }
     s.currentAttemptToken = null;

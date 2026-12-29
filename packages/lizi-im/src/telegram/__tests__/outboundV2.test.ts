@@ -164,6 +164,38 @@ describe('TelegramIM outbound v2', () => {
     }
   });
 
+  it('keeps indented code fences around split code in the HTML fallback', async () => {
+    const { im, fake } = await setup();
+    fake.queueFailure('sendRichMessage', new TelegramApiError('sendRichMessage', 404, 'Not Found'));
+    const codeLines = Array.from(
+      { length: 130 },
+      (_, index) => `   const **value${index}** = "保持代码原样";`,
+    );
+    const markdown = [
+      '1. 运行下面的脚本：',
+      '',
+      '   ```ts',
+      ...codeLines,
+      '   ```',
+      '',
+      '2. 完成后查看输出。',
+    ].join('\n');
+
+    await im.sendMarkdownText('111', markdown);
+
+    const htmlMessages = fake.calls
+      .filter((call) => call.method === 'sendMessage')
+      .map((call) => String(call.params.text));
+    expect(htmlMessages.length).toBeGreaterThan(1);
+    for (const html of htmlMessages) {
+      expect(html).not.toContain('<b>');
+      if (html.includes('const **value')) expect(html).toContain('<pre><code');
+    }
+    const outsideCode = htmlMessages.join('\n').replace(/<pre>[\s\S]*?<\/pre>/g, '');
+    expect(outsideCode).toContain('1. 运行下面的脚本：');
+    expect(outsideCode).toContain('2. 完成后查看输出。');
+  });
+
   it('prefers sendRichMessage for GFM tables, falls back to aligned HTML pre on 4xx, and latches on 404', async () => {
     const { im, fake } = await setup();
     const tableMd = '| Metric | Value |\n| --- | ---: |\n| Users | 42 |';

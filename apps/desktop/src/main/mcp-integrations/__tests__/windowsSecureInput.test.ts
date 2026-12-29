@@ -89,6 +89,16 @@ describe('Windows input target probe', () => {
     }
   });
 
+  it('keeps runtime id arrays when PowerShell serializes both virtual focus samples', async () => {
+    const samples = [edit, { ...edit }];
+    execute.mockImplementationOnce(async (_file: string, args: string[]) => {
+      const depth = Number(/\s-Depth\s+(\d+)/.exec(args[3])?.[1] ?? 2);
+      const serialized = samples.map(sample => depth < 3 ? { ...sample, id: 'System.Int32[]' } : sample);
+      return { stdout: JSON.stringify(serialized) };
+    });
+    expect(await probeWindowsInputTarget(123, 7)).toBe('ordinary');
+  });
+
   it('keeps every refusal guard before the ordinary verdict and exits unsuccessfully', async () => {
     execute.mockResolvedValueOnce({ stdout: 'ordinary' });
     await probeWindowsInputTarget(123, 7);
@@ -115,7 +125,7 @@ describe('Windows input target probe', () => {
       "$after = Read-VirtualFocus $last",
       "if ([InputTarget]::Resolve($targetPid, $window) -ne $focus -or [InputTarget]::GetForegroundWindow() -ne $window) { 'focus-unconfirmed'; exit 1 }",
       "if (![Windows.Automation.Automation]::Compare($last, [Windows.Automation.AutomationElement]::FocusedElement)) { 'focus-unconfirmed'; exit 1 }",
-      "ConvertTo-Json -InputObject @($before, $after) -Compress",
+      "ConvertTo-Json -InputObject @($before, $after) -Compress -Depth 6",
       "exit",
       "}",
       "if (!$element.Current.HasKeyboardFocus) { 'focus-unconfirmed'; exit 1 }",

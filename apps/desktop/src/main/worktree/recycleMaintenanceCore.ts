@@ -1,3 +1,4 @@
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { throwIpcError } from '../utils/ipcValidate';
 import { randomUUID } from 'node:crypto';
 import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
@@ -165,7 +166,7 @@ function grantsRetry(record: WorktreeRecycleRecord): boolean {
 }
 
 export class WorktreeRecycleMaintenance {
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private cancelTimer: (() => void) | null = null;
   private timerAt = Infinity;
   private running: Promise<void> | null = null;
   private dirty = false;
@@ -205,17 +206,16 @@ export class WorktreeRecycleMaintenance {
   }
 
   private clearTimer(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.cancelTimer?.();
+    this.cancelTimer = null;
     this.timerAt = Infinity;
   }
 
   private schedule(at: number): void {
-    if (this.stopped || !Number.isFinite(at) || (this.timer && this.timerAt <= at)) return;
+    if (this.stopped || !Number.isFinite(at) || (this.cancelTimer && this.timerAt <= at)) return;
     this.clearTimer();
     this.timerAt = at;
-    this.timer = setTimeout(() => { this.clearTimer(); void this.run(); }, Math.max(1, at - Date.now()));
-    this.timer.unref();
+    this.cancelTimer = scheduleUnrefTimeout(() => { this.clearTimer(); void this.run(); }, Math.max(1, at - Date.now()));
   }
 
   private changed(): void {
@@ -716,6 +716,11 @@ export class WorktreeRecycleMaintenance {
           return false;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          if (await gitMetadataStatus(meta.baseRepo, { baseRepo: meta.baseRepo }) !== 'present') {
+            if (allowPaused) return false;
+            throw error;
+          }
+          if (await readDirectoryIdentity(meta.path, this.platform.physicalFs) !== null) return false;
         }
       }
       await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check);
@@ -1495,12 +1500,15 @@ async function listContainingRefs(
   }
 }
 
-async function isBranchCheckedOutInWorktree(baseRepo: string, headRef: string): Promise<boolean> {
+async function isBranchUnclaimedForCleanup(baseRepo: string, headRef: string, head: string): Promise<boolean> {
   try {
-    const { stdout } = await gitExec(['worktree', 'list', '--porcelain'], baseRepo);
-    return stdout.split(/\r?\n/).some((line) => line.trim() === `branch ${headRef}`);
+    const { stdout } = await gitExec(
+      ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', headRef],
+      baseRepo,
+    );
+    return stdout.trimEnd() === `${headRef}\0${head}\0\0`;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -1514,9 +1522,9 @@ async function cleanupCleanManagedBranch(
   if (!isManagedWorktreeBranchForName(branchName, record.meta.name)) return false;
   const containing = await listContainingRefs(record.meta.baseRepo, snapshot.head, ['refs/heads', 'refs/remotes']);
   if (!containing || !containing.some((ref) => ref !== headRef)) return false;
-  if (await isBranchCheckedOutInWorktree(record.meta.baseRepo, headRef)) return false;
+  if (!(await isBranchUnclaimedForCleanup(record.meta.baseRepo, headRef, snapshot.head))) return false;
   try {
-    await gitExec(['update-ref', '-d', headRef, snapshot.head], record.meta.baseRepo);
+    await gitExec(['update-ref', '-d', headRef, snapshot.head, '--no-deref'], record.meta.baseRepo);
     return true;
   } catch {
     return false;

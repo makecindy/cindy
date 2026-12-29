@@ -9,6 +9,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import { runModelGroupBeforeSend } from '../applyTurnRouting.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
+import { resetRouteSourceCooldownsForTests, routeSourceCooldownUntil } from '../sourceCooldown.js';
 import { readModelGroupCustomProviderDeletions, recordModelGroupCustomProviderDeletion } from '../sourceStatus.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import type { ModelGroupCandidateFacts } from '../pick.js';
@@ -57,6 +58,11 @@ vi.mock('../store.js', async (importOriginal) => {
   };
 });
 
+vi.mock(import('../../scheduler-host/billingHolds.js'), async (original) => ({
+  ...await original(),
+  scheduledBillingHold: () => null,
+}));
+
 vi.mock('../decisionLog.js', () => ({
   recordModelGroupDecision: vi.fn(),
 }));
@@ -87,9 +93,9 @@ describe('smart routing pre-send fallback', () => {
     });
     expect(getSessionRuntimeControlSnapshot(id).visitedRoutes).toContain(modelGroupCandidateKey(pi));
 
-    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const performCrossSwitch = vi.fn(async (_params: object) => ({ switched: true }));
     const ports: Parameters<typeof runModelGroupBeforeSend>[0] = {
-      readSession: async () => ({ ...agy, source: 'bot' }),
+      readSession: async () => ({ ...agy, source: 'bot', fastMode: true }),
       evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
         readBinding: () => bindingsState.binding,
         config: () => config,
@@ -109,7 +115,36 @@ describe('smart routing pre-send fallback', () => {
 
     startSessionRuntimeFallbackTurn(id);
     await expect(runModelGroupBeforeSend(ports, id)).resolves.toMatchObject({ switched: true });
-    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model }));
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model, fastMode: false }));
+  });
+
+  it('keeps the speed as a preference when a group moves to another account of the same engine', async () => {
+    const id = 'group-engine-accounts';
+    const first = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-hydrogen' } as const;
+    const second = { ...first, providerId: 'acp-plugin:agy:agy~abcd1234' } as const;
+    const route: ModelGroupRoute = { id: 'accounts', name: 'Accounts', strategy: 'order', candidates: [first, second] };
+    const config: ModelGroupsConfig = { routes: [route] };
+    bindingsState.binding = { selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(first), at: 1_000 };
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    startSessionRuntimeFallbackTurn(id);
+    await expect(runModelGroupBeforeSend({
+      readSession: async () => ({ ...first, source: 'desktop', fastMode: true }),
+      evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
+        readBinding: () => bindingsState.binding,
+        config: () => config,
+        candidateFacts: async () => [
+          { available: true, modelName: first.model, sourceName: 'A', windows: [{ usedPercent: 100, resetAtMs: 50_000, windowMs: 30_000 }] },
+          { available: true, modelName: second.model, sourceName: 'B', windows: [] },
+        ],
+        now: () => 2_000,
+      }, sessionId, current, turn),
+      commitRoutePick: vi.fn(),
+      applySameEngineRoute: vi.fn(async () => ({})),
+      performCrossSwitch,
+    }, id)).resolves.toMatchObject({ switched: true });
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: second.providerId, fastMode: true, fastModeCarried: true,
+    }));
   });
 
   it('skips excludedCandidateKeys in evaluateModelGroupBeforeSend and retries next candidate when first switch fails', async () => {
@@ -199,6 +234,84 @@ describe('smart routing pre-send fallback', () => {
     expect(evalCalls).toEqual([[], [modelGroupCandidateKey(flakyB)]]);
   });
 
+  it('does not poison healthy candidates when pre-send switch hits SESSION_RUNNING', async () => {
+    const deadA: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:dead-a',
+    };
+    const healthyB: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic-sub-b',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:healthy-b',
+    };
+    const healthyC: ModelGroupCandidate = {
+      agentKind: 'cc',
+      providerId: 'anthropic-sub-c',
+      model: 'claude-opus-5-6',
+      agentDeviceId: 'share:healthy-c',
+    };
+    const route: ModelGroupRoute = {
+      id: 'src:opus-merged',
+      name: 'Opus 5.6',
+      strategy: 'order',
+      candidates: [deadA, healthyB, healthyC],
+    };
+    const config: ModelGroupsConfig = { routes: [route] };
+    bindingsState.binding = {
+      selection: { type: 'route', id: route.id },
+      pickedKey: modelGroupCandidateKey(deadA),
+      at: 1_000,
+    };
+    const facts: ModelGroupCandidateFacts[] = [
+      { available: false, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Dead A', windows: [] },
+      { available: true, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Healthy B', windows: [] },
+      { available: true, acceptsImage: true, modelName: 'Opus 5.6', sourceName: 'Healthy C', windows: [] },
+    ];
+    const onSwitchCandidateFailed = vi.fn();
+    const performCrossSwitch = vi.fn(async () => {
+      throw Object.assign(new Error('[SESSION_RUNNING] Session has an active turn'), { code: 'SESSION_RUNNING' });
+    });
+
+    const result = await runModelGroupBeforeSend(
+      {
+        commitRoutePick: () => {},
+        onSwitchCandidateFailed,
+        readSession: async () => ({
+          source: 'desktop',
+          agentKind: 'cc',
+          providerId: deadA.providerId,
+          model: deadA.model,
+          agentDeviceId: deadA.agentDeviceId ?? null,
+          effort: 'high',
+          fastMode: false,
+        }),
+        evaluateTurnRouting: async (sid, current, turn) =>
+          evaluateModelGroupBeforeSend(
+            {
+              readBinding: () => bindingsState.binding,
+              config: () => config,
+              candidateFacts: async () => facts,
+              now: () => 2_000,
+            },
+            sid,
+            current,
+            turn,
+          ),
+        applySameEngineRoute: vi.fn(async () => ({})),
+        performCrossSwitch,
+      },
+      'sess-busy-race',
+      { bootstrapAfterSwitch: false },
+    );
+
+    expect(result.switched).toBe(false);
+    expect(performCrossSwitch).toHaveBeenCalledOnce();
+    expect(onSwitchCandidateFailed).not.toHaveBeenCalled();
+  });
+
   it.each([{ deferred: true }, { superseded: true }])(
     'stops trying image candidates when the first selection is %o',
     async (routeOutcome) => {
@@ -283,6 +396,41 @@ describe('smart routing pre-send fallback', () => {
       source: 'user', agentKind: 'pi', model: 'local-model', providerId: 'local',
     })).resolves.toEqual({ action: 'keep', reason: 'unbound' });
     expect(locations).not.toHaveBeenCalled();
+  });
+
+  it('gives a scheduled run the next source and cools the one that just refused it', async () => {
+    const scope = 'scheduled-refusal';
+    const refused = { agentKind: 'codex' as const, providerId: 'refused', model: 'demo-model' };
+    const next = { ...refused, providerId: 'next' };
+    const views = [refused, next].map(candidate => ({
+      id: candidate.providerId, name: candidate.providerId, source: 'user', type: 'openai', connected: true, agents: ['codex'],
+      routing: { codex: { authStrategy: 'api-key-header' } },
+      models: { codex: [{ id: candidate.model, name: 'Demo', mode: 'chat' }] },
+    }) as unknown as ProviderView);
+    bindingsState.config = { routes: [{ id: 'demo', name: 'Demo', strategy: 'order', candidates: [refused, next] }] };
+    const runtime = createModelGroupRuntime({
+      scope: () => scope, localViews: async () => views, localAgents: () => ['codex'],
+      localSubscriptionQuota: () => null, harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      runningSessions: () => [], readSession: async () => null, isShared: () => false, hasGoal: async () => false,
+    });
+    const request = {
+      sessionId: 'scheduled-task', groupId: 'demo', localOnly: false,
+      target: { source: 'user', ...refused, agentDeviceId: null },
+    };
+    const resolve = (retry?: object) => runtime.resolveBoundScheduleModelGroup(
+      { ...request, ...retry }, async () => null,
+    );
+    try {
+      await expect(resolve()).resolves.toMatchObject({ kind: 'route', route: refused });
+      await expect(resolve({
+        retry: { failed: { ...refused, agentDeviceId: null }, attemptedKeys: new Set<string>() },
+      })).resolves.toMatchObject({ kind: 'route', route: next });
+      expect(routeSourceCooldownUntil(scope, refused, Date.now())).not.toBeNull();
+      await expect(resolve()).resolves.toMatchObject({ kind: 'route', route: next });
+    } finally {
+      resetRouteSourceCooldownsForTests();
+      runtime.dispose();
+    }
   });
 
   it.each(['cached', 'in-flight'] as const)('reloads a %s local directory after deletion and recognises a recreated provider', async state => {

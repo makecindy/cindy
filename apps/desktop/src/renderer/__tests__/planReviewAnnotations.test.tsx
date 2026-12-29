@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { createElement, useMemo, useState } from 'react';
+import { createElement, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -91,13 +92,14 @@ function PlanReviewHarness({
   onCancel?: (requestId: string) => void;
 }) {
   const [viewerState, setViewerState] = useState<PlanViewerState>('expanded');
-  const pending = useMemo<PendingPlanReview>(
-    () => ({ requestId, plan, planFilePath: '/repo/plan.md' }),
-    [requestId, plan],
-  );
+  const [draft, setDraft] = useState<Pick<PendingPlanReview, 'requestId' | 'annotations'>>();
   return (
     <PlanReviewCards
-      pending={pending}
+      pending={{
+        requestId, plan, planFilePath: '/repo/plan.md',
+        annotations: draft?.requestId === requestId ? draft.annotations : undefined,
+      }}
+      onAnnotationsChange={(id, annotations) => setDraft({ requestId: id, annotations })}
       viewerState={viewerState}
       workingDir="/repo"
       lastExpandedState="expanded"
@@ -219,6 +221,82 @@ describe('计划审阅逐段批注', () => {
     expect(feedback).toContain('这段需要拆开');
   });
 
+  it.each([
+    ['toolbar.minimize', 'restoreAria'],
+    ['toolbar.edit', 'toolbar.exitEdit'],
+  ])('切换 %s 保留两类草稿，明确发送时才合并当前意见', (hide, show) => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '撤回原意见');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '改为分阶段发布' },
+    });
+    selectInPreview('Second paragraph text');
+    fireEvent.click(screen.getByText('newChat.planReview.addComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.commentInputAria'), {
+      target: { value: '先做验证' },
+    });
+    fireEvent.click(screen.getByLabelText(`newChat.planReview.${hide}`));
+    fireEvent.click(screen.getByLabelText(`newChat.planReview.${show}`));
+    expect(screen.getByDisplayValue('改为分阶段发布')).toBeTruthy();
+    expect(screen.getByDisplayValue('先做验证')).toBeTruthy();
+    expect(onRespond).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond).toHaveBeenCalledWith('req-1', false, expect.stringMatching(
+      /> First paragraph text[\s\S]+改为分阶段发布[\s\S]+> Second paragraph text[\s\S]+先做验证/,
+    ));
+    expect(onRespond.mock.calls[0][2]).not.toContain('撤回原意见');
+  });
+
+  it('清空编辑后发送会返回批注框，取消编辑才恢复已保存的意见', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    addCommentOnText('First paragraph text', '保存的意见');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'), {
+      target: { value: '  ' },
+    });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.minimize'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText('newChat.planReview.editCommentPlaceholder'));
+    fireEvent.click(screen.getByText('newChat.planReview.cancelComment'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledWith('req-1', false, expect.stringContaining('保存的意见'));
+  });
+
+  it('仅新批注草稿也可直接发送，重试时不会重复追加', () => {
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} />);
+    selectInPreview('First paragraph text');
+    fireEvent.click(screen.getByText('newChat.planReview.addComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.commentInputAria'), {
+      target: { value: '先验证' },
+    });
+    fireEvent.click(screen.getByLabelText('newChat.planReview.toolbar.edit'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond).toHaveBeenCalledWith('req-1', false, expect.stringContaining('先验证'));
+    fireEvent.click(screen.getByLabelText('newChat.planReview.submitFeedbackAria'));
+    expect(onRespond.mock.calls[1]).toEqual(onRespond.mock.calls[0]);
+  });
+
+  it('更换请求后移除新批注草稿及其发送入口', () => {
+    const onRespond = vi.fn();
+    const { rerender } = render(<PlanReviewHarness onRespond={onRespond} />);
+    selectInPreview('First paragraph text');
+    fireEvent.click(screen.getByText('newChat.planReview.addComment'));
+    fireEvent.change(screen.getByLabelText('newChat.planReview.commentInputAria'), {
+      target: { value: '旧计划草稿' },
+    });
+    expect(screen.getByLabelText('newChat.planReview.submitFeedbackAria')).toBeTruthy();
+    rerender(<PlanReviewHarness requestId="req-2" onRespond={onRespond} />);
+    expect(screen.queryByDisplayValue('旧计划草稿')).toBeNull();
+    expect(screen.queryByLabelText('newChat.planReview.submitFeedbackAria')).toBeNull();
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
   it('无评论时保持原有整体反馈发送行为', () => {
     const onRespond = vi.fn();
     render(<PlanReviewHarness onRespond={onRespond} />);
@@ -246,17 +324,18 @@ describe('计划审阅逐段批注', () => {
     expect(screen.getByText('保留这条批注')).toBeTruthy();
   });
 
-  it('取消计划与 requestId 变化都会清理批注', () => {
+  it('取消计划在确认前保留批注，requestId 变化后清理', () => {
     const onCancel = vi.fn();
     const { rerender } = render(<PlanReviewHarness onCancel={onCancel} />);
-    addCommentOnText('First paragraph text', '取消后不应保留');
+    addCommentOnText('First paragraph text', '取消确认前保留');
     fireEvent.click(screen.getByLabelText('newChat.planReview.cancel (Esc)'));
     expect(onCancel).toHaveBeenCalledWith('req-1');
-    expect(screen.queryByText('取消后不应保留')).toBeNull();
+    expect(screen.getByText('取消确认前保留')).toBeTruthy();
 
     addCommentOnText('Second paragraph text', '切换请求后不应保留');
     expect(screen.getByText('切换请求后不应保留')).toBeTruthy();
     rerender(<PlanReviewHarness requestId="req-2" onCancel={onCancel} />);
+    expect(screen.queryByText('取消确认前保留')).toBeNull();
     expect(screen.queryByText('切换请求后不应保留')).toBeNull();
   });
 
@@ -343,5 +422,34 @@ describe('计划审阅逐段批注', () => {
     const entry = screen.getByTestId('plan-selection-comment-entry');
     const quote = entry.querySelector('blockquote')?.textContent ?? '';
     expect(quote).toBe(`${'甲'.repeat(400)}…`);
+  });
+
+  it('点击编辑批注后输入框获得焦点，可直接继续输入', async () => {
+    const user = userEvent.setup();
+    render(<PlanReviewHarness />);
+    addCommentOnText('First paragraph text', '原批注');
+
+    await user.click(screen.getByLabelText('newChat.planReview.editComment'));
+    const editInput = screen.getByLabelText('newChat.planReview.editCommentPlaceholder');
+    expect(document.activeElement).toBe(editInput);
+
+    await user.keyboard('补充');
+    expect((editInput as HTMLTextAreaElement).value).toContain('补充');
+  });
+
+  it('点击编辑批注后按 Escape 只退出编辑，不会取消计划', async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} onCancel={onCancel} />);
+    addCommentOnText('First paragraph text', '原批注');
+
+    await user.click(screen.getByLabelText('newChat.planReview.editComment'));
+    await user.keyboard('{Escape}');
+
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('newChat.planReview.editCommentPlaceholder')).toBeNull();
+    expect(screen.getByText('原批注')).toBeTruthy();
   });
 });

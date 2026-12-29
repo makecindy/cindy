@@ -64,6 +64,9 @@ describe('custom ASR HTTP batch URL validation and normalization', () => {
     ['https://proxy.example.test/sub', 'https://proxy.example.test/sub/v1/audio/transcriptions'],
     ['https://proxy.example.test/v1/audio/transcriptions', 'https://proxy.example.test/v1/audio/transcriptions'],
     ['https://proxy.example.test/sub/v1/audio/transcriptions/', 'https://proxy.example.test/sub/v1/audio/transcriptions'],
+    ['https://open.bigmodel.cn/api/paas/v4', 'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions'],
+    ['https://open.bigmodel.cn/api/paas/v4/', 'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions'],
+    ['https://generativelanguage.googleapis.com/v1beta/openai', 'https://generativelanguage.googleapis.com/v1beta/openai/audio/transcriptions'],
     ['http://127.0.0.1:8000/v1?tenant=one', 'http://127.0.0.1:8000/v1/audio/transcriptions?tenant=one'],
   ] as const)('normalizes %s -> %s', (input, expected) => {
     expect(resolveVoiceInputCustomAsrTranscriptionUrl(input)).toBe(expected);

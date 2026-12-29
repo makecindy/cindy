@@ -53,6 +53,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
+import { useSlowDeviceIds } from '@/device-link/useSlowDeviceIds';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
 import {
@@ -114,7 +115,9 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { status: linkStatus, getPresenceAvailability, getDeviceConnections } = useDeviceLink(deviceId);
+  const { status: linkStatus, getPresenceAvailability, getDeviceConnections, isDeviceConnectionSlow } = useDeviceLink(deviceId);
+  const shownIds = useMemo(() => [deviceId], [deviceId]);
+  const connectionSlow = useSlowDeviceIds(shownIds, isDeviceConnectionSlow).has(deviceId);
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
@@ -303,6 +306,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const powerLabel = liveStatus ? formatPowerStatus(liveStatus.onBattery, t) : null;
   const statusText = device?.online
     ? idleLabel ?? presentation?.statusLabel ?? t('devices.management.currentlyOnline')
+    : presentation?.state === 'offline' && connectionSlow ? t('deviceLink.slow.title')
     : presentation?.state === 'offline'
       ? `${presentation.statusLabel} · ${presentation.statusDetail}`
       : presentation?.statusLabel ?? unknown;

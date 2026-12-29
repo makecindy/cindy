@@ -5,9 +5,10 @@ import { resolveProjectQueryToolInput } from '@cindy/maker-core';
 
 import { CINDY_EXEC_MCP_SERVER, handleExecMcpRequest } from '../executor/ccMcp';
 import { ExecutorRequestError, type RemoteExecutor } from '../executor/executor';
-import { resolveExecutorShell } from '../executor/shell';
 import { pathTextContext } from '../executor/workspace';
-import { localText } from './eventProjection';
+import { FORWARD_RESPONSE_HEADERS } from './execServerHttpRequest';
+import { mapJsonStrings, rewriteJson } from './jsonText';
+import { mapMcpToolCall } from './mcpArguments';
 
 export interface LocalMcpTarget {
   url: string;
@@ -20,44 +21,11 @@ export interface ReverseHttpRouterDeps {
   hostToolsOnly?: boolean;
   executor: RemoteExecutor;
   mcpTarget(name: string): LocalMcpTarget | undefined;
+  customMcpServerNames?: ReadonlySet<string>;
   fetch?: typeof fetch;
 }
 
 const FORWARD_REQUEST_HEADERS = new Set(['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id']);
-const FORWARD_RESPONSE_HEADERS = new Set(['content-type', 'mcp-session-id', 'mcp-protocol-version']);
-
-const PATH_ARGUMENTS = new Set([
-  'path', 'paths', 'filepath', 'filepaths', 'directory', 'directories', 'dir', 'dirs',
-  'workingdir', 'workdir', 'cwd', 'root', 'libraryroot', 'sourcepath', 'destinationpath',
-  'savedir', 'outpath', 'htmlpath', 'imagepath', 'iconsource', 'attachments', 'extradirs', 'writabledirs',
-  'debugimageout',
-]);
-
-const TEXT_ARGUMENTS = new Set(['message', 'commitmessage', 'body', 'content', 'text', 'description']);
-const ENCODED_TEXT_ARGUMENTS = new Set(['message', 'body', 'content', 'text']);
-
-function isTextEncoding(encoding: unknown): boolean {
-  return encoding === undefined || (typeof encoding === 'string' && /^(?:text|utf-?8)$/i.test(encoding));
-}
-
-function hasNonTextContent(value: unknown): boolean {
-  if (typeof value === 'string') {
-    if (value.includes('\0')) return true;
-    if (/^\s*[{["]/.test(value)) {
-      try { return hasNonTextContent(JSON.parse(value)); } catch { }
-    }
-    return value.includes('\n') && value.split('\n').some(hasNonTextContent);
-  }
-  if (Array.isArray(value)) return value.some(hasNonTextContent);
-  if (!value || typeof value !== 'object') return false;
-  return !isTextEncoding((value as Record<string, unknown>).encoding) || Object.values(value).some(hasNonTextContent);
-}
-
-const HANDOFF_TEXT_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['cindy_orca', new Set(['message', 'initial_task'])],
-  ['orca_worker_bridge', new Set(['message'])],
-  ['cindy_helper', new Set(['message'])],
-]);
 
 function json(status: number, value: unknown): Extract<RemoteAgentReply, { type: 'http' }> {
   return {
@@ -91,52 +59,19 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
   const doFetch = deps.fetch ?? fetch;
   const workspace = deps.executor.workspace;
 
-  const mapArguments = (value: unknown, handoffText: ReadonlySet<string> | undefined, key = '', textContent = true): unknown => {
-    if (typeof value === 'string') {
-      if (key === 'args') {
-        try {
-          const parsed = JSON.parse(value);
-          if (parsed && typeof parsed === 'object') return JSON.stringify(mapArguments(parsed, handoffText, '', textContent));
-        } catch { }
-      }
-      if (/^(?:cmd|command)$/.test(key)) return workspace.mapCommand(value, resolveExecutorShell().dialect);
-      if (key === 'prompt' || handoffText?.has(key)) return workspace.mapTextFromAgent(value);
-      const fieldContext = pathTextContext(key);
-      if (fieldContext === 'ambiguous-path') return workspace.mapTextFromAgent(value, fieldContext);
-      if (fieldContext === 'path' || PATH_ARGUMENTS.has(key.replace(/_/g, '').toLowerCase())) return workspace.mapAlias(value);
-      if (textContent && TEXT_ARGUMENTS.has(key.replace(/_/g, '').toLowerCase()) && !hasNonTextContent(value)) {
-        return localText(value, workspace);
-      }
-      return value;
+  const projectText = (value: string, key: string): string => {
+    if (value.startsWith('file://')) {
+      try {
+        const uri = new URL(value);
+        const virtual = workspace.toAgentPath(fileURLToPath(uri));
+        if (virtual !== fileURLToPath(uri)) {
+          uri.host = '';
+          uri.pathname = virtual.replace(/\\/g, '/');
+          return uri.href;
+        }
+      } catch { }
     }
-    if (Array.isArray(value)) return value.map((item) => mapArguments(item, handoffText, key, textContent));
-    if (!value || typeof value !== 'object') return value;
-    const encoding = (value as Record<string, unknown>).encoding;
-    const hasContent = Object.keys(value).some((name) => name.toLowerCase() === 'content');
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => {
-      const field = name.toLowerCase();
-      const encoded = hasContent ? field === 'content' : ENCODED_TEXT_ARGUMENTS.has(field);
-      return [name, mapArguments(item, handoffText, name, textContent && (!encoded || isTextEncoding(encoding)))];
-    }));
-  };
-  const projectResult = (value: unknown, key = ''): unknown => {
-    if (typeof value === 'string') {
-      if (value.startsWith('file://')) {
-        try {
-          const uri = new URL(value);
-          const virtual = workspace.toAgentPath(fileURLToPath(uri));
-          if (virtual !== fileURLToPath(uri)) {
-            uri.host = '';
-            uri.pathname = virtual.replace(/\\/g, '/');
-            return uri.href;
-          }
-        } catch { }
-      }
-      return workspace.mapTextForAgent(value, pathTextContext(key));
-    }
-    if (Array.isArray(value)) return value.map((item) => projectResult(item, key));
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, projectResult(item, name)]));
+    return workspace.mapTextForAgent(value, pathTextContext(key));
   };
 
   async function forwardMcp(
@@ -151,9 +86,9 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
     const projectQueryPolicy = deps.executor.projectQueryPolicy();
     if (projectQueryPolicy && body && method !== 'GET' && method !== 'HEAD') {
       try {
-        const message: unknown = JSON.parse(body.toString('utf8'));
+        const text = body.toString('utf8');
+        const message: unknown = JSON.parse(text);
         const requests = Array.isArray(message) ? message : [message];
-        let changed = false;
         for (const request of requests) {
           if (!request || typeof request !== 'object') continue;
           const params = (request as Record<string, unknown>).params as Record<string, unknown> | undefined;
@@ -161,7 +96,10 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
             || typeof params.name !== 'string') continue;
           const resolved = resolveProjectQueryToolInput(
             `mcp__${name}__${params.name}`, params.arguments ?? {},
-            new Set([name]), projectQueryPolicy,
+            new Set([name]),
+            deps.customMcpServerNames?.size
+              ? { ...projectQueryPolicy, customMcpServerNames: deps.customMcpServerNames }
+              : projectQueryPolicy,
           );
           if (!resolved) {
             return json(403, {
@@ -171,12 +109,11 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
               },
             });
           }
-          if (resolved.updatedInput) {
-            params.arguments = resolved.updatedInput;
-            changed = true;
-          }
+          if (resolved.updatedInput) params.arguments = resolved.updatedInput;
         }
-        if (changed) body = Buffer.from(JSON.stringify(message));
+        const checked = rewriteJson(text, message);
+        if (checked === null) throw new Error('The checked request cannot be forwarded unchanged');
+        body = Buffer.from(checked);
       } catch {
         return json(403, {
           error: {
@@ -193,24 +130,16 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
     const response = await doFetch(target.url, {
       method,
       headers: outgoing,
-      ...(body && method !== 'GET' && method !== 'HEAD' ? { body: new Uint8Array((() => {
-        try {
-          const message = JSON.parse(body.toString('utf8'));
-          if (message.method === 'tools/call' && message.params?.arguments) {
-            message.params.arguments = mapArguments(message.params.arguments, HANDOFF_TEXT_ARGUMENTS.get(name));
-          }
-          return Buffer.from(JSON.stringify(message));
-        } catch { return body; }
-      })()) } : {}),
+      ...(body && method !== 'GET' && method !== 'HEAD' ? { body: new Uint8Array(mapMcpToolCall(body, workspace, name)?.body ?? body) } : {}),
       signal,
     });
     let data = Buffer.from(await response.arrayBuffer());
     if (response.headers.get('content-type')?.includes('application/json')) {
-      try { data = Buffer.from(JSON.stringify(projectResult(JSON.parse(data.toString('utf8'))))); } catch { }
+      try { data = Buffer.from(mapJsonStrings(data.toString('utf8'), projectText)); } catch { }
     } else if (response.headers.get('content-type')?.includes('text/event-stream')) {
       data = Buffer.from(data.toString('utf8').split('\n').map((line) => {
         if (!line.startsWith('data:')) return line;
-        try { return 'data: ' + JSON.stringify(projectResult(JSON.parse(line.slice(5).trim()))); } catch { return line; }
+        try { return `data:${mapJsonStrings(line.slice(5), projectText)}`; } catch { return line; }
       }).join('\n'));
     }
     const replyHeaders: Array<[string, string]> = [];

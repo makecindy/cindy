@@ -16,6 +16,7 @@ import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConse
 import { ShortcutReservationError } from '../app-shortcuts/ShortcutReservationError.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
+import type { SetupPreviewSkill, SetupSkillWrite } from './setupLocalSkillPortsCore.js';
 import { reconcileSetupSelection } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
@@ -56,8 +57,8 @@ export interface SetupApplyDeps {
   setPluginEnabled(ghost: InstalledGhostRef, enabled: boolean): Promise<void>;
   windowPrompt: GhostInstallConsentPrompt;
   installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
-  setSkillEnabled(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
-  findSkill(name: string): Promise<{
+  setSkillEnabled(absolutePath: string, enabled: boolean, scope?: SetupSkillWrite): Promise<void>;
+  findSkill(name: string, wanted?: SetupPreviewSkill): Promise<{
     absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
   } | null>;
   settingsGroup(id: string): PortableOverrideSettings | null;
@@ -230,12 +231,17 @@ export async function applySetupPlan(
         skillResults[idx] = await run(
           item.key,
           async () => {
-            const local = await deps.findSkill(item.name);
+            const local = await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name));
             await execution?.check();
             deps.assertCurrent();
             if (local) {
               if (local.enabled === item.enabledOnSource) return 'skipped';
-              await effect(item.key, (...writer) => deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, ...writer));
+              if (execution) {
+                await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource,
+                  write => execution.effect(item.key, write, targets.get(item.key)));
+              } else {
+                await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
+              }
               return 'done';
             }
             const installed = await effect(item.key, (...writer) => deps.installSkill(item.name, item.catalogScope, ...writer));
@@ -272,9 +278,12 @@ export async function applySetupPlan(
             if (changedSinceReadback) return {};
           }
           const { apply } = splitSettingsValues(values, customizedHere);
-          writer[0]?.recordWritten([...previous, ...Object.keys(apply)]);
+          writer[0]?.recordWritten(item.id === 'appShortcuts' ? previous : [...previous, ...Object.keys(apply)]);
           return apply;
-        }, deps.assertCurrent, writer[0]?.publishLocked, names => { accepted = names; }).catch((error: unknown) => {
+        }, deps.assertCurrent, writer[0]?.publishLocked, names => {
+          accepted = names;
+          if (item.id === 'appShortcuts') writer[0]?.recordWritten([...previous, ...names]);
+        }).catch((error: unknown) => {
           if (item.id !== 'appShortcuts' || !(error instanceof ShortcutReservationError)) throw error;
           accepted = [];
           return error;

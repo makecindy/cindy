@@ -35,6 +35,7 @@ import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
@@ -63,7 +64,7 @@ import {
   readMenubarCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
-import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
+import { onSubscriptionAccountsChanged, readSubscriptionPool, readSubscriptionPoolInBackground, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
 import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { CreditSampleStore, estimateDailyBurn, largestCreditSample } from '../menubar/creditSamples.js';
@@ -199,6 +200,7 @@ export class QuotaOverviewService {
   private collectionSeq = 0;
   private collectionEpoch = 0;
   private forceNext = false;
+  private attendedNext = false;
   private remoteMaxAgeOverrideMs: number | null = null;
   private staleFollowUps = 0;
   private accountsRevision = 0;
@@ -276,7 +278,10 @@ export class QuotaOverviewService {
   private syncInteractiveTimer(): void {
     if (this.started && this.interactive) {
       if (!this.interactiveTimer) {
-        this.interactiveTimer = setInterval(() => this.refresh(false), INTERACTIVE_REFRESH_MS);
+        this.interactiveTimer = setInterval(() => {
+          markMainLoopOperation('timer:quota-refresh');
+          this.refresh(false);
+        }, INTERACTIVE_REFRESH_MS);
       }
     } else if (this.interactiveTimer) {
       clearInterval(this.interactiveTimer);
@@ -327,6 +332,7 @@ export class QuotaOverviewService {
     const buildFresh = !!build && !build.stale && Date.now() - build.builtAtMs < maxBuildAgeMs;
     if (buildFresh && !peerRemoteStale) return build;
     if (!this.started) return null;
+    this.attendedNext = true;
     if (peerRemoteStale && maxRemoteAgeMs !== undefined) {
       this.remoteMaxAgeOverrideMs = Math.min(this.remoteMaxAgeOverrideMs ?? Number.POSITIVE_INFINITY, maxRemoteAgeMs);
     }
@@ -364,10 +370,13 @@ export class QuotaOverviewService {
     this.scheduleRebuild(0, force);
   }
 
+  private isBackgroundRead(): boolean {
+    return !this.interactive && !this.attendedNext;
+  }
+
   private refreshLegacySubscriptions(force: boolean, providersToRefresh?: ReadonlySet<string>): void {
     if (providersToRefresh?.size === 0) return;
-    void getDesktopProviderService()
-      .listProviders({ allowSideEffects: false })
+    void listQuotaProviders(!force && this.isBackgroundRead(), providersToRefresh)
       .then((providers) => {
         for (const provider of providers) {
           if (!provider.connected || provider.suspended || provider.removed) continue;
@@ -405,7 +414,9 @@ export class QuotaOverviewService {
       onActiveCatalogChanged(() => this.scheduleRebuild()),
       onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
       onAppSessionStable(() => {
-        if (this.readyPeers.size) this.scheduleRebuild(0);
+        const ownerRestored = getActiveAppSession().dataOwnerId === this.usageOwnerId;
+        if (ownerRestored) this.sharedReader?.refresh();
+        if (ownerRestored || this.readyPeers.size) this.scheduleRebuild(0);
       }),
       onDeviceLinkConnectivitySignal(signal => {
         if (signal.kind === 'network-changed') return;
@@ -466,7 +477,10 @@ export class QuotaOverviewService {
         }),
       );
     }
-    this.periodicTimer = setInterval(() => this.scheduleRebuild(), PERIODIC_REBUILD_MS);
+    this.periodicTimer = setInterval(() => {
+      markMainLoopOperation('timer:quota-rebuild');
+      this.scheduleRebuild();
+    }, PERIODIC_REBUILD_MS);
     this.syncInteractiveTimer();
     this.sharedReader ??= new SharedQuotaReader({
       scope: sharedQuotaScope,
@@ -508,6 +522,7 @@ export class QuotaOverviewService {
     if (this.remoteRetryTimer) clearTimeout(this.remoteRetryTimer);
     this.remoteRetryTimer = null;
     this.interactive = false;
+    this.attendedNext = false;
     this.sharedReader?.setOpen(false);
     this.shared = null;
     this.lastBuild = null;
@@ -586,6 +601,8 @@ export class QuotaOverviewService {
     this.building = true;
     const force = this.forceNext;
     this.forceNext = false;
+    const background = this.isBackgroundRead();
+    this.attendedNext = false;
     const resetReads = this.resetReadsNext;
     this.resetReadsNext = null;
     const remoteMaxAgeOverrideMs = this.remoteMaxAgeOverrideMs;
@@ -601,7 +618,7 @@ export class QuotaOverviewService {
         const recover = this.consumeRemoteRecovery(nowMs);
         await this.collectAndPublish(nowMs, force, () => {
           stale = true;
-        }, recover ? 0 : remoteMaxAgeOverrideMs, resetReads);
+        }, recover ? 0 : remoteMaxAgeOverrideMs, resetReads, background);
       }
     } catch (error) {
       log.warn('quota overview rebuild failed', { error: errorMessage(error) });
@@ -631,6 +648,7 @@ export class QuotaOverviewService {
     markStale: () => void,
     remoteMaxAgeOverrideMs: number | null = null,
     resetReads: QuotaResetReads | null = null,
+    background = false,
   ): Promise<void> {
     const generation = getActiveAppSession().generation;
     const accountsRevision = this.accountsRevision;
@@ -646,13 +664,18 @@ export class QuotaOverviewService {
     const collected = await collectMenubarInputs({
       nowMs,
       now: Date.now,
-      listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+      listProviders: () => listQuotaProviders(background && !force, resetReads?.providers),
       listPluginEngines: () => listPluginEngineViews(),
       readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, forceProvider(providerId)),
       readLocalPluginAccountQuotaModels,
       readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
-      readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
+      readSubscriptionPool: (providerId) => {
+        if (force) return refreshSubscriptionPool(providerId, true);
+        const resetDue = resetReads?.providers.has(providerId) === true;
+        if (background) return readSubscriptionPoolInBackground(providerId, resetDue);
+        return resetDue ? refreshSubscriptionPool(providerId, 'reset') : readSubscriptionPool(providerId);
+      },
       readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readQianfanPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readBailianPersonal: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
@@ -661,7 +684,7 @@ export class QuotaOverviewService {
       readOpenCodeGo: (providerId, agent) => readOpenCodeGoAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readZhipu: (providerId, agent) => readZhipuCodingPlanAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
-      readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId),
+      readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId, { background }),
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
       readCodexResets: (providerId) => this.readCodexResets(providerId, force, nowMs),
       readRemoteSubscriptions: () => readRemoteOnce().then((result) => result.sources),
@@ -1152,6 +1175,13 @@ function sharedQuotaScope(): string | null {
 
 function isSharedSource(source: MenubarSourceInput): boolean {
   return source.kind === 'subscription' && !!source.shared;
+}
+
+function listQuotaProviders(background: boolean, resetProviders?: ReadonlySet<string>) {
+  return getDesktopProviderService().listProviders({
+    allowSideEffects: false,
+    ...(background ? { backgroundQuota: { resetProviders } } : {}),
+  });
 }
 
 function hasDataOwner(): boolean {

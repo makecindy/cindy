@@ -19,6 +19,26 @@ function scope(document: string): MarketScope {
   return { owner: 'owner:1', holdGeneration: 1, realm: 'global', serverRoot: url, document, revision: 'installed:1' };
 }
 
+it('accepts a legacy market ID only if it resolves to the same public plugin for the Host', async () => {
+  const legacy = 'c' + '2'.repeat(24);
+  const stamp = { ...scope('original'), serverRoot: 'https://plugins.example.test' };
+  const request = vi.fn();
+  const ports: MarketSharePorts = {
+    serverError: ServerApiError, session: () => ({ ownerGeneration: 1, mode: 'local', isAuthenticated: false }),
+    realm: () => 'global', baseUrl: () => url, region: 'global', token: () => null, refresh: vi.fn(), allowClipboard: vi.fn(), request,
+  };
+  const send = () => runMarketOperation({ scope: () => stamp, assertCurrent() {}, assertReply() {} },
+    () => prepareMarketShare(ports, legacy, { includeAttribution: false }));
+  request.mockResolvedValueOnce({ ...result, includeAttribution: false }).mockResolvedValueOnce(result.plugin);
+  await expect(send()).resolves.toMatchObject({ url: result.url });
+  expect(request).toHaveBeenLastCalledWith('/api/public/plugins/' + legacy, expect.objectContaining({
+    baseUrl: stamp.serverRoot, token: null, redirect: 'error', skipAutoRefresh: true, skipSessionInvalidation: true,
+  }));
+  request.mockResolvedValueOnce({ ...result, includeAttribution: false }).mockResolvedValueOnce({ ...result.plugin, pluginId: legacy });
+  await expect(send()).rejects.toThrow();
+  expect(ports.allowClipboard).toHaveBeenCalledTimes(1);
+});
+
 it.each(['authorized', 'revoked', 'no-writer', 'timeout'])('binds 401 refresh and replay to the first writer (%s)', async mode => {
   const stamp = scope('original');
   const sends: string[] = [];

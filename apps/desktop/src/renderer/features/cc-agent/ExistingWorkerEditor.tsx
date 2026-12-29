@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUp, ChevronDown, ChevronRight, LockKeyhole, UserCheck } from 'lucide-react';
+import { ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, LockKeyhole, UserCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
@@ -9,6 +9,7 @@ import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { workerIdentityFields } from './workerIdentityEdit';
 import { ExistingWorkerRuntimeFields, useWorkerRuntimeFields } from './ExistingWorkerRuntimeFields';
 import type { ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
+import { useTeamMemberLiveStatus } from './teamMemberLiveStatus';
 import type { WorkerTeamExistingMember } from './workerTeamDraft';
 
 type Fields = ReturnType<typeof workerIdentityFields>;
@@ -23,6 +24,7 @@ function Detail({ label, children }: { label: string; children?: ReactNode }) {
 export function ExistingWorkerEditor({
   member, name, fields, identityDirty, onChange, error, roleError, labelError, saved, saveBar,
   leadDeviceId, deviceName, headingRef, onReturn, blocked, runtimeEditor, controls, identityReadOnlyReason,
+  liveLeadSessionId, onOpenSession,
 }: {
   member: WorkerTeamExistingMember;
   name: string;
@@ -42,12 +44,15 @@ export function ExistingWorkerEditor({
   deviceName: string;
   headingRef: Ref<HTMLDivElement>;
   onReturn: () => void;
+  liveLeadSessionId?: string;
+  onOpenSession?: () => void;
 }) {
   const { t } = useTranslation();
   const inputId = useId();
   const [expandedMemberId, setExpandedMemberId] = useState<string>();
   const mustExpand = Boolean(identityDirty || roleError || labelError || error);
   const expanded = mustExpand || expandedMemberId === member.id;
+  const status = useTeamMemberLiveStatus(liveLeadSessionId, member.id, leadDeviceId)?.status ?? member.status;
   const readOnly = !fields && !controls.modelEditable && !controls.permissionEditable
     && !controls.modelLoading && !controls.permissionLoading;
   const inputStyle = 'h-9 min-w-0 w-full rounded-[calc(var(--radius-xl)-var(--radius-offset-sm))] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 text-13 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
@@ -61,15 +66,20 @@ export function ExistingWorkerEditor({
               <ArrowUp size={15} aria-hidden />
             </Button>
           </Tip>
-          <h2 className="min-w-0 flex-1 text-16 font-semibold">{name}</h2>
+          <h2 className="min-w-0 flex-1 text-16 font-semibold [overflow-wrap:anywhere]">{name}</h2>
+          {onOpenSession && <Button type="button" size="xs" variant="secondary" className="shrink-0 gap-1 rounded-full ps-3 pe-2.5 text-12"
+            aria-label={t('orca.teamView.existingEdit.openSessionAria', { name })} disabled={blocked} onClick={onOpenSession}>
+            {t('orca.teamView.existingEdit.openSession')}
+            <ArrowUpRight size={13} className="text-[var(--text-secondary)]" aria-hidden />
+          </Button>}
+        </div>
+        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-12 text-[var(--text-secondary)]">
+          <UserCheck size={13} aria-hidden />
+          <span>{t('orca.teamView.alreadyOnTeam')}{status ? ` · ${t(`orca.rolePill.status.${status}`)}` : ''}</span>
           {(readOnly || saved) && <span role={saved ? 'status' : undefined}
             className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
             {t(readOnly ? 'orca.teamView.existingEdit.readOnly' : 'orca.teamView.existingEdit.saved')}
           </span>}
-        </div>
-        <p className="mt-1 flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-          <UserCheck size={13} aria-hidden />
-          {t('orca.teamView.alreadyOnTeam')}{member.status ? ` · ${t(`orca.rolePill.status.${member.status}`)}` : ''}
         </p>
       </div>
       <ExistingWorkerRuntimeFields member={member} editor={runtimeEditor} controls={controls} blocked={blocked} leadDeviceId={leadDeviceId} />

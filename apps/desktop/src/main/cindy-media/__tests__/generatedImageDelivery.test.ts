@@ -576,6 +576,23 @@ describe('native image delivery', () => {
     expect(raw.prepare('SELECT * FROM media_blobs').all()).toHaveLength(0);
   });
 
+  it('publishes an explicit error status on the synthetic tool result when delivery fails', async () => {
+    const file = path.join(state.root, 'native.png');
+    await fs.writeFile(file, png);
+    const host = createGeneratedImageDelivery({
+      invoke: vi.fn(),
+      publish: vi.fn(),
+      readSource: vi.fn(async () => ({ buffer: png, mimeType: 'image/png' })),
+    });
+    const run = host.start('task', event({ path: file, pathOrigin: 'remote-agent' }))!;
+    const published = await run.published;
+    await run.completion;
+    expect(result().ok).toBe(false);
+    expect(published.find((item) => item.type === 'tool_result_full')?.data).toMatchObject({
+      isError: true,
+    });
+  });
+
   it.each(['clear', 'delete', 'owner'])(
     'does not publish after %s during delivery',
     async (boundary) => {

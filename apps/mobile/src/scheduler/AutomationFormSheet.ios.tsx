@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert } from 'react-native';
 import { Host } from '@expo/ui';
 import {
   BottomSheet,
@@ -55,7 +56,9 @@ import {
   ALL_INTERVAL_OPTION_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
+  isAutomationFormDirty,
   parseClockParts,
+  type AutomationFormSnapshot,
   type AutomationCadencePreset,
 } from './automationsModel';
 import type { AutomationFormSheetProps } from './AutomationFormSheet';
@@ -134,6 +137,7 @@ export function AutomationFormSheet({
   const [saving, setSaving] = useState(false);
   const [modelPickerStage, setModelPickerStage] = useState<'closed' | 'opening' | 'open' | 'closing'>('closed');
   const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
+  const [sheetKey, setSheetKey] = useState(0);
   const sheetPresented = visible && modelPickerStage === 'closed';
   const presentation = useNativeSheetPresentation({
     kind: 'form-sheet',
@@ -149,6 +153,8 @@ export function AutomationFormSheet({
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
 
+  const initialForm = useRef<AutomationFormSnapshot | null>(null);
+  const originalDevice = useRef<string | null>(null);
   const formSessionKey = visible
     ? mode === 'edit'
       ? `edit:${initialDeviceId ?? ''}:${initialSchedule?.id ?? ''}`
@@ -156,13 +162,16 @@ export function AutomationFormSheet({
     : null;
 
   useEffect(() => {
+    originalDevice.current = null;
     if (!formSessionKey) {
+      initialForm.current = null;
       setModelPickerStage('closed');
       return;
     }
     const currentOnlineTargets = onlineTargetsRef.current;
     const currentInitialDeviceId = initialDeviceIdRef.current;
     const next = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
+    initialForm.current = next;
     setDraft(next.draft);
     setCadence(next.cadence);
     setCadenceTouched(false);
@@ -251,28 +260,67 @@ export function AutomationFormSheet({
     return Array.from(set);
   }, [activeTimezone]);
 
+  const readForm = () => {
+    const cronExpr = cronField.text.get();
+    return {
+      draft: {
+        ...draft,
+        name: nameField.text.get(),
+        prompt: promptField.text.get(),
+        workingDir: workingDirField.text.get(),
+      },
+      cadence: { ...cadence, cronExpr },
+      cadenceTouched: cadenceTouched || cronExpr !== cadence.cronExpr,
+    };
+  };
+  const deviceChanged = mode === 'create' && originalDevice.current !== null &&
+    selectedDeviceId !== originalDevice.current;
+  const hasChanges = (form: AutomationFormSnapshot, touched = cadenceTouched) =>
+    deviceChanged || isAutomationFormDirty(initialForm.current, form.draft, form.cadence, touched);
+
+  const retainUnsavedInput = () => {
+    const current = readForm();
+    if (!hasChanges(current, current.cadenceTouched)) return false;
+    if (current.cadenceTouched && !cadenceTouched) setCadenceTouched(true);
+    setDraft(current.draft);
+    setCadence(current.cadence);
+    return true;
+  };
+
+  const requestClose = () => {
+    if (!sheetPresented || saving) return;
+    if (!retainUnsavedInput()) {
+      onClose();
+      return;
+    }
+    const session = initialForm.current;
+    Alert.alert(
+      t('automations.form.unsavedTitle'),
+      t('automations.form.unsavedBody'),
+      [
+        { text: t('automations.form.keepEditing'), style: 'cancel' },
+        {
+          text: t('automations.form.discard'),
+          style: 'destructive',
+          onPress: () => {
+            if (session && session === initialForm.current) onClose();
+          },
+        },
+      ],
+    );
+  };
+
   const handleSave = async () => {
     if (saving || !visible) return;
     if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
-    const syncedDraft = {
-      ...draft,
-      name: nameField.text.get(),
-      prompt: promptField.text.get(),
-      workingDir: workingDirField.text.get(),
-    };
-    const syncedCadence = {
-      ...cadence,
-      cronExpr: cronField.text.get(),
-    };
     const validated = buildValidatedAutomationWriteInput({
-      draft: syncedDraft,
-      cadence: syncedCadence,
-      cadenceTouched,
+      ...readForm(),
       localizer: automationsPresentationLocalizer,
       invalidClockMessage: t('automations.form.invalidTime'),
+      initialSchedule: mode === 'edit' ? initialScheduleRef.current : null,
     });
     if (!validated.ok) {
       setErrorText(validated.message);
@@ -306,6 +354,7 @@ export function AutomationFormSheet({
   const handleSelectDevice = (nextDeviceId: string) => {
     setSelectedDeviceId(nextDeviceId);
     if (nextDeviceId !== selectedDeviceId) {
+      originalDevice.current ??= selectedDeviceId;
       setModelDisplay(null);
       setDraft((prev) => ({
         ...prev,
@@ -330,20 +379,24 @@ export function AutomationFormSheet({
       style={{ position: 'absolute' }}
     >
       <BottomSheet
+        key={sheetKey}
         isPresented={sheetPresented}
         onDismiss={presentation.markDismissed}
         onIsPresentedChange={(presented) => {
-          if (!presented && visible && !saving && modelPickerStage === 'closed') {
-            presentation.markCloseRequested();
-            onClose();
+          if (presented || !sheetPresented || saving) return;
+          if (retainUnsavedInput()) {
+            setSheetKey((key) => key + 1);
+            return;
           }
+          presentation.markCloseRequested();
+          onClose();
         }}
       >
         <Group
           modifiers={[
             presentationDetents(['large']),
             presentationDragIndicator('visible'),
-            interactiveDismissDisabled(saving),
+            interactiveDismissDisabled(saving || hasChanges({ draft, cadence })),
           ]}
         >
           <VStack
@@ -361,9 +414,7 @@ export function AutomationFormSheet({
               ]}
             >
               <Button
-                onPress={() => {
-                  if (!saving) onClose();
-                }}
+                onPress={requestClose}
                 testID="automations.form.cancel"
                 modifiers={[
                   ...cancelButtonStyle,

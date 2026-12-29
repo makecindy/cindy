@@ -1,5 +1,6 @@
 import { fork as forkChildProcess, spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -243,6 +244,23 @@ describe('readSpreadsheetPreview', () => {
     expect(details.rows[1][1]).toBe('yes');
   });
 
+  it('formats linked values and falls back to the URL only for an empty label', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const hyperlink = 'https://example.com/report';
+    workbook.addWorksheet('Report').addRow([
+      { text: 'Details', hyperlink }, 12.5, 0, false, true, new Date(Date.UTC(2026, 0, 15)), '',
+    ]);
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const sheet = 'xl/worksheets/sheet1.xml';
+    const xml = await zip.file(sheet)!.async('string');
+    zip.file(sheet, xml.replace(/<hyperlink ref="A1"[^>]*\/>/, link =>
+      Array.from('ABCDEFG', column => link.replace('A1', column + '1')).join('')));
+    const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+
+    const data = await readSpreadsheetPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(data.rows).toEqual([['Details', '12.5', '0', 'FALSE', 'TRUE', '2026-01-15', hyperlink]]);
+  });
+
   it('renders a translated shared formula when there is no cached result', async () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Report');
@@ -254,6 +272,89 @@ describe('readSpreadsheetPreview', () => {
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const data = await readSpreadsheetPreview({ filePath: ABS }, makeDeps(buffer));
     expect(data.rows).toEqual([['12', '24'], ['18', '=A2*2'], ['0', '0']]);
+  });
+
+  it('keeps formulas with an untyped empty value placeholder when no result was computed', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Sheet');
+    sheet.getCell('A1').value = { formula: '1+1' };
+    sheet.getCell('B1').value = { formula: 'A1*2' };
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const xmlPath = 'xl/worksheets/sheet1.xml';
+    const xml = await zip.file(xmlPath)!.async('string');
+    zip.file(xmlPath, xml.replaceAll('</f>', '</f><v/>'));
+    const data = await readSpreadsheetPreview({ filePath: ABS }, makeDeps(await zip.generateAsync({ type: 'nodebuffer' })));
+    expect(data.rows).toEqual([['=1+1', '=A1*2']]);
+  });
+
+  it('shows formulas written by openpyxl when it emits untyped empty value placeholders', async () => {
+    const buffer = fs.readFileSync(path.join(__dirname, 'fixtures', 'openpyxl-uncached-formulas.xlsx'));
+    const data = await readSpreadsheetPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(data.sheetNames).toEqual(['Sheet']);
+    expect(data.rows).toEqual([['=1+1', '=A1*2']]);
+  });
+
+  it('shows cached formula results for plain and date-formatted cells without breaking dates, zeros, or booleans', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const cover = workbook.addWorksheet('Cover');
+    cover.getCell('A1').value = 'shared string on cover';
+    const sheet = workbook.addWorksheet('Results');
+    sheet.getCell('A1').value = 'label';
+    sheet.getCell('B1').value = 'plain';
+    sheet.getCell('C1').value = 'date';
+    const cases: Array<[string, string, ExcelJS.CellFormulaValue['result']]> = [
+      ['text', 'CONCAT("he","llo")', 'hello'],
+      ['error', '1/0', { error: '#DIV/0!' }],
+      ['empty', '""', ''],
+      ['date', 'DATE(2026,1,2)', new Date(Date.UTC(2026, 0, 2))],
+      ['false', '1=2', false],
+    ];
+    cases.forEach(([label, formula, result], index) => {
+      const row = index + 2;
+      sheet.getCell(`A${row}`).value = label;
+      sheet.getCell(`B${row}`).value = { formula, result };
+      sheet.getCell(`C${row}`).value = { formula, result };
+      sheet.getCell(`C${row}`).numFmt = 'yyyy-mm-dd';
+    });
+    sheet.getCell('A7').value = 'zero';
+    sheet.getCell('B7').value = { formula: '0', result: 0 };
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const deps = makeDeps(buffer);
+    const coverData = await readSpreadsheetPreview({ filePath: ABS, sheetIndex: 0 }, deps);
+    expect(coverData.sheetNames).toEqual(['Cover', 'Results']);
+    expect(coverData.rows[0][0]).toBe('shared string on cover');
+    const data = await readSpreadsheetPreview({ filePath: ABS, sheetIndex: 1 }, deps);
+    expect(data.rows).toEqual([
+      ['label', 'plain', 'date'],
+      ['text', 'hello', 'hello'],
+      ['error', '#DIV/0!', '#DIV/0!'],
+      ['empty', '', ''],
+      ['date', '2026-01-02', '2026-01-02'],
+      ['false', 'FALSE', 'FALSE'],
+      ['zero', '0', ''],
+    ]);
+  });
+
+  it('parses cached formula results from a workbook saved by Microsoft Excel', async () => {
+    const buffer = fs.readFileSync(path.join(__dirname, 'fixtures', 'excel-formula-results.xlsx'));
+    const deps = makeDeps(buffer);
+    const second = await readSpreadsheetPreview({ filePath: ABS, sheetIndex: 0 }, deps);
+    expect(second.sheetNames).toEqual(['Second', 'FormulaResults']);
+    expect(second.rows).toEqual([
+      ['second sheet', 'shared string second'],
+      ['2', 'other'],
+    ]);
+    const results = await readSpreadsheetPreview({ filePath: ABS, sheetIndex: 1 }, deps);
+    expect(results.rows).toEqual([
+      ['label', 'plain', 'date', 'joined', 'shared text'],
+      ['text', 'hello', 'hello', 'text-joined', 'shared string value'],
+      ['error', '#DIV/0!', '#DIV/0!', 'error-joined', ''],
+      ['empty', '', '', 'empty-joined', ''],
+      ['date', '2026-01-02', '2026-01-02', 'date-joined', ''],
+      ['zero', '0', '', 'zero-joined', ''],
+      ['boolean', 'FALSE', 'FALSE', 'boolean-joined', ''],
+      ['shared', 'hello!', 'hello!', 'shared-joined', ''],
+    ]);
   });
 
   it('truncates rows and columns cleanly when bounded below workbook size', async () => {
