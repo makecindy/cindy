@@ -36,7 +36,7 @@ import { compareAppUpdateVersions } from './updateVersionPolicy';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
 import { syncWindowsVersionAfterUpdate, windowsInstallKey } from './windowsInstallationVersion';
 import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update';
-import { hotUpdate as hotUpdateAgentBinary } from './agent-binaries/index.js';
+import { hotUpdate as hotUpdateAgentBinary, isManagedCliDisabled } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
 import {
@@ -2843,6 +2843,10 @@ export function initUpdateService({
       || expectedVersion.length === 0 || expectedVersion.length > 128) {
       throwIpcError('INVALID_PARAMS', 'kind and expectedVersion required');
     }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
+    }
     preparedHarnessVersions.delete(kind);
     const signal = AbortSignal.timeout(180_000);
     const manifest = await fetchManifest(undefined, signal);
@@ -2867,6 +2871,10 @@ export function initUpdateService({
     if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if (kind !== 'claude-code' && kind !== 'codex') {
       throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
+    }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
     }
     if (preparedVersion !== undefined) {
       if (typeof preparedVersion !== 'string' || preparedHarnessVersions.get(kind) !== preparedVersion) {

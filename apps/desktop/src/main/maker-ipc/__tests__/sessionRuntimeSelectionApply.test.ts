@@ -104,7 +104,8 @@ async function selectPoolModel(
   const id = 'pi-pool-window';
   const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
     model: current, providerId: 'openai', contextTokens: 147_988,
-    contextWindow: 250_000, fastMode: false, effort: '', remoteHostId: null };
+    contextWindow: 250_000, fastMode: false, effort: '', remoteHostId: null,
+    orcaRole: null as 'lead' | 'worker' | null, orcaRemoteLead: null as string | null };
   const setModel = vi.fn(async (model: string) => { live.model = model; });
   const live = {
     id, agentKind: 'pi', model: current, isTurnRunning: () => false,
@@ -219,6 +220,30 @@ function automaticFallbackHarness(
 }
 
 describe('local Codex subscription changes before send', () => {
+  it('reapplies a staged current model to the live Codex thread without reselecting its source', async () => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const model = 'gpt-5.4';
+    Object.assign(f.row, { agentKind: 'codex', model, contextTokens: 100, effort: 'high' });
+    Object.assign(f.live, { agentKind: 'codex', model });
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    provider.models.codex = [{ id: model, name: model, contextWindow: 272_000, efforts: ['high'], defaultEffort: 'high' }];
+    await f.select(id, model, 'openai', undefined, { effort: 'high', fastMode: false }, { source: 'user', configStaged: true });
+    expect(f.pendingSwitches.get(id)).toMatchObject({ sameAgentSelection: true, model, providerId: 'openai' });
+    expect(f.pendingSwitches.get(id)?.reselectBuiltinCodexSource).toBeUndefined();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    await applyPendingAgentSwitchIfIdle({
+      pendingSwitches: f.pendingSwitches, getLiveSession: f.getSession, log: f.log,
+      selectSameAgentModel: createSelectSameAgentModel({
+        applySessionRuntimeSelection: (task, next, source, selection, options) =>
+          f.select(task, next, source, undefined, selection, options),
+      }),
+    } as unknown as MakerSessionAgentSwitchHandlerDeps, id, { bootstrapAfterSwitch: true });
+    expect(f.live.setModel).toHaveBeenCalledExactlyOnceWith(model, expect.objectContaining({ providerId: 'openai' }));
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.pendingSwitches.get(id)).toBeUndefined();
+  });
+
   it.each(['live', 'cold', 'unavailable', 'same-account'] as const)('handles a staged source change (%s)', async scenario => {
     const f = await selectPoolModel('hot', 'local', { cold: scenario === 'cold' || scenario === 'same-account' });
     const { id } = f.row;
@@ -264,10 +289,11 @@ describe('local Codex subscription changes before send', () => {
 });
 
 describe('Pi model changes under the session lock', () => {
-  async function scheduledPiSession(providerId = 'openai') {
+  async function scheduledPiSession(providerId = 'openai', orcaRole: 'lead' | 'worker' | null = null) {
     const f = await selectPoolModel('hot', 'local');
     const { id, model, contextWindow } = f.row;
     f.row.providerId = providerId;
+    f.row.orcaRole = orcaRole;
     setSessionProvider(id, providerId);
     f.row.contextTokens = 237_500;
     f.live.previewModelSwitch.mockResolvedValue({ action: 'hot', targetContextWindow: contextWindow, windowVerified: true, reason: '' });
@@ -292,8 +318,11 @@ describe('Pi model changes under the session lock', () => {
   it.each([
     { entry: 'direct', cold: false }, { entry: 'queued', cold: false },
     { entry: 'direct', cold: true }, { entry: 'queued', cold: true },
-  ])('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold)', async ({ entry, cold }) => {
-    const f = await scheduledPiSession();
+    { entry: 'direct', cold: false, orcaRole: 'lead' as const },
+    { entry: 'queued', cold: true, orcaRole: 'lead' as const },
+    { entry: 'direct', cold: false, orcaRole: 'worker' as const },
+  ])('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold, orca: $orcaRole)', async ({ entry, cold, orcaRole }) => {
+    const f = await scheduledPiSession('openai', orcaRole ?? null);
     const { id, model, providerId, contextWindow } = f.row;
     const listeners = new Set<(event: AgentEvent) => void>();
     const send = vi.fn<Session['send']>(async (_message, options) => {
@@ -370,23 +399,35 @@ describe('Pi model changes under the session lock', () => {
 
   it.each(['smaller', 'unverified', 'rebuild', 'provider', 'non-scheduler'] as const)(
     'keeps Pi confirmation for refresh scenario %s', async scenario => {
-      const f = await scheduledPiSession();
-      const targetContextWindow = scenario === 'smaller' ? 200_000 : f.row.contextWindow;
-      f.live.previewModelSwitch.mockResolvedValue({
-        action: scenario === 'rebuild' ? 'rebuild' : 'hot',
-        targetContextWindow, windowVerified: scenario !== 'unverified' && scenario !== 'rebuild', reason: '',
-      });
-      const result = await f.refresh({
-        ...(scenario === 'provider' ? { previousPiRoute: { model: current, providerId: 'other' } } : {}),
-        ...(scenario === 'non-scheduler' ? { routeChangeAttribution: undefined } : {}),
-      });
-      expect(result).toMatchObject({
-        contextWindowConfirmationRequired: targetContextWindow, contextTokensForConfirmation: f.row.contextTokens,
-      });
-      expect(f.live.setModel).not.toHaveBeenCalled();
-      expect(f.closeSession).not.toHaveBeenCalled();
+      for (const orcaRole of [null, 'lead'] as const) {
+        const f = await scheduledPiSession('openai', orcaRole);
+        const targetContextWindow = scenario === 'smaller' ? 200_000 : f.row.contextWindow;
+        f.live.previewModelSwitch.mockResolvedValue({
+          action: scenario === 'rebuild' ? 'rebuild' : 'hot',
+          targetContextWindow, windowVerified: scenario !== 'unverified' && scenario !== 'rebuild', reason: '',
+        });
+        const result = await f.refresh({
+          ...(scenario === 'provider' ? { previousPiRoute: { model: current, providerId: 'other' } } : {}),
+          ...(scenario === 'non-scheduler' ? { routeChangeAttribution: undefined } : {}),
+        });
+        expect(result, orcaRole ?? 'local').toMatchObject({
+          contextWindowConfirmationRequired: targetContextWindow, contextTokensForConfirmation: f.row.contextTokens,
+        });
+        expect(f.live.setModel, orcaRole ?? 'local').not.toHaveBeenCalled();
+        expect(f.closeSession, orcaRole ?? 'local').not.toHaveBeenCalled();
+      }
     },
   );
+
+  it('keeps Pi confirmation for a scheduled refresh of an Orca remote lead session', async () => {
+    const f = await scheduledPiSession();
+    f.row.orcaRemoteLead = JSON.stringify({ leadDeviceId: 'lead-device', leadSessionId: 'lead-session', workerLabel: 'worker' });
+    await expect(f.refresh()).resolves.toMatchObject({
+      contextWindowConfirmationRequired: f.row.contextWindow, contextTokensForConfirmation: f.row.contextTokens,
+    });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
 
   it.each([
     { concurrentStart: false, finalWindow: 200_000 },

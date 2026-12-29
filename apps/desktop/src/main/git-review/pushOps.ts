@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { GitRunError, gitChildEnv, runGit } from './gitRunner.js';
 import { MERGE_TREE_ARGS, parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
@@ -223,6 +223,34 @@ export function hasRebaseReflogAction(repoRoot: string, action: string): Promise
   });
 }
 
+export function signedRebasePick(dir: string, backend: string): string | undefined {
+  if (!lstatSync(path.join(dir, 'gpg_sign_opt'), { bigint: true, throwIfNoEntry: false })?.isFile()) return;
+  const file = path.join(dir, backend === 'merge' ? 'done' : 'original-commit');
+  if (!lstatSync(file, { bigint: true, throwIfNoEntry: false })?.isFile()) return;
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) return;
+    const tail = Buffer.alloc(8192);
+    const count = readSync(fd, tail, 0, tail.length, Math.max(0, Number(stat.size) - tail.length));
+    const text = tail.toString('utf8', 0, count).trimEnd();
+    const oid = backend === 'merge' ? /(?:^|\n)pick ([0-9a-f]+) [^\n]*$/.exec(text)?.[1] : text;
+    return oid && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid) ? oid : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function hasSignedRebasePick(repoRoot: string, dir: string, backend: string): Promise<boolean> {
+  const oid = signedRebasePick(dir, backend);
+  if (!oid) return Promise.resolve(false);
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', 'rev-parse', '--verify', 'REBASE_HEAD'], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, (error, stdout) => resolve(!error && stdout.trimEnd() === oid));
+  });
+}
+
 function hasUnmergedIndex(repoRoot: string): Promise<boolean> {
   return new Promise(resolve => {
     execFile('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false',
@@ -281,7 +309,7 @@ async function fetchTrackingBranchForPush(
         target.remote,
         `+refs/heads/${target.remoteBranch}:${target.trackingRef}`,
       ],
-      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES },
+      { cwd: repoRoot, timeoutMs: 60_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true },
     );
     return true;
   } catch {
@@ -416,7 +444,8 @@ async function syncAndPush(
       });
     } catch (error) {
       const state = interruptedRebaseState(error, gitDir);
-      if (state && (await hasUnmergedIndex(repoRoot) || await hasRebaseReflogAction(repoRoot, reflogAction))) {
+      if (state && (await hasUnmergedIndex(repoRoot) || await hasRebaseReflogAction(repoRoot, reflogAction)
+        || await hasSignedRebasePick(repoRoot, state.dir, state.backend))) {
         const current = interruptedRebaseState(error, gitDir);
         if (current?.dir === state.dir && current.stat.ino === state.stat.ino && current.stat.dev === state.stat.dev
           && current.stat.ctimeNs === state.stat.ctimeNs) {
