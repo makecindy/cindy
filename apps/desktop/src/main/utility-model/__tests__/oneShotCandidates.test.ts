@@ -87,6 +87,8 @@ vi.mock('../resolveAuxiliaryModelChain.js', () => ({
     source: chainState.source,
     refs: [...chainState.refs],
   }),
+  getEffectiveAuxiliaryModelChainSnapshot: () =>
+    JSON.stringify({ source: chainState.source, refs: chainState.refs }),
 }));
 
 vi.mock('../../appSessionState.js', () => ({

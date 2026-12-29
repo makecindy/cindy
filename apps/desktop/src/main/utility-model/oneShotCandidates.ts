@@ -10,7 +10,10 @@ import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejecti
 import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
 import { ensureManagedOllamaReadyForSession } from '../local-model-runtime/preflight.js';
 import { getUtilityModelChainProfiles } from './UtilityModelSelection.js';
-import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js';
+import {
+  getEffectiveAuxiliaryModelChain,
+  getEffectiveAuxiliaryModelChainSnapshot,
+} from './resolveAuxiliaryModelChain.js';
 import { reportAuxiliaryChainOutcome } from './auxiliaryChainOutcomeSink.js';
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
@@ -61,6 +64,7 @@ const desktopOneShot = createOneShotCandidates({
   ensureManagedOllamaReadyForSession: (...args) => ensureManagedOllamaReadyForSession(...args),
   getUtilityModelChainProfiles: (...args) => getUtilityModelChainProfiles(...args),
   getEffectiveAuxiliaryModelChain: (...args) => getEffectiveAuxiliaryModelChain(...args),
+  getEffectiveAuxiliaryModelChainSnapshot: () => getEffectiveAuxiliaryModelChainSnapshot(),
   isAuxiliaryModelTemporarilyUnavailable,
   captureAuxiliaryHealthObserver,
   reportAuxiliaryChainOutcome: (...args) => reportAuxiliaryChainOutcome(...args),

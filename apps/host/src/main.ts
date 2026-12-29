@@ -2659,6 +2659,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       readAuthRealm: () => account.realm,
       sharedGlobalSkills,
       expandRouteRef: hostModelGroups.expandAuxiliaryRouteRef,
+      expandRouteRefStable: hostModelGroups.expandAuxiliaryRouteRefStable,
       auxiliary: hostAuxiliaryModels,
       subagentRouteMembers: hostModelGroups.subagentRouteMembers,
       mcpProviders: mcpProviders,
@@ -4047,6 +4048,7 @@ const hostGoal = createHostGoalRuntime({
 const hostAuxiliaryModels = createHostAuxiliaryModels({
   userDataDir: profileDir,
   expandRouteRef: routeId => hostModelGroups.expandAuxiliaryRouteRef(routeId),
+  expandRouteRefStable: routeId => hostModelGroups.expandAuxiliaryRouteRefStable(routeId),
   refreshModelGroups: () => hostModelGroups.refresh(),
   getCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
   readModelDisableOverrides: () => readModelDisableOverrides(),

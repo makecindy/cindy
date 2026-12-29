@@ -36,6 +36,7 @@ export function createHostAutoReview(options: {
   providerConfig: ReturnType<typeof createHostProviderConfig>;
   bridge?: (() => SubscriptionBridge | null) | null;
   expandRouteRef?: (routeId: string) => string[];
+  expandRouteRefStable?: (routeId: string) => string[];
   auxiliary?: HostAuxiliaryModels;
   logger: AutoReviewLogger;
 }) {
@@ -49,6 +50,7 @@ export function createHostAutoReview(options: {
   const { settings, chain } = auxiliary ?? createHostAuxiliaryModelChain({
     userDataDir: options.userDataDir,
     expandRouteRef: options.expandRouteRef,
+    expandRouteRefStable: options.expandRouteRefStable,
   });
   const listRouteGuardProviders = () => config.publicViews(Boolean(options.gateway?.credential));
   const isOneShotRouteDisabled = createOneShotRouteGuard({
@@ -80,6 +82,7 @@ export function createHostAutoReview(options: {
     ensureManagedOllamaReadyForSession: async () => { throw new Error('The Host does not run the managed local model runtime'); },
     getUtilityModelChainProfiles: () => { throw new Error(HOST_UTILITY_PROFILE_CHAIN_UNWIRED); },
     getEffectiveAuxiliaryModelChain: () => chain.getEffectiveAuxiliaryModelChain(),
+    getEffectiveAuxiliaryModelChainSnapshot: () => chain.getEffectiveAuxiliaryModelChainSnapshot(),
     ...auxiliary?.oneShotHealth,
   });
   const requestAutoReviewText = createAutoReviewModelRouter({

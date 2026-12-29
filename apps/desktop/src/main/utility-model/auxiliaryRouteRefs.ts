@@ -11,4 +11,5 @@ const desktopAuxiliaryRouteRefs = createAuxiliaryRouteRefs({
 
 export const localRouteCandidatesInPickOrder = desktopAuxiliaryRouteRefs.localRouteCandidatesInPickOrder;
 export const expandAuxiliaryRouteRef = desktopAuxiliaryRouteRefs.expandAuxiliaryRouteRef;
+export const expandAuxiliaryRouteRefStable = desktopAuxiliaryRouteRefs.expandAuxiliaryRouteRefStable;
 export { buildAuxiliaryRouteOptions };

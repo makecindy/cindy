@@ -4,6 +4,7 @@ import { createAuxiliaryModelChainResolver } from '../../../desktop/src/main/uti
 export function createHostAuxiliaryModelChain(options: {
   userDataDir: string;
   expandRouteRef?: (routeId: string) => string[];
+  expandRouteRefStable?: (routeId: string) => string[];
   assertWritable?: () => void;
   onSettingsRead?: (models: readonly string[]) => void;
 }) {
@@ -27,6 +28,7 @@ export function createHostAuxiliaryModelChain(options: {
   const chain = createAuxiliaryModelChainResolver({
     readAuxiliaryModelSettings: () => settings.readAuxiliaryModelSettings(),
     ...(options.expandRouteRef ? { expandRouteRef: options.expandRouteRef } : {}),
+    ...(options.expandRouteRefStable ? { expandRouteRefStable: options.expandRouteRefStable } : {}),
   });
   return { settings, chain };
 }

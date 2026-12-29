@@ -1,5 +1,5 @@
 import { isUnsentConnection, trustedHttpError } from './auxiliaryUpstreamError.js';
-import type { EffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChainCore.js';
+import { auxiliaryChainIdentity, type EffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChainCore.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { UtilityTextAttempt, UtilityTextFailure, UtilityTextResult } from '../../shared/utilityTextResult.js';
 import {
@@ -295,7 +295,7 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
 
   function retainAuxiliaryModelRoutes(chain: EffectiveAuxiliaryModelChain, saved = false): void {
     const state = scopedRoutes();
-    const identity = JSON.stringify([chain.source, chain.refs]);
+    const identity = auxiliaryChainIdentity(chain);
     const previous = effectiveChainKey;
     effectiveChainKey = identity;
     if (!saved && (previous === undefined || previous === identity)) return;

@@ -183,6 +183,7 @@ export interface OneShotCandidatesPorts {
   ensureManagedOllamaReadyForSession: typeof import('../local-model-runtime/preflight.js').ensureManagedOllamaReadyForSession;
   getUtilityModelChainProfiles: typeof import('./UtilityModelSelection.js').getUtilityModelChainProfiles;
   getEffectiveAuxiliaryModelChain: typeof import('./resolveAuxiliaryModelChain.js').getEffectiveAuxiliaryModelChain;
+  getEffectiveAuxiliaryModelChainSnapshot?: typeof import('./resolveAuxiliaryModelChain.js').getEffectiveAuxiliaryModelChainSnapshot;
   isAuxiliaryModelTemporarilyUnavailable?: (providerId: string, model: string, auxiliaryRef?: string, onClaim?: (release: () => void) => void) => boolean;
   captureAuxiliaryHealthObserver?: (chain?: ReturnType<typeof import('./resolveAuxiliaryModelChain.js').getEffectiveAuxiliaryModelChain>) => (result: UtilityTextResult, options: { sessionId?: string; operation?: AuxiliaryNoticeOperation; routeGuards?: ReadonlyMap<string, () => boolean> }) => void;
   reportAuxiliaryChainOutcome?: (outcome: 'success' | 'no_candidate' | 'failed') => void;
@@ -192,6 +193,8 @@ export function createOneShotCandidates(ports: OneShotCandidatesPorts) {
 const getCatalog = ports.getCatalog ?? getActiveCatalog;
 const { reportAuxiliaryChainOutcome } = ports;
 const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch, getGrokAccessToken, getGrokOAuthCredentialGeneration, readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, undiciFetch, claudeUpstreamEndpoint, reportCindyGatewayKeyRejected, readCustomProviderKey, ensureManagedOllamaReadyForSession, getUtilityModelChainProfiles, getEffectiveAuxiliaryModelChain } = ports;
+const readAuxiliaryChainSnapshot = (chain?: ReturnType<typeof getEffectiveAuxiliaryModelChain>) =>
+  ports.getEffectiveAuxiliaryModelChainSnapshot?.() ?? stableSnapshot(chain ?? getEffectiveAuxiliaryModelChain());
 
 
 const log = createLogger('utility-model:one-shot');
@@ -538,7 +541,7 @@ async function requestUtilityText(
   const chain = ports.captureAuxiliaryHealthObserver && !opts?.bypassAuxiliaryModelHealth && !opts?.pinnedProfileId
     ? getEffectiveAuxiliaryModelChain() : null;
   const observe = opts?.bypassAuxiliaryModelHealth ? undefined : ports.captureAuxiliaryHealthObserver?.(chain ?? undefined);
-  const chainBefore = chain && stableSnapshot(chain);
+  const chainBefore = chain && readAuxiliaryChainSnapshot(chain);
   const routeGuards = chain ? new Map(chain.refs.map(ref => [ref, captureAuxiliaryRoutes([ref])])) : undefined;
   const claims: (() => void)[] = [];
   try {
@@ -549,7 +552,7 @@ async function requestUtilityText(
       () => requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { context.dispatchCancelled = true; }));
     const stopped = chainStopReason(context);
     if (stopped && !result.ok) log.debug('utility text chain stopped', { stopped, attempts: result.attempts.length });
-    if (!context.dispatchCancelled && (chainBefore === null || chainBefore === stableSnapshot(getEffectiveAuxiliaryModelChain()))) {
+    if (!context.dispatchCancelled && (chainBefore === null || chainBefore === readAuxiliaryChainSnapshot())) {
       if (observe && !opts?.bypassAuxiliaryModelHealth && !opts?.signal?.aborted && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) {
         try {
           observe(result, {
@@ -632,10 +635,10 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
   const chain = getEffectiveAuxiliaryModelChain();
   if (chain.source !== 'custom' || chain.refs.length === 0) return undefined;
   const ownerScopeKey = activeOwnerScopeKey();
-  const chainSnapshot = stableSnapshot(chain);
+  const chainSnapshot = readAuxiliaryChainSnapshot(chain);
   const routesCurrent = captureAuxiliaryRoutes(chain.refs);
   const stillCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeKey
-    && stableSnapshot(getEffectiveAuxiliaryModelChain()) === chainSnapshot && routesCurrent();
+    && readAuxiliaryChainSnapshot() === chainSnapshot && routesCurrent();
 
   return (prompt, opts) => auxiliaryRequestContext.run({ collect: false, connectRetry: true }, async () => {
     const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
@@ -907,7 +910,7 @@ async function requestDefaultUtilityText(
   const initialChain = opts?.pinnedProfileId
     ? null
     : getEffectiveAuxiliaryModelChain();
-  const chainSnapshot = initialChain ? stableSnapshot(initialChain) : null;
+  const chainSnapshot = initialChain ? readAuxiliaryChainSnapshot(initialChain) : null;
   const callerBeforeDispatch = opts?.beforeDispatch;
   let callerCancelled = false;
   const cancelDispatch = () => {
@@ -918,7 +921,7 @@ async function requestDefaultUtilityText(
   const requestSnapshotStillCurrent = (): boolean => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return false;
     return chainSnapshot === null
-      || stableSnapshot(getEffectiveAuxiliaryModelChain()) === chainSnapshot;
+      || readAuxiliaryChainSnapshot() === chainSnapshot;
   };
   const requestOpts: UtilityTextRequestOptions & { capability?: UtilityTextCapability } = {
     ...opts,

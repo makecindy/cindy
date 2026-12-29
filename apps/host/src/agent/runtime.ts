@@ -180,6 +180,7 @@ export interface HostAgentGraphOptions {
   profileHoldGeneration?: () => number;
   sharedGlobalSkills?: Pick<HostSharedGlobalSkills, 'ensureSharedGlobalSkills' | 'beforeClaudeLaunch'> | null;
   expandRouteRef?: (routeId: string) => string[];
+  expandRouteRefStable?: (routeId: string) => string[];
   auxiliary?: HostAuxiliaryModels;
   subagentRouteMembers?: (routeId: string) => readonly { providerId: string; model: string }[];
   piKernelOfficialBaseUrl?: string;
@@ -689,6 +690,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     hasQueuedWorkerUserInput: options.hasQueuedWorkerUserInput,
     bridge: () => options.codexRuntime?.subscriptions.bridge ?? null,
     expandRouteRef: options.expandRouteRef,
+    expandRouteRefStable: options.expandRouteRefStable,
     ...(options.auxiliary ? { auxiliary: options.auxiliary } : {}),
     logger: LOGGER,
   });

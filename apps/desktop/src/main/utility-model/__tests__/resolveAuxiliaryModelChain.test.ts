@@ -119,7 +119,7 @@ describe('getEffectiveAuxiliaryModelChain', () => {
     });
     expect(JSON.parse(custom)).toEqual({
       source: 'custom',
-      refs: ['litellm-kimi-k2.6'],
+      slots: [{ ref: 'litellm-kimi-k2.6' }],
     });
   });
 });
