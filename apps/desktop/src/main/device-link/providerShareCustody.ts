@@ -1,7 +1,14 @@
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
+import {
+  activeOwnerScopeKey,
+  getDataOwnerLifetime,
+  isAppSessionBoundaryPending,
+  onAppSessionCommitted,
+  onAppSessionInvalidated,
+} from '../appSessionState.js';
+import { getActiveAuthRealm, getAuthState, getDeviceId, onAuthStateChange } from '../authManager.js';
 import * as pluginHarnesses from '../cindy-brain/pluginHarnesses.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { buildConsolePageUrl } from '../consoleHandoff.js';
@@ -40,28 +47,70 @@ function isAuthenticatedOrgMember(): boolean {
 function custodyScopeKey(): string {
   return JSON.stringify([
     activeOwnerScopeKey(),
+    getDataOwnerLifetime(),
     getActiveAuthRealm(),
     getClientEndpoint('authApiBaseUrl'),
     getDeviceId() ?? '',
   ]);
 }
 
-function custodyAuthFetch(
+async function custodyAuthFetch(
   path: string,
   options: { method: 'GET' | 'PUT'; body?: unknown; timeoutMs?: number },
 ): Promise<unknown> {
-  return serverApiFetch<unknown>(path, {
-    method: options.method,
-    ...(options.body !== undefined ? { body: options.body } : {}),
-    baseUrl: () => getClientEndpoint('authApiBaseUrl'),
-    timeoutMs: options.timeoutMs ?? 15_000,
-    cache: 'no-store',
-    logLabel: path.startsWith('/api/me/provider-shares/custody/')
-      ? '/api/me/provider-shares/custody/:custodyId/quota'
-      : path,
-    redactErrorDetails: true,
-    allowedRedactedErrorCodes: ALLOWED_CUSTODY_ERROR_CODES,
-  });
+  const scope = custodyScopeKey();
+  const baseUrl = getClientEndpoint('authApiBaseUrl');
+  const scopeChanged = () => createIpcError('PRECONDITION_FAILED', 'Provider share custody scope changed');
+  const isCurrent = () => isAuthenticatedOrgMember()
+    && custodyScopeKey() === scope
+    && getClientEndpoint('authApiBaseUrl') === baseUrl;
+  const assertCurrent = () => {
+    if (!isCurrent()) throw scopeChanged();
+  };
+  assertCurrent();
+  const controller = new AbortController();
+  const abortNow = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(scopeChanged());
+    }
+  };
+  const abortIfStale = () => {
+    if (!controller.signal.aborted && !isCurrent()) {
+      controller.abort(scopeChanged());
+    }
+  };
+  const unsubInvalidated = onAppSessionInvalidated(abortNow);
+  const unsubCommitted = onAppSessionCommitted(abortIfStale);
+  const unsubAuth = onAuthStateChange(abortIfStale);
+  try {
+    const result = await serverApiFetch<unknown>(path, {
+      method: options.method,
+      ...(options.body !== undefined ? { body: options.body } : {}),
+      baseUrl: () => {
+        assertCurrent();
+        return baseUrl;
+      },
+      beforeHop: (hopBaseUrl) => {
+        if (hopBaseUrl !== baseUrl) throw scopeChanged();
+        assertCurrent();
+      },
+      beforeDispatch: () => assertCurrent(),
+      signal: controller.signal,
+      timeoutMs: options.timeoutMs ?? 15_000,
+      cache: 'no-store',
+      logLabel: path.startsWith('/api/me/provider-shares/custody/')
+        ? '/api/me/provider-shares/custody/:custodyId/quota'
+        : path,
+      redactErrorDetails: true,
+      allowedRedactedErrorCodes: ALLOWED_CUSTODY_ERROR_CODES,
+    });
+    assertCurrent();
+    return result;
+  } finally {
+    unsubInvalidated();
+    unsubCommitted();
+    unsubAuth();
+  }
 }
 
 let activityUnsubscribes: Array<() => void> = [];

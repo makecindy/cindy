@@ -609,3 +609,124 @@ test('a reconnect republishes availability and refreshes received shares at once
   assert.deepEqual(published, ['share-a', 'share-a']);
   assert.equal(f.command.lifecycle.runtimeKey(), key, 'the owner generation did not change');
 });
+
+test('command start syncs active custodies and schedules quota reports, and stop cancels scheduled timers', async t => {
+  const scheduled: Array<{ id: number; fn: () => void; cancelled: boolean }> = [];
+  let nextTimerId = 1;
+  const custodyCalls: Array<{ method: string; path: string }> = [];
+  const f = setup(t, {
+    quota: {
+      quota: {
+        result: async () => ({ state: 'ready', updatedAt: 1, balance: null, windows: [] }),
+        accounts: async () => [{
+          state: 'ready',
+          updatedAt: 1,
+          balance: null,
+          windows: [{ kind: 'session', label: null, remainingPercent: 80, resetsAt: null, windowMinutes: 300 }],
+        }],
+      },
+    },
+    custody: {
+      isOrgMember: () => true,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async (reqPath: string, init: { method?: string; beforeHop?: (url: string) => void; beforeDispatch?: () => void }) => {
+        init.beforeHop?.(PARITY_ENDPOINT);
+        init.beforeDispatch?.();
+        custodyCalls.push({ method: init.method ?? 'GET', path: reqPath });
+        if (reqPath === '/api/me/provider-shares/custody') {
+          return {
+            enabled: true,
+            consoleUrlPath: '/personal/provider-shares',
+            items: [{
+              custodyId: 'custody-restart',
+              providerId: 'anthropic',
+              providerLabel: 'Anthropic',
+              deviceLinkShareId: 'share-a',
+              status: 'active',
+              collaboratorsCount: 1,
+              collaboratorPreview: [],
+              updatedAt: '2026-12-29T00:00:00.000Z',
+            }],
+          };
+        }
+        return {};
+      }) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+      timers: {
+        random: () => 0,
+        scheduleTimer: fn => {
+          const entry = { id: nextTimerId++, fn, cancelled: false };
+          scheduled.push(entry);
+          return entry.id as unknown as ReturnType<typeof setTimeout>;
+        },
+        cancelTimer: handle => {
+          const found = scheduled.find(item => item.id === (handle as unknown as number));
+          if (found) found.cancelled = true;
+        },
+      },
+    },
+  });
+
+  await f.command.start();
+  assert.ok(await until(() => scheduled.length === 1), 'starting command fetches active custodies and schedules quota report');
+  assert.deepEqual(custodyCalls, [{ method: 'GET', path: '/api/me/provider-shares/custody' }]);
+  scheduled[0]!.fn();
+  assert.ok(await until(() => custodyCalls.some(call => call.path === '/api/me/provider-shares/custody/custody-restart/quota')));
+  assert.ok(await until(() => scheduled.length === 2), 'completed quota report reschedules next interval timer');
+  await f.command.stop();
+  assert.equal(scheduled[1]!.cancelled, true);
+});
+
+test('Host custody requests fence every retry hop against hold and org-account drift', async t => {
+  let orgMember = true;
+  let capturedHop: { baseUrl: () => string; beforeHop?: (url: string) => void; beforeDispatch?: () => void; signal?: AbortSignal } | null = null;
+  const f = setup(t, {
+    custody: {
+      isOrgMember: () => orgMember,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async (_reqPath: string, init: { baseUrl: string | (() => string); beforeHop?: (url: string) => void; beforeDispatch?: () => void; signal?: AbortSignal }) => {
+        const rawBase = init.baseUrl;
+        const resolveBase = typeof rawBase === 'function' ? rawBase : () => rawBase;
+        assert.equal(resolveBase(), PARITY_ENDPOINT);
+        init.beforeHop?.(PARITY_ENDPOINT);
+        init.beforeDispatch?.();
+        capturedHop = { baseUrl: resolveBase, beforeHop: init.beforeHop, beforeDispatch: init.beforeDispatch, signal: init.signal };
+        f.state.held = true;
+        f.notify();
+        assert.equal(init.signal?.aborted, true);
+        assert.throws(() => resolveBase(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+        assert.throws(() => init.beforeHop?.(PARITY_ENDPOINT), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+        assert.throws(() => init.beforeDispatch?.(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+        init.beforeHop?.(PARITY_ENDPOINT);
+        return {};
+      }) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+    },
+  });
+
+  await f.command.start();
+  await until(() => capturedHop !== null);
+  assert.ok(capturedHop);
+  orgMember = false;
+  assert.throws(() => capturedHop!.beforeHop?.(PARITY_ENDPOINT), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+});
