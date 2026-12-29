@@ -56,6 +56,46 @@ describe('teammate PDF attachments', () => {
     }
   });
 
+  it('rejects a different pinned workspace even when the recorded path is current again', async () => {
+    const previous = getUserDataDir();
+    const owner = path.join(root, 'pin-owner');
+    const drive = path.join(root, 'pin-drive');
+    const replacement = path.join(root, 'replacement');
+    await fs.mkdir(path.join(owner, 'bots', target.teammateId), { recursive: true });
+    await fs.mkdir(drive);
+    const originalPin = directories.pinDirectory;
+    const pin = vi.spyOn(directories, 'pinDirectory');
+    try {
+      configureUserDataDir(owner);
+      const workspace = await provisionDecoupledWorkspace(owner, target.teammateId, drive);
+      const physical = await fs.realpath(workspace);
+      for (const directory of [physical, replacement]) {
+        await fs.mkdir(path.join(directory, 'nested'), { recursive: true });
+        await fs.writeFile(path.join(directory, 'nested', 'report.pdf'), pdf);
+      }
+      const issueReport = () => issueAttachmentRef({
+        ...target, source: { kind: 'workspace', workingDir: workspace, path: 'nested/report.pdf' },
+      });
+      const receipt = await issueReport();
+      if (!receipt.ok) throw new Error(receipt.errorCode);
+      const resolve = () => resolveAttachmentRefs({ ...target, refs: [receipt.ref] });
+      let substitutions = 0;
+      pin.mockImplementation((base, directory, options) => {
+        if (directory !== path.join(physical, 'nested')) return originalPin(base, directory, options);
+        substitutions++;
+        return originalPin(replacement, path.join(replacement, 'nested'), options);
+      });
+      expect.soft(await issueReport()).toMatchObject({ ok: false });
+      expect.soft(await resolve()).toMatchObject({ ok: false });
+      expect(substitutions).toBe(2);
+      pin.mockRestore();
+      expect(await issueReport()).toMatchObject({ ok: true });
+    } finally {
+      pin.mockRestore();
+      configureUserDataDir(previous);
+    }
+  });
+
   it('rejects a workspace link without a migration record', async () => {
     const home = path.join(root, 'unmanaged', 'bots', target.teammateId);
     await fs.mkdir(home, { recursive: true });
