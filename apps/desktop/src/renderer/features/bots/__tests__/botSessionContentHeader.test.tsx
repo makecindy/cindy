@@ -218,6 +218,30 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.openIndex' }).textContent).toBe('');
   });
 
+  it.each([
+    [4, '4', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [160, '99+', 'bots.groupChat.server.thread.openIndex · sidebar.teammateUnreadMessageCount'],
+    [0, '', 'bots.groupChat.server.thread.openIndex'],
+    [undefined, '', 'bots.groupChat.server.thread.openIndex'],
+  ] as const)('shows %s unread topic replies of a companion on another computer', (topicUnreadCount, badge, label) => {
+    setRemote([{ ...remoteCindy, deviceId: 'elsewhere', topicUnreadCount: 7 },
+      { ...remoteCindy, lastReplyAt: 2, readAt: 1, unreadCount: 2, topicUnreadCount }]);
+    render(<BotSessionContentHeader bot={remoteCindy} toggleIndex={vi.fn()} />);
+    expect(screen.getByRole('button', { name: label }).textContent).toBe(badge);
+  });
+
+  it('follows topic replies on the live avatar of a companion on another computer', () => {
+    const cat = { ...remoteCindy, avatar: LIVE_BLACK_CAT_AVATAR, lastReplyAt: 1, readAt: 1, hostReadAt: 1, unreadCount: 0 };
+    const shown = (topicUnreadCount: number) => {
+      setRemote([{ ...cat, topicUnreadCount }]);
+      const view = render(<BotSessionContentHeader bot={cat} />);
+      const state = screen.getByTestId('bot-avatar').getAttribute('data-state');
+      view.unmount();
+      return state;
+    };
+    expect([shown(1), shown(0)]).toEqual(['unread', 'idle']);
+  });
+
   it('shows no topic count where topics cannot be opened', () => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, hostClientMode: true });
     deviceData.local = [{ ...localCindy, id: bot.id, sessions: [{ id: 'topic', role: 'thread', status: 'active', unreadCount: 2 }] } as unknown as import('../botStore').BotProfile];

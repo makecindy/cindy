@@ -1845,6 +1845,73 @@ describe('topic replies in the teammate list', () => {
     expect(row.textContent).toContain('topic words');
   });
 
+  describe('of companions on another computer', () => {
+    const remote = (id: string, name: string, extra: Partial<import('../remoteBotRoster').RemoteBot> = {}) => ({
+      id, name, deviceId: 'dev-b', deviceName: 'Mini', online: true, avatar: '', avatarColor: '', description: '',
+      preview: `${name} main words`, activityAt: 100, sessionId: `${id}-chat`, lastReplyAt: 100, readAt: 100, hostReadAt: 100, ...extra });
+
+    const remoteNames = (container: HTMLElement) => names(container).filter(name => /^(Writer|Editor|Mate \d)$/.test(name ?? ''));
+
+    it('adds topic replies to the main chat count and shows the topic words with their time', async () => {
+      mocks.remoteBots = [
+        remote('editor', 'Editor', { activityAt: 200, unreadCount: 0, topicUnreadCount: 0 }),
+        remote('writer', 'Writer', { lastReplyAt: 150, unreadCount: 2, topicUnreadCount: 4, topicPreview: 'topic words', topicTimestamp: 300 }),
+      ];
+      const view = await renderSidebar();
+      expect(remoteNames(view.container)).toEqual(['Writer', 'Editor']);
+      expect(rowCount('Writer')).toBe('6');
+      expect(rowCount('Editor')).toBeUndefined();
+      expect(screen.getByText('topic words')).toBeTruthy();
+      expect(screen.queryByText('Writer main words')).toBeNull();
+      expect(screen.getByTitle('Writer').className).toContain('font-medium');
+      expect(screen.getByTitle('Editor').className).not.toContain('font-medium');
+      mocks.remoteBots = [mocks.remoteBots[0]!, remote('writer', 'Writer', { unreadCount: 0, topicUnreadCount: 0 })];
+      view.rerender(<TeammatesSection />);
+      expect(rowCount('Writer')).toBeUndefined();
+      expect(view.container.querySelector('[data-teammate-status="unread"]')).toBeNull();
+      expect(remoteNames(view.container)).toEqual(['Editor', 'Writer']);
+    });
+
+    it('keeps the plain dot when the computer gives no counts', async () => {
+      mocks.remoteBots = [remote('writer', 'Writer', { lastReplyAt: 150 })];
+      const view = await renderSidebar();
+      expect(rowCount('Writer')).toBeUndefined();
+      expect(view.container.querySelector('[data-teammate-status="unread"]')).not.toBeNull();
+    });
+
+    it('always reveals a companion with unread topics, also when the section is collapsed', async () => {
+      mocks.remoteBots = [
+        ...Array.from({ length: 7 }, (_, index) => remote(`m${index}`, `Mate ${index}`, { activityAt: 1000 - index })),
+        remote('writer', 'Writer', { activityAt: 1, unreadCount: 0, topicUnreadCount: 100 }),
+      ];
+      const view = await renderSidebar();
+      expect(remoteNames(view.container)).toEqual(['Mate 0', 'Mate 1', 'Mate 2', 'Mate 3', 'Mate 4', 'Writer']);
+      expect(rowCount('Writer')).toBe('99+');
+      fireEvent.click(screen.getByText('bots.title'));
+      expect(remoteNames(view.container)).toEqual(['Writer']);
+    });
+
+    it('lights the icon strip for topic-only replies', async () => {
+      mocks.remoteBots = [remote('writer', 'Writer', { unreadCount: 0, topicUnreadCount: 1 })];
+      writeTeammatesViewMode('fixture-owner', 'icons');
+      await renderSidebar();
+      expect(screen.getByRole('button', { name: 'Writer · bots.avatarStatus.unread' })).toBeTruthy();
+    });
+
+    it('shows topic replies on the merged Cindy row of the opened computer', async () => {
+      mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy', lastMessageAt: 1 }), templateId: 'cindy' },
+        ...Array.from({ length: 6 }, (_, index) => bot({ id: `m${index}`, name: `Mate ${index}`, lastMessageAt: 200 - index }))];
+      mocks.remoteBots = [{ ...remote('cindy-default', 'Cindy', { unreadCount: 0, topicUnreadCount: 3, topicPreview: 'topic words', topicTimestamp: 900 }), templateId: 'cindy' }];
+      mocks.params = { botId: 'cindy-default', deviceId: 'dev-b' };
+      const view = await renderSidebar();
+      const row = screen.getByTestId('cindy-device-row');
+      expect(row.querySelector('[data-teammate-unread-count]')?.textContent).toBe('3');
+      expect(row.textContent).toContain('topic words');
+      expect(row.compareDocumentPosition(screen.getByTitle('Mate 0')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(view.container.querySelectorAll('[data-testid="cindy-device-row"]')).toHaveLength(1);
+    });
+  });
+
   it('refreshes once when a topic is archived, cleared or has a message withdrawn', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     mocks.profiles = [withTopics(bot({ id: 'writer', name: 'Writer' }), topic('t1', 1, 2))];
