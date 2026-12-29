@@ -193,7 +193,7 @@ export async function shareEntryFixture(context: TestContext) {
     events, relay, lifecycle, deviceLink: () => link, remoteManage: () => null, groupOwner: () => null, lastKnownDeviceNames: () => ({}), selfDeviceId: () => DEVICE,
     endpoints: () => ({ authApiBaseUrl: PARITY_ENDPOINT, deviceLinkApiBaseUrl: PARITY_ENDPOINT, modelAccessApiBaseUrl: PARITY_ENDPOINT }),
     invitationApp: () => 'cindy', listProviders: async () => [view], catalog: () => ({ providers: [{ id: PROVIDER, models: { chat: [{ id: 'opus' }] } }] }),
-    pluginEngines: { list: () => [], remoteUse: { isPluginEngineOfferedToGuests: () => false },
+    pluginEngines: { list: () => [], listForAdmission: async () => [], remoteUse: { isPluginEngineOfferedToGuests: () => false },
       remoteModelAccess: createRemoteModelAccessStore({ filePath: () => ownerScopedUserDataPath('remote-model-access.json'), scopeKey: activeOwnerScopeKey,
         withMutation: async (_id, work) => work() }) },
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => null,

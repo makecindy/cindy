@@ -882,6 +882,19 @@ describe('StorageManagementCard fixed cache directories', () => {
     },
   );
 
+  it.each([
+    ['[UNSUPPORTED_CAPABILITY] unavailable', 'settings.about.storage.legacyImagesClearUnavailable'],
+    ['[INTERNAL] failed', 'settings.about.storage.legacyImagesClearFailed'],
+  ])('explains why image cache cleanup did not run: %s', async (message, key) => {
+    vi.mocked(window.electronAPI.cindyMediaStorage.clearLegacyImagesDir).mockRejectedValue(new Error(message));
+    render(<StorageManagementCard />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.legacyImagesClearButton' }),
+    );
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(key));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('opens the fixed legacy image directory through the dedicated API', async () => {
     render(<StorageManagementCard />);
 

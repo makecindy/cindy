@@ -1,5 +1,6 @@
 import { historyDetailRevision, historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type HistoryMessageSource, type HistoryWorkSummary, type DeferredHistoryWork } from './historyView.js';
 import type { HistoryViewController, HistoryViewSnapshot } from './historyViewController.js';
+import { latestWorkFoldImages } from './toolProcessMedia.js';
 import { liveContentWithHistoryOrder } from './historyViewHandoff.js';
 
 const historyArtifactsByItems = new WeakMap<object, readonly HistoryFileArtifact[]>();
@@ -200,12 +201,13 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       if (summary) refs.set(summary.key, summary);
     }
     const next: TItem[] = [];
+    const summarizedIds = new Set<string>();
     for (const child of children) {
       if (structure.children(child)) { next.push(bind(child)); continue; }
       const ids = structure.sourceIds(child);
       for (const id of ids) {
         const summary = references.get(id);
-        if (summary && !summary.parentToolUseId) refs.set(summary.key, summary);
+        if (summary && !summary.parentToolUseId) { refs.set(summary.key, summary); summarizedIds.add(id); }
       }
       if (!ids.some((id) => placeholders.has(id))) next.push(child);
     }
@@ -218,6 +220,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const hasRunningTools = summaries.some((summary) => summary.hasRunningTools === true);
     const livePreview = !lines
       && summaries.some((summary) => (summary.isStreaming || summary.hasRunningTools === true) && summary.preview);
+    const images = latestWorkFoldImages(summaries.flatMap((summary) => summary.images ?? []));
     const setVisible = (full: boolean, preview: boolean) => view.retainExpanded(summaries.flatMap((summary) =>
       full ? [summary.key]
         : preview && livePreview && (summary.isStreaming || summary.hasRunningTools === true) && summary.preview
@@ -229,6 +232,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),
+      ...(images.length ? { images, imageCallIds: summarizedIds } : {}),
       ...(hasRunningTools ? { hasRunningTools: true } : {}),
       livePreview,
       awaitingDetails: states.some((state) => !state?.complete && !state?.messages.length),

@@ -1529,6 +1529,29 @@ describe('binary version checks after an applied update', () => {
     }
   });
 
+  it('asks the Host to continue interrupted tasks when attached, naming the version and account being updated', async () => {
+    const service = await freshUpdateService('darwin');
+    const { applyAttachedClientElectronPaths } = await import('../attachedClientDataCore');
+    const profileDir = path.join(TEST_ROOT, 'profile');
+    applyAttachedClientElectronPaths({ setPath: vi.fn() }, {
+      profileDir, scope: 'scope', root: TEST_USER_DATA, sessionDataDir: TEST_USER_DATA, crashDumpsDir: TEST_USER_DATA,
+    });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService({ hostClientMode: true, currentOwnerId: () => 'owner-a' });
+    try {
+      await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
+      const marker = 'resume-interrupted-tasks-on-startup.json';
+      expect(JSON.parse(fs.readFileSync(path.join(profileDir, marker), 'utf8')))
+        .toMatchObject({ resume: true, version: '0.0.65', ownerId: 'owner-a' });
+      expect(fs.existsSync(path.join(TEST_USER_DATA, marker))).toBe(false);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('blocks automatic apply during confirmed system sleep but keeps the staged update ready for wake', async () => {
     const service = await freshUpdateService('darwin');
     const { installSleepAware } = await import('../sleepAware.js');
@@ -2082,6 +2105,67 @@ describe('checkForUpdate Linux installer flow', () => {
   const userInstall: TestLinuxInstallation = {
     prefix: '/home/u/.local/opt/cindy', current: 'releases/0.0.64', region: currentRegion,
   };
+  it('allows peer idle install on Linux after missing user-install tools are fixed without restarting', async () => {
+    vi.useFakeTimers();
+    const manifest = linuxInstallerManifest('0.0.65');
+    manifest.app.installer.sha256 = 'ab'.repeat(32);
+    fetchManifest.mockResolvedValue(manifest);
+    checkDebianManagedInstallation.mockReturnValue({ status: 'not-managed' });
+    recognizeLinuxUserInstallation.mockReturnValue(userInstall);
+    findLinuxUserInstallation.mockReturnValue(userInstall);
+    missingLinuxUserInstallTools.mockReturnValue(['bsdtar']);
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'deb');
+      return { path: targetPath, size: 123 };
+    });
+    const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+    const service = await freshUpdateService('linux', 'x64');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    const handler = createPeerAppUpdateHandler({
+      platform: 'linux',
+      runtimeKind: 'desktop',
+      appVersion: () => appGetVersion(),
+      check: (options) => service.checkAppUpdateForAgent(options),
+      apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+      isBusy: async () => false,
+      captureScope: () => () => true,
+      readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+        await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+        { tasksRunning: async () => false, remotelyUsed: () => false },
+      ),
+      readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+      now: () => Date.now(),
+      log: { info: () => {}, warn: () => {} },
+    });
+    try {
+      await expect(service.checkForUpdate(manifest)).resolves.toBe('ready');
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        errorCode: 'linux_installation_unsupported',
+      }));
+
+      missingLinuxUserInstallTools.mockReturnValue([]);
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+      await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+      await handler.handle({ action: 'install', expectedVersion: '0.0.65', whenIdle: true }, 'studio', 'Studio Mac');
+      await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS + 1_000);
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        errorCode: undefined,
+      });
+    } finally {
+      handler.dispose();
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('does not defer IM startup when a user install cannot apply unattended', async () => {
     checkDebianManagedInstallation.mockReturnValue({ status: 'not-managed' });
     recognizeLinuxUserInstallation.mockReturnValue(userInstall);
@@ -3081,6 +3165,512 @@ describe('app update forward-only policy', () => {
           expect(fs.readFileSync(archive(), 'utf8')).toBe('update archive');
         });
       });
+    });
+
+    it('blocks peer idle install after a macOS cold start while keeping manual peer install available', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+        expect.soft(await service.readIdleInstallBlockReasonForPeer('studio')).toBe('not-ready');
+
+        const beforeRelaunch = vi.fn(async () => true);
+        expect.soft(await service.applyConfirmedAppUpdateForAgent({
+          expectedVersion: stagedVersion,
+          unattended: true,
+          beforeRelaunch,
+        })).toMatchObject({ status: 'failed', errorCode: 'relaunch_not_started' });
+        expect.soft(beforeRelaunch).not.toHaveBeenCalled();
+        expect.soft(spawnProcess).not.toHaveBeenCalled();
+        expect.soft(exit).not.toHaveBeenCalled();
+        expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('still allows explicit manual peer install after a macOS cold start', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+        const beforeRelaunch = vi.fn(async () => true);
+        await expect(service.applyConfirmedAppUpdateForAgent({
+          expectedVersion: stagedVersion,
+          beforeRelaunch,
+        })).resolves.toMatchObject({ status: 'relaunching', targetVersion: stagedVersion });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: applyAttempts + 1 });
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('blocks a peer install-when-idle request that arrives on cold start before the first check finishes', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac');
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+
+        expect.soft(spawnProcess).not.toHaveBeenCalled();
+        expect.soft(exit).not.toHaveBeenCalled();
+        expect.soft(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject({
+          state: 'ready',
+          idleBlockedBy: 'unknown',
+          idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+        });
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('allows peer idle install when the manifest moves to a newer target version', async () => {
+      const { service, readInfo } = await prepareColdStart('missing', 'idle', '0.0.66');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+        await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+        expect(readInfo()).toMatchObject({ version: '0.0.66' });
+        expect(readInfo()).not.toHaveProperty('applyAttempts');
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it.each(['fresh', 'status', 'poll', 'repeat', 'recent-busy'])('allows peer idle install once idle when an interrupted patch is ready and the manifest moves to a newer target version (%s)', async (entry) => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      if (entry !== 'fresh') readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+      let busy = false;
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => busy,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        if (entry === 'recent-busy') {
+          powerMonitorGetSystemIdleState.mockReturnValue('idle');
+          powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+          busy = true;
+          service.setUpdateAutoRelaunchBusyProbe(() => busy);
+          const queued = await handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac');
+          expect.soft(queued).toMatchObject({ busy: true, idleInstall: { targetVersion: stagedVersion, waitingFor: 'tasks' } });
+          busy = false;
+        } else if (entry !== 'fresh') {
+          await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac'))
+            .resolves.toMatchObject({ idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' } });
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(spawnProcess).not.toHaveBeenCalled();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        }
+
+        const payload = 'update archive';
+        const sha256 = createHash('sha256').update(payload).digest('hex');
+        const newerManifest = updateManifest('0.0.66');
+        newerManifest.app.hotfix = { ...newerManifest.app.hotfix, sha256, size: payload.length };
+        fetchManifest.mockResolvedValue(newerManifest);
+        if (entry === 'status' || entry === 'repeat') {
+          const request = entry === 'status'
+            ? { action: 'status', forceRefresh: true }
+            : { action: 'install', expectedVersion: '0.0.66', whenIdle: true };
+          await expect(handler.handle(request, 'studio', 'Studio Mac')).resolves.toMatchObject({
+            targetVersion: '0.0.66', idleInstall: { targetVersion: '0.0.66', waitingFor: 'person' },
+          });
+          expect(spawnProcess).not.toHaveBeenCalled();
+        }
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+
+        if (entry === 'fresh') {
+          await expect(handler.handle({ action: 'install', expectedVersion: '0.0.66', whenIdle: true }, 'studio', 'Studio Mac'))
+            .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+        } else {
+          await vi.advanceTimersByTimeAsync(30_000);
+          if (entry === 'recent-busy') {
+            const waiting = await handler.handle({ action: 'status' }, 'studio', 'Studio Mac');
+            expect.soft(waiting).toMatchObject({ busy: false, idleInstall: { targetVersion: '0.0.66', waitingFor: 'tasks' } });
+            await vi.advanceTimersByTimeAsync(29_999);
+            expect(spawnProcess).not.toHaveBeenCalled();
+            expect(exit).not.toHaveBeenCalled();
+            expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+            await vi.advanceTimersByTimeAsync(1);
+          }
+          await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac'))
+            .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+        }
+
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: '0.0.66', applyAttempts: 1 });
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('keeps the full busy quiet period for local and peer idle install when an interrupted patch moves to a newer target version', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      let busy = true;
+      const startMs = Date.now();
+      let busyLocalPollCount = 0;
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+      service.setUpdateAutoRelaunchBusyProbe((viewer) => {
+        if (busy && viewer === undefined) busyLocalPollCount += 1;
+        return busy;
+      });
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        await vi.advanceTimersByTimeAsync(90_000 - (Date.now() - startMs));
+        expect(busyLocalPollCount).toBeGreaterThanOrEqual(3);
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', stagedVersion)).resolves.toBe('busy');
+
+        busy = false;
+        await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({
+          accepted: false,
+          blockReason: 'not-ready',
+        });
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', stagedVersion)).resolves.toBe('not-ready');
+
+        const payload = 'update archive';
+        const sha256 = createHash('sha256').update(payload).digest('hex');
+        const newerManifest = updateManifest('0.0.66');
+        newerManifest.app.hotfix = { ...newerManifest.app.hotfix, sha256, size: payload.length };
+        fetchManifest.mockResolvedValue(newerManifest);
+
+        await expect(service.checkForUpdate(newerManifest)).resolves.toBe('ready');
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', '0.0.66')).resolves.toBe('recent-busy');
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: '0.0.66' });
+        expect(readInfo()).not.toHaveProperty('applyAttempts');
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', '0.0.66')).resolves.toBe('recent-busy');
+
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(service.readIdleInstallBlockReasonForPeer('studio', '0.0.66')).resolves.toBeNull();
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: '0.0.66', applyAttempts: 1 });
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('keeps a ready interrupted patch and queue on offline status reads and repeated same-version whenIdle', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait } = await import('../device-link/peerAppUpdate');
+      readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({
+            state: 'ready',
+            targetVersion: stagedVersion,
+            idleBlockedBy: 'unknown',
+            idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+          });
+
+        fetchManifest.mockResolvedValue(null);
+        await vi.advanceTimersByTimeAsync(31_000);
+        const callsBeforeQueries = fetchManifest.mock.calls.length;
+        const expectedReady = {
+          state: 'ready',
+          targetVersion: stagedVersion,
+          idleBlockedBy: 'unknown',
+          idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+        };
+
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject(expectedReady);
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject(expectedReady);
+        await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject(expectedReady);
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries);
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        expect(spawnProcess).not.toHaveBeenCalled();
+
+        await expect(handler.handle({ action: 'status', forceRefresh: true }, 'studio', 'Studio Mac')).resolves.toMatchObject({
+          state: 'failed',
+          errorCode: 'manifest_failed',
+          idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+        });
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries + 1);
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject(expectedReady);
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries + 1);
+
+        const newerManifest = updateManifest('0.0.66');
+        fetchManifest.mockResolvedValue(newerManifest);
+        await expect(handler.handle({ action: 'status', forceRefresh: true }, 'studio', 'Studio Mac')).resolves.toMatchObject({
+          state: 'available',
+          targetVersion: '0.0.66',
+          channelChecked: true,
+          idleBlockedBy: 'person',
+          idleInstall: { targetVersion: '0.0.66', waitingFor: 'person' },
+        });
+        expect(fetchManifest).toHaveBeenCalledTimes(callsBeforeQueries + 2);
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        expect(spawnProcess).not.toHaveBeenCalled();
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('blocks peer idle install right after a same-process Mac handoff failure while still allowing a newer target', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle', stagedVersion, { applyAttempts: undefined });
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+
+        spawnProcess.mockImplementationOnce(() => ({
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: (code: number) => void) => {
+            if (event === 'close') queueMicrotask(() => listener(5));
+          }),
+        }));
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
+        spawnProcess.mockClear();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 1 });
+
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+
+        await handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac');
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject({
+          state: 'ready',
+          idleBlockedBy: 'unknown',
+          idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+        });
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 1 });
+
+        await handler.handle({ action: 'cancel-idle-install' }, 'studio', 'Studio Mac');
+        const payload = 'update archive';
+        const sha256 = createHash('sha256').update(payload).digest('hex');
+        const newerManifest = updateManifest('0.0.66');
+        newerManifest.app.hotfix = { ...newerManifest.app.hotfix, sha256, size: payload.length };
+        fetchManifest.mockResolvedValue(newerManifest);
+
+        await expect(handler.handle({ action: 'install', expectedVersion: '0.0.66', whenIdle: true }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: '0.0.66', applyAttempts: 1 });
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('allows a manual peer install that takes over a downloading idle install on macOS cold start', async () => {
+      const { service, request, readInfo } = await prepareColdStart('missing', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      let resolveDownload: ((value: { response: Response }) => void) | undefined;
+      const payload = 'update archive';
+      request.mockImplementationOnce(() => new Promise<{ response: Response }>((resolve) => {
+        resolveDownload = resolve;
+      }));
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac');
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(resolveDownload).toBeTypeOf('function'));
+
+        await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({ accepted: true, targetVersion: stagedVersion });
+
+        resolveDownload?.({ response: new Response(payload) });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({ state: 'relaunching', targetVersion: stagedVersion });
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: applyAttempts + 1 });
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('blocks idle auto-relaunch if a macOS interruption appears while checking busy state', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle', stagedVersion, { applyAttempts: undefined });
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      service.initUpdateService();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+        let resolveBusy: ((busy: boolean) => void) | undefined;
+        service.setUpdateAutoRelaunchBusyProbe(() => new Promise<boolean>((resolve) => {
+          resolveBusy = resolve;
+        }));
+        await vi.waitFor(() => expect(resolveBusy).toBeTypeOf('function'));
+
+        spawnProcess.mockImplementationOnce(() => ({
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: (code: number) => void) => {
+            if (event === 'close') queueMicrotask(() => listener(5));
+          }),
+        }));
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
+        spawnProcess.mockClear();
+        await expect(service.checkForUpdate()).resolves.toBe('ready');
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 1 });
+
+        resolveBusy?.(false);
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 1 });
+      } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
     });
   });
 
@@ -4161,6 +4751,88 @@ describe('Windows updater prerequisites', () => {
     }
   });
 
+  it('allows peer idle install on Windows after missing VC++ runtime is fixed without restarting', async () => {
+    vi.useFakeTimers();
+    const manifest = updateManifest('0.0.65');
+    fetchManifest.mockResolvedValue(manifest);
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    checkWindowsUpdaterPrerequisites.mockReturnValue({
+      satisfied: false,
+      missingFiles: ['vcruntime140_1.dll'],
+    });
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+
+    const resourcesPath = path.join(TEST_ROOT, 'resources-win-recover');
+    fs.mkdirSync(resourcesPath, { recursive: true });
+    fs.writeFileSync(path.join(resourcesPath, 'cindy-updater.exe'), 'updater');
+    const resourcesPathDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+    Object.defineProperty(process, 'resourcesPath', {
+      value: resourcesPath,
+      configurable: true,
+    });
+    const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+    const service = await freshUpdateService('win32');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    const handler = createPeerAppUpdateHandler({
+      platform: 'win32',
+      runtimeKind: 'desktop',
+      appVersion: () => appGetVersion(),
+      check: (options) => service.checkAppUpdateForAgent(options),
+      apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+      isBusy: async () => false,
+      captureScope: () => () => true,
+      readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+        await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+        { tasksRunning: async () => false, remotelyUsed: () => false },
+      ),
+      readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+      now: () => Date.now(),
+      log: { info: () => {}, warn: () => {} },
+    });
+    try {
+      await expect(service.checkForUpdate(manifest)).resolves.toBe('ready');
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+        errorCode: 'windows_vc_runtime_missing',
+      }));
+
+      checkWindowsUpdaterPrerequisites.mockReturnValue({ satisfied: true, missingFiles: [] });
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+      await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+      await handler.handle({ action: 'install', expectedVersion: '0.0.65', whenIdle: true }, 'studio', 'Studio Mac');
+      await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS + 1_000);
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+        errorCode: undefined,
+      });
+    } finally {
+      handler.dispose();
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+      const spawnedCommand = spawnProcess.mock.calls[0]?.[0];
+      if (typeof spawnedCommand === 'string' && path.basename(path.dirname(spawnedCommand)).startsWith('cindy-update-')) {
+        fs.rmSync(path.dirname(spawnedCommand), { recursive: true, force: true });
+      }
+      fs.rmSync(resourcesPath, { recursive: true, force: true });
+      if (resourcesPathDescriptor) {
+        Object.defineProperty(process, 'resourcesPath', resourcesPathDescriptor);
+      } else {
+        delete (process as { resourcesPath?: string }).resourcesPath;
+      }
+    }
+  });
+
   it('keeps Cindy and the staged patch intact when the VC++ Runtime is missing', async () => {
     readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
     checkWindowsUpdaterPrerequisites.mockReturnValue({
@@ -4365,6 +5037,55 @@ describe('splash 启动下载 0% 显式广播', () => {
     expect(payloads[payloads.length - 1]).toMatchObject({ progress: 100 });
   });
 
+  it.each([false, true])('streams slow bytes and repeated retries without extra logs (wasReady=%s)', async (wasReady) => {
+    const { sends, progressSends } = makeProgressCollector();
+    const service = await freshUpdateService('darwin');
+    if (wasReady) {
+      mockDownloadSuccess();
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      sends.length = 0;
+    }
+    const progressLogs = () => logInfo.mock.calls.filter(([msg]) => String(msg).includes('broadcastUpdateProgress')).length;
+    const samples: Array<{ payload: SentIpc['payload'] | undefined; logs: number }> = [];
+    const sample = () => samples.push({ payload: progressSends().at(-1)?.payload, logs: progressLogs() });
+    download.mockImplementation(async (opts: {
+      targetPath: string;
+      onProgress: (e: object) => void;
+      onRetry: (e: object) => void;
+    }) => {
+      const total = 1024 ** 3;
+      const tick = (loaded: number, speedBps: number) => {
+        opts.onProgress({ loaded, total, percent: loaded / total * 100, speedBps });
+      };
+      tick(1024, 1024);
+      sample();
+      vi.advanceTimersByTime(200);
+      tick(4096, 2048);
+      sample();
+      for (const attempt of [2, 3]) {
+        opts.onRetry({ attempt, delayMs: 1000, cause: new Error('connection reset') });
+        sample();
+      }
+      fs.mkdirSync(path.join(TEST_USER_DATA, 'updates'), { recursive: true });
+      fs.writeFileSync(opts.targetPath, 'update');
+      return { path: opts.targetPath, size: 123 };
+    });
+    vi.useFakeTimers();
+    try {
+      expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('ready');
+      expect(samples[1].payload).toMatchObject({
+        progress: 0, received: 4096, total: 1024 ** 3, download: { loaded: 4096, speedBps: 2048 },
+      });
+      expect(samples[1].logs).toBe(samples[0].logs);
+      for (const attempt of [2, 3]) {
+        expect(samples[attempt].payload).toMatchObject({ download: { phase: 'retrying', attempt } });
+        expect(samples[attempt].logs).toBe(samples[0].logs + 1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('announces a retry and verification on the splash channel before the next byte', async () => {
     const { progressSends } = makeProgressCollector();
     download.mockImplementation(
@@ -4414,6 +5135,139 @@ describe('splash 启动下载 0% 显式广播', () => {
 
     expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('ready');
     expect(progressCountWhenDownloadStarted).toBe(0);
+  });
+});
+
+describe('update-get-status download snapshot', () => {
+  beforeEach(() => {
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+  });
+
+  it('omits download fields while idle and after the update becomes ready', async () => {
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    try {
+      const idle = ipcHandlers.get('update-get-status')?.() as Record<string, unknown>;
+      expect(idle).toMatchObject({ status: 'idle' });
+      expect(idle).not.toHaveProperty('download');
+      expect(idle).not.toHaveProperty('downloadingVersion');
+
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      const ready = ipcHandlers.get('update-get-status')?.() as Record<string, unknown>;
+      expect(ready).toMatchObject({ status: 'ready', version: '0.0.65' });
+      expect(ready).not.toHaveProperty('download');
+      expect(ready).not.toHaveProperty('downloadingVersion');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('returns the live download snapshot and target version while downloading', async () => {
+    let finish!: () => void;
+    download.mockImplementation(
+      ({
+        targetPath,
+        onProgress,
+      }: {
+        targetPath: string;
+        onProgress: (event: { loaded: number; total: number; percent: number; speedBps: number }) => void;
+      }) =>
+        new Promise((resolve) => {
+          onProgress({ loaded: 40, total: 123, percent: 32.5, speedBps: 10 });
+          finish = () => {
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            fs.writeFileSync(targetPath, 'update');
+            resolve({ path: targetPath, size: 123 });
+          };
+        }),
+    );
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    try {
+      const pending = service.checkForUpdate(updateManifest('0.0.65'));
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+      const snapshot = ipcHandlers.get('update-get-status')?.() as {
+        status: string;
+        downloadingVersion?: string;
+        download?: { phase: string; loaded: number; total: number | null; speedBps: number; percent: number | null };
+      };
+      expect(snapshot).toMatchObject({ status: 'downloading', downloadingVersion: '0.0.65' });
+      expect(snapshot.download).toMatchObject({
+        phase: 'downloading',
+        loaded: 40,
+        total: 123,
+        speedBps: 10,
+      });
+      expect(snapshot.download?.percent).toBeCloseTo((40 / 123) * 100, 5);
+      finish();
+      expect(await pending).toBe('ready');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('returns the downloading target and snapshot while a newer update supersedes a ready one', async () => {
+    let finishSecond!: () => void;
+    download.mockImplementation(
+      ({
+        targetPath,
+        onProgress,
+      }: {
+        targetPath: string;
+        onProgress?: (event: { loaded: number; total: number; percent: number; speedBps: number }) => void;
+      }) => {
+        if (download.mock.calls.length === 2) {
+          return new Promise((resolve) => {
+            onProgress?.({ loaded: 30, total: 123, percent: 24.4, speedBps: 5 });
+            finishSecond = () => {
+              fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+              fs.writeFileSync(targetPath, 'update');
+              resolve({ path: targetPath, size: 123 });
+            };
+          });
+        }
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, 'update');
+        return Promise.resolve({ path: targetPath, size: 123 });
+      },
+    );
+    const service = await freshUpdateService('darwin');
+    service.initUpdateService();
+    try {
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      const pending = service.checkForUpdate(updateManifest('0.0.66'));
+      await vi.waitFor(() => expect(finishSecond).toBeTypeOf('function'));
+      const snapshot = ipcHandlers.get('update-get-status')?.() as {
+        status: string;
+        version?: string;
+        downloadingVersion?: string;
+        download?: { phase: string; loaded: number; total: number | null; speedBps: number };
+      };
+      expect(snapshot).toMatchObject({
+        status: 'superseding',
+        version: '0.0.65',
+        downloadingVersion: '0.0.66',
+      });
+      expect(snapshot.download).toMatchObject({
+        phase: 'downloading',
+        loaded: 30,
+        total: 123,
+        speedBps: 5,
+      });
+      finishSecond();
+      expect(await pending).toBe('ready');
+      const ready = ipcHandlers.get('update-get-status')?.() as Record<string, unknown>;
+      expect(ready).toMatchObject({ status: 'ready', version: '0.0.66' });
+      expect(ready).not.toHaveProperty('download');
+      expect(ready).not.toHaveProperty('downloadingVersion');
+    } finally {
+      service.stopUpdateService();
+    }
   });
 });
 

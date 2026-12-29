@@ -223,7 +223,7 @@ class ComputerConfigActivity : Activity() {
       accountsBox.addView(header(text("configPinned")))
       pinned.forEachIndexed { index, encoded ->
         val key = AccountKey.decode(encoded)
-        val logo = AccountKey.matching(listOf(encoded), sources, accounts).firstOrNull()?.displayLogo
+        val logo = AccountKey.matched(encoded, sources, accounts)?.displayLogo
           ?: widgetDisplayLogo(key.id, key.name, key.logo)
         accountsBox.addView(row(logo, AccountKey.entry(encoded, sources, accounts)?.name ?: key.name) {
           addView(glyphButton("↑", text("configMoveUp"), index > 0) { move(index, -1) })

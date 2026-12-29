@@ -72,3 +72,80 @@ it.each(['resume', 'unlock-screen'] as const)('preserves the remaining timeout a
     expect(await result).toMatchObject({ status: 'timed_out', durationMs: 370_000, error: 'pre-run hook timed out after 10000ms' });
   } finally { dispose(); }
 });
+
+it('deduplicates tree termination across timeout and abort and clears force-settle timer once closed', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const events = new EventEmitter();
+  const dispose = installSleepAware({
+    platform: 'win32', mode: 'off', now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+    subscribe(event, listener) {
+      events.on(event, listener);
+      return () => { events.off(event, listener); };
+    },
+    startSampling: () => () => {},
+  });
+  const child = Object.assign(new EventEmitter(), { pid: 4321, kill: vi.fn() });
+  spawn.mockReturnValue(child);
+  let onKillSettled: ((treeTerminated: boolean) => void) | undefined;
+  vi.mocked(killProcessTree).mockImplementationOnce((_pid, _child, onSettled) => {
+    onKillSettled = onSettled;
+  });
+  const controller = new AbortController();
+  const result = executePreRunHook({
+    command: 'cindy-node-script "fixture.cjs"',
+    timeoutMs: 1_000,
+    signal: controller.signal,
+    stdinPayload: { event: 'schedule-pre-run', scheduleId: 'schedule', scheduleName: 'test', runId: 'run', firedAt: Date.now() },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(killProcessTree).toHaveBeenCalledOnce();
+
+    controller.abort();
+    expect(killProcessTree).toHaveBeenCalledOnce();
+
+    child.emit('close', null);
+    await expect(result).resolves.toMatchObject({ status: 'aborted', aborted: true });
+
+    onKillSettled?.(false);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    child.emit('close', null);
+    dispose();
+  }
+});
+
+it('clears an armed force-settle timer when child closes before the grace deadline', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const events = new EventEmitter();
+  const dispose = installSleepAware({
+    platform: 'win32', mode: 'off', now: Date.now, getSystemIdleTime: () => Infinity, log: vi.fn(),
+    subscribe(event, listener) {
+      events.on(event, listener);
+      return () => { events.off(event, listener); };
+    },
+    startSampling: () => () => {},
+  });
+  const child = Object.assign(new EventEmitter(), { pid: 4322, kill: vi.fn() });
+  spawn.mockReturnValue(child);
+  vi.mocked(killProcessTree).mockImplementationOnce((_pid, _child, onSettled) => {
+    onSettled?.(false);
+  });
+  const result = executePreRunHook({
+    command: 'cindy-node-script "fixture.cjs"',
+    timeoutMs: 1_000,
+    stdinPayload: { event: 'schedule-pre-run', scheduleId: 'schedule', scheduleName: 'test', runId: 'run', firedAt: Date.now() },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(killProcessTree).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+
+    child.emit('close', null);
+    await expect(result).resolves.toMatchObject({ status: 'timed_out', timedOut: true });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    child.emit('close', null);
+    dispose();
+  }
+});

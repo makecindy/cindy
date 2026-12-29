@@ -7,6 +7,8 @@ export default {
   real: 'ErrorBanner, ErrorTailErrorBanner, localized provider quota summary and raw error disclosure',
   notCovered: 'Live API calls, provider billing, account balance changes and retry execution',
   cases: {
+    'rate-limit': { about: 'Explicit provider throttling without a balance action' },
+    'rate-limit-history': { about: 'Saved throttle notice with a local retry time', viewport: { width: 320, height: 400 } },
     'owner-token-limit': { about: 'Same-account provider usage limit without retry' },
     'owner-token-history': { about: 'Same-account limit in narrow saved history', viewport: { width: 320, height: 400 } },
     'member-token-limit': { about: '#21458: member token pause without retry or computer handoff' },
@@ -24,6 +26,19 @@ export default {
     narrow: { about: 'Quota summary wraps on a narrow display', viewport: { width: 320, height: 480 } },
   },
   async check(page, ui) {
+    if (ui.case === 'rate-limit' || ui.case === 'rate-limit-history') {
+      const expected = ui.case === 'rate-limit' ? await ui.t('providerError.RATE_LIMITED') : await page.evaluate(() => {
+        const resetAt = new Intl.DateTimeFormat(document.documentElement.lang || 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000);
+        return window.__uiPage.t('settings.auxiliaryModels.http.429') + ' · ' + window.__uiPage.t('chat.subscriptionAccountError.poolRetryUntil', { resetAt });
+      });
+      assert.ok(await page.getByText(expected, { exact: true }).isVisible());
+      assert.equal(await page.getByRole('button', { name: await ui.t('chat.errorBanner.viewBalance'), exact: true }).count(), 0);
+      const details = page.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw'), exact: true });
+      await details.click();
+      const errorType = ui.case === 'rate-limit' ? /rate_limit_error/ : /rate_limit_exceeded/;
+      assert.ok(await page.getByText(errorType).isVisible());
+      return;
+    }
     if (ui.case === 'member-token-limit' || ui.case.startsWith('owner-token-')) {
       const guidance = ui.case === 'member-token-limit'
         ? 'providerShare.memberTokenLimit.paused'

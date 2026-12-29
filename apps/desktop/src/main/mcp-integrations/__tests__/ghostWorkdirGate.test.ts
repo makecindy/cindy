@@ -20,6 +20,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { registerPendingUpdateReader } from '../../plugin-market/pendingUpdateCore.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { startPluginPublish } from '../../plugin-publisher/host.js';
@@ -2502,7 +2503,17 @@ describe('Manual-only Ghost discovery and read gates', () => {
         manual: [{ name: 'workflow-guide', description: 'Build workflow' }],
         setup: { state: 'ready', revision: 0, groups: [] },
       });
-      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: ghosts[0] });
+      const unregister = registerPendingUpdateReader((id, approval) =>
+        id === 'workflow-guide' && approval === 'approved:00000000-0000-4000-8000-000000000001'
+          ? { update: { pluginId: 'private-id', releaseId: 'private-release', version: '1.1.0' }, busy: true } : undefined);
+      try {
+        await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({
+          ok: true, ghost: { ...ghosts[0], version: '1.0.0', pendingUpdate: { version: '1.1.0', reason: 'plugin-busy' } },
+        });
+      } finally {
+        unregister();
+      }
+      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: { ...ghosts[0], version: '1.0.0' } });
       const prompt = getGhostRosterPrompt({ workingDir: WORKDIR });
       const server = createCindyGhostsMcpServer(deps) as unknown as {
         _registeredTools: Record<string, { description?: string }>;
@@ -4815,6 +4826,41 @@ describe('plugin page audience and shared tool execution', () => {
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();
     expect(listInstalledMock).not.toHaveBeenCalled();
   });
+  function callRemotePage(ghost = pageGhost()) {
+    ghost.manifest.sessionContext = true;
+    ghost.instanceKey = '_root__art';
+    ghost.namespace = null;
+    listMock.mockReturnValue([ghost]);
+    const grant = { instance: installedGhostStoragePart(ghost), revision: 'approved-ui',
+      sessionId: 'remote-session', deviceId: 'device-b', clientId: 'card', tool: 'run', assertCurrent: async () => {} };
+    sessionSnapshotMock.mockClear();
+    return withPluginPageTicket(grant, ticket => consumePluginPageTicket(ticket,
+      grant.instance, grant.revision, grant.tool, pageCall =>
+        getCindyGhostsMcpDeps({ sessionId: 'remote-session', deviceId: 'device-b', agentKind: '', workingDir: '' }, {}, pageCall)
+          .callGhostTool({ ghostId: grant.instance, tool: grant.tool, args: {} })));
+  }
+  it('keeps viewer plugin setup out of the remote conversation', async () => {
+    ensureReadyMock.mockResolvedValueOnce({ ok: false, errorCode: 'SETUP_REQUIRED', message: 'Setup required' });
+    expect(await callRemotePage()).toMatchObject({ ok: false, errorCode: 'SETUP_REQUIRED' });
+    expect(ensureReadyMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null }));
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+  it('injects the remote Device Link session and device identity without reading local session state', async () => {
+    const ghost = pageGhost();
+    const result = await callRemotePage(ghost);
+    expect(result).toMatchObject({ ok: true, result: 'done' });
+    expect(sessionSnapshotMock).not.toHaveBeenCalled();
+    expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: installedGhostStoragePart(ghost), tool: 'run', agentCall: false,
+      args: expect.objectContaining({ session_context: {
+        session_id: 'remote-session',
+        device_id: 'device-b',
+        workdir: null,
+        workdir_is_local: false,
+        workdir_is_read_only: true,
+      } }),
+    }));
+  });
   function legacyPageCopies(): [InstalledGhost, InstalledGhost] {
     const bound: InstalledGhost = { ...pageGhost(), instanceKey: 'art', namespace: null };
     const other: InstalledGhost = { ...bound, instanceKey: '_ns__acme__art', namespace: 'acme',
@@ -5562,4 +5608,100 @@ it('appends the host plugin market discovery policy outside the untrusted ghost-
   const combined = appendPluginMarketDiscoveryPolicy(roster);
   expect(combined.startsWith(roster)).toBe(true);
   expect(combined.indexOf(PLUGIN_MARKET_DISCOVERY_POLICY)).toBeGreaterThan(combined.indexOf('</ghost-roster>'));
+});
+
+describe('SSH task plugin file handoff', async () => {
+  const { classifyLocalAttachmentPath } =
+    await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
+  const { isPathInsideDir, DirDepositVault, SaveDepositVault } =
+    await vi.importActual<typeof import('../../cindy-brain/dirDeposit')>('../../cindy-brain/dirDeposit');
+  let workdir: string;
+  let image: string;
+  const depsFor = (remoteHostId: string | null) => {
+    alsSessionContextMock.mockReturnValue({ agentKind: 'pi', sessionId: 'ssh-task', sessionInstanceId: 'ssh-task-instance',
+      workingDir: workdir, vendorOptions: {}, ...(remoteHostId ? { remoteHostId } : {}) });
+    return getCindyGhostsMcpDeps(undefined, { getAppVersion: appVersionMock, getLiveSessionGrantState: liveGrantStateMock });
+  };
+  const handoffs = [
+    ['attachments', () => ({ attachments: [image] })],
+    ['grant_only', () => ({ attachments: [image], grantOnly: true })],
+    ['dir', () => ({ dir: workdir })],
+    ['save_dir', () => ({ saveDir: workdir })],
+  ] as const;
+  const call = (remoteHostId: string | null, input: object) =>
+    depsFor(remoteHostId).callGhostTool({ ghostId: 'art', tool: 'run', args: {}, ...input });
+
+  beforeEach(() => {
+    workdir = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpUserData, 'ssh-workdir-')));
+    image = path.join(workdir, 'photo.png');
+    fs.writeFileSync(image, 'controller-bytes');
+    classifyLocalAttachmentPathMock.mockImplementation(classifyLocalAttachmentPath);
+    isPathInsideDirMock.mockImplementation(isPathInsideDir);
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: 'ssh-1', isCurrent: () => true });
+  });
+  afterEach(() => {
+    isPathInsideDirMock.mockReset();
+    isPathInsideDirMock.mockImplementation(() => false);
+    dirDepositMock.mockReset();
+    dirDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'dir-ticket' } }));
+    saveDepositMock.mockReset();
+    saveDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
+  });
+
+  it.each(handoffs)('does not hand over %s when the user denies the controller path', async (_lane, input) => {
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+    expect(ledgerRefs).toEqual([]);
+    expect(dirDepositMock).not.toHaveBeenCalled();
+    expect(saveDepositMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(handoffs)('hands over %s once the user allows the controller path', async (_lane, input) => {
+    expect(await call('ssh-1', input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(handoffs)('keeps %s inside a local task workdir free of confirmation', async (_lane, input) => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: null, isCurrent: () => true });
+    expect(await call(null, input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['bypassPermissions', 'auto'] as const)('still asks the user under %s', async (permissionMode) => {
+    const reviewAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    liveGrantStateMock.mockReturnValue({ permissionMode, remoteHostId: 'ssh-1', isCurrent: () => true,
+      autoReviewOwner: 'native', reviewAction });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    for (const [, input] of handoffs) expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(handoffs.length);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('asks before handing over a non-media conversation file', async () => {
+    const { GhostHandoffStore } = await import('../../cindy-brain/handoffStore');
+    const store = new GhostHandoffStore({ root: () => path.join(tmpUserData, 'ssh-handoff') });
+    handoffHolder.store = store;
+    listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [{ name: 'run', description: 'd',
+      parameters: { type: 'object', properties: { cindy_handoff_files: { type: 'array' } } } }] })]);
+    const report = path.join(workdir, 'report.csv');
+    fs.writeFileSync(report, 'a,b');
+    confirmRequestMock.mockResolvedValueOnce({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: false });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['dir', 'saveDir'] as const)('explains that a missing %s must be on the controller', async (field) => {
+    dirDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof DirDepositVault>['deposit']>[0]) =>
+      new DirDepositVault().deposit(params)) as never);
+    saveDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof SaveDepositVault>['deposit']>[0]) =>
+      new SaveDepositVault().deposit(params)) as never);
+    expect(await call('ssh-1', { [field]: path.join(workdir, 'only-on-host') })).toMatchObject({
+      ok: false, errorCode: 'DIR_INVALID', message: expect.stringContaining('远程主机') });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
 });
