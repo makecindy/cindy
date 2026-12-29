@@ -6,6 +6,7 @@ import { legacyBrandUserDataDirNames } from '@cindy/maker-shared/brand-identity'
 import { dataOwnerStorageKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { resolveOfficialUserDataDirs } from '../../../desktop/src/main/devCliFlags.js';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { resolveHostAppDataDir } from '../profile-path.mjs';
 
 export const DEVICE_PROFILE_BOUNDARY_NOTES = {
@@ -198,4 +199,13 @@ export function isProfileWorkspaceDir(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   return PROFILE_WORKSPACE.test(placeInProfile(profile, dir, ownerId, platform).parts.join('/'));
+}
+
+export function storedAncestors(file: string): string[] {
+  const found: string[] = [];
+  for (let dir = file; ; dir = path.dirname(dir)) {
+    const stored = normalizeWorkingDirForStorage(dir);
+    if (stored) found.push(stored);
+    if (path.dirname(dir) === dir) return found;
+  }
 }

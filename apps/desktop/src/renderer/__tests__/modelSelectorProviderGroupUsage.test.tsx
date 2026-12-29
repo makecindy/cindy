@@ -74,6 +74,7 @@ const catalogs = vi.hoisted(() => {
   });
   return {
     provider,
+    member,
     selfDeviceId: 'desk',
     disabledProviders: {} as Record<string, true>,
     local: [provider('a-local', 'A Local', 'me@desk')] as unknown[],
@@ -210,10 +211,53 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   catalogs.selfDeviceId = 'desk';
 });
 
 describe('模型列表里供应商组那一项的用量', () => {
+  it.each([
+    { started: false, deviceId: 'device-c', providerId: 'c-open', note: '开始后由供应商组选一台电脑，用量按那台显示', remaining: null },
+    { started: true, deviceId: 'device-d', providerId: 'd-open', note: '当前在 Laptop 上运行', remaining: '40%' },
+    { started: true, deviceId: 'device-c', providerId: 'c-open', note: '当前在 Studio 上运行', remaining: '0%' },
+    { started: true, deviceId: 'share:worker', providerId: 'c-open', note: '当前在', remaining: null },
+  ])('建组电脑的两个订阅都已耗尽时，标题按实际运行电脑显示用量 $started $deviceId', async ({ started, deviceId, providerId, note, remaining }) => {
+    const original = catalogs.byDevice['device-c']!;
+    catalogs.byDevice['device-c'] = [catalogs.provider('c-open', 'C Open', 'studio@x', {
+      remoteInvocationEnabled: true,
+      subscriptionAccountPool: 'anthropic',
+      group: {
+        strategy: 'expiring', autoSwitch: true, members: [
+          catalogs.member('local', 'local', null, 'c-open'),
+          catalogs.member('device:device-d:d-open', 'device', 'device-d', 'd-open'),
+          catalogs.member('share:worker', 'share', 'share:worker', 'c-open'),
+        ],
+      },
+    })];
+    const invoke = vi.fn().mockResolvedValue({
+      providerId: 'c-open', kind: 'anthropic', configured: true,
+      accounts: ['one', 'two'].map(id => ({
+        id, identity: id, paused: false, status: 'ready', running: 0, limit: 4, usage: { claude: claude(100) },
+      })),
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    try {
+      renderTask({ deviceId, providerId }, started);
+      await act(async () => { fireEvent.click(railButton('C Open · Studio · 供应商组 · 3 台电脑')); });
+      const list = screen.getByRole('listbox');
+      const heading = list.querySelector('[data-group-provider="c-open"]')!;
+      expect(heading.textContent).toContain(note);
+      expect(heading.textContent).not.toContain('share:worker');
+      const summary = heading.querySelector('[data-pool-quota-summary]');
+      if (remaining) expect(summary?.textContent).toContain(remaining);
+      else expect(summary).toBeNull();
+      expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:subscription-accounts').map(([target]) => target))
+        .toEqual(started && deviceId === 'device-c' ? ['device-c'] : []);
+    } finally {
+      catalogs.byDevice['device-c'] = original;
+    }
+  });
+
   it('经 B 读取 A 的目录时，A 自身来源的用量仍取本机账号', async () => {
     catalogs.selfDeviceId = 'device-d';
     const key = modelCatalogKey('device-d', 'device-c')!;

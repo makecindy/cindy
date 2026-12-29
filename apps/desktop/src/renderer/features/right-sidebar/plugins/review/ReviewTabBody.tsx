@@ -3111,7 +3111,11 @@ function OperationNotice({
       details={
         [
           errorDetails,
-          failed.length > 0 ? `${failed[0].path}: ${failed[0].stderr || failed[0].error}` : '',
+          ...failed.map(({ path, error, stderr }) => {
+            const diagnostic = stderr?.trim();
+            const reason = diagnostic && !error.includes(diagnostic) ? `${error} (${diagnostic})` : error;
+            return `${path}: ${reason}`.replace(/\r?\n/g, ' ');
+          }),
         ]
           .filter(Boolean)
           .join('\n') || undefined
@@ -4410,7 +4414,7 @@ export function BranchBaseDropdown({
     options: {
       current: (rows) => rows.find((row) => row.hasAttribute('data-menu-current')),
       currentAttributes: ['data-menu-current'],
-      keyboardSource: inputRef.current ?? undefined,
+      keyboardSource: () => inputRef.current,
     },
   });
   const normalizedQuery = query.trim().toLowerCase();

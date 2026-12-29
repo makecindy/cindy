@@ -181,7 +181,17 @@ it('rejects a queued personal target before contacting the market API', async ()
   expect(state.report).not.toHaveBeenCalled();
 });
 
-it('rechecks consent before negotiation and expires the cached capability after a v2 rejection', async () => {
+it('does not change the source of desktop tools for old operations consumers', async () => {
+  const reporting = createPluginUsageReporting('owner');
+  const target = reporting.target(identity)!;
+  const row = { eventId: 'id', releaseId: 'r', bucketStart: '2026-12-25T08:30:00.000Z', count: 12,
+    kind: 'tool', source: 'user', purpose: 'functional' };
+  await reporting.send(target, [row], new AbortController().signal, vi.fn(), 'usage-buckets-v2');
+  await reporting.send(target, [row], new AbortController().signal, vi.fn(), 'usage-buckets-v3');
+  expect(state.report.mock.calls.map(([, rows]) => rows[0].source)).toEqual(['unspecified', 'user']);
+});
+
+it.each(['usage-buckets-v2', 'usage-buckets-v3'] as const)('rechecks consent and expires cached capabilities on a %s rejection', async format => {
   const reporting = createPluginUsageReporting('owner');
   const target = reporting.target(identity)!;
   const signal = new AbortController().signal;
@@ -194,7 +204,7 @@ it('rechecks consent before negotiation and expires the cached capability after 
     format: 'usage-buckets-v2', failedCount: false,
   });
   state.report.mockRejectedValueOnce({ statusCode: 400 });
-  await expect(reporting.send(target, [], signal, vi.fn(), 'usage-buckets-v2')).rejects.toMatchObject({ statusCode: 400 });
+  await expect(reporting.send(target, [], signal, vi.fn(), format)).rejects.toMatchObject({ statusCode: 400 });
   expect(state.report).toHaveBeenCalledTimes(1);
   expect(state.invalidateCapabilities).toHaveBeenCalledOnce();
   expect(state.capabilities).toHaveBeenCalledOnce();

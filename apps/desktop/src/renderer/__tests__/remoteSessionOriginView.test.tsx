@@ -21,6 +21,7 @@ import { appendQuoteToComposerDocument } from '@/lib/composerQuoteDocument';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { CCAgentFeatureLayout } from '@/features/cc-agent/CCAgentFeatureLayout';
+import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
@@ -341,6 +342,43 @@ it('keeps the real session composer writable and sends to the new home with an o
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('new-home', 'maker:input:enqueue', expect.any(Array)));
   expect(invoke.mock.calls.some(([device]) => device === 'former-home')).toBe(false);
   expect(remoteProjectsStore.getDeviceSessions('former-home')).toHaveLength(1);
+});
+
+it.each(['approval.approve', 'composer.submit'] as const)('requires the loaded group preview for %s', async commandId => {
+  const row = { ...session('Group chat'), id: randomUUID() };
+  const message = { id: 'reply', sessionId: row.id, clientId: 'prior-reply', role: 'assistant',
+    content: 'Generated image', createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'linux', row, detail: Promise.resolve(row), message, turnInProgress: true });
+  const resolve = vi.fn(async () => ({ accepted: true as const }));
+  window.electronAPI.maker.resolveInteraction = resolve;
+  window.electronAPI.maker.getPendingInteractions = async () => [{ request: {
+    kind: 'permission', requestId: 'avatar', toolName: 'cindy.group.avatar',
+    description: 'Change group picture', input: { preview: 'data:image/jpeg;base64,YQ==' },
+  } }];
+  const unsubscribe = () => () => {};
+  Object.assign(window.electronAPI.maker, { onEvent: unsubscribe, onInputProjection: unsubscribe, onStatusChanged: unsubscribe });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    const preview = await screen.findByAltText('Change group picture');
+    const approve = () => act(async () => dispatchInputDeviceAction({ type: 'command', commandId }));
+    await approve();
+    expect(resolve).not.toHaveBeenCalled();
+    fireEvent.load(preview);
+    await approve();
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('avatar', expect.objectContaining({
+      kind: 'permission', behavior: 'allow', updatedInput: { groupAvatarPreview: 'avatar' },
+    }));
+  } finally {
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
 });
 
 it.each(['selection', '/side'])('opens a companion follow-up via %s while the main turn runs', async entry => {

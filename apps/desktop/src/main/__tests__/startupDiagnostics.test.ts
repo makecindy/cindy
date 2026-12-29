@@ -1200,6 +1200,13 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
         expect(abnormalLine).not.toContain('the main event loop was hung');
         expect(abnormalLine).toContain('failed to persist run marker');
         expect(abnormalLine).toContain('eventLoopDelayMaxMs');
+        if (platform === 'linux') {
+          expect(abnormalLine).toContain('waitpid');
+          expect(abnormalLine).toContain('SIGKILL');
+          expect(abnormalLine).toContain('thread apply all bt');
+        } else {
+          expect(abnormalLine).not.toContain('waitpid');
+        }
         if (platform === 'win32') {
           expect(abnormalLine).toContain('Windows WER (AppHang)');
           expect(abnormalLine).toContain('Event 2004');
