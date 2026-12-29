@@ -64,7 +64,8 @@ export struct LinkInvitation {
             this.paragraph(this.copy('body'))
             PillAction({label:this.copy('accept'),prominent:true,onTap:()=>this.run('confirm')}).id('receive-share-accept')
           } else {
-            this.paragraph(this.copy(this.result.phase))
+            if (this.result.phase==='withdrawn') { this.paragraph($r('app.string.share_request_withdrawn')) }
+            else { this.paragraph(this.copy(this.result.phase)) }
             if(this.result.phase==='pending') {
               PillAction({label:$r('app.string.retry'),onTap:()=>this.run('status')}).id('receive-share-status')
             }

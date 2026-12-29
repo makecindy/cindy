@@ -11513,7 +11513,7 @@ test('incoming links isolate the confirmation, group membership and selected rec
     return {token:'A'.repeat(43)};
   }};
   t.after(()=>{delete globalThis.harmonyPorts;});
-  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#incoming-links');
+  const {Workspace,Companions}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#incoming-links');
   const app=new Workspace(()=>{}), calls=[];
   const token='A'.repeat(43), groupId='00000000-1234-abcd-abcd-012345678910';
   const links=app.incomingLinks;
@@ -11578,6 +11578,31 @@ test('incoming links isolate the confirmation, group membership and selected rec
   assert.equal((await links.run('start')).phase,'joined');
   assert.equal((await links.run('confirm')).phase,'opened');
   links.clear();
+  const personal=new Companions(app).groups.personal;
+  personal.merge({conversationId:groupId,hidden:true,revision:3});
+  app.companions.groups={personal};
+  app.companions.rows=()=>personal.hidden(groupId)?[]:[{id:groupId,key:'restored',group:true}];
+  let opened=0;
+  app.openCompanion=async key=>{assert.equal(key,'restored');opened++;};
+  app.companions.api=async(path,body,method)=>{
+    if (path==='/invite-links/preview') return {groupId,name:'Existing',joined:true};
+    if (path==='/conversations?limit=100&includeHidden=true') return [
+      {id:groupId,name:'Existing',state:'joined',kind:'group',list_hidden:true,list_revision:3,archived:false}
+    ];
+    assert.equal(path,'/conversations/'+groupId+'/list-state');
+    assert.equal(method,'POST');
+    assert.equal(body.hidden,false);
+    assert.equal(body.expectedRevision,3);
+    assert.ok(body.operationId);
+    return {conversationId:groupId,hidden:false,revision:4};
+  };
+  links.receive('cindycn://chat-invite/'+token);
+  assert.equal((await links.run('start')).phase,'joined');
+  assert.equal(personal.hidden(groupId),true);
+  assert.equal((await links.run('confirm')).phase,'opened');
+  assert.equal(opened,1);
+  assert.equal(personal.hidden(groupId),false);
+  links.clear();
   const uri='cindycn://provider-share/join?invitation='+token+'&server='+encodeURIComponent('https://relay.example.test');
   links.receive(uri);
   app.settings.onlineHosts=()=>[{id:'first',name:'One'},{id:'second',name:'Two'}];
@@ -11597,6 +11622,14 @@ test('incoming links isolate the confirmation, group membership and selected rec
   assert.equal((await links.run('confirm')).code,'1234');
   await assert.rejects(links.run('confirm'));
   assert.equal((await links.run('status')).phase,'approved');
+  links.clear();
+  links.receive(uri);
+  await links.run('preview','second');
+  assert.equal((await links.run('confirm')).phase,'pending');
+  app.settings.invokePeerWithOptions=async()=>({status:'withdrawn'});
+  assert.deepEqual(await links.run('status'),{phase:'withdrawn'});
+  app.settings.invokePeerWithOptions=async()=>assert.fail('a withdrawn request must not be queried again');
+  assert.deepEqual(await links.run('start'),{phase:'withdrawn'});
   links.clear();
   links.receive(uri);
   app.settings.invokePeerWithOptions=async()=>{app.authEpoch++;return {status:'member'};};

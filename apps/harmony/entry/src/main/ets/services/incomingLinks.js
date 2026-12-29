@@ -118,8 +118,22 @@ export class IncomingLinks {
     await roster.refresh();
     guard();
     const lookup=()=>roster.rows().find(row=>row.group && !row.host && row.id===data.groupId);
+    const personal=roster.groups?.personal;
+    if (!lookup() && personal?.hidden(data.groupId)) {
+      const revision=personal.revision(data.groupId);
+      const request=(route,method,payload)=>{
+        guard();
+        if (app.companions!==roster) throw feedbackError('room_unavailable');
+        return roster.api(route,payload,method);
+      };
+      await personal.restoreHiddenGroup(request,data.groupId,revision,util.generateRandomUUID(true));
+      guard();
+      if (app.companions!==roster) throw feedbackError('room_unavailable');
+      await roster.refresh();
+      guard();
+    }
     const row=lookup();
-    if (!row) return {phase:'joined',name:data.name};
+    if (!row) throw feedbackError('room_unavailable');
     if (app.state.task) await app.leaveView(current);
     guard();
     if (roster!==app.companions || lookup()?.key!==row.key) throw feedbackError('room_unavailable');
@@ -129,6 +143,7 @@ export class IncomingLinks {
   async provider(item,action,value,guard) {
     const settings=this.app.settings;
     const hosts=settings.onlineHosts();
+    if (item.terminal) return {phase:item.terminal};
     if (action==='start' && item.submitted) return item.request ? {phase:'pending',code:item.code} : {phase:'uncertain'};
     if (action==='start') return {phase:hosts.length ? 'choose' : 'offline',hosts};
     if (!item.request && Date.now()-item.created >= PROVIDER_SHARE_LINK_TTL_MS) return {phase:'invalid'};
@@ -166,6 +181,13 @@ export class IncomingLinks {
         item.link=undefined;
       }
       if (item.request) return {phase:'pending',code:item.code,device};
+    }
+    if (result?.status==='withdrawn') {
+      item.terminal='withdrawn';
+      item.code=undefined;
+      item.request=undefined;
+      item.link=undefined;
+      return {phase:'withdrawn'};
     }
     if (result?.status==='self') return {phase:'self'};
     return {phase:['expired','invalid','rejected','revoked'].includes(result?.status) ? 'invalid' : 'uncertain'};
