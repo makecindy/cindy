@@ -117,8 +117,12 @@ test('review replies use the task permission and never bypass a denial or a chan
     thread: { revision, items: [] as Array<Record<string, unknown>> },
   };
   const rows = [original];
+  const writePayloads: Array<{ messageId?: string }> = [];
   f.backend.replies.set(`GET ${endpoint}`, (url: URL) => url.searchParams.get('ids') === id ? rows : []);
-  f.backend.replies.set(`PUT ${endpoint}`, { applied: true });
+  f.backend.replies.set(`PUT ${endpoint}`, (_url: URL, body: Buffer) => {
+    writePayloads.push(JSON.parse(body.toString('utf8')));
+    return { applied: true };
+  });
   const writes = () => f.backend.hits.filter(hit => hit.method === 'PUT' && hit.path === endpoint).length;
   const author = f.session('author');
   const text = 'Try subscribing to both.';
@@ -132,11 +136,15 @@ test('review replies use the task permission and never bypass a denial or a chan
   f.decisions.push('allow');
   assert.deepEqual(await author.reply(ref, text), { ok: true, result: { status: 'pending' } });
   assert.equal(writes(), 1);
+  const firstMessageId = writePayloads[0]?.messageId;
+  assert.match(firstMessageId ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   const full = f.session('full', 'bypassPermissions');
   assert.equal((await full.reply(ref, text)).ok, true);
+  assert.equal(writePayloads[1]?.messageId, firstMessageId);
   const automatic = f.session('auto', 'auto');
   automatic.live.reviewAction = async () => ({ verdict: 'allow' });
   assert.equal((await automatic.reply(ref, text)).ok, true);
+  assert.equal(writePayloads[2]?.messageId, firstMessageId);
   automatic.live.reviewAction = async () => ({ verdict: 'block' });
   assert.equal((await automatic.reply(ref, text)).errorCode, 'PERMISSION_DENIED');
   assert.equal(writes(), 3);
@@ -164,6 +172,7 @@ test('review replies use the task permission and never bypass a denial or a chan
   assert.equal((await automatic.reply(`${PLUGIN}.${id}.${msgId}`, 'Still broken on v1.1')).ok, true);
   assert.equal(f.confirmations.at(-1)?.input.role, 'reviewer');
   assert.equal(writes(), 4);
+  assert.notEqual(writePayloads[3]?.messageId, firstMessageId);
   rows[0] = original;
   f.decisions.push('allow');
   f.onConfirm(() => { author.live.allowed = false; });

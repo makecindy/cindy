@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import type { DiscussionPage, ReviewFeedback } from '@cindy/plugin-protocol';
 import { PluginMarketApi } from '../plugin-market/api.js';
@@ -39,6 +40,14 @@ export interface ContributionApiPorts {
 }
 
 const issuerCache = new Map<string, { issuer: string; until: number }>();
+
+function replyMessageId(parts: readonly (string | boolean | undefined)[]): string {
+  const bytes = createHash('sha256').update(JSON.stringify(parts)).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 async function trustedIssuer(ports: ContributionApiPorts, endpoint: string): Promise<string> {
   const cached = issuerCache.get(endpoint);
@@ -240,16 +249,28 @@ export class ContributionApiCore {
     const role = current.kind === 'review' ? 'author' : current.kind === 'reply' ? 'reviewer' : 'user';
     const anonymous = role === 'user' ? (input.anonymous ?? true) : undefined;
     if (!await approve(current.text, current.name, role, anonymous)) return false;
+    const writeContext = await context();
+    const messageId = replyMessageId([
+      this.subject?.authority ?? '',
+      this.subject?.membershipId ?? '',
+      input.pluginId,
+      input.id,
+      current.thread.revision,
+      head,
+      role,
+      anonymous,
+      input.text,
+    ]);
     return market.writeFeedback({
       pluginId: input.pluginId,
       id: input.id,
       text: input.text,
       action: 'message',
-      messageId: globalThis.crypto.randomUUID(),
+      messageId,
       revision: current.thread.revision,
       expectedHead: head,
       ...(anonymous === undefined ? {} : { anonymous }),
-    }, await context());
+    }, writeContext);
   }
 
   async request<S extends z.ZodTypeAny>(

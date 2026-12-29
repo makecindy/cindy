@@ -950,9 +950,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const handledGenericDefaultLocationRef = useRef<string | null>(null);
   const modePickerSelectionSeqRef = useRef(0);
   const handledFolderPickerRequestRef = useRef<string | null>(null);
-  const localDraftSessionIdRef = useRef(
-    pluginQuestionKey(NEW_MAKER_DRAFT_KEY) ? makeDraftSessionId() : provisionalDraftTaskIdForCurrentOwner() ?? makeDraftSessionId(),
-  );
+  const localDraftSessionIdRef = useRef(provisionalDraftTaskIdForCurrentOwner() ?? makeDraftSessionId());
   const bottomDraft = useDraftInputPosition() === 'bottom';
   const { containerRef, inputWidth, inputWidthBand } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
     minWidth: bottomDraft ? undefined : 640,
