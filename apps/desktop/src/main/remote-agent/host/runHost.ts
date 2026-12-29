@@ -312,7 +312,7 @@ export interface RemoteAgentHostDeps {
   };
   utilityText?: {
     list: HostedModelList<RemoteHostedUtilityModel>;
-    supportsLocalModel(providerId: string, model: string): boolean;
+    supportsLocalModel(providerId: string, model: string, agentKind: RemoteAgentKind): boolean;
     run(request: RemoteUtilityTextRequest, assertAllowed: () => void, signal: AbortSignal,
       onUsage: (usage: RemoteDecisionUsage) => void): Promise<RemoteHostedOutcome<RemoteUtilityTextOutput>>;
   };
@@ -919,6 +919,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     request: { requestId: string; providerId: string; model: string; relay?: string; reshareKey?: string },
     driver: {
       jobs: RemoteHostedJobs<Output>;
+      kinds?: readonly RemoteAgentKind[];
       supportsLocal(): boolean;
       runLocal(assertRoute: () => void, signal: AbortSignal, onUsage: (usage: RemoteDecisionUsage) => void,
         ownComputer: boolean): Promise<RemoteHostedOutcome<Output>>;
@@ -975,7 +976,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (exclude.has(memberKey)) fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this model request');
         exclude.add(memberKey);
       };
-      const kinds: readonly RemoteAgentKind[] = ['codex', 'claude-code', 'pi'];
+      const kinds: readonly RemoteAgentKind[] = driver.kinds ?? ['codex', 'claude-code', 'pi'];
       while (!signal.aborted) {
         assertAllowed();
         let plan: GroupRelayPlan | null = null;
@@ -5632,7 +5633,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (request.action === 'list') return { models: await listHostedModels(controller, request, utilityText.list) };
         startHostedModelJob(controller, request, {
           jobs: utilityTextJobs,
-          supportsLocal: () => utilityText.supportsLocalModel(request.providerId, request.model),
+          kinds: [request.agentKind],
+          supportsLocal: () => utilityText.supportsLocalModel(request.providerId, request.model, request.agentKind),
           runLocal: (assertRoute, signal, onUsage) => utilityText.run(request, assertRoute, signal, onUsage),
           supportsMember: caps => caps.utilityText === true,
           listMember: listRemoteHostedUtilityModels,
