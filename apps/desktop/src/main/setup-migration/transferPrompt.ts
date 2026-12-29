@@ -22,6 +22,7 @@ function bulletList(items: readonly string[]): string {
 
 export function setupTransferPromptText(prompt: SetupTransferPrompt): { message: string; detail: string } {
   const sections: string[] = [];
+  if (prompt.userMemory) sections.push(t('setupMigration.transfer.prompt.userMemory'));
   if (prompt.secrets.length > 0) {
     sections.push(`${t('setupMigration.transfer.prompt.secrets')}\n${bulletList(prompt.secrets)}`);
   }

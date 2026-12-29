@@ -420,6 +420,8 @@ export const MAKER_INVOKE = {
   BOT_GROUP_PLAN_RETRY: 'maker:bot-group:plan-retry',
   BOT_GROUP_PLAN_EDIT: 'maker:bot-group:plan-edit',
   BOT_LIFECYCLE_ACTION: 'maker:bot-lifecycle:action',
+  COMPANION_CLOUD_MIGRATION_STATE: 'maker:companion-cloud:migration-state',
+  COMPANION_CLOUD_RESUME_LOCAL: 'maker:companion-cloud:resume-local',
   COMPANION_CLOUD_STATE: 'maker:companion-cloud:state',
   COMPANION_CLOUD_TAKE_OVER: 'maker:companion-cloud:take-over',
   COMPANION_CLOUD_DELETE: 'maker:companion-cloud:delete',

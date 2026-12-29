@@ -161,6 +161,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     const routeFields = botSessionRouteFields(config, primaryRoute);
     const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
       assertWritable: owner.assertWritable,
+      ...(missingModel && hostOptions?.allowMissingModel && { pendingCompanionModel: true as const }),
       body: { title: profile.displayName, ...workspace, ...routeFields },
     }, async (insertRow, assertCurrent) => {
       await beforeCommit?.();

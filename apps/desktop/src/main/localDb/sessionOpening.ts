@@ -42,6 +42,7 @@ export async function openSession<T = void>(input: {
   source?: OpenedSessionRow['source'];
   hiddenAt?: number;
   deferGitInit?: boolean;
+  pendingCompanionModel?: true;
   ignoreLocalDraftDefaults?: boolean;
   assertCurrent?: () => void;
   assertWritable?: () => void;
@@ -73,7 +74,8 @@ export async function openSession<T = void>(input: {
     return persist({ ...mapped, model: '', source: input.source, agentKind: '', listMessageCount: 0 });
   }
   if (!admitModel) throw new Error('任务模型服务尚未就绪，请稍后重试');
-  let selected = (input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
+  const restoringHistory = input.source === 'bot' && input.pendingCompanionModel === true && !!commit && !input.admitRuntime;
+  let selected = (restoringHistory || input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
     ? input.body
     : await admitModel({ ...input.body }, input.source === 'bot' || input.ignoreLocalDraftDefaults ? null : undefined);
   assertCurrent();

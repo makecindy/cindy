@@ -3,7 +3,7 @@ import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneH
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
 import { emitSessionCreated } from '../sessionCreatedBroadcast.js';
-import { createSessionExecutionResolver } from '../../../maker-ipc/sessionExecutionSelection';
+import { createSessionExecutionResolver, SessionModelUnavailableError } from '../../../maker-ipc/sessionExecutionSelection';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import type { DbTransport } from '../../client/DbTransport';
@@ -1337,6 +1337,28 @@ describe('Bot canonical Session lifecycle', () => {
         await expect(createIpcMain()).resolves.toMatchObject({ created: true, session: { model: 'custom-model' } });
         await expect(retry()).resolves.toEqual({ ok: true, sessionId: ensured.ok ? ensured.sessionId : undefined });
       } finally { await modelSettings.resetBotModelChainSettings(); }
+    });
+
+    it('restores one history session without admitting a made-up route when this computer has no buddy model', async () => {
+      const id = 'bot-returning-home';
+      await invoke('local-db:bots:create', { id, name: 'Returning', capabilities: { permissions: 'ask' } });
+      h.providers = [];
+      const admit = vi.fn(async () => { throw new SessionModelUnavailableError('MODEL_UNAVAILABLE'); });
+      setSessionOpeningModelAdmission(admit);
+      const { ensureBotCanonicalSession } = await import('../../../maker-ipc/botCanonicalSessionEnsure');
+      const create = () => invoke('local-db:bots:create-canonical-session', {
+        botId: id, expectedCanonicalSessionId: null, expectedProfileVersion: 1, allowMissingModel: true,
+      });
+      await expect(create()).rejects.toMatchObject({ reason: 'BOT_MODEL_REQUIRED' });
+      const restore = () => ensureBotCanonicalSession(id, { allowMissingModel: true });
+      const first = await restore();
+      expect(first).toMatchObject({ ok: true, missingModel: true });
+      await expect(restore()).resolves.toEqual(first);
+      expect(admit).not.toHaveBeenCalled();
+      const rows = h.sqlite!.prepare(
+        "SELECT s.id, s.source, s.permission_mode FROM sessions s JOIN bot_session_links b ON b.session_id=s.id WHERE b.bot_id=? AND b.role='canonical'",
+      ).all(id);
+      expect(rows).toEqual([{ id: first.ok && first.sessionId, source: 'bot', permission_mode: 'ask' }]);
     });
 
     it('keeps a finished meeting record', async () => {

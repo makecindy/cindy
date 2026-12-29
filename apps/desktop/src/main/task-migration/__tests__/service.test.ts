@@ -129,6 +129,23 @@ vi.mock('../resources', async (original) => {
 function device() {
   return state.context.getStore()?.device ?? 'A';
 }
+vi.mock('../../localDb/ipc/bots.js', () => ({
+  getBotRemoteSettingsSource: async () => ({
+    source: { status: 'active' },
+    connections: ['mcp-1', 'mcp-1', 'mcp-2'],
+    modelChain: [{ model: 'qa-model' }, { model: 'qa-model' }, { model: 'share:opaque' }],
+    projectMode: true,
+  }),
+}));
+vi.mock('../../maker-ipc/botLinkedProjectStoreCore.js', () => ({
+  readBotLinkedProjects: async (root: string) => [
+    { path: path.join(root, '..', 'shared') },
+    { path: path.join(root, 'other') },
+  ],
+}));
+vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({
+  listCustomMcpNamesForSetup: async () => [{ name: ' QA server ' }, { name: 'bad\nname' }],
+}));
 vi.mock('../../appSessionState', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, device(), ...parts),
   activeOwnerScopeKey: () => `${device()}:owner`,
@@ -162,6 +179,7 @@ vi.mock('../../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: state.revoked ? ['A'] : [] }),
 }));
 vi.mock('../../device-link', () => ({
+  getDeviceLinkPeerLinks: () => ({ links: [], relayRttMs: null }),
   getSelfDeviceId: device,
   remoteInvoke: async (
     target: string,
@@ -919,6 +937,18 @@ describe('resumable cross-computer copy', () => {
       expect(await fs.readFile(path.join(record.workingDir, 'draft'), 'utf8')).toBe('original');
       expect(state.imports).toHaveBeenCalledOnce();
       expect(await fs.readFile(path.join(parent, 'keep'), 'utf8')).toBe('previous');
+    });
+  });
+
+  it('exposes only registered companion projects and portable dependency labels on request', async () => {
+    const project = path.join(state.root, 'shared');
+    state.dbs.get('B')!.query.mockResolvedValue([{ path: project }]);
+    const caps = await state.context.run({ device: 'B' }, () =>
+      requestTaskMigration({ action: 'caps', projectCompanion: 'bot_qa' }),
+    );
+    expect(caps.projectCompanion).toEqual({
+      botId: 'bot_qa', projects: [project], unavailable: 1, connectionCount: 2,
+      models: ['qa-model'], mcp: ['QA server'], workspace: true,
     });
   });
 

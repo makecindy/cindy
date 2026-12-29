@@ -6801,6 +6801,8 @@ interface ElectronAPI {
         ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ) => void,
     ) => () => void;
+    getCompanionMigrationState: () => Promise<import('../shared/companionCloud').CompanionCloudSnapshot>;
+    resumeCompanionMigration: (botId: string, targetDeviceId: string, actorId: string) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     getCompanionCloudState: () => Promise<import('../shared/companionCloud').CompanionCloudSnapshot>;
     takeOverCompanion: (botId: string, options?: import('../shared/companionCloud').CompanionTakeOverOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     deleteCompanion: (botId: string, options?: import('../shared/companionCloud').CompanionDeleteOptions) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;

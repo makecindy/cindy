@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { LockedPublication } from '../maker-host/override-settings-file.js';
+import { SETUP_USER_MEMORY_KEY } from '../../shared/setupMigration.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 import { atomicWriteFileSync, renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
@@ -205,6 +206,12 @@ export async function captureSetupExecution(root: () => string, current: () => v
       };
       const run: Receipt = { run: randomUUID(), source: digest(source), effects: [], settled: false };
       const history = collect(previous);
+      const repeatableMemorySteps = new Set([digest(SETUP_USER_MEMORY_KEY), digest('transfer|' + SETUP_USER_MEMORY_KEY)]);
+      for (const old of history) {
+        if (old.source === run.source && old.settled) {
+          old.effects = old.effects.filter(entry => !repeatableMemorySteps.has(entry.key) || entry.result !== 'returned');
+        }
+      }
       const matches = (key: string) => {
         const keys = new Set([digest(key), digest('disable:' + key)]);
         return history.filter(old => old.source === run.source).flatMap(old =>

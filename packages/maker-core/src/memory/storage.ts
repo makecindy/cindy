@@ -261,7 +261,7 @@ export class MemoryStorage {
     return stats;
   }
 
-  async list(): Promise<MemoryRecord[]> {
+  async list(options?: { strict?: boolean }): Promise<MemoryRecord[]> {
     let entries: string[];
     try {
       entries = await fs.readdir(this.dir);
@@ -275,9 +275,15 @@ export class MemoryStorage {
       if (!entry.endsWith(SHARD_EXT)) continue;
       if (this.nativeFileEdits ? !isSafeMemoryMarkdownFilename(entry) : !parseFilename(entry)) continue;
       try {
+        if (options?.strict) {
+          const stat = await fs.lstat(path.join(this.dir, entry));
+          if (!stat.isFile() || stat.nlink !== 1) throw new MemoryError('io-error', 'Unsafe memory entry');
+        }
         const rec = await this.readRecord(entry);
         if (rec) records.push(rec);
-      } catch {
+        else if (options?.strict) throw new MemoryError('io-error', 'Missing memory entry');
+      } catch (error) {
+        if (options?.strict) throw error;
       }
     }
     records.sort((a, b) => {
@@ -340,6 +346,13 @@ export class MemoryStorage {
       const filename = await this.resolveFilename(normalized.type, opts.name);
       if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
       return this.writeFile(normalized, filename, replacing);
+    });
+  }
+
+  async createMissing(opts: WriteOptions, check: () => void): Promise<WriteResult> {
+    return this.mutate(async () => {
+      const filename = await this.resolveFilename(opts.type, opts.name);
+      return this.writeFile({ ...opts, mode: 'create', preserveBody: true }, filename, [], check);
     });
   }
 
@@ -506,6 +519,7 @@ export class MemoryStorage {
     opts: WriteOptions,
     filename: string,
     replacing: readonly string[] = [],
+    exclusiveCheck?: () => void,
   ): Promise<WriteResult> {
     this.validateOpts(opts);
     const fullPath = path.join(this.dir, filename);
@@ -568,7 +582,19 @@ export class MemoryStorage {
     if (preserveBody) nextFrontmatter.bodyLength = nextBody.length;
     const fileText = stringifyFrontmatterDocument({ content: nextBody }, nextFrontmatter);
     this.beforeFileWrite?.();
-    await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+    if (exclusiveCheck) {
+      const temp = path.join(this.dir, randomBytes(16).toString('hex') + '.tmp');
+      await fs.writeFile(temp, fileText, { flag: 'wx', mode: 0o600 });
+      try {
+        this.beforeFileWrite?.();
+        exclusiveCheck();
+        await fs.link(temp, fullPath);
+      } finally {
+        await fs.unlink(temp);
+      }
+    } else {
+      await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+    }
     const admission = (opts as WriteOptions & { [MemoryStorage.indexAdmission]?: () => boolean })[MemoryStorage.indexAdmission];
     await this.finishMutation(admission);
 

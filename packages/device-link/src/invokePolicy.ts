@@ -293,7 +293,8 @@ export function resolveRemoteInvokeTimeoutMs(
   if (channel === TASK_MIGRATION_CHANNEL) {
     const request = args?.[0];
     const action = request && typeof request === 'object' && 'action' in request ? request.action : undefined;
-    if (action === 'receive') return TASK_MIGRATION_RECEIVE_TIMEOUT_MS;
+    if (action === 'receive' || action === 'project-offer' || action === 'project-offers' ||
+        action === 'project-confirm' || action === 'project-finish') return TASK_MIGRATION_RECEIVE_TIMEOUT_MS;
     if (action === 'estimate') return TASK_MIGRATION_ESTIMATE_TIMEOUT_MS;
     return 30_000;
   }

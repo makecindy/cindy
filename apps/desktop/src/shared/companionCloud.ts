@@ -11,6 +11,20 @@ export interface CompanionCloudHomeDevice {
 
 export type CompanionArrivalNoticeKind = 'permissions' | 'model' | 'model_setup' | 'partial_content';
 
+export interface CompanionRestoreReport {
+  completedAt: number;
+  profile: boolean;
+  memories: number;
+  restoredMemories: number;
+  skills: number;
+  restoredSkills: number;
+  inserted: number;
+  hasMoreOlder: boolean;
+  missingAttachments: number;
+  missingModelAtArrival?: true;
+  incomplete: boolean;
+}
+
 export interface CompanionCloudActor {
   id: string;
   externalId: string;
@@ -19,6 +33,7 @@ export interface CompanionCloudActor {
   homeDeviceId: string | null;
   homeDevice?: CompanionCloudHomeDevice | null;
   arrivalNotices?: CompanionArrivalNoticeKind[];
+  restoreReport?: CompanionRestoreReport;
   profileFailure?: BotProfileSourceFailure;
   needsModelSetup?: boolean;
   localPrunedBefore?: number;

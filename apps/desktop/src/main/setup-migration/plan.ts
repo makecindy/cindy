@@ -27,7 +27,7 @@ import type {
   SetupMigrationSkillItem,
   SetupMigrationSshHostItem,
 } from '../../shared/setupMigration.js';
-import { SETUP_MIGRATION_SECRETS_KEY, isPortableRendererPrefKey } from '../../shared/setupMigration.js';
+import { SETUP_MIGRATION_SECRETS_KEY, SETUP_USER_MEMORY_KEY, isPortableRendererPrefKey } from '../../shared/setupMigration.js';
 import type { TargetSkillFact } from './setupLocalSkillPortsCore.js';
 
 export const SETUP_LOCAL_PERMISSION_TOOL_IDS: ReadonlySet<string> = new Set(['computer', 'android']);
@@ -55,6 +55,7 @@ export interface TargetSettingsFact {
 }
 
 export interface SetupPlanInputs {
+  canImportUserMemory?: boolean;
   planId: string;
   now: number;
   platform: string;
@@ -328,6 +329,8 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
     mcpServers,
     builtinTools,
     access,
+    ...(transferable && snapshot.hints.userMemory && input.canImportUserMemory
+      ? { userMemory: { key: SETUP_USER_MEMORY_KEY, state: 'ready' as const } } : {}),
     secrets: transferable ? secretsItem(input, { plugins, providers, mcpServers }) : null,
     sshHosts,
     checklist,

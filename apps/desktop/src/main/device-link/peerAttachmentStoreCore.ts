@@ -172,6 +172,20 @@ export function createPeerAttachmentStore(
       if (entry.peer !== peer || expired(entry, r.op === 'cancel'))
         throw new Error('FILE_PEER_DENIED');
       check();
+      if (r.op === 'resume') {
+        if (r.size !== entry.size || r.sha256 !== entry.sha256 || entry.ticket !== r.ticket)
+          throw new Error('FILE_PEER_DENIED');
+        const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        try {
+          const stat = await handle.stat();
+          if (!stat.isFile() || stat.nlink !== 1 || stat.size > entry.size || (entry.complete && stat.size !== entry.size))
+            throw new Error('FILE_PEER_INTEGRITY');
+          deliver();
+          return { ticket: entry.ticket, offset: stat.size };
+        } finally {
+          await handle.close();
+        }
+      }
       if (r.op === 'cancel') {
         await fs.rm(file, { force: true });
         await fs.rm(manifest, { force: true });

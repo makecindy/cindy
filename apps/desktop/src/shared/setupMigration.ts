@@ -5,7 +5,17 @@ import type {
   SetupSnapshotSection,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from './dataOwnerPush';
+import type { DeviceLinkPeerLinksSnapshot } from './deviceLinkIpc';
 import type { GhostInstallConsentFacts } from './ghostInstallConsent';
+
+export function projectTransferPath(
+  snapshot: Pick<DeviceLinkPeerLinksSnapshot, 'agentNetRoutes' | 'links'>,
+  deviceId: string,
+) {
+  const route = snapshot.agentNetRoutes?.find((peer) => peer.deviceId === deviceId);
+  if (route?.path === 'direct' || route?.path === 'relay') return route.path;
+  return snapshot.links.find((peer) => peer.deviceId === deviceId && peer.open)?.path ?? null;
+}
 
 export const SETUP_MIGRATION_IPC = {
   SOURCES: 'setup-migration:sources',
@@ -190,6 +200,7 @@ export const BUILTIN_SECRET_NAMES: Readonly<Record<string, string>> = {
   'openai-images': 'OpenAI Images',
 };
 
+export const SETUP_USER_MEMORY_KEY = 'user-memory';
 export const SETUP_MIGRATION_SECRETS_KEY = 'secrets';
 
 export type SetupMigrationChecklistKind =
@@ -235,6 +246,7 @@ export interface SetupMigrationPlan {
   mcpServers: SetupMigrationMcpItem[];
   builtinTools: SetupMigrationBuiltinToolItem[];
   access: SetupMigrationAccessItem[];
+  userMemory?: { key: typeof SETUP_USER_MEMORY_KEY; state: 'ready' };
   secrets: SetupMigrationSecretsItem | null;
   sshHosts: SetupMigrationSshHostItem[];
   checklist: SetupMigrationChecklistItem[];

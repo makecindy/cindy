@@ -157,6 +157,7 @@ export function isSetupSnapshotWorthMigrating(snapshot: SetupSnapshot): boolean 
     || snapshot.mcpServers.length > 0
     || snapshot.sshHosts.length > 0
     || snapshot.hints.builtinKeys.length > 0
+    || snapshot.hints.userMemory === true
     || snapshot.hints.imChannels.length > 0
   );
 }
@@ -566,6 +567,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const planId = randomUUID();
     const plan = buildSetupPlan({
       planId,
+      canImportUserMemory: !deps.hostClient,
       now: deps.now(),
       platform: deps.platform,
       source: { deviceId, name: device.name },
@@ -893,6 +895,7 @@ export function planKeys(plan: SetupMigrationPlan): string[] {
     ...plan.mcpServers.map((item) => item.key),
     ...plan.builtinTools.map((item) => item.key),
     ...plan.access.map((item) => item.key),
+    ...(plan.userMemory ? [plan.userMemory.key] : []),
     ...(plan.secrets ? [plan.secrets.key] : []),
     ...plan.sshHosts.map((item) => item.key),
   ];

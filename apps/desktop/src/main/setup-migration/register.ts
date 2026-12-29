@@ -3,6 +3,7 @@ import {
   runSetupSkillWrite, setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
   setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from './setupLocalSkillPortsCore.js';
+import { collectSetupUserMemory, hasSetupUserMemory, importSetupUserMemory } from './setupUserMemoryCore.js';
 import { createSetupApplyFence } from './setupApplyWriterCore.js';
 import { createFileCallerCapture } from '../cindy-files/localFileActionsCore.js';
 import { createSetupMigrationActions } from './setupMigrationActionsCore.js';
@@ -655,6 +656,8 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
             throw error;
           }
         }),
+        importUserMemory: (entries, check) =>
+          importSetupUserMemory(options.getMaker().makerMemory, ownerScopedUserDataPath(), entries, check),
         createProvider: async (config, keys) => ((await createCustomProviderFromMain(config, keys)).ok ? 'done' : 'skipped'),
         createMcpServer: (config, token) => createCustomMcpServerForSetup(config, token),
         hasBuiltinKey: (id) => getProviderSecretStore().has(id as ProviderSecretId),
@@ -875,6 +878,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           sshHostCount = 0;
         }
         return {
+          ...(hasSetupUserMemory(ownerScopedUserDataPath()) ? { userMemory: true as const } : {}),
           builtinKeys,
           imChannels,
           sshHostCount,
@@ -922,6 +926,12 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     },
     sshKeyFingerprint: sshPublicKeyFingerprint,
     confirm: (prompt, timeoutMs) => confirmSetupTransfer(prompt, timeoutMs, options.getMainWindow()),
+    collectUserMemory: () => {
+      const owner = ownerKey();
+      return collectSetupUserMemory(ownerScopedUserDataPath(), () => {
+        if (!owner || ownerKey() !== owner) throw new Error('SETUP_SOURCE_UNAVAILABLE');
+      });
+    },
     collectSecrets: collectSetupSecrets,
     authorizeSsh: (request) => authorizeSetupSshKey(request.hosts, request.publicKey),
   });

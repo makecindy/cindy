@@ -7,6 +7,7 @@ export const SETUP_TRANSFER_TIMEOUT_MS = 5 * 60_000;
 export const SETUP_TRANSFER_CONFIRM_MS = 2 * 60_000;
 
 export const SETUP_TRANSFER_LIMITS = {
+  userMemory: 256,
   providers: 64,
   mcpServers: 100,
   builtinKeys: 16,
@@ -23,6 +24,7 @@ export interface SetupTransferPluginRef {
 }
 
 export interface SetupTransferSecretsRequest {
+  userMemory?: true;
   providers: string[];
   mcpServers: string[];
   builtinKeys: string[];
@@ -56,6 +58,7 @@ export type SetupTransferRequest =
     };
 
 export interface SetupTransferCaps {
+  userMemory?: true;
   setupTransfer: number;
 }
 
@@ -96,7 +99,16 @@ export interface SetupTransferSkillChunkPayload {
   dataBase64: string;
 }
 
+export interface SetupMemoryEntry {
+  type: 'user' | 'feedback' | 'reference' | 'project';
+  name: string;
+  title: string;
+  description: string;
+  body: string;
+}
+
 export interface SetupSecretBundle {
+  userMemory?: SetupMemoryEntry[];
   providers: Array<{
     id: string;
     config: Record<string, unknown>;
@@ -198,6 +210,7 @@ function parseSkillsRequest(value: unknown): string[] {
 function parseSecretsRequest(value: unknown): SetupTransferSecretsRequest {
   if (!isRecord(value)) throw new Error('SETUP_TRANSFER_INVALID');
   return {
+    ...(value.userMemory === true ? { userMemory: true as const } : {}),
     providers: idList(value.providers, SETUP_TRANSFER_LIMITS.providers),
     mcpServers: idList(value.mcpServers, SETUP_TRANSFER_LIMITS.mcpServers),
     builtinKeys: idList(value.builtinKeys, SETUP_TRANSFER_LIMITS.builtinKeys).filter((id) =>
@@ -314,9 +327,31 @@ export function parseSetupTransferSkillChunkPayload(value: unknown): SetupTransf
   return { skillName: value.skillName, chunkIndex, totalChunks, totalBytes, sha256, dataBase64 };
 }
 
+export function parseSetupMemoryEntries(value: unknown): SetupMemoryEntry[] {
+  if (!Array.isArray(value) || !value.length || value.length > SETUP_TRANSFER_LIMITS.userMemory) {
+    throw new Error('SETUP_TRANSFER_INVALID');
+  }
+  const seen = new Set<string>();
+  return value.map((entry): SetupMemoryEntry => {
+    if (!isRecord(entry)) throw new Error('SETUP_TRANSFER_INVALID');
+    const { type, name, title, description, body } = entry;
+    if ((type !== 'user' && type !== 'feedback' && type !== 'reference' && type !== 'project')
+      || typeof name !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(name)
+      || name === type || name.startsWith(type + '_') || name.startsWith(type + '-')
+      || typeof title !== 'string' || !title.trim() || title.length > 100 || /[\r\n]/.test(title)
+      || typeof description !== 'string' || !description.trim() || description.length > 200 || /[\r\n]/.test(description)
+      || typeof body !== 'string' || !body.length || body.length > 8192 || new TextEncoder().encode(body).length > 8192 || seen.has(type + ':' + name)) {
+      throw new Error('SETUP_TRANSFER_INVALID');
+    }
+    seen.add(type + ':' + name);
+    return { type, name, title, description, body };
+  });
+}
+
 export function parseSetupSecretBundle(value: unknown): SetupSecretBundle {
   if (!isRecord(value)) throw new Error('SETUP_TRANSFER_INVALID');
   return {
+    ...(value.userMemory !== undefined ? { userMemory: parseSetupMemoryEntries(value.userMemory) } : {}),
     providers: list(value.providers, SETUP_TRANSFER_LIMITS.providers, (item) => {
       if (!isRecord(item) || !isId(item.id) || !isRecord(item.config) || item.config.id !== item.id) return null;
       return { id: item.id, config: item.config, keys: stringMap(item.keys, 8, 64, 16_384) };

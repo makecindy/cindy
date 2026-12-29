@@ -9,7 +9,7 @@ import type { migrationNativeContext } from './migrationNativeContext.js';
 export type TranscriptRewrite = {
   context: ReturnType<typeof migrationNativeContext>;
   agent: 'cc' | 'codex';
-} | { agent: 'pi'; sessionId: string; cwd: string }
+} | { agent: 'pi'; sessionId?: string; cwd: string }
   | { agent: 'codex-provider'; modelProvider: string };
 
 const NEWLINE = Buffer.from('\n');
@@ -49,7 +49,7 @@ export class TranscriptLines extends Transform {
       try {
         const header = JSON.parse(bytes.toString('utf8'));
         if (header?.type === 'session') {
-          return Buffer.from(JSON.stringify({ ...header, id: this.rewrite.sessionId, cwd: this.rewrite.cwd }));
+          return Buffer.from(JSON.stringify({ ...header, id: this.rewrite.sessionId ?? header.id, cwd: this.rewrite.cwd }));
         }
       } catch { }
       return bytes;

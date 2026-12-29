@@ -113,6 +113,7 @@ export interface SetupSnapshotBuiltinOAuthProvider {
 }
 
 export interface SetupSnapshotHints {
+  userMemory?: true;
   builtinKeys: string[];
   imChannels: string[];
   sshHostCount: number;
@@ -205,6 +206,7 @@ export function parseSetupSnapshot(value: unknown): SetupSnapshot {
       keepAwake: accessRaw.keepAwake === true,
     },
     hints: {
+      ...(hintsRaw.userMemory === true ? { userMemory: true as const } : {}),
       builtinKeys: stringList(hintsRaw.builtinKeys, SETUP_SNAPSHOT_LIMITS.hints, 64),
       imChannels: stringList(hintsRaw.imChannels, SETUP_SNAPSHOT_LIMITS.hints, 64),
       sshHostCount: Math.max(0, Math.min(10_000, Math.floor(finiteNumber(hintsRaw.sshHostCount) ?? 0))),

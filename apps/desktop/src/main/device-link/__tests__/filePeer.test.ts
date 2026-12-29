@@ -839,6 +839,55 @@ describe('authorized file peer source', () => {
       setFilePeerStreamTransport(() => false);
     }
   });
+  it('samples direct and relay delivery on the existing session and resumes only the missing bytes', async () => {
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const checkpoint: import('@cindy/device-link').PeerUploadCheckpoint = {};
+    const offsets: number[] = [];
+    let pathKind: 'direct' | 'relay' = 'direct';
+    const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+      const req = args[0] as { action: string; request?: { op: string; offset: number } };
+      if (channel !== 'device-link:file-peer') throw Error('unexpected channel');
+      if (req.action !== 'attachment') return requestFilePeer('project-client', req, hostInvoke);
+      if (req.request?.op === 'begin') return { ok: true, result: { ticket } };
+      if (req.request?.op === 'resume') return { ok: true, result: { ticket, offset: 1024 * 1024 } };
+      if (req.request?.op === 'write') offsets.push(req.request.offset);
+      return { ok: true, result: {} };
+    };
+    const invoke = async (_peer: string, _channel: string, args: unknown[]) => ({
+      ok: true,
+      result: await requestFilePeer('project-client', args[0], hostInvoke),
+    });
+    const payload = Buffer.alloc(1024 * 1024 + 32, 3);
+    setFilePeerStreamTransport(
+      () => true,
+      () => pathKind,
+    );
+    try {
+      const upload = () =>
+        tryUploadPeerAttachment(
+          'project-host',
+          payload,
+          'application/octet-stream',
+          invoke,
+          () => {
+            pathKind = 'relay';
+          },
+          undefined,
+          'task-copy',
+          checkpoint,
+        );
+      expect(await upload()).toContain(ticket);
+      expect([...checkpoint.paths!]).toEqual(['direct', 'relay']);
+      expect(offsets).toEqual([0, 1024 * 1024]);
+      offsets.length = 0;
+      expect(await upload()).toContain(ticket);
+      expect(offsets).toEqual([1024 * 1024]);
+      expect(checkpoint.resumedBytes).toBe(1024 * 1024);
+      expect(mock.iceConfig).not.toHaveBeenCalled();
+    } finally {
+      setFilePeerStreamTransport(() => false);
+    }
+  });
   it('carries a download and an upload over the Agent-Net session instead of WebRTC, with the same checks', async () => {
     const big = Buffer.alloc(700 * 1024, 7);
     big.write('start', 0);
@@ -923,10 +972,8 @@ describe('authorized file peer source', () => {
       await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(pendingReads.length).toBe(expectedMaxInFlight);
-      if (rtt === 320) {
-        pendingReads.shift()!();
-        await vi.waitFor(() => expect(pendingReads.length).toBe(6));
-      }
+      pendingReads.shift()!();
+      await vi.waitFor(() => expect(pendingReads.length).toBe(6));
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       const received = await transfer;

@@ -535,6 +535,7 @@ export interface CompactSessionToolResultsResult {
 }
 
 export interface SessionImportShareSessionRow {
+  projectDir?: string;
   id: string;
   title: string;
   workingDir: string | null;
@@ -577,6 +578,7 @@ export interface SessionImportShareMessageRow {
 }
 
 export interface SessionImportShareArgs {
+  projectTail?: { sdk: string; count: number };
   taskImages?: import('../../worker/opHandlers/taskImageRefsCore.js').TaskImageRef[];
   session: SessionImportShareSessionRow;
   messages: SessionImportShareMessageRow[];

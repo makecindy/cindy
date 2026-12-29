@@ -311,7 +311,20 @@ test('resolves action-differentiated timeouts, validates identities, and enforce
   assert.equal(isValidTaskMigrationDeviceId('../bad'), false);
   assert.equal(isValidTaskMigrationDeviceId(''), false);
 
-  for (const action of ['receive', 'receipt', 'cancel-receive'] as const) {
+  const projectPeerActions = [
+    'project-offer', 'project-offers', 'project-confirm', 'project-finish',
+    'project-read', 'project-delta', 'project-release',
+  ] as const;
+  for (const action of projectPeerActions) {
+    assert.equal(isDeviceOnlyTaskMigrationAction(action), true);
+    assert.equal(isMutatingTaskMigrationAction(action), action !== 'project-read');
+  }
+  for (const action of ['project-batch', 'project-preview', 'project-apply', 'project-discard'] as const) {
+    assert.equal(isDeviceOnlyTaskMigrationAction(action), false);
+    assert.equal(isMutatingTaskMigrationAction(action), true);
+  }
+
+  for (const action of ['receive', 'receipt', 'cancel-receive', ...projectPeerActions] as const) {
     await assert.rejects(
       () => routeTaskCopy(
         { action },

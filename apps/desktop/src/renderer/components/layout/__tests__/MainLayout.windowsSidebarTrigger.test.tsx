@@ -127,8 +127,16 @@ vi.mock('@/features/remote-desktop/liveScreenRelay', () => ({
 vi.mock('@/features/scheduler/components/ScheduleSessionIndexOwner', () => ({ ScheduleSessionIndexOwner: () => null }));
 vi.mock('@/features/provider-share/ProviderShareGlobalHost', () => ({ ProviderShareGlobalHost: () => null }));
 vi.mock('@/features/relay-share/RelayShareGlobalHost', () => ({ RelayShareGlobalHost: () => null }));
+const startup = vi.hoisted(() => ({ guide: false, notice: false }));
 vi.mock('@/features/first-run-guide/firstRunGuideStore', () => ({
-  useFirstRunGuide: () => ({ open: false }),
+  useFirstRunGuide: () => ({ open: startup.guide }),
+}));
+vi.mock('@/features/first-run-guide/FirstRunGuide', async () => {
+  const { createPortal } = await import('react-dom');
+  return { FirstRunGuide: () => createPortal(<div role="dialog"><input aria-label="Guide step" /></div>, document.body) };
+});
+vi.mock('@/components/UpdateNoticeDialog', () => ({
+  UpdateNoticeDialog: ({ open }: { open: boolean }) => open ? <div role="alertdialog">Release notes</div> : null,
 }));
 vi.mock('@/features/cc-agent/useSessionBrowseHistory', () => ({
   useSessionBrowseHistory: () => ({
@@ -144,9 +152,9 @@ vi.mock('@/features/cc-agent/splitGroupStore', () => ({
 }));
 vi.mock('@/hooks/useUpdateNotice', () => ({
   useUpdateNotice: () => ({
-    open: false,
+    open: startup.notice,
     mode: 'auto',
-    releaseNotes: null,
+    releaseNotes: startup.notice ? [{ version: '1.2.0' }] : null,
     allVersions: emptyArray,
     loadVersion: vi.fn(),
     dismiss: vi.fn(),
@@ -364,12 +372,46 @@ async function mountDraftRoute(opts: {
 
 afterEach(() => {
   cleanup();
+  startup.guide = false;
+  startup.notice = false;
   _resetStore();
   _resetRsbWindowStateForTests();
   __resetRsbFractionMigrationForTests();
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it('gives release notes priority over home hints and preserves an in-progress guide', async () => {
+  installElectronApi('darwin');
+  function Home() {
+    const { onboardingSuspended } = useOutletContext<{ onboardingSuspended: boolean }>();
+    return onboardingSuspended ? null : <span>Home hint</span>;
+  }
+  const layout = () => (
+    <MemoryRouter initialEntries={['/cc-agent/new']}>
+      <Routes>
+        <Route element={<MainLayout />}>
+          <Route path="/cc-agent/new" element={<Home />} />
+        </Route>
+      </Routes>
+    </MemoryRouter>
+  );
+  startup.guide = true;
+  const view = render(layout());
+  const step = await screen.findByRole('textbox', { name: 'Guide step' });
+  fireEvent.change(step, { target: { value: 'second step' } });
+  startup.notice = true;
+  view.rerender(layout());
+  expect(await screen.findByRole('alertdialog')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('Home hint')).toBeNull();
+  startup.notice = false;
+  view.rerender(layout());
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(await screen.findByDisplayValue('second step')).toBe(step);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(screen.getByText('Home hint')).toBeTruthy();
 });
 
 it.each(['saved', 'rejected'] as const)('opens a persisted preview only after its queued URL update is %s', async (result) => {

@@ -16,10 +16,12 @@ import type {
 } from '../../../../shared/setupMigration';
 import { buildReviewGroups, SetupMigrationDialog } from '../SetupMigrationDialog';
 import { SetupMigrationHost } from '../SetupMigrationHost';
+import { HomeMigrationHint } from '../HomeMigrationHint';
 import { SetupMigrationSection } from '@/components/settings/SetupMigrationSection';
 import {
   clearSetupMigrationOfferBanner,
   closeSetupMigration,
+  getSetupMigrationState,
   openSetupMigration,
   showSetupMigrationOfferBanner,
   startSetupMigrationWalkthrough,
@@ -119,7 +121,7 @@ function installApi() {
     })),
     state: vi.fn(),
     reloadResume: vi.fn<(generation: number) => Promise<SetupMigrationReloadResume | null>>(async () => null),
-    dismiss: vi.fn(),
+    dismiss: vi.fn().mockResolvedValue({ lastRun: null }),
     firstRunGuide: vi.fn(async (): Promise<SetupMigrationFirstRunGuide> => ({
       show: true,
       migration: true,
@@ -150,6 +152,42 @@ async function openAndChooseSource() {
 }
 
 describe('SetupMigrationDialog', () => {
+  it('opens projects independently from settings, without requesting a transfer on selection', async () => {
+    const { setupMigration, deviceLink } = installApi();
+    const transport = vi.fn(async (device: string | null, request: { action: string }) => {
+      if (request.action !== 'caps') throw Error('unexpected transfer');
+      return { projectCopy: true, projectBatch: true, projects: device ? ['/old/project'] : [] };
+    });
+    Object.assign(deviceLink, { taskMigration: transport });
+    render(<SetupMigrationDialog />);
+    act(() => openSetupMigration());
+    const choose = await screen.findByRole('button', { name: 'setupMigration.projects.choose' });
+    expect(transport).not.toHaveBeenCalled();
+    fireEvent.click(choose);
+    await screen.findByRole('checkbox', { name: '/old/project' });
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'setupMigration.source.next' })).toBeNull();
+    expect(transport.mock.calls).toEqual([['d1', { action: 'caps' }], [null, { action: 'caps' }]]);
+    expect(setupMigration.preview).not.toHaveBeenCalled();
+    expect(setupMigration.apply).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.back' }));
+    await screen.findByRole('button', { name: 'setupMigration.source.next' });
+    expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('keeps the project picker usable after a settings read fails', async () => {
+    const { setupMigration, deviceLink } = installApi();
+    setupMigration.preview.mockRejectedValueOnce(new Error('SETUP_READ_FAILED'));
+    const transport = vi.fn(async () => ({ projectCopy: true, projects: ['/old/git'] }));
+    Object.assign(deviceLink, { taskMigration: transport });
+    render(<SetupMigrationDialog />);
+    await openAndChooseSource();
+    fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+    await screen.findByRole('checkbox', { name: '/old/git' });
+    expect(setupMigration.preview).toHaveBeenCalledTimes(1);
+    expect(setupMigration.apply).not.toHaveBeenCalled();
+  });
+
   it('confirms plugin permissions once, applies the selection and lists what is left', async () => {
     const { setupMigration, deviceLink } = installApi();
     render(<SetupMigrationDialog />);
@@ -319,8 +357,9 @@ it('stays quiet for a session restored at startup, while keeping the preferences
   expect(setupMigration.host.ready).toHaveBeenCalledTimes(2);
 });
 
-it('opens the get-started guide once after a sign-in, on the path Main decided', async () => {
+it('keeps the original introduction for a new account without another computer', async () => {
   const { setupMigration } = installApi();
+  setupMigration.firstRunGuide.mockResolvedValueOnce({ show: true, migration: false, legacyMigrated: false });
   vi.useFakeTimers();
   auth.current = signedOut;
   const view = render(<SetupMigrationHost />);
@@ -329,15 +368,117 @@ it('opens the get-started guide once after a sign-in, on the path Main decided',
   expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
   await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
   expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
-  expect(getFirstRunGuideState()).toMatchObject({ open: true, manual: false, migration: true, legacyMigrated: false });
+  expect(getFirstRunGuideState()).toMatchObject({ open: true, manual: false, migration: false, legacyMigrated: false });
   expect(screen.queryByRole('dialog')).toBeNull();
-  closeFirstRunGuide();
+  act(() => closeFirstRunGuide());
   auth.current = signedOut;
   view.rerender(<SetupMigrationHost />);
   auth.current = signedIn;
   view.rerender(<SetupMigrationHost />);
   await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
   expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('keeps migration off the release notes and opens the chooser only on request (ready=%s)', async (ready) => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  setupMigration.firstRunGuide.mockResolvedValueOnce({
+    show: true, migration: ready, hasOtherDesktops: true, legacyMigrated: false,
+    recommendedSource: ready ? {
+      deviceId: 'd1', name: 'Mac mini', platform: 'darwin', plugins: 1, skills: 0,
+      providers: 0, mcpServers: 0, sshHosts: 0, settings: 0,
+    } : null,
+  });
+  const home = (notice: boolean, ownerId = 'owner') => (
+    <>
+      <SetupMigrationHost />
+      <HomeMigrationHint ownerId={ownerId} suspended={notice} />
+      {notice && <div role="alertdialog"><button>Release notes</button></div>}
+    </>
+  );
+  auth.current = signedOut;
+  const view = render(home(true));
+  const confirm = screen.getByRole('button', { name: 'Release notes' });
+  confirm.focus();
+  auth.current = signedIn;
+  view.rerender(home(true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+  expect(document.activeElement).toBe(confirm);
+  expect(getFirstRunGuideState().open).toBe(false);
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
+  view.rerender(home(false, 'another-account'));
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+  expect(setupMigration.dismiss).not.toHaveBeenCalled();
+  view.rerender(home(false));
+  expect(screen.getByText('firstRunGuide.steps.migration')).toBeTruthy();
+  expect(getSetupMigrationState().open).toBe(false);
+  expect(setupMigration.sources).not.toHaveBeenCalled();
+  expect(setupMigration.preview).not.toHaveBeenCalled();
+  view.rerender(home(true));
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+  view.rerender(home(false));
+  if (ready) expect(setupMigration.dismiss).not.toHaveBeenCalled();
+  else expect(setupMigration.dismiss).toHaveBeenCalledExactlyOnceWith({ kind: 'pending-offer' });
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.steps.migration' }));
+  await screen.findByText('Mac mini');
+  expect(getSetupMigrationState()).toEqual({ open: true, session: expect.any(Number) });
+  expect(setupMigration.preview).not.toHaveBeenCalled();
+  expect(setupMigration.apply).not.toHaveBeenCalled();
+  act(() => closeSetupMigration());
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+});
+
+it.each(['switch', 'manual'] as const)('drops a delayed migration suggestion after a %s action', async (action) => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  let resolveGuide!: (guide: SetupMigrationFirstRunGuide) => void;
+  setupMigration.firstRunGuide.mockReturnValueOnce(new Promise((resolve) => { resolveGuide = resolve; }));
+  const home = () => <><SetupMigrationHost /><HomeMigrationHint ownerId="owner" /></>;
+  auth.current = signedOut;
+  const view = render(home());
+  auth.current = signedIn;
+  view.rerender(home());
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+  if (action === 'switch') {
+    auth.current = { ...signedIn, dataOwnerId: 'different-owner', dataOwnerGeneration: 4 };
+    view.rerender(home());
+  } else {
+    act(() => { openSetupMigration(); closeSetupMigration(); });
+  }
+  await act(async () => {
+    resolveGuide({ show: true, hasOtherDesktops: true, migration: false, legacyMigrated: false });
+  });
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+  expect(getFirstRunGuideState().open).toBe(false);
+  expect(getSetupMigrationState().open).toBe(false);
+  expect(setupMigration.dismiss).not.toHaveBeenCalled();
+  expect(setupMigration.preview).not.toHaveBeenCalled();
+});
+
+it('allows a fresh start without opening the assistant and does not remind on another login', async () => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  auth.current = signedOut;
+  const home = () => <><SetupMigrationHost /><HomeMigrationHint ownerId="owner" /></>;
+  const view = render(home());
+  auth.current = signedIn;
+  view.rerender(home());
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.close' }));
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+  auth.current = signedOut;
+  view.rerender(home());
+  auth.current = signedIn;
+  view.rerender(home());
+  await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+  expect(getFirstRunGuideState().open).toBe(false);
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+  expect(setupMigration.preview).not.toHaveBeenCalled();
+  expect(setupMigration.apply).not.toHaveBeenCalled();
 });
 
 it('preselects only on first load and never substitutes a source after refresh', async () => {
@@ -738,7 +879,7 @@ it('shows progress bar and countdown during transfer confirmation and clears cod
   await screen.findByText('setupMigration.done.finish');
 });
 
-it('resumes the first-run guide after a preference-apply page reload and surfaces deferred pendingMigrationOffer banner', async () => {
+it('resumes a requested guide after applying preferences and quietly delivers a deferred offer on the empty home page', async () => {
   const { setupMigration } = installApi();
   setupMigration.reloadResume.mockResolvedValueOnce({
     action: 'guide',
@@ -752,31 +893,24 @@ it('resumes the first-run guide after a preference-apply page reload and surface
   closeFirstRunGuide();
   vi.useFakeTimers();
   setupMigration.state.mockResolvedValue({ lastRun: null, pendingMigrationOffer: true });
-  setupMigration.firstRunGuide.mockResolvedValueOnce({
-    show: true,
-    migration: true,
-    legacyMigrated: false,
-    recommendedSource: {
-      deviceId: 'd1',
-      name: 'Mac mini',
-      platform: 'darwin',
-      plugins: 1,
-      skills: 0,
-      providers: 0,
-      mcpServers: 0,
-      sshHosts: 0,
-      settings: 0,
-    },
-  });
-  render(<SetupMigrationHost />);
+  const home = (suspended: boolean) => <><SetupMigrationHost /><HomeMigrationHint ownerId="owner" suspended={suspended} /></>;
+  const view = render(home(true));
   await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
-  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ pendingOnly: true });
-  expect(screen.getByText('firstRunGuide.offerBanner.ready')).toBeTruthy();
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledExactlyOnceWith({ pendingOnly: true });
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.queryByText('firstRunGuide.steps.migration')).toBeNull();
+  expect(setupMigration.dismiss).not.toHaveBeenCalled();
+  view.rerender(home(false));
+  expect(screen.getByText('firstRunGuide.steps.migration')).toBeTruthy();
+  expect(setupMigration.dismiss).toHaveBeenCalledExactlyOnceWith({ kind: 'pending-offer' });
+  expect(setupMigration.preview).not.toHaveBeenCalled();
+  expect(getSetupMigrationState().open).toBe(false);
   expect(getFirstRunGuideState().open).toBe(false);
 });
 
 it('degrades sign-in guide to a non-intrusive offer banner when the user is already typing', async () => {
   const { setupMigration } = installApi();
+  setupMigration.firstRunGuide.mockResolvedValueOnce({ show: true, migration: false, legacyMigrated: false });
   vi.useFakeTimers();
   auth.current = signedOut;
   const input = document.createElement('textarea');
@@ -800,11 +934,7 @@ it('hides SetupMigrationOfferBanner reactively when a dialog, guide, or walkthro
   installApi();
   render(<SetupMigrationHost />);
   act(() => {
-    showSetupMigrationOfferBanner({
-      kind: 'returning-offer',
-      persistent: false,
-      guide: { show: true, migration: false, legacyMigrated: false },
-    });
+    showSetupMigrationOfferBanner({ kind: 'guide', legacyMigrated: false });
   });
   expect(screen.getByText('firstRunGuide.offerBanner.generic')).toBeTruthy();
 
@@ -886,4 +1016,363 @@ it('skips listDevices when Device Link getState reports stopped', async () => {
   act(() => openSetupMigration());
   await screen.findByText('Mac mini');
   expect(deviceLink.listDevices).not.toHaveBeenCalled();
+});
+
+it('requires an explicit opt-in for account memory and accepts it as the only selection', async () => {
+  const { setupMigration } = installApi();
+  setupMigration.preview.mockResolvedValueOnce({
+    ...plan, plugins: [], settings: [], access: [], providers: [], checklist: [],
+    userMemory: { key: 'user-memory', state: 'ready' },
+  });
+  setupMigration.apply.mockResolvedValueOnce({
+    results: [{ key: 'user-memory', outcome: 'done' }], checklist: [], handledKeys: [],
+  });
+  render(<SetupMigrationDialog />);
+  await act(async () => { openSetupMigration(); });
+  const [source] = screen.getAllByRole('radio');
+  if (!(source as HTMLInputElement).checked) fireEvent.click(source);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.next' }));
+  });
+  const box = await screen.findByRole('checkbox', { name: 'setupMigration.review.userMemory' });
+  expect((box as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(box);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.review.start' }));
+  });
+  await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledWith({
+    planId: 'plan-1', keys: ['user-memory'], approvedPluginKeys: [],
+  }));
+  await screen.findByText('setupMigration.done.finish');
+});
+
+it('shows excluded tasks in preview and after copying the eligible ones', async () => {
+  const { deviceLink } = installApi();
+  const taskMigration = async (device: string | null, request: Record<string, unknown>) => {
+    if (request.action === 'caps') return { projectCopy: true, projects: device ? ['/one'] : [] };
+    return {
+      projectReport: {
+        source: '/one', destination: '/local', sessions: 4, restored: 1, unchanged: 0,
+        conflicts: [], skipped: [], omitted: { feishu: 2, companion: 1 }, complete: false,
+        token: request.action === 'project-preview' ? 'preview1' : undefined,
+      },
+    };
+  };
+  Object.assign(deviceLink, { taskMigration });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: '/one' }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.preview' }));
+  await screen.findByText('setupMigration.projects.reasons.feishu · 2');
+  expect(screen.getByText('setupMigration.projects.reasons.companion · 1')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.apply' }));
+  await screen.findByText('setupMigration.projects.incomplete');
+  expect(screen.getByText('setupMigration.projects.reasons.feishu · 2')).toBeTruthy();
+});
+
+it('compares selected projects, isolates failures, and applies only confirmed previews', async () => {
+  const { deviceLink, setupMigration } = installApi();
+  const transport = vi.fn(async (device: string | null, request: Record<string, unknown>) => {
+    if (request.action === 'caps')
+      return { projectCopy: true, projects: device ? ['/one', '/two', '/other'] : [] };
+    if (request.source === '/two') throw Error('MIGRATION_DIRECT_UNAVAILABLE');
+    return {
+      projectReport: {
+        source: '/one',
+        destination: '/local',
+        token: request.action === 'project-preview' ? 'preview1' : undefined,
+        conflicts: [],
+        skipped: [],
+        complete: request.action === 'project-apply',
+      },
+    };
+  });
+  Object.assign(deviceLink, { taskMigration: transport });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  for (const name of ['/one', '/two']) fireEvent.click(await screen.findByRole('checkbox', { name }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.preview' }));
+  await screen.findByText('setupMigration.projects.failed');
+  expect(
+    transport.mock.calls.filter(([, req]) => req.action === 'project-preview').map(([, req]) => req.source),
+  ).toEqual(['/one', '/two']);
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.apply' }));
+  await screen.findByText('setupMigration.projects.report');
+  expect(transport).toHaveBeenCalledWith(null, {
+    action: 'project-apply',
+    token: 'preview1',
+    resolution: 'keep',
+  });
+  expect(setupMigration.apply).not.toHaveBeenCalled();
+});
+
+it('does not transfer projects when the source has no project capability', async () => {
+  const { deviceLink } = installApi();
+  const transport = vi.fn(async () => ({ supported: true, projects: ['/private'] }));
+  Object.assign(deviceLink, { taskMigration: transport });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  await screen.findByText('setupMigration.projects.unavailable');
+  expect(screen.queryByText('/private')).toBeNull();
+  expect(transport).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['[PRECONDITION_FAILED] MIGRATION_ACCESS_REVOKED', 'accessRequired'],
+  ['MIGRATION_TARGET_INVALID', 'failed'],
+] as const)('does not offer to resume a preview after %s', async (reason, message) => {
+  const { deviceLink } = installApi();
+  const ids: string[] = [];
+  let rejectPreview!: (error: Error) => void;
+  Object.assign(deviceLink, {
+    taskMigration: async (device: string | null, request: { action: string; transferIds: string[] }) => {
+      if (request.action === 'caps')
+        return { projectCopy: true, projectBatch: true, projectResume: true, projects: device ? ['/a'] : [] };
+      if (request.action !== 'project-batch') return {};
+      ids.push(request.transferIds[0]);
+      if (ids.length === 1) return new Promise((_, reject) => { rejectPreview = reject; });
+      return { comparisons: [{ source: '/a', error: 'MIGRATION_ACCESS_REVOKED' }] };
+    },
+  });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: '/a' }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.preview' }));
+  await screen.findByText('setupMigration.projects.waiting');
+  expect(screen.queryByRole('button', { name: 'setupMigration.review.start' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'setupMigration.projects.apply' })).toBeNull();
+  expect(screen.queryByText('setupMigration.projects.previewReady')).toBeNull();
+  expect(screen.queryByText('setupMigration.projects.interrupted')).toBeNull();
+  await act(async () => rejectPreview(new Error(reason)));
+  await screen.findByText('setupMigration.projects.' + message);
+  expect(screen.queryByText('setupMigration.projects.resume')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.retry' }));
+  await screen.findByText('setupMigration.projects.accessRequired');
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBeTruthy();
+  expect(ids[1]).not.toBe(ids[0]);
+  expect(screen.queryByText('setupMigration.projects.resume')).toBeNull();
+});
+
+it('requests a single approval for selected projects and retries only failed comparisons', async () => {
+  const { deviceLink } = installApi();
+  const calls: unknown[] = [];
+  const transport = vi.fn(
+    async (device: string | null, request: { action: string; choices?: { source: string }[] }) => {
+      if (request.action === 'caps')
+        return {
+          projectCopy: true,
+          projectBatch: true,
+          projects: device ? ['/old/a', '/old/b', '/old/c'] : [],
+          projectPaths: ['a', 'b'].map((name) => ({ source: '/old/' + name, relative: [name] })),
+        };
+      if (request.action !== 'project-batch') return {};
+      calls.push(request.choices);
+      return {
+        comparisons: request.choices!.map(({ source }) =>
+          source === '/old/b' && calls.length === 1
+            ? { source, error: 'MIGRATION_DIRECT_UNAVAILABLE' }
+            : {
+                source,
+                report: {
+                  source,
+                  token: source,
+                  destination: source.replace('/old', '/new'),
+                  conflicts: [],
+                  skipped: [],
+                },
+              },
+        ),
+      };
+    },
+  );
+  Object.assign(deviceLink, { taskMigration: transport });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  for (const name of ['/old/a', '/old/b']) fireEvent.click(await screen.findByRole('checkbox', { name }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.preview' }));
+  await screen.findByText('setupMigration.projects.failed');
+  expect(calls).toEqual([
+    [
+      { source: '/old/a', target: 'auto' },
+      { source: '/old/b', target: 'auto' },
+    ],
+  ]);
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.retry' }));
+  await screen.findByText('→ /new/b');
+  expect(screen.getByText('→ /new/a')).toBeTruthy();
+  expect(calls[1]).toEqual([{ source: '/old/b', target: 'auto' }]);
+  expect(calls).toHaveLength(2);
+});
+
+it.each(['MIGRATION_TRANSFER_INTERRUPTED', '[PRECONDITION_FAILED] MIGRATION_TRANSFER_INTERRUPTED'])(
+  'keeps the preview for %s, skips an applied sibling and shows final measurements and context types', async interrupted => {
+  const { deviceLink } = installApi();
+  const calls: string[] = [];
+  translation.t = (key, values) => key + (values?.payload ? ' ' + values.payload + ' ' + values.saved : '');
+  const transport = vi.fn(async (device: string | null, request: { action: string; token?: string }) => {
+    const sources = ['/copy', '/resume'];
+    if (request.action === 'caps') return { projectCopy: true, projectBatch: true, projects: device ? sources : [] };
+    if (request.action === 'project-batch') return { comparisons: sources.map(source => ({
+      source, report: { source, token: source, destination: '/dest' + source,
+        transfer: { manifestOnly: true, paths: ['relay'] }, conflicts: [], skipped: [] },
+    })) };
+    if (request.action !== 'project-apply') throw Error('unexpected transfer');
+    calls.push(request.token!);
+    if (calls.length === 2) throw new Error(interrupted);
+    return { projectReport: {
+      source: request.token, destination: '/dest' + request.token, conflicts: [], skipped: [], complete: true,
+      verification: 'verified', sessionContext: { replay: 1, native: 2, remote: 1, models: ['Gemini'] },
+      transfer: { paths: ['direct'], payloadBytes: calls.length, avoidedBytes: 512 },
+      environment: { sourceCli: true, targetCli: false, configFiles: 2, mcpFiles: 1 },
+    } };
+  });
+  Object.assign(deviceLink, { taskMigration: transport });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  for (const name of ['/copy', '/resume']) fireEvent.click(await screen.findByRole('checkbox', { name }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.preview' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.apply' }));
+  await screen.findByText('setupMigration.projects.audit.interrupted');
+  expect(screen.getByText('setupMigration.projects.audit.bytes 1 B 512 B')).toBeTruthy();
+  expect(screen.queryByText('setupMigration.projects.report')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.audit.resume' }));
+  await screen.findByText('setupMigration.projects.audit.bytes 3 B 512 B');
+  expect(screen.getAllByText('setupMigration.projects.audit.environment')).toHaveLength(2);
+  expect(screen.getAllByText('setupMigration.projects.audit.replay')).toHaveLength(2);
+  expect(screen.getByText('setupMigration.projects.report')).toBeTruthy();
+  expect(calls).toEqual(['/copy', '/resume', '/resume']);
+});
+
+it('tracks the selected device route, resumes with the same ID and preserves transfer evidence in the report', async () => {
+  const { deviceLink } = installApi();
+  translation.t = (key, values) =>
+    key + (values?.path ? ' ' + values.path : values?.size ? ' ' + values.size : '');
+  const ids: string[] = [];
+  let update: ((snapshot: DeviceLinkPeerLinksSnapshot) => void) | undefined;
+  const snapshot = (path: 'direct' | 'relay') => ({
+    links: [],
+    relayRttMs: null,
+    agentNetRoutes: [
+      { deviceId: 'other', path: 'relay' as const, rttMs: 10 },
+      { deviceId: 'd1', path, rttMs: 4 },
+    ],
+  });
+  const report = { source: '/old/a', destination: '/new/a', conflicts: [], skipped: [] };
+  Object.assign(deviceLink, {
+    getPeerLinks: async () => snapshot('direct'),
+    onPeerLinksChanged: (handler: typeof update) => {
+      update = handler;
+      return () => {
+        update = undefined;
+      };
+    },
+    taskMigration: async (device: string | null, request: { action: string; transferIds?: string[] }) => {
+      if (request.action === 'caps')
+        return {
+          projectCopy: true,
+          projectBatch: true,
+          projectResume: true,
+          projects: device ? ['/old/a'] : [],
+        };
+      if (request.action === 'project-apply') return { projectReport: { ...report, complete: true } };
+      ids.push(request.transferIds![0]);
+      if (ids.length === 1) throw new Error('DEVICE_OFFLINE');
+      return {
+        comparisons: [
+          {
+            source: report.source,
+            report: {
+              ...report,
+              token: 'resume',
+              transfer: { paths: ['direct', 'relay'], resumedBytes: 1048576 },
+            },
+          },
+        ],
+      };
+    },
+  });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  await screen.findByText('setupMigration.projects.connection setupMigration.projects.direct');
+  fireEvent.click(screen.getByRole('checkbox', { name: '/old/a' }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.preview' }));
+  await screen.findByText('setupMigration.projects.interrupted');
+  act(() => update!(snapshot('relay')));
+  await screen.findByText('setupMigration.projects.connection setupMigration.projects.relay');
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.resume' }));
+  await screen.findByText('setupMigration.projects.resumed 1.0 MB');
+  expect(screen.getByText('setupMigration.projects.previewReady')).toBeTruthy();
+  expect(ids[0]).toMatch(/^[a-f0-9-]{36}$/);
+  expect(ids[1]).toBe(ids[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.apply' }));
+  await screen.findByText('setupMigration.projects.report');
+  expect(screen.queryByText('setupMigration.projects.previewReady')).toBeNull();
+  expect(
+    screen.getByText(
+      'setupMigration.projects.used setupMigration.projects.direct → setupMigration.projects.relay',
+    ),
+  ).toBeTruthy();
+  expect(screen.getByText('setupMigration.projects.resumed 1.0 MB')).toBeTruthy();
+});
+
+it.each([true,false])('copies by default and asks for source confirmation only on opt-in (%s)', async move => {
+  const {deviceLink}=installApi();
+  const report={source:'/old/a',destination:'/new/a',conflicts:[],skipped:[]};
+  const calls:unknown[]=[];
+  Object.assign(deviceLink,{taskMigration:async (device:string|null,request:{action:string})=>{
+    if (request.action==='caps') return {projectCopy:true,projectBatch:true,projects:device?['/old/a']:[]};
+    if(request.action==='project-batch') return {comparisons:[{source:report.source,report:{...report,canMove:true,token:'approved'}}]};
+    calls.push(request);
+    return {projectReport:{
+      ...report, complete: true, verification: 'verified', checkedEntries: 3, totalEntries: 3,
+      checkedSessions: 1, sessions: 1, workers: 0, matchedWorkers: 0, matchedNotes: 1, memory: 1,
+      gitHistory: { branches: 2, tags: 1, stash: 1, missing: 0 },
+      ...(move && { sourceFiles: 'kept', moveProblem: 'unconfirmed' }),
+    }};
+  }});
+  render(<SetupMigrationDialog/>);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button',{name:'setupMigration.projects.choose'}));
+  fireEvent.click(await screen.findByRole('checkbox',{name:'/old/a'}));
+  fireEvent.click(screen.getByRole('button',{name:'setupMigration.projects.preview'}));
+  const choice=await screen.findByRole('checkbox',{name:'setupMigration.projects.moveFiles'});
+  expect((choice as HTMLInputElement).checked).toBe(false);
+  if(move) fireEvent.click(choice);
+  fireEvent.click(screen.getByRole('button',{name:move?'setupMigration.projects.applyMove':'setupMigration.projects.apply'}));
+  await screen.findByText('setupMigration.projects.report');
+  expect(calls).toEqual([{action:'project-apply',token:'approved',resolution:'keep',...(move&&{moveFiles:true})}]);
+  expect(screen.getByText('setupMigration.projects.sourceFiles.kept')).toBeTruthy();
+  for (const key of ['verified', 'counts', 'git']) {
+    expect(screen.getByText('setupMigration.projects.integrity.' + key)).toBeTruthy();
+  }
+  expect(!!screen.queryByText('setupMigration.projects.integrity.unconfirmed')).toBe(move);
+});
+
+it.each([
+  ['MIGRATION_GIT_REQUIRED', 'gitRequired'],
+  ['MIGRATION_SOURCE_GIT_REQUIRED', 'sourceGitRequired'],
+])('identifies the computer without Git for %s', async (error, key) => {
+  const { deviceLink } = installApi();
+  Object.assign(deviceLink, {
+    taskMigration: async (device: string | null, request: { action: string }) =>
+      request.action === 'caps'
+        ? { projectCopy: true, projectBatch: true, projects: device ? ['/old/a'] : [] }
+        : { comparisons: [{ source: '/old/a', error }] },
+  });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.projects.choose' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: '/old/a' }));
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.projects.preview' }));
+  await screen.findByText('setupMigration.projects.' + key);
+  expect(screen.queryByText('setupMigration.projects.failed')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'setupMigration.projects.apply' })).toBeNull();
 });

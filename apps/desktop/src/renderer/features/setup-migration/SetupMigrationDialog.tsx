@@ -1,3 +1,4 @@
+import { ProjectMigrationPanel } from './ProjectMigrationPanel';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -174,7 +175,9 @@ function SetupMigrationDialogBody({
   const [retryError, setRetryError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ key: string; code: string; deadlineAt?: number } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const busy = phase === 'reading' || phase === 'running' || retryingFailed;
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const busy = projectBusy || phase === 'reading' || phase === 'running' || retryingFailed;
   const busyRef = useRef(false);
   busyRef.current = busy;
   const mountedRef = useRef(true);
@@ -604,12 +607,13 @@ function SetupMigrationDialogBody({
         ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
         : next;
       const readyKeys = new Set(defaultSelection(nextPlan));
+      if (nextPlan.userMemory) readyKeys.add(nextPlan.userMemory.key);
       const retryKeys = new Set([...failedKeys].filter((key) => readyKeys.has(key)));
       const retryingSecrets = retryKeys.has(SETUP_MIGRATION_SECRETS_KEY);
       if (retryingSecrets && filterEffectiveSecrets(nextPlan, retryKeys).length === 0) {
         retryKeys.delete(SETUP_MIGRATION_SECRETS_KEY);
       }
-      if (retryingSecrets || retryKeys.size === 0) {
+      if (retryingSecrets || (nextPlan.userMemory && retryKeys.has(nextPlan.userMemory.key)) || retryKeys.size === 0) {
         busyRef.current = false;
         setRetryingFailed(false);
         setPlan(nextPlan);
@@ -647,7 +651,8 @@ function SetupMigrationDialogBody({
     t('setupMigration.steps.review'),
     t('setupMigration.steps.apply'),
   ];
-  const stepIndex = phase === 'source' || phase === 'reading' ? 1 : phase === 'review' || phase === 'permissions' ? 2 : 3;
+  const choosingComputer = (phase === 'source' || phase === 'reading') && !projectsOpen;
+  const stepIndex = choosingComputer ? 1 : projectsOpen || phase === 'review' || phase === 'permissions' ? 2 : 3;
   const doneCount = results.filter((result) => result.outcome === 'done').length;
   const failed = results.filter((result) => result.outcome === 'failed');
   const settingsApplied = results.some((result) => result.key.startsWith('settings:') && result.outcome === 'done');
@@ -656,8 +661,8 @@ function SetupMigrationDialogBody({
 
   let body: ReactNode = null;
   if (phase === 'source') {
-    body = (
-      <div className="flex flex-col gap-3">
+    const computers = (
+      <fieldset disabled={projectBusy} className="flex min-w-0 flex-col gap-3">
         <div className="flex items-start justify-between gap-3">
           <p className="min-w-0 flex-1 text-13 leading-[1.5] text-[var(--confirm-desc)]">{t('setupMigration.source.description')}</p>
           {sources !== null && !sourcesFailed ? (
@@ -730,6 +735,21 @@ function SetupMigrationDialogBody({
             })}
           </ul>
         )}
+      </fieldset>
+    );
+    body = (
+      <div className="flex flex-col gap-3">
+        {projectsOpen ? <p className="break-words text-13 font-medium">{sourceName}</p> : computers}
+        {deviceId && canRead && typeof window.electronAPI.deviceLink?.taskMigration === 'function' && (
+          <ProjectMigrationPanel
+            key={deviceId}
+            deviceId={deviceId}
+            open={projectsOpen}
+            onOpen={setProjectsOpen}
+            onBusy={setProjectBusy}
+            dependencies={[]}
+          />
+        )}
       </div>
     );
   } else if (phase === 'reading') {
@@ -745,6 +765,18 @@ function SetupMigrationDialogBody({
         <p className="text-13 leading-[1.5] text-[var(--confirm-desc)]">
           {t('setupMigration.review.description', { name: sourceName })}
         </p>
+        <ProjectMigrationPanel
+          key={plan.source.deviceId}
+          deviceId={plan.source.deviceId}
+          open={projectsOpen}
+          onOpen={setProjectsOpen}
+          onBusy={setProjectBusy}
+          dependencies={plan.checklist.filter(item => [
+            'provider-key', 'provider-sign-in', 'provider-connection', 'local-mcp', 'mcp-token',
+            'im-channel', 'builtin-key', 'plugin-setup', 'local-model',
+          ].includes(item.kind))}
+        />
+        {!projectsOpen && <>
         {plan.unavailable.length > 0 ? (
           <p className="text-12 leading-[1.5] text-[var(--confirm-desc)]">
             {t('setupMigration.review.partialSections', {
@@ -861,6 +893,7 @@ function SetupMigrationDialogBody({
             </ul>
           </section>
         ) : null}
+        </>}
       </div>
     );
   } else if (phase === 'permissions') {
@@ -1036,7 +1069,9 @@ function SetupMigrationDialogBody({
   }
 
   const back =
-    phase === 'review'
+    projectsOpen
+      ? () => setProjectsOpen(false)
+      : phase === 'review'
       ? () => {
           setPlan(null);
           setPhase('source');
@@ -1107,6 +1142,7 @@ function SetupMigrationDialogBody({
           <div className="flex items-center justify-between px-4 pb-4 pt-3">
             <button
               type="button"
+              disabled={projectBusy}
               onClick={back ?? undefined}
               className={cn(
                 'text-13 font-medium text-[var(--text-secondary)] transition-opacity hover:opacity-80',
@@ -1118,27 +1154,27 @@ function SetupMigrationDialogBody({
             <div className="flex items-center gap-2.5">
               {phase !== 'done' ? (
                 <Button variant="secondary" size="lg" type="button" onClick={close} disabled={busy}>
-                  {t('setupMigration.cancel')}
+                  {t(projectsOpen ? 'titleBar.close' : 'setupMigration.cancel')}
                 </Button>
               ) : null}
-              {phase === 'source' || phase === 'reading' ? (
+              {choosingComputer ? (
                 <Button
                   variant="cta"
                   size="lg"
                   type="button"
                   loading={phase === 'reading'}
-                  disabled={!canRead || phase === 'reading'}
+                  disabled={!canRead || busy}
                   onClick={() => deviceId && read(deviceId)}
                 >
                   {t('setupMigration.source.next')}
                 </Button>
               ) : null}
-              {phase === 'review' ? (
+              {phase === 'review' && !projectsOpen ? (
                 <Button
                   variant="cta"
                   size="lg"
                   type="button"
-                  disabled={selectedCount === 0 && reviewChecklist.length === 0}
+                  disabled={projectBusy || (selectedCount === 0 && reviewChecklist.length === 0)}
                   onClick={startApply}
                 >
                   {selectedCount === 0
@@ -1343,6 +1379,15 @@ export function buildReviewGroups(
     meta: t(`setupMigration.review.access.${item.id}Hint`, { name: sourceDisplayName }),
   }));
   return [
+    ...(plan.userMemory ? [{
+      id: 'userMemory',
+      title: t('setupMigration.review.groups.userMemory'),
+      rows: [{
+        ...plan.userMemory,
+        title: t('setupMigration.review.userMemory'),
+        meta: t('setupMigration.review.userMemoryHint'),
+      }],
+    }] : []),
     { id: 'plugins', title: t('setupMigration.review.groups.plugins'), rows: plugins },
     { id: 'skills', title: t('setupMigration.review.groups.skills'), rows: skills },
     { id: 'settings', title: t('setupMigration.review.groups.settings'), rows: settings },
