@@ -10293,20 +10293,21 @@ describe('codex proxy host', () => {
       })}\n\n`);
     const injectedBody = Buffer.from(JSON.stringify({
       model: 'gpt-6.2',
+      conversation: { id: 'conv-injected' },
       input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] }],
     }));
     const strippedBody = Buffer.from(JSON.stringify({
       model: 'gpt-6.2',
       input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'USER_TURN' }] }],
     }));
-    const startSink = (reqId: number, body: Buffer, threadId: string) => {
+    const startSink = (reqId: number, body: Buffer, threadId: string, stagedKey = 'conversation:conv-injected') => {
       const sink = observer({
         reqId, method: 'POST', url: '/v1/responses', upstreamBase: 'https://example.test', status: 200,
         requestHeaders: { 'thread-id': threadId },
         responseHeaders: { 'content-type': 'text/event-stream' },
         requestBody: body,
       });
-      seededHistory.stage(reqId, 'PRODUCT_PROMPT', `conversation:conv-${reqId}`);
+      seededHistory.stage(reqId, 'PRODUCT_PROMPT', stagedKey);
       return sink;
     };
 
@@ -10314,7 +10315,7 @@ describe('codex proxy host', () => {
     sinkCreated?.onData?.(createdFrame('resp_created'));
     sinkCreated?.onData?.(paddedCompletedFrame('resp_created'));
     sinkCreated?.onEnd?.();
-    expect(seededHistory.hasConversationSeed('conversation:conv-61', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasConversationSeed('conversation:conv-injected', 'PRODUCT_PROMPT')).toBe(true);
     expect(seededHistory.hasResponseSeed('resp_created', 'PRODUCT_PROMPT')).toBe(true);
 
     mockState.logger.warn.mockClear();
@@ -10324,7 +10325,7 @@ describe('codex proxy host', () => {
     ));
     sinkRaw?.onEnd?.();
     expect(mockState.logger.warn).toHaveBeenCalledWith(expect.stringContaining('codex provider service tier observer skipped oversized response'));
-    expect(seededHistory.hasConversationSeed('conversation:conv-62', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasConversationSeed('conversation:conv-injected', 'PRODUCT_PROMPT')).toBe(true);
     expect(seededHistory.hasResponseSeed('resp_raw', 'PRODUCT_PROMPT')).toBe(true);
 
     const sinkFailed = startSink(63, injectedBody, 'thread-seed-63');
@@ -10332,13 +10333,13 @@ describe('codex proxy host', () => {
       'event: response.failed\ndata: {"type":"response.failed","response":{"error":{"code":"server_error"}},' + '"pad":"' + 'x'.repeat(2 * 1024 * 1024) + '"}\n\n',
     ));
     sinkFailed?.onEnd?.();
-    expect(seededHistory.hasConversationSeed('conversation:conv-63', 'PRODUCT_PROMPT')).toBe(false);
+    expect(seededHistory.hasResponseSeed('resp_failed', 'PRODUCT_PROMPT')).toBe(false);
 
-    const sinkStripped = startSink(64, strippedBody, 'thread-seed-64');
+    const sinkStripped = startSink(64, strippedBody, 'thread-seed-64', 'conversation:conv-stripped');
     sinkStripped?.onData?.(createdFrame('resp_stripped'));
     sinkStripped?.onData?.(paddedCompletedFrame('resp_stripped'));
     sinkStripped?.onEnd?.();
-    expect(seededHistory.hasConversationSeed('conversation:conv-64', 'PRODUCT_PROMPT')).toBe(false);
+    expect(seededHistory.hasConversationSeed('conversation:conv-stripped', 'PRODUCT_PROMPT')).toBe(false);
     expect(seededHistory.hasResponseSeed('resp_stripped', 'PRODUCT_PROMPT')).toBe(false);
 
     const sinkNested = startSink(65, injectedBody, 'thread-seed-65');
@@ -10349,6 +10350,7 @@ describe('codex proxy host', () => {
     sinkNested?.onEnd?.();
     expect(seededHistory.hasResponseSeed('resp_nested', 'PRODUCT_PROMPT')).toBe(true);
     expect(seededHistory.hasResponseSeed('msg_output', 'PRODUCT_PROMPT')).toBe(false);
+    expect(seededHistory.hasConversationSeed('conversation:conv-injected', 'PRODUCT_PROMPT')).toBe(true);
   });
 
   it('clears registered prompts and disposes proxy handle on dispose', async () => {

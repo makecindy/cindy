@@ -63,43 +63,64 @@ function isDeveloperTextPart(part: unknown): part is { text: string } {
     || part.type === 'output_text';
 }
 
+function itemTextCarriesInstructions(
+  item: Record<string, unknown>,
+  productInstructions: string,
+  textPartSeparator?: '' | '\n\n',
+): boolean {
+  if (typeof item.content === 'string') {
+    if (textPartSeparator === '\n\n' && !item.content.trim()) return false;
+    return item.content.includes(productInstructions);
+  }
+  if (!Array.isArray(item.content)) return false;
+  const textParts: string[] = [];
+  for (const part of item.content) {
+    let text: string;
+    if (isDeveloperTextPart(part)) {
+      text = part.text;
+    } else if (textPartSeparator !== undefined && isPlainObject(part)
+      && part.type === 'refusal' && typeof part.refusal === 'string') {
+      text = part.refusal;
+    } else {
+      continue;
+    }
+    if (textPartSeparator === '\n\n' && !text.trim()) continue;
+    if (text.includes(productInstructions)) return true;
+    textParts.push(text);
+  }
+  if (textParts.length < 2) return false;
+  if (textPartSeparator !== undefined) {
+    return textParts.join(textPartSeparator).includes(productInstructions);
+  }
+  return textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions);
+}
+
+function inputHasInstructionsInRoles(
+  body: unknown,
+  productInstructions: string,
+  roles: readonly ('developer' | 'system')[],
+  textPartSeparator?: '' | '\n\n',
+): boolean {
+  if (!productInstructions || !isPlainObject(body) || !Array.isArray(body.input)) return false;
+  for (const item of body.input) {
+    if (!isPlainObject(item)) continue;
+    if (item.role !== 'developer' && item.role !== 'system') continue;
+    if (!roles.includes(item.role)) continue;
+    if (itemTextCarriesInstructions(item, productInstructions, textPartSeparator)) return true;
+  }
+  return false;
+}
+
 export function inputHasDeveloperInstructions(
   body: unknown,
   productInstructions: string,
   textPartSeparator?: '' | '\n\n',
 ): boolean {
-  if (!productInstructions || !isPlainObject(body) || !Array.isArray(body.input)) return false;
-  for (const item of body.input) {
-    if (!isPlainObject(item) || item.role !== 'developer') continue;
-    if (typeof item.content === 'string') {
-      if (textPartSeparator === '\n\n' && !item.content.trim()) continue;
-      if (item.content.includes(productInstructions)) return true;
-      continue;
-    }
-    if (!Array.isArray(item.content)) continue;
-    const textParts: string[] = [];
-    for (const part of item.content) {
-      let text: string;
-      if (isDeveloperTextPart(part)) {
-        text = part.text;
-      } else if (textPartSeparator !== undefined && isPlainObject(part)
-        && part.type === 'refusal' && typeof part.refusal === 'string') {
-        text = part.refusal;
-      } else {
-        continue;
-      }
-      if (textPartSeparator === '\n\n' && !text.trim()) continue;
-      if (text.includes(productInstructions)) return true;
-      textParts.push(text);
-    }
-    if (textParts.length < 2) continue;
-    if (textPartSeparator !== undefined) {
-      if (textParts.join(textPartSeparator).includes(productInstructions)) return true;
-    } else if (textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions)) {
-      return true;
-    }
-  }
-  return false;
+  return inputHasInstructionsInRoles(body, productInstructions, ['developer'], textPartSeparator);
+}
+
+function inputHasDeveloperOrSystemInstructions(body: unknown, productInstructions: string): boolean {
+  return inputHasInstructionsInRoles(body, productInstructions, ['developer', 'system']);
 }
 
 function instructionsText(body: unknown): string {
@@ -174,10 +195,13 @@ export function createInstructionsSeededHistory(): InstructionsSeededHistory {
       if (!seed) return;
       pending.delete(reqId);
       if (!isPlainObject(dispatchedBody)) return;
-      const dispatchedKeepsInstructions = inputHasDeveloperInstructions(dispatchedBody, seed.productInstructions);
+      const dispatchedKeepsInstructions = inputHasDeveloperOrSystemInstructions(dispatchedBody, seed.productInstructions);
       const referencesSeededHistory = historyWasSeeded(history, dispatchedBody, seed.productInstructions);
       if (!dispatchedKeepsInstructions && !referencesSeededHistory) return;
-      commitSeed(seed, responseId);
+      commitSeed(
+        { productInstructions: seed.productInstructions, conversationKey: conversationHistoryKey(dispatchedBody) },
+        responseId,
+      );
     },
     discard(reqId) {
       pending.delete(reqId);

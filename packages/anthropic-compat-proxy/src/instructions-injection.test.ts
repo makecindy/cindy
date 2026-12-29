@@ -467,6 +467,66 @@ describe('instructions injection transform', () => {
     expect(transform(continuation, { ...ctx({ 'thread-id': 'thread-1' }), reqId: 2 })).toBeNull();
   });
 
+  it('acceptVerified commits the conversation key from the dispatched body', () => {
+    const seededHistory = createInstructionsSeededHistory();
+    seededHistory.stage(1, 'PRODUCT_PROMPT', 'conversation:conv_staged');
+    seededHistory.acceptVerified(1, 'resp_dispatched', {
+      instructions: 'BASE',
+      conversation: { id: 'conv_dispatched' },
+      input: [
+        developerMessage('PRODUCT_PROMPT'),
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    });
+    expect(seededHistory.hasConversationSeed('conversation:conv_dispatched', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasConversationSeed('conversation:conv_staged', 'PRODUCT_PROMPT')).toBe(false);
+    expect(seededHistory.hasResponseSeed('resp_dispatched', 'PRODUCT_PROMPT')).toBe(true);
+  });
+
+  it('acceptVerified commits no conversation key when the rewrite removed it', () => {
+    const seededHistory = createInstructionsSeededHistory();
+    seededHistory.stage(1, 'PRODUCT_PROMPT', 'conversation:conv_staged');
+    seededHistory.acceptVerified(1, 'resp_noconv', {
+      instructions: 'BASE',
+      input: [
+        developerMessage('PRODUCT_PROMPT'),
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    });
+    expect(seededHistory.hasConversationSeed('conversation:conv_staged', 'PRODUCT_PROMPT')).toBe(false);
+    expect(seededHistory.hasResponseSeed('resp_noconv', 'PRODUCT_PROMPT')).toBe(true);
+  });
+
+  it('accepts verified seeds when a provider normalized the developer message to system', () => {
+    const seededHistory = createInstructionsSeededHistory();
+    seededHistory.stage(1, 'PRODUCT_PROMPT', 'conversation:conv_system');
+    seededHistory.acceptVerified(1, 'resp_system', {
+      instructions: 'BASE',
+      conversation: 'conv_system',
+      input: [
+        { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    });
+    expect(seededHistory.hasResponseSeed('resp_system', 'PRODUCT_PROMPT')).toBe(true);
+    expect(seededHistory.hasConversationSeed('conversation:conv_system', 'PRODUCT_PROMPT')).toBe(true);
+  });
+
+  it('rejects verified seeds when only system messages without the product prompt remain', () => {
+    const seededHistory = createInstructionsSeededHistory();
+    seededHistory.stage(1, 'PRODUCT_PROMPT', 'conversation:conv_stripped');
+    seededHistory.acceptVerified(1, 'resp_stripped', {
+      instructions: 'BASE',
+      conversation: 'conv_stripped',
+      input: [
+        { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'unrelated' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    });
+    expect(seededHistory.hasResponseSeed('resp_stripped', 'PRODUCT_PROMPT')).toBe(false);
+    expect(seededHistory.hasConversationSeed('conversation:conv_stripped', 'PRODUCT_PROMPT')).toBe(false);
+  });
+
   it('does not treat top-level instructions as seeded linked history', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const transform = createInstructionsInjectionTransform({ registry });
