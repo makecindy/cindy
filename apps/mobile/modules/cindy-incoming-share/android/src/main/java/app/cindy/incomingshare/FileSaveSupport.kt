@@ -1,5 +1,8 @@
 package app.cindy.incomingshare
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.DocumentsContract
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -32,6 +35,11 @@ internal object FileSaveSupport {
       throw IllegalArgumentException("Source file must be inside the share cache")
     }
     return file
+  }
+
+  fun deleteCreatedDocument(resolver: ContentResolver, uri: Uri) {
+    runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+      .recoverCatching { resolver.delete(uri, null, null) }
   }
 
   fun copy(input: InputStream, output: OutputStream): Long {

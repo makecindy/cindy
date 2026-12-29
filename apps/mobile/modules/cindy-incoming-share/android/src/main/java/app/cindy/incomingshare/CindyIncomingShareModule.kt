@@ -15,6 +15,7 @@ import expo.modules.kotlin.exception.CodedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -170,6 +171,7 @@ class CindyIncomingShareModule : Module() {
         return@OnActivityResult
       }
       saveScope.launch {
+        var saved = false
         try {
           val output = context.contentResolver.openOutputStream(target, "w")
             ?: throw IOException("Unable to open the selected destination")
@@ -180,12 +182,19 @@ class CindyIncomingShareModule : Module() {
               if (copied != expected) throw IOException("Source file changed while saving")
             }
           }
+          saved = true
           withContext(Dispatchers.Main) { pending.promise.resolve("saved") }
         } catch (error: CancellationException) {
           throw error
         } catch (error: Exception) {
           withContext(Dispatchers.Main) {
             pending.promise.reject("ERR_FILE_SAVE_FAILED", "Unable to save the file", error)
+          }
+        } finally {
+          if (!saved) {
+            withContext(NonCancellable) {
+              FileSaveSupport.deleteCreatedDocument(context.contentResolver, target)
+            }
           }
         }
       }
