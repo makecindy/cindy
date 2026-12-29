@@ -22319,6 +22319,7 @@
       "hostOffline": "Perangkat jarak jauh offline, sinkronisasi belum bisa dilakukan",
       "degraded": "Koneksi ke perangkat jarak jauh tidak stabil, mencoba ulang otomatis…",
       "actionsUnavailable": "Perangkat jarak jauh tidak tersedia. Sambungkan lagi sebelum mengubah tugas ini.",
+      "stopNotDelivered": "Permintaan berhenti tidak terkirim ke perangkat jarak jauh. Tugas ini mungkin masih berjalan.",
       "resync": "Sinkronkan ulang",
       "loading": "Memuat tugas…",
       "syncing": "Menyinkronkan tugas…",

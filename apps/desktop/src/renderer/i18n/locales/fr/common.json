@@ -22633,6 +22633,7 @@
       "hostOffline": "L'appareil distant est hors ligne ; synchronisation impossible pour le moment",
       "degraded": "La connexion à l'appareil distant est instable : nouvelle tentative automatique…",
       "actionsUnavailable": "L'appareil distant n'est pas disponible. Reconnectez-le avant de modifier cette tâche.",
+      "stopNotDelivered": "Impossible d’envoyer l’arrêt à l’appareil distant. Cette tâche est peut-être encore en cours d’exécution.",
       "resync": "Resynchroniser",
       "loading": "Chargement de la tâche…",
       "syncing": "Synchronisation de la tâche…",

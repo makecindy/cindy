@@ -22633,6 +22633,7 @@
       "hostOffline": "El dispositivo remoto está desconectado; no se puede sincronizar ahora",
       "degraded": "La conexión con el dispositivo remoto es inestable. Reintentando automáticamente…",
       "actionsUnavailable": "El dispositivo remoto no está disponible. Vuelve a conectarlo antes de modificar esta tarea.",
+      "stopNotDelivered": "No se pudo enviar la detención al dispositivo remoto. Es posible que esta tarea siga ejecutándose.",
       "resync": "Resincronizar",
       "loading": "Cargando tarea…",
       "syncing": "Sincronizando tarea…",

@@ -22372,6 +22372,7 @@
       "hostOffline": "The remote device is offline; can't sync right now",
       "degraded": "Connection to the remote device is unstable — retrying automatically…",
       "actionsUnavailable": "The remote device is unavailable. Reconnect it before changing this session.",
+      "stopNotDelivered": "Couldn’t send stop to the remote device. The session may still be running.",
       "resync": "Resync",
       "loading": "Loading session…",
       "syncing": "Syncing session…",
