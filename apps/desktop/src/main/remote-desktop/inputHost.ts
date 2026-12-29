@@ -625,12 +625,20 @@ export class DesktopInputHost {
                 if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
               }
               if (currentLockState !== 'unlocked') {
-                log.warn('Windows lock-screen input needs the system service', {
-                  path: 'service',
-                  lockState: currentLockState,
-                  failure,
-                });
-                throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+                const locked = currentLockState === 'locked';
+                log.warn(
+                  locked
+                    ? 'Windows lock-screen input needs the system service'
+                    : 'Windows input lock state unavailable',
+                  {
+                    path: 'service',
+                    lockState: currentLockState,
+                    failure,
+                  },
+                );
+                throw new Error(
+                  locked ? 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED' : 'DESKTOP_INPUT_UNAVAILABLE',
+                );
               }
               log.warn('Windows system input service unavailable', {
                 path: 'service',

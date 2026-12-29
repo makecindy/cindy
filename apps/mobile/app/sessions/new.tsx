@@ -364,6 +364,7 @@ import {
   resolveStartedDowngradeOrCommit,
   resolveSubmitGuardCatalog,
   resolveWorkspaceForDeviceSwitch,
+  isExpandedModelGroupId,
   sanitizeCustomModelGroupId,
   validateNewSessionDraft,
   type SubmitGuardCatalog,
@@ -1696,6 +1697,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     modelGroupRestoreDeviceRef.current = selectedDeviceId;
     const saved = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
     if (!saved || isSharedTaskPeer(selectedDeviceId)) return;
+    if (isExpandedModelGroupId(saved.id)) {
+      setAttachedSourceRouteChoice({ controlledDeviceId: selectedDeviceId, id: saved.id });
+      setPinnedSourceDeviceId(null);
+      return;
+    }
     const targetAgent = newSessionPreferences?.agentKind ?? draft.agentKind;
     if (
       newSessionPreferences?.pluginEngineByDevice?.[selectedDeviceId]
@@ -3026,7 +3032,24 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     hostModelGroupSyncKeyRef.current = syncKey;
     if (syncKey === null || syncKey === previousKey || hostLiveModelGroup.locallyApplied) return;
     const liveSelection = hostLiveModelGroup.selection;
-    if (liveSelection) {
+    if (liveSelection && isExpandedModelGroupId(liveSelection.id)) {
+      setAttachedSourceRouteChoice({ controlledDeviceId: selectedDeviceId, id: liveSelection.id });
+      setPinnedSourceDeviceId(null);
+      setModelGroupChoice((current) => (
+        current && current.controlledDeviceId === selectedDeviceId && (current.restored || hostLiveModelGroup.pushed)
+          ? null
+          : current
+      ));
+      const stored = newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId];
+      if (!stored || stored.id !== liveSelection.id) {
+        persistModelPreferences({
+          modelGroupForDevice: {
+            deviceId: selectedDeviceId,
+            selection: { id: liveSelection.id },
+          },
+        });
+      }
+    } else if (liveSelection) {
       setPluginEngineChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
       setRemoteAgentChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
       setAttachedSourceRouteChoice(null);
@@ -3074,6 +3097,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           ? null
           : current
       ));
+      if (hostLiveModelGroup.pushed) {
+        setAttachedSourceRouteChoice((current) => (
+          current && current.controlledDeviceId === selectedDeviceId ? null : current
+        ));
+      }
       if (newSessionPreferences?.modelGroupByDevice?.[selectedDeviceId]) {
         persistModelPreferences({
           modelGroupForDevice: { deviceId: selectedDeviceId, selection: null },
@@ -3351,7 +3379,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (!selectedDeviceId) return;
     setAttachedSourceRouteChoice(routeId ? { controlledDeviceId: selectedDeviceId, id: routeId } : null);
     setPinnedSourceDeviceId(routeId ? null : selectedDeviceId);
-  }, [selectedDeviceId]);
+    if (!isSharedTaskPeer(selectedDeviceId) && routeId && isExpandedModelGroupId(routeId)) {
+      persistModelPreferences({
+        modelGroupForDevice: {
+          deviceId: selectedDeviceId,
+          selection: { id: routeId },
+        },
+      });
+      writeHostModelGroupChoice(routeId);
+    }
+  }, [persistModelPreferences, selectedDeviceId, writeHostModelGroupChoice]);
   const draftModelGroupExtra = useMemo(() => ({
     quickEffort: draftModelGroupQuickEffort,
     rowEffort: draftModelGroupRowEffort,

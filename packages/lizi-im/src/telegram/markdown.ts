@@ -286,21 +286,30 @@ function renderInline(text: string): string {
   return rendered + renderInlineText(text.slice(last));
 }
 
+function applyInlineEmphasis(text: string): string {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/__([^_]+)__/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\n]+)\*(?=[^*\w]|$)/g, '$1<i>$2</i>')
+    .replace(/~~([^~]+)~~/g, '<s>$1</s>');
+}
+
 function renderInlineText(text: string): string {
+  const links: string[] = [];
   let out = escapeHtml(text);
   out = out.replace(
     /(!?)\[([^\]]{0,512})\]\((?:&lt;(https?:\/\/(?:(?!&[lg]t;)\S){1,2048})&gt;|(https?:\/\/[^)\s]{1,2048}))\)/gi,
     (match, image: string, label: string, angled?: string, bare?: string) => {
       const url = angled ?? bare;
       if (!url || (!image && !label)) return match;
-      return `<a href="${url.replace(/"/g, '&quot;')}">${label || url}</a>`;
+      const index = links.length;
+      const renderedLabel = label ? applyInlineEmphasis(label) : url;
+      links.push(`<a href="${url.replace(/"/g, '&quot;')}">${renderedLabel}</a>`);
+      return `<a:${index}>`;
     },
   );
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  out = out.replace(/__([^_]+)__/g, '<b>$1</b>');
-  out = out.replace(/(^|[^*\w])\*([^*\n]+)\*(?=[^*\w]|$)/g, '$1<i>$2</i>');
-  out = out.replace(/~~([^~]+)~~/g, '<s>$1</s>');
-  return out;
+  out = applyInlineEmphasis(out);
+  return out.replace(/<a:(\d+)>/g, (_, index: string) => links[Number(index)] ?? '');
 }
 
 function extractImageTokens(

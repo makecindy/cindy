@@ -3908,7 +3908,10 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
       for (const listener of remoteBotChangedListeners) listener(env.src, push.channel, push.payload);
     }
   }
-  const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown } } | null)?.patch;
+  const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown; title?: unknown } } | null)?.patch;
+  if (push.channel === 'local-db:sessions:patched' && typeof patch?.title === 'string') {
+    for (const listener of remoteBotChangedListeners) listener(env.src, push.channel, push.payload);
+  }
   if (historyView && push.channel === 'local-db:sessions:patched'
     && (patch?.status === 'deleted' || patch?.status === 'archived')) {
     historyView.setActive(false);

@@ -462,10 +462,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         const request = navigationReady() && beginPendingOpen({ kind: 'task', id: thread.sessionId, deviceId });
         if (!request) return;
         Keyboard.dismiss();
-        request.go(() => {
-          remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
-          return push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId));
-        });
+        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+        request.go(() => push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId)));
       },
     },
     onOpenTask,
