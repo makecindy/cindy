@@ -336,6 +336,30 @@ export function normalizeInitializeResult(raw: unknown): AcpInitializeResult {
   };
 }
 
+export interface AcpNativeSessionInfo {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  updatedAt?: number;
+}
+
+export function normalizeSessionListResult(raw: unknown): { sessions: AcpNativeSessionInfo[]; nextCursor?: string } {
+  const result = asRecord(raw);
+  const nextCursor = asNonEmptyString(result.nextCursor);
+  return {
+    sessions: (Array.isArray(result.sessions) ? result.sessions : []).flatMap((entry) => {
+      const session = asRecord(entry);
+      const sessionId = asNonEmptyString(session.sessionId);
+      const cwd = asNonEmptyString(session.cwd);
+      if (!sessionId || !cwd) return [];
+      const title = asNonEmptyString(session.title)?.trim();
+      const updatedAt = typeof session.updatedAt === 'string' ? Date.parse(session.updatedAt) : NaN;
+      return [{ sessionId, cwd, ...(title ? { title } : {}), ...(Number.isFinite(updatedAt) ? { updatedAt } : {}) }];
+    }),
+    ...(nextCursor ? { nextCursor } : {}),
+  };
+}
+
 function normalizeSelectOption(raw: unknown, group?: string): AcpConfigSelectOption | null {
   const option = asRecord(raw);
   const value = asNonEmptyString(option.value);
