@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   accessRevoked: null as any,
   controlTarget: null as any,
   ownership: null as any,
+  responsiveness: null as any,
 }));
 vi.mock('../companionCloudStore', () => ({
   useCompanionCloud: () => ({ enabled: h.cloudEnabled, actors: h.actors }),
@@ -40,12 +41,14 @@ import {
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
 } from '@cindy/maker-shared/botGroupChat';
-import { parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkError, parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { parseRemoteBots, remoteBotKey, isRemoteBotUnread } from '../remoteBotRoster';
 import { setDataOwnerGeneration, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus, subscribeBotReadState } from '../botReadState';
 import { botReadStateFixture } from './botReadStateFixture';
+import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
+import { createResponsivenessTracker } from '../../../../main/device-link/responsivenessTracker';
 let reads: ReturnType<typeof botReadStateFixture>;
 let stopReads: () => void;
 const host = (deviceId: string, online = true, extra: Record<string, unknown> = {}) => ({
@@ -129,6 +132,10 @@ beforeEach(async () => {
       },
       onOwnershipChanged: (fn: any) => {
         h.ownership = fn;
+        return () => {};
+      },
+      onResponsivenessChanged: (fn: any) => {
+        h.responsiveness = fn;
         return () => {};
       },
     },
@@ -1527,4 +1534,566 @@ it('defers TTL cooldown wake to an already-queued notification debounce timer wi
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe.each([
+  { spread: 'shortest', random: 0, delays: [3_500, 7_000], nextWait: 10_500 },
+  { spread: 'longest', random: 1, delays: [5_000, 10_000], nextWait: 15_000 },
+])('recovery after a transient remote roster failure with the $spread delays', ({ random, delays, nextWait }) => {
+  const TEAMMATES = 'teammates';
+  const GROUPS = BOT_GROUP_REMOTE_COLLECTION_ID;
+  const timeout = () => new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms after first socket write");
+  const groupCollection = () => ({
+    collectionId: GROUPS,
+    items: [{
+      ref: { collectionId: GROUPS, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'group' },
+      display: { title: 'Group' },
+      links: [{ rel: BOT_GROUP_ASSISTANT_SESSION_LINK_REL, target: { kind: 'session', sessionId: 'group-task' } }],
+    }],
+  });
+  const healthy = (collectionId: string) => (collectionId === GROUPS ? groupCollection() : collection());
+  const listCalls = (collectionId: string) => h.invoke.mock.calls.filter(([, channel, args]) =>
+    channel === REMOTE_RESOURCE_LIST_CHANNEL && args[0].collectionId === collectionId).length;
+  const calls = () => ({ teammates: listCalls(TEAMMATES), groups: listCalls(GROUPS) });
+  const onList = (reply: (collectionId: string) => Promise<unknown>) => h.invoke.mockImplementation(
+    async (_device, channel, args) => channel === REMOTE_RESOURCE_LIST_CHANNEL
+      ? reply(args[0].collectionId) : { ok: true, delegations: [] },
+  );
+  const changed = (collectionId: string) => h.push({
+    deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId },
+  });
+  const pushBoth = () => act(() => { changed(TEAMMATES); changed(GROUPS); });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const mount = () => renderHook(() => {
+    useRemoteGroupAssistantSessionSync();
+    return { bots: useRoster(), groups: useRemoteGroupAssistantSessionKeys() };
+  });
+
+  beforeEach(() => {
+    __resetRemoteGroupAssistantSessionsForTests();
+    h.devices = [host('a')];
+    const pushListeners = new Set<(push: unknown) => void>();
+    (window.electronAPI.deviceLink as any).onRemotePush = (fn: (push: unknown) => void) => {
+      pushListeners.add(fn);
+      return () => { pushListeners.delete(fn); };
+    };
+    h.push = (push: unknown) => pushListeners.forEach(fn => fn(push));
+    const responsivenessListeners = new Set<(event: unknown) => void>();
+    (window.electronAPI.deviceLink as any).onResponsivenessChanged = (fn: (event: unknown) => void) => {
+      responsivenessListeners.add(fn);
+      return () => { responsivenessListeners.delete(fn); };
+    };
+    h.responsiveness = (event: unknown) => responsivenessListeners.forEach(fn => fn(event));
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(random);
+  });
+  afterEach(() => {
+    cleanup();
+    document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
+    vi.useRealTimers();
+  });
+
+  it('spaces out reads of a connected but slow computer that keeps announcing changes, then catches up', async () => {
+    let slow = true;
+    onList(collectionId => (slow
+      ? new Promise((_, reject) => { setTimeout(() => reject(timeout()), 30_000); })
+      : Promise.resolve(healthy(collectionId))));
+    const { result } = mount();
+    await advance(0);
+    for (let elapsed = 0; elapsed < 600_000; elapsed += 5_000) {
+      pushBoth();
+      await advance(5_000);
+    }
+    const { teammates, groups } = calls();
+    expect(teammates).toBeLessThanOrEqual(13);
+    expect(groups).toBeLessThanOrEqual(13);
+
+    slow = false;
+    pushBoth();
+    await advance(60_000);
+    expect(result.current.bots.map(bot => bot.name)).toEqual(['Writer']);
+    expect([...result.current.groups.keys()]).toEqual(['group']);
+    const settled = calls();
+    await advance(600_000);
+    expect(calls()).toEqual(settled);
+  });
+
+  it.each(['DEVICE_LINK_TIMEOUT', 'DEVICE_LINK_BUSY', 'DEVICE_LINK_NOT_CONNECTED'])(
+    'reads both lists again after %s without waiting for another event', async (code) => {
+      let failing = true;
+      onList(async (collectionId) => {
+        if (failing) throw new Error(`[${code}] transient`);
+        return healthy(collectionId);
+      });
+      const { result } = mount();
+      await advance(0);
+      failing = false;
+      expect(result.current.bots).toEqual([]);
+      await advance(delays[0] - 1);
+      expect(calls()).toEqual({ teammates: 1, groups: 1 });
+      await advance(1);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
+      expect(result.current.groups.size).toBe(1);
+    });
+
+  it('stops retrying on its own after two attempts and still honours a later change', async () => {
+    let failing = true;
+    onList(async (collectionId) => {
+      if (failing) throw timeout();
+      return healthy(collectionId);
+    });
+    const { result } = mount();
+    await advance(0);
+    for (const [index, delay] of delays.entries()) {
+      await advance(delay - 1);
+      expect(calls()).toEqual({ teammates: index + 1, groups: index + 1 });
+      await advance(1);
+      expect(calls()).toEqual({ teammates: index + 2, groups: index + 2 });
+    }
+    await advance(3_600_000);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    failing = false;
+    pushBoth();
+    await advance(500);
+    expect(calls()).toEqual({ teammates: 4, groups: 4 });
+    expect(result.current.bots).toHaveLength(1);
+  });
+
+  it('reads at once when the computer responds again, ignoring a failure from before the recovery', async () => {
+    const pending: Array<(error: Error) => void> = [];
+    let failing = true;
+    onList(collectionId => (failing
+      ? new Promise((_, reject) => { pending.push(reject); }) : Promise.resolve(healthy(collectionId))));
+    const { result } = mount();
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: true }));
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    failing = false;
+    await act(async () => {
+      pending.forEach(reject => reject(timeout()));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    expect(result.current.bots).toHaveLength(1);
+    await advance(120_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+  });
+
+  it.each([
+    ['link recovery', () => h.reopen({ deviceId: 'a' })],
+    ['a path change', () => h.status({ status: 'online', dataPathChangedDeviceId: 'a' })],
+    ['a status update', () => h.status({ status: 'online' })],
+    ['a responsiveness check', () => {
+      h.responsiveness({ deviceId: 'a', unresponsive: true });
+      h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true });
+    }],
+  ])('stops reading when every timeout is only followed by %s', async (_name, recovered) => {
+    onList(collectionId => new Promise((_, reject) => {
+      setTimeout(() => {
+        reject(timeout());
+        if (collectionId === GROUPS) setTimeout(recovered, 100);
+      }, 30_000);
+    }));
+    mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_600_000); });
+    const { teammates, groups } = calls();
+    expect(teammates).toBeLessThanOrEqual(4);
+    expect(groups).toBeLessThanOrEqual(4);
+  });
+
+  it('waits for the computer to respond again instead of retrying while it is marked unresponsive', async () => {
+    let failure: Error | null = timeout();
+    onList(async (collectionId) => {
+      if (failure) throw failure;
+      return healthy(collectionId);
+    });
+    const { result } = mount();
+    await advance(0);
+    failure = new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] device is not responding');
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    failure = null;
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    expect(result.current.bots).toHaveLength(1);
+  });
+
+  it.each([1, 2])('stops reading when only the health check of a computer keeps succeeding, with %i window(s)', async (windows) => {
+    let sent = 0;
+    let markedUnresponsive = 0;
+    const tracker = createResponsivenessTracker({
+      isProbeEligible: () => true,
+      probeInvoke: async () => [],
+      onUnresponsiveChanged: (deviceId, unresponsive, recovered) => {
+        if (unresponsive) markedUnresponsive += 1;
+        h.responsiveness({ deviceId, unresponsive, recovered });
+      },
+    });
+    const invoke = async (deviceId: string, channel: string) => {
+      try {
+        return await tracker.guardInvoke(deviceId, channel, () => {
+          sent += 1;
+          return new Promise((_, reject) => {
+            setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'timeout')), 30_000);
+          });
+        });
+      } catch (error) {
+        throw (error as DeviceLinkError).code === 'INVOKE_TIMEOUT'
+          ? timeout() : new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open');
+      }
+    };
+    for (let index = 0; index < windows; index += 1) {
+      window.electronAPI.deviceLink = { ...window.electronAPI.deviceLink, invoke } as any;
+      mount();
+      await advance(0);
+    }
+    const healthCheck = setInterval(() => tracker.probeTick(), 5_000);
+    await advance(600_000);
+    const afterTenMinutes = { sent, markedUnresponsive };
+    expect(markedUnresponsive).toBeGreaterThan(0);
+    expect(markedUnresponsive).toBeLessThanOrEqual(windows);
+    expect(sent).toBeLessThanOrEqual(6 * windows);
+    await advance(3_600_000);
+    clearInterval(healthCheck);
+    expect({ sent, markedUnresponsive }).toEqual(afterTenMinutes);
+  });
+
+  it('holds the pending retry and later changes while the computer is marked unresponsive, then reads once', async () => {
+    let failing = true;
+    onList(async (collectionId) => {
+      if (failing) throw timeout();
+      return healthy(collectionId);
+    });
+    mount();
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: true }));
+    pushBoth();
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    failing = false;
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+  });
+
+  it('pauses automatic attempts in a hidden window, keeps announced changes, and catches up once when shown', async () => {
+    const show = (shown: boolean) => act(async () => {
+      if (shown) document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
+      else document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    let failing = true;
+    onList(async (collectionId) => {
+      if (failing) throw new Error('[DEVICE_LINK_BUSY] transient');
+      return healthy(collectionId);
+    });
+    mount();
+    await advance(0);
+    await show(false);
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    act(() => changed(TEAMMATES));
+    await advance(500);
+    expect(calls()).toEqual({ teammates: 2, groups: 1 });
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 1 });
+    failing = false;
+    await show(true);
+    expect(calls()).toEqual({ teammates: 3, groups: 2 });
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 3, groups: 2 });
+  });
+
+  describe('in a hidden window', () => {
+    beforeEach(() => document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'));
+
+    it('hands over to the list with an announced change when the running read fails after a link reset', async () => {
+      const running: Array<(error: Error) => void> = [];
+      let slow = false;
+      onList((collectionId) => {
+        if (slow && collectionId === TEAMMATES) return new Promise((_, reject) => { running.push(reject); });
+        return Promise.reject(new Error('[DEVICE_LINK_BUSY] transient'));
+      });
+      mount();
+      await advance(0);
+      await advance(20_000);
+      slow = true;
+      act(() => changed(TEAMMATES));
+      await advance(500);
+      act(() => changed(BOT_GROUP_REMOTE_COLLECTION_ID));
+      await advance(500);
+      expect(calls()).toEqual({ teammates: 2, groups: 1 });
+      slow = false;
+      onList(async collectionId => healthy(collectionId));
+      act(() => h.reset({ deviceId: 'a' }));
+      await act(async () => { running.forEach(fail => fail(new Error('[DEVICE_LINK_NOT_CONNECTED] transient'))); });
+      await advance(3_000);
+      expect(calls()).toEqual({ teammates: 3, groups: 2 });
+      await advance(600_000);
+      expect(calls()).toEqual({ teammates: 3, groups: 2 });
+    });
+
+    it('reads an announced change after recovery when the computer was already refusing requests', async () => {
+      let refusing = false;
+      onList(async (collectionId) => {
+        if (refusing) throw new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open');
+        return healthy(collectionId);
+      });
+      mount();
+      await advance(0);
+      refusing = true;
+      pushBoth();
+      await advance(500);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      refusing = false;
+      act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+      await advance(0);
+      expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    });
+
+    it('reads both failing lists once when the link reopens', async () => {
+      onList(async () => { throw new Error('[DEVICE_LINK_BUSY] transient'); });
+      const { result } = mount();
+      await advance(20_000);
+      onList(async collectionId => healthy(collectionId));
+      act(() => h.reopen({ deviceId: 'a' }));
+      await advance(0);
+      expect(calls()).toEqual({ teammates: 2, groups: 2 });
+      expect(result.current.bots).toHaveLength(1);
+      expect(result.current.groups.size).toBe(1);
+    });
+  });
+
+  it('asks a slow computer for one list at a time and reads the other at once when the first recovers', async () => {
+    let slow = true;
+    let active = 0;
+    let mostActive = 0;
+    const healthyReads: Array<[string, number]> = [];
+    onList((collectionId) => {
+      if (!slow) {
+        healthyReads.push([collectionId, Date.now()]);
+        return Promise.resolve(healthy(collectionId));
+      }
+      active += 1;
+      mostActive = Math.max(mostActive, active);
+      return new Promise((_, reject) => { setTimeout(() => { active -= 1; reject(timeout()); }, 30_000); });
+    });
+    const { result } = mount();
+    await advance(30_000);
+    mostActive = 0;
+    for (let elapsed = 0; elapsed < 300_000; elapsed += 5_000) {
+      pushBoth();
+      await advance(5_000);
+    }
+    expect(mostActive).toBe(1);
+    expect(Math.abs(calls().teammates - calls().groups)).toBeLessThanOrEqual(1);
+    slow = false;
+    while (active > 0) await advance(500);
+    await advance(3_000);
+    expect(new Set(healthyReads.slice(0, 2).map(([collectionId]) => collectionId)).size).toBe(2);
+    expect(healthyReads[1][1]).toBe(healthyReads[0][1]);
+    expect(result.current.bots).toHaveLength(1);
+    expect(result.current.groups.size).toBe(1);
+  });
+
+  it('reads again when a refusal for an unresponsive computer arrives after it already recovered', async () => {
+    const refusals: Array<(error: Error) => void> = [];
+    let recovered = false;
+    onList(collectionId => (recovered
+      ? Promise.resolve(healthy(collectionId)) : new Promise((_, reject) => { refusals.push(reject); })));
+    const { result } = mount();
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    recovered = true;
+    await act(async () => {
+      refusals.forEach(refuse => refuse(new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] circuit open')));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    expect(result.current.bots).toHaveLength(1);
+    pushBoth();
+    await advance(500);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+  });
+
+  it.each([
+    ['a change', async () => { pushBoth(); await advance(500); }],
+    ['a link reset', async () => { act(() => h.reset({ deviceId: 'a' })); await advance(0); }],
+  ])('reads again after recovery when %s arrives while a read is running and the computer is marked unresponsive', async (_name, notify) => {
+    const answers: Array<() => void> = [];
+    let first = true;
+    onList(collectionId => (first
+      ? new Promise((resolve) => { answers.push(() => resolve(healthy(collectionId))); }) : Promise.resolve(healthy(collectionId))));
+    const { result } = mount();
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: true }));
+    await notify();
+    first = false;
+    await act(async () => { answers.forEach(answer => answer()); await vi.advanceTimersByTimeAsync(0); });
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    expect(result.current.bots).toHaveLength(1);
+    expect(result.current.groups.size).toBe(1);
+  });
+
+  it('runs the first read after recovery when the computer was marked unresponsive before it could start', async () => {
+    let connect: (state: unknown) => void = () => {};
+    const connecting = new Promise((resolve) => { connect = resolve; });
+    (window.electronAPI.deviceLink as any).getState = () => connecting;
+    onList(async collectionId => healthy(collectionId));
+    const { result } = mount();
+    await advance(0);
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: true }));
+    await act(async () => { connect({ linkStatus: 'online' }); await vi.advanceTimersByTimeAsync(0); });
+    expect(calls()).toEqual({ teammates: 0, groups: 0 });
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    expect(result.current.bots).toHaveLength(1);
+  });
+
+  it('keeps reading a healthy list at once while the other list of the same computer is failing', async () => {
+    onList(collectionId => (collectionId === GROUPS
+      ? new Promise((_, reject) => { setTimeout(() => reject(timeout()), 30_000); })
+      : Promise.resolve(healthy(collectionId))));
+    mount();
+    await advance(36_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 2 });
+    for (let index = 0; index < 10; index += 1) {
+      act(() => changed(TEAMMATES));
+      await advance(500);
+    }
+    expect(calls()).toEqual({ teammates: 11, groups: 2 });
+  });
+
+  it('keeps a change announced after the last automatic attempt until its wait ends', async () => {
+    onList(async () => { throw timeout(); });
+    mount();
+    await advance(0);
+    for (const delay of delays) await advance(delay);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    pushBoth();
+    await advance(nextWait - 1);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    await advance(1);
+    expect(calls()).toEqual({ teammates: 4, groups: 4 });
+    await advance(3_600_000);
+    expect(calls()).toEqual({ teammates: 4, groups: 4 });
+  });
+
+  it.each([
+    ['the computer comes back online', (rerender: () => void) => {
+      h.devices = [host('a', false, { appVersion: '1.0.0' })];
+      rerender();
+      h.devices = [host('a', true, { appVersion: '1.0.0' })];
+      rerender();
+    }],
+    ['the computer updates its app', (rerender: () => void) => {
+      h.devices = [host('a', true, { appVersion: '2.0.0' })];
+      rerender();
+    }],
+    ['the computer reappears after a short presence gap', () => act(() => {
+      h.presence({ deviceId: 'a', online: false });
+      h.presence({ deviceId: 'a', online: true, remoteControlEnabled: true, appVersion: '1.0.0' });
+    })],
+    ['this window takes over the connection', () => act(() => h.ownership({ standby: false }))],
+  ])('starts over at once when %s, even after an early read was already used', async (_name, restart) => {
+    h.devices = [host('a', true, { appVersion: '1.0.0' })];
+    onList(async () => { throw timeout(); });
+    const { rerender } = mount();
+    await advance(0);
+    act(() => h.reopen({ deviceId: 'a' }));
+    await advance(2_500);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    act(() => h.reopen({ deviceId: 'a' }));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+    restart(() => act(() => rerender()));
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    await advance(delays[0] - 1);
+    expect(calls()).toEqual({ teammates: 3, groups: 3 });
+    await advance(1);
+    expect(calls()).toEqual({ teammates: 4, groups: 4 });
+  });
+
+  it('reads at once when the user retries', async () => {
+    onList(async () => { throw timeout(); });
+    mount();
+    await advance(0);
+    await act(async () => { void retryRemoteBotRoster('a'); await vi.advanceTimersByTimeAsync(0); });
+    expect(calls().teammates).toBe(2);
+  });
+
+  it('does not delay another computer while one is waiting to retry', async () => {
+    h.devices = [host('a'), host('b')];
+    h.invoke.mockImplementation(async (device, channel, args) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      if (device === 'a') throw timeout();
+      return healthy(args[0].collectionId);
+    });
+    const listsFor = (deviceId: string) => h.invoke.mock.calls.filter(([device, channel]) =>
+      device === deviceId && channel === REMOTE_RESOURCE_LIST_CHANNEL).length;
+    mount();
+    await advance(0);
+    for (const deviceId of ['a', 'b']) {
+      act(() => [TEAMMATES, GROUPS].forEach(collectionId => h.push({
+        deviceId, channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId },
+      })));
+    }
+    await advance(500);
+    expect([listsFor('a'), listsFor('b')]).toEqual([2, 4]);
+  });
+
+  it('keeps the missing-collection pause when the computer responds again', async () => {
+    onList(async (collectionId) => {
+      throw new Error(`Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection '${collectionId}' does not exist`);
+    });
+    mount();
+    await advance(0);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    act(() => h.responsiveness({ deviceId: 'a', unresponsive: false, recovered: true }));
+    await advance(60_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+  });
+
+  it('does not retry after the lists are closed', async () => {
+    onList(async () => { throw timeout(); });
+    const { unmount } = mount();
+    await advance(0);
+    unmount();
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+  });
+
+  it('drops the pending retry on disconnect and reads once on reconnect', async () => {
+    let failing = true;
+    onList(async (collectionId) => {
+      if (failing) throw timeout();
+      return healthy(collectionId);
+    });
+    mount();
+    await advance(0);
+    act(() => h.status({ status: 'connecting' }));
+    await advance(120_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+    failing = false;
+    act(() => h.status({ status: 'online' }));
+    await advance(120_000);
+    expect(calls()).toEqual({ teammates: 2, groups: 2 });
+  });
+
+  it('does not add automatic retries for refusals or failures behind the other computer', async () => {
+    onList(async () => { throw new Error('[INVALID_PARAMS] SERVICE_ERROR: upstream unavailable'); });
+    mount();
+    await advance(600_000);
+    expect(calls()).toEqual({ teammates: 1, groups: 1 });
+  });
 });

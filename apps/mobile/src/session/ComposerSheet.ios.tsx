@@ -1,5 +1,5 @@
 import { iconSize } from '@/theme';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Host } from "@expo/ui";
 import {
   BottomSheet,
@@ -52,7 +52,24 @@ import {
   useNativeSheetPresentation,
 } from "./nativeModalPresentation";
 
-export function ComposerSheet({
+const HOST_STYLE = { position: "absolute" } as const;
+const SHEET_VSTACK_BASE_MODIFIERS = [
+  frame({ maxWidth: Infinity, maxHeight: Infinity }),
+  containerRelativeFrame({ axes: 'horizontal' }),
+];
+const ZSTACK_MODIFIERS = [frame({ maxWidth: Infinity, maxHeight: Infinity })];
+const HEADER_HSTACK_MODIFIERS = [
+  padding({ top: 12, leading: 20, trailing: 20, bottom: 8 }),
+  frame({ minHeight: 52 }),
+];
+const HEADLINE_FONT_MODIFIERS = [font({ textStyle: "headline" })];
+const BACK_CHEVRON_MODIFIERS = [frame({ width: 44, height: 44 }), contentShape(shapes.rectangle())];
+const BACK_TRAILING_SPACER_MODIFIERS = [frame({ width: 44 })];
+const FOOTER_GROUP_MODIFIERS = [padding({ leading: 20, trailing: 20, bottom: 12 })];
+const SCROLL_VIEW_MODIFIERS = [scrollDismissesKeyboard("interactively")];
+const EMPTY_MODIFIERS: never[] = [];
+
+export const ComposerSheet = memo(function ComposerSheet({
   visible,
   onClose,
   onClosed: onClosedProp,
@@ -86,6 +103,8 @@ export function ComposerSheet({
   if (visible && !contentMounted) setContentMounted(true);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (visible || !contentMounted) return;
     const timer = setTimeout(() => {
@@ -104,69 +123,159 @@ export function ComposerSheet({
     if (!visibleRef.current) setContentMounted(false);
     onClosedProp?.();
   }, [onClosedProp, presentation]);
+  const handleIsPresentedChange = useCallback((open: boolean) => {
+    if (!open && visibleRef.current) {
+      presentation.markCloseRequested();
+      onCloseRef.current();
+    }
+  }, [presentation]);
+  const handleSheetGeometryChange = useCallback((size: { width: number }) => {
+    if (size.width > 0) setSheetWidth(size.width);
+  }, []);
   const landscape = width > height;
   const largeOnly = landscape || largeOnlyRequested || (!!contentScrolls && !!footer);
-  const editModeModifiers = nativeEditMode === undefined
-    ? []
-    : [environment('editMode', nativeEditMode ? 'active' : 'inactive')];
+  const hasAboveContent = Boolean(aboveContent);
+  const groupModifiers = useMemo(
+    () => [
+      presentationDetents(
+        largeOnly ? ["large"] : ["medium", "large"],
+        { selection: largeOnly || initialSnap === "full" ? "large" : "medium" },
+      ),
+      presentationDragIndicator("visible"),
+      interactiveDismissDisabled(preventDismiss),
+    ],
+    [largeOnly, initialSnap, preventDismiss],
+  );
+  const outerVStackModifiers = useMemo(
+    () => (hasAboveContent
+      ? [...SHEET_VSTACK_BASE_MODIFIERS, onGeometryChange(handleSheetGeometryChange)]
+      : SHEET_VSTACK_BASE_MODIFIERS),
+    [hasAboveContent, handleSheetGeometryChange],
+  );
+  const backAccessibilityLabel = backLabel ?? t("interaction.contextSheet.backAccessibility");
+  const backButtonModifiers = useMemo(
+    () => [buttonStyle("plain"), disabled(backDisabled), accessibilityLabel(backAccessibilityLabel)],
+    [backDisabled, backAccessibilityLabel],
+  );
+  const hasAboveContentTitle = hasAboveContent && Boolean(aboveContentTitle);
+  const aboveContentTitleModifiers = useMemo(
+    () => (hasAboveContentTitle
+      ? [
+          font({ textStyle: "subheadline" }),
+          foregroundStyle(colors.textSecondary),
+          frame({ maxWidth: Infinity, alignment: "leading" }),
+          padding({ top: 24, leading: 36, trailing: 36, bottom: 12 }),
+        ]
+      : EMPTY_MODIFIERS),
+    [colors.textSecondary, hasAboveContentTitle],
+  );
+  const editModeModifiers = useMemo(
+    () => (nativeEditMode === undefined
+      ? EMPTY_MODIFIERS
+      : [environment('editMode', nativeEditMode ? 'active' : 'inactive')]),
+    [nativeEditMode],
+  );
+  const hasNativeRoot = Boolean(nativeContent && nativeRoot);
+  const nativeRootActive = nativeRoot?.active ?? true;
+  const nativeRootVStackModifiers = useMemo(
+    () => (hasNativeRoot
+      ? [
+          frame({ maxWidth: Infinity, maxHeight: Infinity }),
+          opacity(nativeRootActive ? 1 : 0),
+          disabled(!nativeRootActive),
+          scrollDisabled(!nativeRootActive),
+          accessibilityElement(nativeRootActive ? "contain" : "ignore"),
+          accessibilityHidden(!nativeRootActive),
+        ]
+      : EMPTY_MODIFIERS),
+    [hasNativeRoot, nativeRootActive],
+  );
+  const nativeRootScrollModifiers = nativeRoot?.scrollModifiers;
+  const nativeRootScrollResetKey = nativeRoot?.scrollResetKey;
+  const nativeRootFormModifiers = useMemo(
+    () => (hasNativeRoot
+      ? [
+          ...editModeModifiers,
+          containerRelativeFrame({ axes: 'horizontal' }),
+          scrollContentBackground("hidden"),
+          scrollDismissesKeyboard("interactively"),
+          ...((nativeRootScrollModifiers ?? EMPTY_MODIFIERS) as never[]),
+          ...(nativeRootScrollResetKey ? [id(nativeRootScrollResetKey)] : EMPTY_MODIFIERS),
+        ]
+      : EMPTY_MODIFIERS),
+    [editModeModifiers, hasNativeRoot, nativeRootScrollModifiers, nativeRootScrollResetKey],
+  );
+  const secondaryFormModifiers = useMemo(
+    () => (hasNativeRoot
+      ? [
+          ...editModeModifiers,
+          containerRelativeFrame({ axes: 'horizontal' }),
+          scrollContentBackground("hidden"),
+          scrollDismissesKeyboard("interactively"),
+        ]
+      : EMPTY_MODIFIERS),
+    [editModeModifiers, hasNativeRoot],
+  );
+  const usesNativeList = Boolean(nativeContent && !nativeRoot && nativeList);
+  const nativeListModifiers = useMemo(
+    () => (usesNativeList
+      ? [
+          ...editModeModifiers,
+          containerRelativeFrame({ axes: 'horizontal' }),
+          listStyle("plain"),
+          scrollContentBackground("hidden"),
+          scrollDismissesKeyboard("interactively"),
+        ]
+      : EMPTY_MODIFIERS),
+    [editModeModifiers, usesNativeList],
+  );
+  const usesPlainNativeForm = Boolean(nativeContent && !nativeRoot && !nativeList);
+  const nativeContentFormModifiers = useMemo(
+    () => (usesPlainNativeForm
+      ? [
+          ...editModeModifiers,
+          containerRelativeFrame({ axes: 'horizontal' }),
+          scrollContentBackground("hidden"),
+          scrollDismissesKeyboard("interactively"),
+          ...(hasAboveContent ? [padding({ top: -12 })] : EMPTY_MODIFIERS),
+          ...((nativeContentModifiers ?? EMPTY_MODIFIERS) as never[]),
+        ]
+      : EMPTY_MODIFIERS),
+    [editModeModifiers, hasAboveContent, nativeContentModifiers, usesPlainNativeForm],
+  );
   const renderContent = visible || contentMounted;
   return (
     <Host
       colorScheme={mode}
       seedColor={colors.textPrimary}
       pointerEvents="none"
-      style={{ position: "absolute" }}
+      style={HOST_STYLE}
     >
       <BottomSheet
         isPresented={visible}
-        onIsPresentedChange={(open) => {
-          if (!open && visible) {
-            presentation.markCloseRequested();
-            onClose();
-          }
-        }}
+        onIsPresentedChange={handleIsPresentedChange}
         onDismiss={onClosed}
       >
         {renderContent ? (
-        <Group
-          modifiers={[
-            presentationDetents(largeOnly ? ["large"] : ["medium", "large"], { selection: largeOnly || initialSnap === "full" ? "large" : "medium" }),
-            presentationDragIndicator("visible"),
-            interactiveDismissDisabled(preventDismiss),
-          ]}
-        >
+        <Group modifiers={groupModifiers}>
           <VStack
             spacing={0}
-            modifiers={[
-              frame({ maxWidth: Infinity, maxHeight: Infinity }),
-              containerRelativeFrame({ axes: 'horizontal' }),
-              onGeometryChange(size => { if (size.width > 0) setSheetWidth(size.width); }),
-            ]}
+            modifiers={outerVStackModifiers}
           >
-            {title || onBack ? <HStack
-              modifiers={[
-                padding({ top: 12, leading: 20, trailing: 20, bottom: 8 }),
-                frame({ minHeight: 52 }),
-              ]}
-            >
+            {title || onBack ? <HStack modifiers={HEADER_HSTACK_MODIFIERS}>
               {onBack ? (
-                <Button onPress={onBack} modifiers={[buttonStyle("plain"), disabled(backDisabled), accessibilityLabel(backLabel ?? t("interaction.contextSheet.backAccessibility"))]}>
-                  <Image size={iconSize.lg} systemName="chevron.left" modifiers={[frame({ width: 44, height: 44 }), contentShape(shapes.rectangle())]} />
+                <Button onPress={onBack} modifiers={backButtonModifiers}>
+                  <Image size={iconSize.lg} systemName="chevron.left" modifiers={BACK_CHEVRON_MODIFIERS} />
                 </Button>
               ) : null}
               <Spacer />
-              <Text modifiers={[font({ textStyle: "headline" })]}>{title}</Text>
+              <Text modifiers={HEADLINE_FONT_MODIFIERS}>{title}</Text>
               <Spacer />
-              {headerTrailing ?? (onBack ? <Spacer modifiers={[frame({ width: 44 })]} /> : null)}
+              {headerTrailing ?? (onBack ? <Spacer modifiers={BACK_TRAILING_SPACER_MODIFIERS} /> : null)}
             </HStack> : null}
             {!nativeRoot && nativeHeader}
             {aboveContent && aboveContentTitle ? (
-              <Text modifiers={[
-                font({ textStyle: "subheadline" }),
-                foregroundStyle(colors.textSecondary),
-                frame({ maxWidth: Infinity, alignment: "leading" }),
-                padding({ top: 24, leading: 36, trailing: 36, bottom: 12 }),
-              ]}>{aboveContentTitle}</Text>
+              <Text modifiers={aboveContentTitleModifiers}>{aboveContentTitle}</Text>
             ) : null}
             {aboveContent ? (
               <RNHostView matchContents>
@@ -176,34 +285,16 @@ export function ComposerSheet({
               </RNHostView>
             ) : null}
             {nativeContent && nativeRoot ? (
-              <ZStack
-                modifiers={[frame({ maxWidth: Infinity, maxHeight: Infinity })]}
-              >
+              <ZStack modifiers={ZSTACK_MODIFIERS}>
                 <VStack
                   spacing={0}
-                  modifiers={[
-                    frame({ maxWidth: Infinity, maxHeight: Infinity }),
-                    opacity(nativeRoot.active ? 1 : 0),
-                    disabled(!nativeRoot.active),
-                    scrollDisabled(!nativeRoot.active),
-                    accessibilityElement(
-                      nativeRoot.active ? "contain" : "ignore",
-                    ),
-                    accessibilityHidden(!nativeRoot.active),
-                  ]}
+                  modifiers={nativeRootVStackModifiers}
                 >
                   {nativeRoot.header}
                   <Form
                     testID={testID ? `${testID}.list` : undefined}
                     initialScrollTargetId={nativeRoot.initialScrollTargetId}
-                    modifiers={[
-                      ...editModeModifiers,
-                      containerRelativeFrame({ axes: 'horizontal' }),
-                      scrollContentBackground("hidden"),
-                      scrollDismissesKeyboard("interactively"),
-                      ...((nativeRoot.scrollModifiers ?? []) as never[]),
-                      ...(nativeRoot.scrollResetKey ? [id(nativeRoot.scrollResetKey)] : []),
-                    ]}
+                    modifiers={nativeRootFormModifiers}
                   >
                     {nativeRoot.content}
                   </Form>
@@ -211,14 +302,12 @@ export function ComposerSheet({
                 {!nativeRoot.active ? (
                   <VStack
                     spacing={0}
-                    modifiers={[
-                      frame({ maxWidth: Infinity, maxHeight: Infinity }),
-                    ]}
+                    modifiers={ZSTACK_MODIFIERS}
                   >
                     {nativeHeader}
                     <Form
                       testID={testID}
-                      modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden"), scrollDismissesKeyboard("interactively")]}
+                      modifiers={secondaryFormModifiers}
                     >
                       {children}
                     </Form>
@@ -226,25 +315,12 @@ export function ComposerSheet({
                 ) : null}
               </ZStack>
             ) : nativeContent && nativeList ? (
-              <List testID={testID} modifiers={[
-                ...editModeModifiers,
-                containerRelativeFrame({ axes: 'horizontal' }),
-                listStyle("plain"),
-                scrollContentBackground("hidden"),
-                scrollDismissesKeyboard("interactively"),
-              ]}>
+              <List testID={testID} modifiers={nativeListModifiers}>
                 {children}
               </List>
             ) : nativeContent ? (() => {
               const form = (
-                <Form testID={testID} modifiers={[
-                  ...editModeModifiers,
-                  containerRelativeFrame({ axes: 'horizontal' }),
-                  scrollContentBackground("hidden"),
-                  scrollDismissesKeyboard("interactively"),
-                  ...(aboveContent ? [padding({ top: -12 })] : []),
-                  ...((nativeContentModifiers ?? []) as never[]),
-                ]}>
+                <Form testID={testID} modifiers={nativeContentFormModifiers}>
                   {children}
                 </Form>
               );
@@ -274,7 +350,7 @@ export function ComposerSheet({
               </RNHostView>
             ) : (
               <>
-                <ScrollView modifiers={[scrollDismissesKeyboard("interactively")]}>
+                <ScrollView modifiers={SCROLL_VIEW_MODIFIERS}>
                   <CompanionNativeContent>
                     <View testID={testID} style={{ paddingHorizontal: 16, paddingBottom: 16 }}>
                       {children}
@@ -289,9 +365,7 @@ export function ComposerSheet({
               </>
             )}
             {nativeContent && footer ? (
-              <Group
-                modifiers={[padding({ leading: 20, trailing: 20, bottom: 12 })]}
-              >
+              <Group modifiers={FOOTER_GROUP_MODIFIERS}>
                 {footer}
               </Group>
             ) : null}
@@ -301,4 +375,4 @@ export function ComposerSheet({
       </BottomSheet>
     </Host>
   );
-}
+});

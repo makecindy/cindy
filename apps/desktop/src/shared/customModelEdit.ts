@@ -1,4 +1,5 @@
 import {
+  isLegacyMiniMaxPlanSeed,
   providerBaseUrlForApi,
   providerWireProtocolForApi,
   type AgentKind,
@@ -36,7 +37,14 @@ export function applyCustomModelEdit(
     }
     return true;
   }
+  const clearLegacyMiniMaxPlanSeed = () => {
+    if (config.auth?.method === 'oauth' && isLegacyMiniMaxPlanSeed(agent, config.auth.oauth, runtime, model)) {
+      delete model.contextWindow;
+      delete model.supportsImageInput;
+    }
+  };
   if (edit.api === 'auto' || edit.profile) {
+    clearLegacyMiniMaxPlanSeed();
     model.interfaceId = edit.api;
     delete model.api;
     delete model.piApi;
@@ -45,6 +53,7 @@ export function applyCustomModelEdit(
   }
   const wire = providerWireProtocolForApi(edit.api);
   if (!wire) return false;
+  clearLegacyMiniMaxPlanSeed();
   delete model.interfaceId;
   model.api = edit.api as PiModelApi;
   if (agent === 'pi') model.piApi = edit.api as PiModelApi;
@@ -54,7 +63,9 @@ export function applyCustomModelEdit(
     (edit.api === 'anthropic-messages' ||
       ((edit.api === 'openai-completions' || edit.api === 'openai-responses' || edit.api === 'google-generative-ai') &&
         providerBaseUrlForApi(runtime.baseUrl, edit.api) === runtime.baseUrl));
-  if (!inheritPiEndpoint) {
+  const matchesLegacyMiniMaxPlanSeed =
+    config.auth?.method === 'oauth' && isLegacyMiniMaxPlanSeed(agent, config.auth.oauth, runtime, model);
+  if (!inheritPiEndpoint || matchesLegacyMiniMaxPlanSeed) {
     model.route = {
       baseUrl: providerBaseUrlForApi(model.route?.baseUrl ?? runtime.baseUrl, edit.api),
       wireProtocol: wire,

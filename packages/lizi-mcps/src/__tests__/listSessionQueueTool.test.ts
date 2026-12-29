@@ -170,7 +170,7 @@ describe("list_session_queue", () => {
     expect(
       parse(await registry.call("list_session_queue", { session_id: "local::s-1" })),
     ).toMatchObject({ ok: true, session_id: "s-1", queued_count: 0 });
-    expect(listSessionQueue).toHaveBeenNthCalledWith(1, "s-1");
+    expect(listSessionQueue).toHaveBeenNthCalledWith(1, "s-1", "caller-1");
 
     expect(
       parse(await registry.call("list_session_queue", { session_id: "studio::r-1" })),
@@ -261,5 +261,110 @@ describe("list_session_queue", () => {
     expect(getSessionRuntime).toHaveBeenNthCalledWith(2, {
       targetSessionId: "s-local",
     });
+  });
+
+  it("reports queue_stall behind held or orca rows and ignores held or stale stalls", async () => {
+    const idleRuntime = vi.fn(async () => ({
+      ok: true as const,
+      runtime: {
+        sessionId: "s-1",
+        phase: "completed" as const,
+        startedAtMs: 1000,
+        lastActivityAtMs: 2000,
+        currentActionSummary: null,
+        attention: false,
+        workflow: null,
+        turnGeneration: 1,
+        gracefulStopState: "none" as const,
+        source: "live" as const,
+      },
+    }));
+    const listWith = async (
+      messages: SessionQueueDeps["listSessionQueue"] extends (...args: never[]) => Promise<infer R>
+        ? R extends { ok: true; messages: infer M } ? M : never
+        : never,
+      queueStall: { queuedMessageId: string; reason: "dispatch_blocked" | "delivery_unknown" | "retry_required" },
+      queuedMessageId?: string,
+    ) => {
+      const registry = new XdtHelperToolRegistry();
+      registerListSessionQueueTool(
+        registry,
+        {
+          listSessionQueue: vi.fn(async () => ({ ok: true as const, messages, queueStall })),
+          listSessionQueuedCounts: vi.fn(),
+          readExpiredSessionInput: vi.fn(async () => null),
+          getSessionRuntime: idleRuntime,
+        },
+        () => ({ sessionId: "caller-1", agentKind: "codex", workingDir: "/repo" }),
+      );
+      return parse(await registry.call("list_session_queue", {
+        session_id: "s-1",
+        ...(queuedMessageId ? { queued_message_id: queuedMessageId } : {}),
+      }));
+    };
+    const entry = (
+      queuedMessageId: string,
+      position: number,
+      extra?: Partial<{ source: "user" | "orca"; held: boolean; consuming: boolean }>,
+    ) => ({
+      queuedMessageId,
+      position,
+      source: extra?.source ?? "user",
+      sourceLabel: null,
+      enqueuedAtMs: null,
+      content: queuedMessageId,
+      consuming: extra?.consuming ?? false,
+      ...(extra?.held !== undefined ? { held: extra.held } : {}),
+    });
+
+    const behindHeld = await listWith(
+      [entry("keep", 0, { held: true }), entry("probe", 1, { held: false }), entry("second", 2, { held: false })],
+      { queuedMessageId: "probe", reason: "dispatch_blocked" },
+    );
+    expect(behindHeld.queue_stall).toEqual({
+      queued_message_id: "probe",
+      reason: "dispatch_blocked",
+      next_action: "resume",
+    });
+
+    const filteredKeep = await listWith(
+      [entry("keep", 0, { held: true }), entry("probe", 1, { held: false })],
+      { queuedMessageId: "probe", reason: "dispatch_blocked" },
+      "keep",
+    );
+    expect(filteredKeep).not.toHaveProperty("queue_stall");
+
+    const filteredProbe = await listWith(
+      [entry("keep", 0, { held: true }), entry("probe", 1, { held: false })],
+      { queuedMessageId: "probe", reason: "dispatch_blocked" },
+      "probe",
+    );
+    expect(filteredProbe.queue_stall).toEqual({
+      queued_message_id: "probe",
+      reason: "dispatch_blocked",
+      next_action: "resume",
+    });
+
+    const behindOrca = await listWith(
+      [entry("bridge", 0, { source: "orca", held: false }), entry("probe", 1, { held: false })],
+      { queuedMessageId: "probe", reason: "dispatch_blocked" },
+    );
+    expect(behindOrca.queue_stall).toEqual({
+      queued_message_id: "probe",
+      reason: "dispatch_blocked",
+      next_action: "resume",
+    });
+
+    const heldStall = await listWith(
+      [entry("keep", 0, { held: true }), entry("probe", 1, { held: false })],
+      { queuedMessageId: "keep", reason: "dispatch_blocked" },
+    );
+    expect(heldStall).not.toHaveProperty("queue_stall");
+
+    const staleStall = await listWith(
+      [entry("first", 0, { held: false }), entry("probe", 1, { held: false })],
+      { queuedMessageId: "probe", reason: "dispatch_blocked" },
+    );
+    expect(staleStall).not.toHaveProperty("queue_stall");
   });
 });

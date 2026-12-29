@@ -2392,6 +2392,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       if (document.activeElement !== desktopFocusTarget()) return;
       if (desktopUsesTextInput() && (e.isComposing || composing)) return;
+      if (desktopUsesTextInput() && e.code === "CapsLock") return;
     }
     if (e.isComposing || (composing && document.activeElement === keyboardInput)) return;
     const rawCode = normalizedKey(e.code);
@@ -2448,7 +2449,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       code === "CapsLock" &&
       control &&
       isAllowedKey(code) &&
-      (!config.desktop || document.activeElement === desktopFocusTarget())
+      (!config.desktop || (!desktopUsesTextInput() && document.activeElement === desktopFocusTarget()))
     ) {
       e.preventDefault();
       queue({ kind: "key", code, down: true });
@@ -2563,6 +2564,48 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   /* BEGIN RTC */
 
+  function withOpusStereoOffer(sdp) {
+    if (typeof sdp !== "string" || !sdp) return sdp;
+    const eol = sdp.includes("\r\n") ? "\r\n" : "\n";
+    const lines = sdp.split(eol);
+    const trailing = lines[lines.length - 1] === "" ? lines.pop() : undefined;
+    const sections = [[]];
+    for (const line of lines) {
+      if (line.startsWith("m=")) sections.push([]);
+      sections[sections.length - 1].push(line);
+    }
+    const out = [];
+    for (const section of sections) {
+      if (!section[0] || !section[0].startsWith("m=audio")) {
+        for (const line of section) out.push(line);
+        continue;
+      }
+      const opus = new Set();
+      for (const line of section) {
+        const match = /^a=rtpmap:(\d+) opus\/48000(?:\/2)?$/i.exec(line);
+        if (match) opus.add(match[1]);
+      }
+      if (!opus.size) {
+        for (const line of section) out.push(line);
+        continue;
+      }
+      const written = new Set();
+      for (const line of section) {
+        const match = /^a=fmtp:(\d+) (.*)$/.exec(line);
+        if (!match || !opus.has(match[1])) {
+          out.push(line);
+          continue;
+        }
+        written.add(match[1]);
+        const kept = match[2].split(";").filter((part) => part && !/^(?:sprop-)?stereo=/i.test(part.trim()));
+        out.push("a=fmtp:" + match[1] + " " + kept.concat("stereo=1").join(";"));
+      }
+      for (const pt of opus) if (!written.has(pt)) out.push("a=fmtp:" + pt + " stereo=1");
+    }
+    if (trailing !== undefined) out.push(trailing);
+    return out.join(eol);
+  }
+
   var moveDc = null, lastChannelSequence = 0;
   let statsTimer = null,
     statsSample = null,
@@ -2643,6 +2686,47 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     remoteSeen = new Set(),
     exchangeUntil = 0,
     remoteComplete = false;
+  let videoReceiver = null,
+    videoJitterRelaxed = false,
+    videoJitterCleanStreak = 0;
+  function applyVideoJitterBuffer(receiver, targetMs) {
+    if (!receiver) return;
+    try {
+      if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = targetMs;
+    } catch {}
+    try {
+      if ("playoutDelayHint" in receiver)
+        receiver.playoutDelayHint = targetMs === null ? null : targetMs / 1000;
+    } catch {}
+  }
+  function updateVideoJitterBuffer(latencyMs, packetLossPercent) {
+    if (!videoReceiver) return;
+    const highRtt = typeof latencyMs === "number" && latencyMs >= 60;
+    const hasLoss = typeof packetLossPercent === "number" && packetLossPercent > 0;
+    if (highRtt || hasLoss) {
+      videoJitterCleanStreak = 0;
+      if (!videoJitterRelaxed) {
+        videoJitterRelaxed = true;
+        applyVideoJitterBuffer(videoReceiver, null);
+      }
+      return;
+    }
+    const lowRtt = typeof latencyMs === "number" && latencyMs <= 40;
+    if (
+      videoJitterRelaxed &&
+      lowRtt &&
+      (typeof packetLossPercent !== "number" || packetLossPercent === 0)
+    ) {
+      videoJitterCleanStreak++;
+      if (videoJitterCleanStreak >= 2) {
+        videoJitterRelaxed = false;
+        videoJitterCleanStreak = 0;
+        applyVideoJitterBuffer(videoReceiver, 0);
+      }
+    } else {
+      videoJitterCleanStreak = 0;
+    }
+  }
   let hostFirst = null;
   function deferIceCandidate(side, candidate) {
     if (!hostFirst || !/ typ (srflx|relay)(?: |$)/i.test(candidate.candidate))
@@ -2733,6 +2817,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     attemptId = null;
     clearInterval(statsTimer);
     statsTimer = null;
+    videoReceiver = null;
+    videoJitterRelaxed = false;
+    videoJitterCleanStreak = 0;
     resetStats();
     if (moveDc) moveDc.close();
     if (dc) dc.close();
@@ -3101,6 +3188,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
+          updateVideoJitterBuffer(result.latencyMs, result.packetLossPercent);
           post({
             type: "network",
             attemptId,
@@ -3123,14 +3211,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       rtc.ontrack = (e) => {
         if (g !== generation) return;
         const receiver = e.receiver;
-        if (receiver) {
-          try {
-            const targetMs = e.track.kind === "video" ? 0 : 20;
-            if ("jitterBufferTarget" in receiver)
-              receiver.jitterBufferTarget = targetMs;
-            if ("playoutDelayHint" in receiver)
-              receiver.playoutDelayHint = targetMs / 1000;
-          } catch {}
+        if (e.track.kind === "video") {
+          videoReceiver = receiver || null;
+          videoJitterRelaxed = false;
+          videoJitterCleanStreak = 0;
+          applyVideoJitterBuffer(videoReceiver, 0);
+        } else if (receiver) {
+          applyVideoJitterBuffer(receiver, 20);
         }
         if (e.track.kind === "video") {
           resetStats();
@@ -3227,7 +3314,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (videoPresented) post({ type: "streaming", attemptId });
         }
       };
-      await rtc.setLocalDescription(await rtc.createOffer());
+      const offer = await rtc.createOffer();
+      const offerSdp = withOpusStereoOffer(offer.sdp);
+      await rtc.setLocalDescription(offerSdp === offer.sdp ? offer : { type: offer.type, sdp: offerSdp });
       if (!trickleIce)
         await new Promise((resolve) => {
           if (rtc.iceGatheringState === "complete") return resolve();

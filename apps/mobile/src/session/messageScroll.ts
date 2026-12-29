@@ -18,9 +18,10 @@ import {
 } from '@cindy/maker-shared/turn-top-anchor';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import type { SessionComposerSlot } from '@cindy/maker-shared/session-operation';
-import type {
-  MobileMessageRenderItem,
-  MobileWorkChildItem,
+import {
+  countRunningAgentTasks,
+  type MobileMessageRenderItem,
+  type MobileWorkChildItem,
 } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 
@@ -261,6 +262,8 @@ export function evaluateMobileFollowEndContentSizePin(
 }
 
 export const MOBILE_ANCHOR_VERIFY_TOLERANCE = 2;
+export const MOBILE_NATIVE_MISS_SETTLED_FRAMES = 3;
+export const MOBILE_TURN_TOP_ANCHOR_MAX_MS = 3000;
 
 export const MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS = 6;
 
@@ -514,6 +517,17 @@ function findMobileTurnReplyEndIndex(
     endIndex = j;
   }
   return endIndex;
+}
+
+export function mobileSplitReplyOpening(items: readonly MobileMessageRenderItem[], tailIndex: number) {
+  const tail = items[tailIndex];
+  if (tailIndex < 1 || tail?.type !== 'message' || tail.message.kind !== 'assistant') return;
+  const previous = items[tailIndex - 1];
+  if (previous.type !== 'message' || previous.message.kind !== 'assistant') return;
+  const reply = findMobileLatestTurnReply(items);
+  if (reply && reply.index < tailIndex && findMobileTurnReplyEndIndex(items, reply.index) === tailIndex) {
+    return { key: reply.key, index: reply.index };
+  }
 }
 
 export interface MobileTurnMeasuredGeometryState {
@@ -831,7 +845,8 @@ function estimateMobileItemLead(
         ? Math.max(0, item.openTail)
         : 0;
       const previewRows = Math.min(3, Math.max(openTail, item.isStreaming === true ? Math.min(3, childCount) : 0));
-      return { heightPx: 48 + previewRows * 28, reliable: true };
+      const runningTasks = item.teammateJournal ? countRunningAgentTasks(item.children) : 0;
+      return { heightPx: 48 + previewRows * 28 + runningTasks * 48, reliable: runningTasks === 0 };
     }
     return { heightPx: 48 + Math.max(1, childCount) * 44, reliable: false };
   }
@@ -868,7 +883,7 @@ function estimateMobileItemLead(
     return { heightPx: 48 + Math.max(1, childCount) * 48, reliable: false };
   }
 
-  if (item.type === 'fork_origin') {
+  if (item.type === 'fork_origin' || item.type === 'history_gap') {
     return { heightPx: 32, reliable: true };
   }
 

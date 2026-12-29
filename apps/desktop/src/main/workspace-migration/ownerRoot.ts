@@ -41,6 +41,7 @@ export function prepareWorkspaceProfile(profile: string, physical: string, userI
   };
   if (previous) assertCurrent();
   return {
+    isBound: () => active === binding,
     bind() {
       assertCurrent();
       active = binding;

@@ -107,6 +107,10 @@ async function readBody(req: IncomingMessage): Promise<string> {
 }
 
 const AUDIO_ERROR = { error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } };
+const UNSUPPORTED_AUDIO_ERROR = { error: {
+  type: 'invalid_request_error', param: 'input', code: 'unsupported_parameter',
+  message: 'Audio input is not supported for this request.',
+} };
 const AUDIO_PART = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
 const AUDIO_HISTORY = {
   model: 'gpt-6.2-sol',
@@ -138,7 +142,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
     await disposeCodexProxy();
   });
 
-  it('recovers text-only replay and scopes later stripping to the recovered thread, model and upstream', async () => {
+  it.each([AUDIO_ERROR, UNSUPPORTED_AUDIO_ERROR])('recovers text-only replay of "$error.message" only for the same thread, model and upstream', async rejection => {
     const sent: typeof AUDIO_HISTORY[] = [];
     let acceptsAudio = false;
     const upstream = createServer(async (req, res) => {
@@ -146,7 +150,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       sent.push(body);
       const hasAudio = JSON.stringify(body.input).includes('input_audio');
       res.writeHead(hasAudio && !acceptsAudio ? 400 : 200, { 'content-type': 'application/json', connection: 'close' });
-      res.end(JSON.stringify(hasAudio && !acceptsAudio ? AUDIO_ERROR : { id: 'resp_ok', output: [] }));
+      res.end(JSON.stringify(hasAudio && !acceptsAudio ? rejection : { id: 'resp_ok', output: [] }));
     });
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
     proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
@@ -164,9 +168,10 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       expect(sent[1]!.input).toEqual(expected);
       expect(JSON.stringify(AUDIO_HISTORY)).toBe(original);
 
-      expect((await postReplay(AUDIO_HISTORY)).status).toBe(200);
+      const nextTurn = { role: 'user', content: 'Summarize the result.' };
+      expect((await postReplay({ ...AUDIO_HISTORY, input: [...AUDIO_HISTORY.input, nextTurn] })).status).toBe(200);
       expect(sent).toHaveLength(3);
-      expect(sent[2]!.input).toEqual(expected);
+      expect(sent[2]!.input).toEqual([...expected, nextTurn]);
       acceptsAudio = true;
       await postReplay(AUDIO_HISTORY, 'thread-other');
       expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
@@ -204,9 +209,9 @@ describe('Codex historic tool audio recovery (#11278)', () => {
     }
   });
 
-  it('does not retry unrelated failures or user audio, and retries a matching rejection at most once', async () => {
+  it.each([AUDIO_ERROR, UNSUPPORTED_AUDIO_ERROR])('retries "$error.message" at most once and skips unrelated failures and user audio', async rejection => {
     const sent: unknown[] = [];
-    let error = AUDIO_ERROR;
+    let error = rejection;
     let status = 400;
     const upstream = createServer(async (req, res) => {
       sent.push(JSON.parse(await readBody(req)));
@@ -219,10 +224,10 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       setCodexProxyAuthInjection('oauth-bearer');
       await ensureCodexProxyReady();
       registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
-      error = { error: { ...AUDIO_ERROR.error, message: 'Invalid audio format.' } };
+      error = { error: { ...rejection.error, message: 'Invalid audio format.' } };
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(400);
       expect(sent).toHaveLength(1);
-      error = AUDIO_ERROR;
+      error = rejection;
       status = 500;
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(500);
       expect(sent).toHaveLength(2);
@@ -231,7 +236,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       expect(sent).toHaveLength(3);
       const rejected = await postReplay(AUDIO_HISTORY);
       expect(rejected.status).toBe(400);
-      expect(JSON.parse(rejected.body)).toEqual(AUDIO_ERROR);
+      expect(JSON.parse(rejected.body)).toEqual(rejection);
       expect(sent).toHaveLength(5);
     } finally {
       upstream.closeAllConnections();
@@ -336,6 +341,49 @@ describe('Codex cumulative tool audio recovery (#22104)', () => {
     }
   });
 
+  it('recovers a WebSocket cumulative audio rejection through the HTTP fallback', async () => {
+    const sent: unknown[] = [];
+    const upstream = createServer(async (req, res) => {
+      const payload = JSON.parse(await readBody(req));
+      sent.push(payload.input);
+      const audioCount = (JSON.stringify(payload.input).match(/"type":"input_audio"/g) ?? []).length;
+      const rejected = audioCount > 1;
+      res.writeHead(rejected ? 400 : 200, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(rejected ? rejection : { id: 'resp_ok', output: [] }));
+    });
+    const wss = new WebSocketServer({ noServer: true });
+    upstream.on('upgrade', (req, socket, head) => wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on('message', () => ws.send(JSON.stringify({ type: 'error', status: 400, error: rejection.error })));
+    }));
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    const history = [...old, ...current];
+    let client: WebSocket | null = null;
+    try {
+      setCodexProxyAuthInjection('oauth-bearer');
+      await ensureCodexProxyReady();
+      const proxyUrl = getCodexProxyEndpoint();
+      registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
+      client = new WebSocket(`${proxyUrl.replace(/^http/, 'ws')}/v1/responses`, { headers: { 'thread-id': 'thread-audio' } });
+      await once(client, 'open');
+      const frame = once(client, 'message');
+      client.send(JSON.stringify({ type: 'response.create', ...body(history) }));
+      const [errorFrame] = await frame;
+      const message = (JSON.parse(errorFrame.toString()) as { error?: { message?: string } }).error?.message ?? '';
+      expect(armCodexHttpRecovery({ sessionId: 'session-audio', threadId: 'thread-audio', message }))
+        .toBe('responses_cumulative_audio');
+      const replay = await postReplay(body(history));
+      expect(replay.status).toBe(200);
+      expect(sent).toEqual([history, withOmitted(history, old.length)]);
+    } finally {
+      client?.terminate();
+      for (const ws of wss.clients) ws.terminate();
+      await new Promise<void>(resolve => wss.close(() => resolve()));
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
   it('passes ambiguous, current-only and unrelated rejections through and limits recovery to one retry', async () => {
     const sent: unknown[] = [];
     let error = rejection;
@@ -385,15 +433,18 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
   });
 
   it.each([
-    { reason: 'encrypted_content', history: HISTORY, error: ENCRYPTED_ERROR, rejectedField: 'encrypted_content' },
-    { reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true }, error: { type: 'error', status: 400, ...AUDIO_ERROR }, rejectedField: 'input_audio' },
-  ])('repairs $reason on the first HTTP replay instead of waiting for an upstream 400', async ({ reason, history, error, rejectedField }) => {
+    { reason: 'encrypted_content', history: HISTORY, error: ENCRYPTED_ERROR, rejectedField: 'encrypted_content', switchUpstream: false },
+    ...[AUDIO_ERROR, UNSUPPORTED_AUDIO_ERROR].flatMap(error => [false, true].map(switchUpstream => ({
+      reason: 'responses_tool_audio', history: { ...AUDIO_HISTORY, stream: true },
+      error: { type: 'error', status: 400, ...error }, rejectedField: 'input_audio', switchUpstream,
+    }))),
+  ])('scopes the first HTTP replay for $reason ($error.error.message, switchUpstream=$switchUpstream)', async ({ reason, history, error, rejectedField, switchUpstream }) => {
     const httpBodies: string[] = [];
     const upstream = createServer(async (req, res) => {
       const body = await readBody(req);
       httpBodies.push(body);
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
-      if (body.includes(rejectedField)) {
+      if (!req.url?.startsWith('/alternate/') && body.includes(rejectedField)) {
         res.end(`event: error\ndata: ${JSON.stringify(error)}\n\n`);
         return;
       }
@@ -423,6 +474,15 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
         threadId: 'thread-switched',
         message: JSON.stringify(JSON.parse(frame.toString())),
       })).toBe(reason);
+
+      if (switchUpstream) {
+        proxyUpstream.url += '/alternate';
+        for (let i = 0; i < 2; i++) {
+          expect((await postReplay(history, 'thread-switched')).body).toContain('response.completed');
+        }
+        expect(httpBodies.map(body => JSON.parse(body).input)).toEqual([history.input, history.input]);
+        return;
+      }
 
       const replay = await new Promise<string>((resolve, reject) => {
         const req = httpRequest(`${proxyUrl}/v1/responses`, {
@@ -773,6 +833,139 @@ it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and
     unregister('session-sibling');
     await disposeCodexProxy();
     wsUpstream.close();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
+it('recovers a Responses replay poisoned by a newline-only assistant reply after HTTP 500 and keeps healthy 500s untouched', async () => {
+  const receivedBodies: Array<Record<string, unknown>> = [];
+  let mode: 'wrapped-500' | 'opaque-500' | 'overloaded-500' | 'healthy-500' = 'wrapped-500';
+  const upstream = createServer(async (req, res) => {
+    const parsed = JSON.parse(await readBody(req)) as Record<string, unknown>;
+    receivedBodies.push(parsed);
+    const input = Array.isArray(parsed.input) ? parsed.input : [];
+    const hasBlankAssistant = input.some((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const record = item as { role?: unknown; content?: unknown };
+      if (record.role !== 'assistant') return false;
+      if (typeof record.content === 'string') return record.content.trim().length === 0;
+      if (!Array.isArray(record.content)) return false;
+      return record.content.every((part) => (
+        part && typeof part === 'object'
+        && typeof (part as { text?: unknown }).text === 'string'
+        && ((part as { text: string }).text).trim().length === 0
+      ));
+    });
+    if (mode === 'healthy-500') {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { type: 'server_error', message: 'Internal server error' } }));
+      return;
+    }
+    if (mode === 'overloaded-500') {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { type: 'overloaded_error', code: 'rate_limit_exceeded' } }));
+      return;
+    }
+    if (hasBlankAssistant) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        error: {
+          type: 'server_error',
+          message: mode === 'wrapped-500'
+            ? 'upstream failed: messages.3.content.0: text content blocks must contain non-whitespace text'
+            : 'Internal server error',
+        },
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 'resp_ok', output: [] }));
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+  const poisonedReplay = {
+    model: 'gpt-6.2-sol',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'reasoning', id: 'rs_wait', summary: [{ type: 'summary_text', text: 'waiting' }] },
+      { type: 'message', id: 'msg_blank', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '\n' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ],
+  };
+
+  const post = async (body: Record<string, unknown>, threadId: string) => {
+    const response = await fetch(`${getCodexProxyEndpoint()}/v1/responses`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'thread-id': threadId,
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.text() };
+  };
+
+  try {
+    setCodexProxyAuthInjection('env-key');
+    await ensureCodexProxyReady();
+    registerComposed('session-blank-wrapped', 'thread-blank-wrapped', 'PRODUCT_PROMPT');
+    registerComposed('session-blank-opaque', 'thread-blank-opaque', 'PRODUCT_PROMPT');
+    registerComposed('session-blank-overloaded', 'thread-blank-overloaded', 'PRODUCT_PROMPT');
+    registerComposed('session-healthy-500', 'thread-healthy-500', 'PRODUCT_PROMPT');
+
+    mode = 'wrapped-500';
+    const wrappedFirst = await post(poisonedReplay, 'thread-blank-wrapped');
+    expect(wrappedFirst.status).toBe(200);
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[1]?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ]);
+
+    const wrappedFollowUp = await post(poisonedReplay, 'thread-blank-wrapped');
+    expect(wrappedFollowUp.status).toBe(200);
+    expect(receivedBodies).toHaveLength(3);
+
+    mode = 'opaque-500';
+    const opaqueFirst = await post(poisonedReplay, 'thread-blank-opaque');
+    expect(opaqueFirst.status).toBe(200);
+    expect(receivedBodies).toHaveLength(5);
+    expect(receivedBodies[4]?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ]);
+
+    mode = 'overloaded-500';
+    const overloadedResult = await post(poisonedReplay, 'thread-blank-overloaded');
+    expect(overloadedResult.status).toBe(500);
+    expect(receivedBodies).toHaveLength(6);
+
+    mode = 'healthy-500';
+    const healthyBody = {
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'real answer' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'follow up' }] },
+      ],
+    };
+    const healthyResult = await post(healthyBody, 'thread-healthy-500');
+    expect(healthyResult.status).toBe(500);
+    expect(receivedBodies).toHaveLength(7);
+
+    expect(armCodexHttpRecovery({
+      sessionId: 'session-blank-opaque',
+      threadId: 'thread-blank-opaque',
+      message: JSON.stringify({ error: { type: 'server_error', message: 'Internal server error' } }),
+    })).toBeNull();
+  } finally {
+    unregister('session-blank-wrapped');
+    unregister('session-blank-opaque');
+    unregister('session-blank-overloaded');
+    unregister('session-healthy-500');
+    await disposeCodexProxy();
     upstream.closeAllConnections();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }

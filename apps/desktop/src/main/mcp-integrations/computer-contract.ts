@@ -6,8 +6,15 @@ export interface ComputerDriverToolSchema {
 
 export class ComputerContractError extends Error {
   readonly code = 'COMPUTER_DRIVER_INCOMPATIBLE';
+  readonly missingTool?: string;
+
+  constructor(message: string, missingTool?: string) {
+    super(message);
+    this.missingTool = missingTool;
+  }
 }
 
+const WINDOW_NOT_KEY = 'COMPUTER_WINDOW_NOT_KEY';
 const WINDOW_NOT_FOUND = 'COMPUTER_WINDOW_ID_NOT_FOUND';
 const HOST_WINDOW_REFUSAL = 'COMPUTER_HOST_WINDOW_INPUT_REFUSED';
 
@@ -21,6 +28,9 @@ export class HostWindowInputRefusal extends Error {
 }
 
 export function encodeComputerRpcError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === 'window_not_key' && !('outcomeUnknown' in error && error.outcomeUnknown)) {
+    throw Object.assign(new Error(WINDOW_NOT_KEY), { code: WINDOW_NOT_KEY });
+  }
   if (error instanceof Error && 'code' in error && error.code === 'window_id_not_found') {
     throw Object.assign(new Error(WINDOW_NOT_FOUND), { code: WINDOW_NOT_FOUND });
   }
@@ -31,6 +41,9 @@ export function encodeComputerRpcError(error: unknown): never {
 }
 
 export function decodeComputerRpcError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === WINDOW_NOT_KEY) {
+    throw Object.assign(new Error('The target window is not the key window of its app.'), { code: 'window_not_key' });
+  }
   if (error instanceof Error && 'code' in error && error.code === WINDOW_NOT_FOUND) {
     throw Object.assign(new Error('Window no longer exists.'), { code: 'window_id_not_found' });
   }
@@ -70,10 +83,16 @@ export function adaptComputerDriverArgs(
   const schema = schemas.get(name);
   if (!schema)
     throw new ComputerContractError(
-      `Installed driver does not advertise ${name}. Check the driver installation/version.`,
+      name === 'list_windows'
+        ? 'Installed driver does not advertise list_windows. Request the window list again to re-probe the driver; if it is still missing, check for an update or reinstall a compatible driver.'
+        : `Installed driver does not advertise ${name}. Check the driver installation/version.`,
+      name,
     );
   const props = schema.properties ?? {};
   const args = { ...input };
+  if (args.post_action_wait !== undefined && !('post_action_wait' in props)) {
+    delete args.post_action_wait;
+  }
   if ((args.target as { kind?: unknown } | undefined)?.kind === 'desktop') {
     if (!('target' in props))
       throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');

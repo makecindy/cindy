@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowLeft,
   CheckCircle2,
+  CircleDashed,
   CircleStop,
   ExternalLink,
   FolderOpen,
@@ -70,6 +71,7 @@ function parseTime(value: string | undefined): number | undefined {
 
 export function BashCommandDetail({
   item,
+  unconfirmed = false,
   sessionId,
   messages,
   remote,
@@ -78,6 +80,7 @@ export function BashCommandDetail({
   onBack,
 }: {
   item: SessionTaskItem;
+  unconfirmed?: boolean;
   sessionId: string | null;
   messages: readonly ChatMessage[];
   remote: boolean;
@@ -142,7 +145,7 @@ export function BashCommandDetail({
     }
   } else {
     const failed = item.status === 'failed';
-    const StatusIcon = failed ? AlertCircle : item.status === 'stopped' ? CircleStop : CheckCircle2;
+    const StatusIcon = unconfirmed ? CircleDashed : failed ? AlertCircle : item.status === 'stopped' ? CircleStop : CheckCircle2;
     badge = (
       <span
         className={cn(
@@ -153,7 +156,7 @@ export function BashCommandDetail({
         )}
       >
         <StatusIcon size={13} aria-hidden="true" />
-        {t(`chat.agentTask.status.${item.status}`)}
+        {unconfirmed ? t('rightSidebar.backgroundTasks.unconfirmed') : t(`chat.agentTask.status.${item.status}`)}
       </span>
     );
     if (exitCode !== undefined) statusParts.push(t('rightSidebar.backgroundTasks.exitCode', { code: exitCode }));
@@ -185,7 +188,7 @@ export function BashCommandDetail({
     ? service
       ? t('rightSidebar.backgroundTasks.hintService')
       : t('rightSidebar.backgroundTasks.hintWork')
-    : item.status === 'stopped'
+    : unconfirmed || item.status === 'stopped'
       ? null
       : t('rightSidebar.backgroundTasks.hintEnded');
 
@@ -275,6 +278,7 @@ export function BashCommandDetail({
           result={result}
           lines={lines}
           running={running}
+          unconfirmed={unconfirmed}
           remote={remote}
           ageMs={ageMs}
           outputFile={canReveal ? outputFile : undefined}
@@ -311,6 +315,7 @@ function OutputSection({
   result,
   lines,
   running,
+  unconfirmed,
   remote,
   ageMs,
   outputFile,
@@ -319,6 +324,7 @@ function OutputSection({
   result: BackgroundTaskOutputTailResult | undefined;
   lines: readonly string[];
   running: boolean;
+  unconfirmed: boolean;
   remote: boolean;
   ageMs: number | undefined;
   outputFile?: string;
@@ -347,7 +353,9 @@ function OutputSection({
     ? ageMs !== undefined
       ? t('rightSidebar.backgroundTasks.outputUpdated', { time: formatTaskElapsed(ageMs, t) })
       : null
-    : t('rightSidebar.backgroundTasks.finalOutput');
+    : unconfirmed
+      ? null
+      : t('rightSidebar.backgroundTasks.finalOutput');
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">

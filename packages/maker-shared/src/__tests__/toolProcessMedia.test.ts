@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
   generatedImageStepImages,
+  importedImageStepImages,
   readFailedImageDelivery,
   collectNativeToolMedia,
   readToolProcessMedia,
   readToolProcessText,
+  toolStepPreviewMedia,
   withToolProcessMedia,
 } from "../toolProcessMedia";
 describe("tool process media", () => {
@@ -131,4 +133,14 @@ it("only reads finished images from a generate_image step as generated images", 
   const delivered = withToolProcessMedia(JSON.stringify({ text: "Generated", xdt_image_url: image.url }), [image]);
   expect(generatedImageStepImages("generate_image", delivered)).toEqual([]);
   expect(generatedImageStepImages("generate_image", "Generated poster")).toEqual([]);
+});
+it("previews an imported image in its own step", () => {
+  const url = "cindy-media://blobs/" + "c".repeat(64) + ".png";
+  const imported = JSON.stringify({ ok: true, xdt_image_urls: [url], url, filename: "c.png", message: "done" });
+  expect(importedImageStepImages("mcp:cindy:media", imported)).toEqual([{ kind: "image", url }]);
+  expect(toolStepPreviewMedia("mcp__cindy__media", imported)).toEqual([{ kind: "image", url }]);
+  expect(importedImageStepImages("mcp:other:media", imported)).toEqual([]);
+  expect(importedImageStepImages("mcp:cindy:media", JSON.stringify({ xdt_image_urls: [url] }))).toEqual([]);
+  expect(importedImageStepImages("mcp:cindy:media", JSON.stringify({ ok: false, errorCode: "INVALID_IMAGE" }))).toEqual([]);
+  expect(toolStepPreviewMedia("Bash", withToolProcessMedia("saved", [{ kind: "image", url }]))).toEqual([{ kind: "image", url }]);
 });

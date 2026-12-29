@@ -92,6 +92,7 @@ function pressKey(init: KeyboardEventInit & { key: string }) {
 
 beforeEach(() => {
   vi.useRealTimers();
+  localStorage.clear();
 });
 
 afterEach(() => {
@@ -152,6 +153,7 @@ describe('ImageLightbox annotate mode', () => {
       fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
     });
     expect(onSave).toHaveBeenCalledWith({
+      imageSize: { width: 200, height: 100 },
       strokes: [
         {
           points: [
@@ -183,6 +185,90 @@ describe('ImageLightbox annotate mode', () => {
       document.body.querySelector('[data-annotation-layer="stroke"]')?.getAttribute('stroke-width'),
     );
     expect(outlineWidth).toBe(Math.round(strokeWidth * 1.8));
+  });
+
+  it('switches tools from the keyboard, then edits, crops and saves the picked shape', async () => {
+    const onSave = vi.fn();
+    render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave }} />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    pressKey({ key: 'r' });
+    expect(
+      screen.getByRole('button', { name: label('regionScreenshot.tools.rect') }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    drawStroke({ x: 20, y: 20 }, { x: 80, y: 60 });
+    pressKey({ key: '4' });
+    pressKey({ key: ']' });
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateFill') }));
+    pressKey({ key: 'ArrowRight', shiftKey: true });
+    await act(async () => pressKey({ key: 'Enter', ctrlKey: true }));
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      imageSize: { width: 200, height: 100 },
+      strokes: [
+        {
+          kind: 'rect',
+          ink: 'blue',
+          size: 2,
+          filled: true,
+          points: [{ x: 0.15, y: 0.2 }, { x: 0.45, y: 0.6 }],
+        },
+      ],
+    });
+  });
+
+  it('types a label without triggering tool shortcuts and saves text that is still being typed', async () => {
+    const onSave = vi.fn();
+    render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave }} />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    pressKey({ key: 't' });
+    drawStroke({ x: 40, y: 40 }, { x: 40, y: 40 });
+    const input = screen.getByRole('textbox', { name: label('regionScreenshot.tools.text') });
+    fireEvent.keyDown(input, { key: 'r' });
+    fireEvent.change(input, { target: { value: 'rename' } });
+    expect(
+      screen.getByRole('button', { name: label('regionScreenshot.tools.text') }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
+    });
+    expect(onSave.mock.calls[0]![0].strokes).toEqual([
+      expect.objectContaining({ kind: 'text', text: 'rename' }),
+    ]);
+  });
+
+  it('opens with the tool and style used last time', () => {
+    const open = () => {
+      render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave: vi.fn() }} />);
+      loadImage(lightboxImage());
+      openAnnotate();
+    };
+    open();
+    pressKey({ key: 'e' });
+    pressKey({ key: '3' });
+    cleanup();
+    open();
+    const pressed = (key: string) =>
+      screen.getByRole('button', { name: label(key) }).getAttribute('aria-pressed');
+    expect(pressed('regionScreenshot.tools.ellipse')).toBe('true');
+    expect(pressed('regionScreenshot.tools.pen')).toBe('false');
+    expect(pressed('regionScreenshot.colors.green')).toBe('true');
+  });
+
+  it('hides marks for a look at the original, yet still saves them', async () => {
+    const onSave = vi.fn();
+    render(<ImageLightbox src={SRC} onClose={vi.fn()} annotationEdit={{ onSave }} />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 20, y: 20 }, { x: 100, y: 50 });
+    pressKey({ key: 'h' });
+    fireEvent.keyUp(document.activeElement ?? document.body, { key: 'h' });
+    expect(committedPaths('stroke')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: label('chat.media.annotateShow') })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.annotateSave') }));
+    });
+    expect(onSave.mock.calls[0]![0].strokes).toHaveLength(1);
   });
 
   it('undoes and redoes via toolbar and shortcuts; a new stroke clears redo', () => {
@@ -516,5 +602,79 @@ describe('ImageLightbox send to chat', () => {
       expect.objectContaining({ sessionId: NEW_MAKER_DRAFT_KEY, mimeType: 'image/png' }),
     );
     expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments).toMatchObject([{ url: 'cindy-media://blobs/redrawn.png' }]);
+  });
+
+  it('ignores repeated send clicks while the first send is still in flight', async () => {
+    const pending: Array<(media: typeof sentMedia) => void> = [];
+    const cacheMediaForSession = vi.fn(
+      () => new Promise<typeof sentMedia>((resolve) => { pending.push(resolve); }),
+    );
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const added = vi.spyOn(toast, 'success');
+    render(<ImageLightbox src={SRC} sessionId={taskId} onClose={vi.fn()} />);
+    loadImage(lightboxImage());
+    const sendBtn = screen.getByRole('button', { name: label('chat.media.sendToChat') });
+    fireEvent.click(sendBtn);
+    expect(sendBtn).toHaveProperty('disabled', true);
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      for (const resolve of pending) resolve(sentMedia);
+    });
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+    expect(getDraft(taskId)?.attachments).toHaveLength(1);
+    expect(added).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a second send request during the close fade', async () => {
+    vi.useFakeTimers();
+    const cacheMediaForSession = vi.fn(async () => sentMedia);
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const added = vi.spyOn(toast, 'success');
+    const onClose = vi.fn();
+    render(<ImageLightbox src={SRC} sessionId={taskId} onClose={onClose} />);
+    loadImage(lightboxImage());
+    const sendBtn = screen.getByRole('button', { name: label('chat.media.sendToChat') });
+    await act(async () => {
+      fireEvent.click(sendBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(added).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      fireEvent.click(sendBtn);
+      pressKey({ key: 'Enter', ctrlKey: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+    expect(getDraft(taskId)?.attachments).toHaveLength(1);
+    expect(added).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlocks send after a failure so a retry adds the image', async () => {
+    const cacheMediaForSession = vi.fn()
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockResolvedValueOnce(sentMedia);
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const failed = vi.spyOn(toast, 'error');
+    const added = vi.spyOn(toast, 'success');
+    render(<ImageLightbox src={SRC} sessionId={taskId} onClose={vi.fn()} />);
+    loadImage(lightboxImage());
+    const sendBtn = screen.getByRole('button', { name: label('chat.media.sendToChat') });
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+    expect(sendBtn).toHaveProperty('disabled', false);
+    expect(getDraft(taskId)).toBeUndefined();
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(2);
+    expect(getDraft(taskId)?.attachments).toHaveLength(1);
   });
 });

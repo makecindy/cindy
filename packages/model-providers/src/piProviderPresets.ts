@@ -24,7 +24,7 @@ const labels: Record<string, string> = {
 const wire = providerWireProtocolForApi;
 
 export function withClaudeProviderRuntime(preset: ProviderPreset): ProviderPreset {
-  if (preset.runtimes['claude-code']) return preset;
+  if (preset.runtimes['claude-code'] || preset.id === 'tencent-tokenhub') return preset;
   const portable = preset.runtimes.codex ?? preset.runtimes.pi;
   if (!portable) return preset;
   return { ...preset, runtimes: { ...preset.runtimes, 'claude-code': {

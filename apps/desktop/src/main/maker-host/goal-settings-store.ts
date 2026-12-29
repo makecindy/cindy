@@ -23,17 +23,21 @@ const store = createOverrideSettingsFile<GoalSettings>({
   normalize: normalizeGoalSettings,
   log,
   label: 'goal',
+  preserveUnreadableFile: true,
 });
 
 export function readGoalSettings(): GoalSettings {
+  store.invalidateIfChanged();
   return store.read();
 }
 
 export function readGoalSettingsState(): OverrideSettingsState<GoalSettings> {
+  store.invalidateIfChanged();
   return store.readState();
 }
 
 export function writeGoalSettings(patch: Partial<GoalSettings>): void {
+  store.invalidateIfChanged();
   store.writePatch(patch);
   log.info('goal settings written', { ...patch });
 }

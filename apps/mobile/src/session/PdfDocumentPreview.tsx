@@ -4,6 +4,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
   readDocumentPreview,
   useDocumentPreviewTransfer,
+  usesPdfRanges,
   type DocumentPreviewData,
 } from "./documentPreviewTransfer";
 import { File } from "expo-file-system";
@@ -42,7 +43,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     getCachedPdfRuntime(),
   );
   const [failure, setFailure] = useState(false);
-  const [oversize, setOversize] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let cancelled = false;
@@ -50,7 +50,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     let release: (() => void) | undefined;
     setPreviewData(null);
     setFailure(false);
-    setOversize(false);
     const releaseRetained = () => {
       const fn = release;
       release = undefined;
@@ -72,20 +71,16 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           releaseRetained();
           return;
         }
-        const data = await readDocumentPreview(new File(source.uri), Platform.OS, 30 * 1024 * 1024);
+        const data = await readDocumentPreview(new File(source.uri), Platform.OS);
         if (!cancelled) {
           setPdfRuntime(runtime);
           setPreviewData(data);
         }
       })
-      .catch((error) => {
+      .catch(() => {
         abort.abort();
         releaseRetained();
-        if (!cancelled) {
-          if (error instanceof Error && (error.message === "PDF_TOO_LARGE" || error.message === "PREVIEW_TOO_LARGE"))
-            setOversize(true);
-          else setFailure(true);
-        }
+        if (!cancelled) setFailure(true);
       });
     return () => {
       cancelled = true;
@@ -93,25 +88,15 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
       releaseRetained();
     };
   }, [uri, retry]);
-  const webViewKey = Platform.OS === "android"
-    ? JSON.stringify([uri, retry, colors.surface, colors.textPrimary])
-    : `${uri}:${retry}`;
+  const webViewKey = JSON.stringify([uri, retry, colors.surface, colors.textPrimary]);
   return (
     <View style={styles.root} testID="preview.pdf">
-      {failure || oversize ? (
+      {failure ? (
         <View style={styles.center}>
-          <Text style={styles.text}>
-            {oversize
-              ? t("files.preview.oversize", { size: "30 MB" })
-              : t("files.preview.readFailed")}
-          </Text>
-          {!oversize ? (
-            <Pressable onPress={() => setRetry((value) => value + 1)}>
-              <Text style={styles.text}>
-                {t("message.attachmentPreview.retry")}
-              </Text>
-            </Pressable>
-          ) : null}
+          <Text style={styles.text}>{t("files.preview.readFailed")}</Text>
+          <Pressable onPress={() => setRetry((value) => value + 1)}>
+            <Text style={styles.text}>{t("message.attachmentPreview.retry")}</Text>
+          </Pressable>
         </View>
       ) : previewData && pdfRuntime ? (
         <PdfRenderer
@@ -153,7 +138,7 @@ function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
     () => buildPdfWebViewHtml(previewData, colors, pdfRuntime),
     [previewData, pdfRuntime, colors.surface, colors.textPrimary],
   );
-  const renderer = useDocumentPreviewTransfer(previewData, html, web);
+  const renderer = useDocumentPreviewTransfer(previewData, html, web, usesPdfRanges(previewData));
   const fail = () => {
     if (renderer.finish()) onFailure();
   };

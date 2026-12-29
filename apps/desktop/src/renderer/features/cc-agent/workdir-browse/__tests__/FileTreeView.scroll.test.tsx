@@ -85,6 +85,7 @@ describe('FileTreeView 虚拟滚动', () => {
         scrollScope="tab-a"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const el = viewportOf(container);
@@ -116,6 +117,7 @@ describe('FileTreeView 虚拟滚动', () => {
         active={false}
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
 
@@ -127,7 +129,7 @@ describe('FileTreeView 虚拟滚动', () => {
     const entries: DirEntry[] = Array.from({ length: 300 }, (_, i) => file(`f${i}.ts`));
     const tree = makeTree({ entries: [['', entries]] });
     const { container, rerender } = render(
-      <FileTreeView tree={tree} scrollScope="tab-a" active selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={tree} scrollScope="tab-a" active selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     const el = viewportOf(container);
     expect(el.querySelectorAll('[data-relpath]').length).toBeGreaterThan(0);
@@ -139,6 +141,7 @@ describe('FileTreeView 虚拟滚动', () => {
         active={false}
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const hiddenRows = el.querySelectorAll('[data-relpath]').length;
@@ -169,6 +172,7 @@ describe('FileTreeView 滚动位置保持', () => {
             scrollScope="tab-a"
             selectedPath={null}
             onSelectFile={vi.fn()}
+            onRetry={vi.fn()}
           />
         </div>
         <div data-testid="tab-b">
@@ -177,6 +181,7 @@ describe('FileTreeView 滚动位置保持', () => {
             scrollScope="tab-b"
             selectedPath={null}
             onSelectFile={vi.fn()}
+            onRetry={vi.fn()}
           />
         </div>
       </>,
@@ -224,6 +229,7 @@ describe('FileTreeView 滚动位置保持', () => {
         scrollScope="tab-1"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const el = viewportOf(container);
@@ -237,6 +243,7 @@ describe('FileTreeView 滚动位置保持', () => {
         scrollScope="tab-1"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     el.scrollTop = 0;
@@ -248,6 +255,7 @@ describe('FileTreeView 滚动位置保持', () => {
         scrollScope="tab-1"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     expect(el.scrollTop).toBe(8 + 2 * 29);
@@ -275,6 +283,7 @@ describe('FileTreeView 滚动位置保持', () => {
         scrollScope="tab-1"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const el = viewportOf(container);
@@ -286,6 +295,7 @@ describe('FileTreeView 滚动位置保持', () => {
         scrollScope="tab-1"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     expect(el.scrollTop).toBe(8 + 4 * 29);

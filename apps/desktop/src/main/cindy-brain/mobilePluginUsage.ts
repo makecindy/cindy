@@ -1,4 +1,4 @@
-import type { PluginUsageSummary, PluginConfigurationSummary } from '@cindy/device-link';
+import type { PluginAccountReconnect, PluginUsageSummary, PluginConfigurationSummary } from '@cindy/device-link';
 import type { GhostSetupAssessment, InstalledGhost } from '../../shared/ghost.js';
 
 export function mobilePluginUsage(
@@ -6,6 +6,7 @@ export function mobilePluginUsage(
   assessment?: GhostSetupAssessment,
   runtimeState?: string,
   configuration?: PluginConfigurationSummary,
+  accountReconnect?: PluginAccountReconnect,
 ): PluginUsageSummary {
   const m = ghost.manifest;
   const unmet =
@@ -31,6 +32,7 @@ export function mobilePluginUsage(
     ...(runtimeState === 'crashed' || runtimeState === 'fused'
       ? { runtimeIssue: runtimeState }
       : {}),
+    ...(accountReconnect ? { accountReconnect } : {}),
     setup: {
       state: assessment?.state ?? 'unknown',
       missing: labels('missing'),

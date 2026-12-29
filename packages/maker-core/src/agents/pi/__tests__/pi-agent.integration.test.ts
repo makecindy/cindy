@@ -27,7 +27,7 @@ import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
 import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
 import { MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../../shared/tool-lifecycle.js';
-import type { AgentEvent } from '../../../types/events.js';
+import type { AgentEvent, InteractionRequest } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +86,11 @@ const noopLogger: Logger = {
   error: () => {},
   fatal: () => {},
   child: () => noopLogger,
+};
+
+const TURN_TIME_BLOCK = {
+  type: 'text',
+  text: expect.stringMatching(/^Current local time at the start of this turn: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/),
 };
 
 function sse(events: Array<{ event: string; data: unknown }>): string {
@@ -596,7 +601,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     providerId: string | undefined;
     body: string;
   }> = [];
-  const scriptedResponses: Array<string | { status: number }> = [];
+  const scriptedResponses: Array<string | { status: number; message?: string; type?: string }> = [];
   let validateRequest: ((body: any) => string | undefined) | undefined;
 
   beforeAll(async () => {
@@ -622,7 +627,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const scripted = scriptedResponses.shift();
         if (scripted && typeof scripted !== 'string') {
           res.writeHead(scripted.status, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: { type: 'api_error', message: 'fixture temporarily unavailable' } }));
+          res.end(JSON.stringify({
+            error: { type: scripted.type ?? 'api_error', message: scripted.message ?? 'fixture temporarily unavailable' },
+          }));
           return;
         }
         res.writeHead(200, {
@@ -1258,6 +1265,45 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     } finally { rmSync(workingDir, { recursive: true, force: true }); scriptedResponses.length = 0; }
   });
+  it('keeps local turn time stable across a tool continuation and later turns', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-turn-time-'));
+    const before = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const fixture = path.join(workingDir, 'fixture.txt');
+      writeFileSync(fixture, 'fixture data '.repeat(300));
+      scriptedResponses.push(anthropicToolUseBody('read', { path: fixture }), anthropicStreamBody('read complete'),
+        anthropicStreamBody('second reply'), anthropicStreamBody('third reply'));
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'local-turn-time', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      for (const prompt of ['Read fixture.txt', 'Second turn', 'Third turn']) await sendCompletedTurn(handle, prompt);
+      const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      expect(bodies).toHaveLength(4);
+      const clock = /Current local time at the start of this turn: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}/g;
+      const transcript = readFileSync(handle.id, 'utf8');
+      expect(transcript).not.toContain('Current local time at the start of this turn:');
+      const starts = transcript.trim().split('\n').map(line => JSON.parse(line).message)
+        .filter(message => message?.role === 'user').map(message => Math.floor(message.timestamp / 1000));
+      const times = JSON.stringify(bodies[3].messages).match(clock) ?? [];
+      expect(times.map(time => Date.parse(time.slice(-25)) / 1000)).toEqual(starts);
+      const serialize = (message: unknown) =>
+        JSON.stringify(message, (key, value) => key === 'cache_control' ? undefined : value);
+      expect(bodies.map(body => JSON.stringify(body.messages).match(clock)?.length)).toEqual([1, 1, 2, 3]);
+      expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
+      for (const [index, body] of bodies.slice(1).entries()) {
+        const prev = bodies[index];
+        expect(body.system).toEqual(prev.system);
+        expect(body.tools).toEqual(prev.tools);
+        expect(body.messages.slice(0, prev.messages.length).map(serialize)).toEqual(prev.messages.map(serialize));
+      }
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('routes and transforms each selected model request across a real tool continuation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-control-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
@@ -1394,7 +1440,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(retained?.token).toMatch(/^[0-9a-f]{16}$/);
       expect(projected.failure).toBeUndefined();
       expect(projected.request?.messages).toMatchObject([
-        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }] },
+        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }, TURN_TIME_BLOCK] },
       ]);
       expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1024 * 1024);
       const requests = seenRequests.slice(before);
@@ -1461,7 +1507,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           expect(text).toContain('start_skill_learning');
           expect(text).toContain('release workflow');
         } else {
-          expect(text).toBe(input);
+          expect(message.content).toMatchObject([{ type: 'text', text: input }, TURN_TIME_BLOCK]);
         }
       }
     } finally {
@@ -1648,6 +1694,93 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const live = events.filter(e => e.type === 'account_usage');
       expect(live.length).toBeGreaterThanOrEqual(2);
       expect(live.every(e => (e.data as { usage: { settlementId: string } }).usage.settlementId === usage.settlementId)).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: BadRequest.TooLarge', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: Exceeded limit on max bytes to request body: 16777216', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: Failed to buffer the request body: length limit exceeded', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'invalid parameter', attempts: 2, oversized: false },
+    { status: 413, type: 'invalid_request_error', message: 'length limit exceeded', attempts: 1, oversized: true },
+    { status: 413, type: 'invalid_request_error', message: 'Upstream request failed: length limit exceeded', attempts: 1, oversized: true },
+  ])('handles a provider rejection without ordinary retries for body limits ($status $message)', { timeout: 30_000 }, async ({
+    status, type, message, attempts, oversized,
+  }) => {
+    const deps = buildDeps();
+    deps.resolvePiGatewayModelApi = () => 'openai-completions';
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-body-limit-'));
+    const offset = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    let entryId: string | undefined;
+    const prompt = { type: 'user' as const, content: 'Small synthetic prompt.' };
+    try {
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'body-limit-probe', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      scriptedResponses.push(...Array.from({ length: 5 }, () => ({ status, type, message })));
+      const events: AgentEvent[] = [];
+      const collectDone = async (session: AgentSessionHandle) => {
+        for await (const event of session.events()) {
+          events.push(event);
+          if (event.type === 'done') return event.data;
+        }
+      };
+      const done = collectDone(handle);
+      await handle.send(prompt, { onTranscriptUserEntry: id => { entryId = id; } });
+      const outcome = await done;
+      expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      expect(outcome).toMatchObject({ status: 'failed' });
+      expect(entryId).toBeTruthy();
+      if (oversized) {
+        const reportedError = events.find(event => event.type === 'error')?.data as { message?: string } | undefined;
+        expect(reportedError?.message).toContain(String(status));
+        expect(reportedError?.message).toContain(message.replace(/^Upstream request failed:\s*/, ''));
+        await expect(handle.send(prompt, { retryTranscriptUserEntryId: entryId })).rejects.toThrow(
+          /PI_REQUEST_BODY_RECOVERY_EXHAUSTED/,
+        );
+        expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      } else {
+        scriptedResponses.length = 0;
+        const retryDone = collectDone(handle);
+        await handle.send(prompt, { retryTranscriptUserEntryId: entryId });
+        expect(await retryDone).toMatchObject({ status: 'completed' });
+        expect(seenRequests.slice(offset)).toHaveLength(attempts + 1);
+      }
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('still allows real native retry for a 502 mentioning a body limit', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-502-body-'));
+    const offset = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      scriptedResponses.push(
+        { status: 502, message: 'Upstream request failed: BadRequest.TooLarge' },
+        anthropicStreamBody('recovered-502'),
+      );
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'usage-502-body-text', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      const events: AgentEvent[] = [];
+      const done = (async () => {
+        for await (const event of handle!.events()) {
+          events.push(event);
+          if (event.type === 'done') return event.data;
+        }
+      })();
+      await handle.send({ type: 'user', content: 'Say recovered.' });
+      expect(await done).toMatchObject({ status: 'completed' });
+      expect(seenRequests.slice(offset)).toHaveLength(2);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -2398,6 +2531,104 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(request.messages)).toContain('SUMMARY_CANARY');
       expect(JSON.stringify(request.messages)).not.toContain('EARLY_CANARY');
       expect(request.max_tokens ?? request.max_completion_tokens).toBeGreaterThan(2_000);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compacts mid-turn for a 30k working limit at 90% when reported usage exceeds 27k but body estimates stay under 20k', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-30k-budget-'));
+    const file = path.join(workingDir, 'fixture.txt');
+    writeFileSync(file, 'tool payload '.repeat(2_200));
+    const model = 'local-30k-model';
+    const deps = buildDeps();
+    deps.resolveModelContextLimit = (_provider, id) => id === model ? 30_000 : null;
+    deps.runtimeConfig.piAutoCompactThresholdPct = 90;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'local-30k', name: 'Local 30K', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_30K_TEST_KEY',
+        models: [{ id: model, name: 'Local 30K Model', reasoning: false, contextWindow: 128_000 }],
+      }],
+      env: { CINDY_PI_30K_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'local-30k', workingDir,
+        model, providerId: 'local-30k', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 18_000), chatCompletionsStreamBody('ok', model, 24_000));
+      await sendCompletedTurn(handle, 'EARLY_30K_CANARY ' + 'first message '.repeat(1_200));
+      await sendCompletedTurn(handle, 'second message '.repeat(2_000));
+      const read = [
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
+          index: 0, id: 'call_read_30k', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: file }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 28_041, completion_tokens: 636, total_tokens: 28_677 } },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'read30k', object: 'chat.completion.chunk', created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(read, chatCompletionsStreamBody('SUMMARY_30K_CANARY', model), chatCompletionsStreamBody('finished', model));
+      const events = await sendCompletedTurn(handle, 'Read the fixture');
+      expect(events.filter(event => event.type === 'compact_boundary')).toHaveLength(1);
+      const request = JSON.parse(seenRequests.at(-1)!.body);
+      expect(request.messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('tool payload') });
+      expect(JSON.stringify(request.messages)).toContain('SUMMARY_30K_CANARY');
+      expect(JSON.stringify(request.messages)).not.toContain('EARLY_30K_CANARY');
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses dispatched model limits when MODEL_REQUEST_CONTROL routes an openai-completions request to a larger context with a 1k output cap', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-routed-output-limit-'));
+    const selectedModel = 'selected-32k-8k';
+    const routedModel = 'routed-128k-1k';
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: 'routed-completions', name: 'Routed Completions', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_ROUTED_LIMIT_KEY',
+        models: [
+          { id: selectedModel, name: 'Selected 32K', reasoning: false, contextWindow: 32_768, maxTokens: 8_192 },
+          { id: routedModel, name: 'Routed 128K 1K', reasoning: false, contextWindow: 128_000, maxTokens: 1_024 },
+        ],
+      }],
+      env: { CINDY_PI_ROUTED_LIMIT_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'routed-output-limit', workingDir,
+        model: selectedModel, providerId: 'routed-completions', permissionMode: 'bypassPermissions',
+      });
+      const truncated = [
+        { choices: [{ index: 0, delta: { role: 'assistant', content: 'partial routed answer' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+          usage: { prompt_tokens: 32_256, completion_tokens: 1_024, total_tokens: 33_280 } },
+      ].map((chunk) => `data: ${JSON.stringify({ id: 'routed1k', object: 'chat.completion.chunk', created: 1, model: routedModel, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(truncated);
+      const eventsPromise = (async () => {
+        const collected: Array<{ type: string; data?: unknown }> = [];
+        for await (const event of handle!.events()) {
+          collected.push(event);
+          if (event.type === 'done') return collected;
+        }
+        return collected;
+      })();
+      await handle.send({ type: 'user', content: 'Write a long answer.' }, {
+        [MODEL_REQUEST_CONTROL]: async (input) => input.phase === 'select'
+          ? { route: { providerId: 'routed-completions', model: routedModel } }
+          : {},
+      });
+      const events = await eventsPromise;
+      const terminalError = events.find((event) => event.type === 'error')?.data;
+      expect(terminalError).toMatchObject({
+        reason: 'output-limit',
+        isTerminal: true,
+        outputLimit: { outputTokens: 1_024 },
+      });
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -4314,6 +4545,122 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  it('blocks the native Pi question tool and restores it after release on the same instance', { timeout: 45_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-orca-question-'));
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'pi-orca-question', workingDir, model: 'pi-test-model',
+        vendorOptions: { orcaRole: null, orcaRemoteWorker: true },
+      });
+      const resolver = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: { 'Which scope?': 'Build' } }));
+      handle.setInteractionResolver(resolver);
+      const question = { questions: [{ question: 'Which scope?', options: ['Build', 'Both'] }] };
+      async function ask(toolCallId: string) {
+        scriptedResponses.push(anthropicToolUseBody('ask_user_question', question, { toolCallId }), anthropicStreamBody('Done.'));
+        const done = (async () => {
+          for await (const event of handle!.events()) if (event.type === 'done') return;
+        })();
+        await handle!.send({ type: 'user', content: 'Confirm scope.' });
+        await done;
+        return JSON.parse(seenRequests.at(-1)!.body).messages.flatMap(
+          (message: { content: unknown }) => Array.isArray(message.content) ? message.content : [],
+        ).find((block: { tool_use_id?: string }) => block.tool_use_id === toolCallId);
+      }
+      expect(await ask('worker-question')).toMatchObject({ is_error: true });
+      expect(seenRequests.at(-1)!.body).toContain('ORCA_WORKER_USER_QUESTION_NOT_ALLOWED');
+      expect(resolver).not.toHaveBeenCalled();
+      await handle.setVendorOptions!({ orcaRemoteWorker: false, orcaRemoteLead: null });
+      expect(await ask('released-question')).toBeDefined();
+      expect(resolver).toHaveBeenCalledOnce();
+      expect(seenRequests.at(-1)!.body).toContain('Build');
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('keeps the refreshed Pi helper bound to live Worker identity (release during refresh=%s)', { timeout: 45_000 }, async during => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-orca-refresh-'));
+    let contextOptions: Record<string, unknown> | undefined;
+    let refreshing = false;
+    const entered = Promise.withResolvers<void>();
+    const continueRefresh = Promise.withResolvers<void>();
+    const fixture = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const rpc = JSON.parse(Buffer.concat(chunks).toString());
+      if (rpc.id === undefined) { res.writeHead(202).end(); return; }
+      const bound = contextOptions?.orcaRemoteWorker === true;
+      const result = rpc.method === 'initialize' ? {
+        protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'cindy_helper', version: '1' },
+      } : rpc.method === 'tools/list' ? { tools: [{ name: 'manage_user_questions', description: 'List questions',
+        inputSchema: { type: 'object', properties: { action: { type: 'string' } } } }] } : {
+        isError: bound, content: [{ type: 'text', text: bound ? 'ORCA_WORKER_USER_QUESTION_NOT_ALLOWED' : 'HELPER_RELEASE_OK' }],
+      };
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }));
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => fixture.listen(0, '127.0.0.1', resolve));
+      const address = fixture.address();
+      if (!address || typeof address === 'string') throw new Error('missing MCP endpoint');
+      const deps = buildDeps();
+      deps.preparePiExtraSpawnConfig = async (_providers, context) => {
+        if (!context?.previewOnly) {
+          contextOptions = context?.vendorOptions;
+          if (refreshing && during) {
+            entered.resolve();
+            await continueRefresh.promise;
+          }
+        }
+        return { mcpBridge: { token: 'fixture-token', servers: [{ name: 'cindy_helper',
+          url: `http://127.0.0.1:${address.port}/${refreshing ? 'refreshed' : 'initial'}` }] } };
+      };
+      handle = await new PiAgent(deps).startSession({ sessionId: 'pi-orca-refresh', workingDir, model: 'pi-test-model',
+        vendorOptions: { orcaRole: null, orcaRemoteWorker: true }, permissionMode: 'ask' });
+      const resolver = vi.fn(async (req: InteractionRequest) => req.kind === 'permission'
+        ? { kind: 'permission' as const, behavior: 'allow' as const }
+        : { kind: 'ask_user_question' as const, answers: { 'Which scope?': 'Build' } });
+      handle.setInteractionResolver(resolver);
+      refreshing = true;
+      const sync = handle.syncMcpServers!();
+      if (during) {
+        await entered.promise;
+        expect(contextOptions?.orcaRemoteWorker).toBe(true);
+        await handle.setVendorOptions!({ orcaRemoteWorker: false, orcaRemoteLead: null });
+        continueRefresh.resolve();
+      }
+      await expect(sync).resolves.toMatchObject({ status: 'synced', updated: ['cindy_helper'] });
+      if (!during) {
+        expect(contextOptions?.orcaRemoteWorker).toBe(true);
+        await handle.setVendorOptions!({ orcaRemoteWorker: false, orcaRemoteLead: null });
+      }
+      expect(contextOptions?.orcaRemoteWorker).toBe(false);
+      scriptedResponses.push(
+        anthropicToolUseBody('cindy_mcp_list_tools', { server: 'cindy_helper', tool: 'manage_user_questions' }, { toolCallId: 'helper-schema' }),
+        anthropicToolUseBody('cindy_mcp_call_tool', { server: 'cindy_helper', tool: 'manage_user_questions', args: { action: 'list' } }, { toolCallId: 'helper-after-release' }),
+        anthropicToolUseBody('ask_user_question', { questions: [{ question: 'Which scope?', options: ['Build', 'Both'] }] }, { toolCallId: 'native-after-release' }),
+        anthropicStreamBody('Done.'),
+      );
+      const done = (async () => {
+        for await (const event of handle!.events()) if (event.type === 'done') return;
+      })();
+      await handle.send({ type: 'user', content: 'Confirm scope.' });
+      await done;
+      expect(seenRequests.at(-1)!.body).toContain('HELPER_RELEASE_OK');
+      expect(resolver.mock.calls.map(([req]) => req.kind)).toContain('ask_user_question');
+    } finally {
+      continueRefresh.resolve();
+      await handle?.close();
+      fixture.closeAllConnections();
+      await new Promise<void>(resolve => fixture.close(() => resolve()));
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   async function runPermissionTurn(opts: {
     sessionId: string;
     workingDir: string;
@@ -5043,6 +5390,33 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     },
   );
+
+  it.each([false, true])('auto mode: confirms an approved write with queued Worker input (%s)', { timeout: 60_000 }, async queued => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-queued-worker-'));
+    const marker = path.join(workingDir, 'hello.txt');
+    const sessionId = `worker-queued-${queued}`;
+    try {
+      writeFileSync(marker, 'ok');
+      scriptedResponses.length = 0;
+      scriptedResponses.push(
+        anthropicToolUseBody('bash', { command: 'printf done > hello.txt' }),
+        anthropicStreamBody('finished'),
+      );
+      const deps = buildDeps();
+      deps.reviewAutoPermissionAction = Object.assign(async () => ({ verdict: 'allow' as const }), {
+        hasQueuedWorkerUserInput: (id: string) => id === sessionId && queued,
+      });
+      const { resolverTools, finalText } = await runPermissionTurn({
+        sessionId, workingDir, permissionMode: 'auto', resolverBehavior: 'deny', deps,
+      });
+      expect(resolverTools).toEqual(queued ? ['bash'] : []);
+      expect(readFileSync(marker, 'utf8')).toBe(queued ? 'ok' : 'done');
+      expect(finalText).toContain('finished');
+    } finally {
+      rmSync(workingDir, { recursive: true, force: true });
+      scriptedResponses.length = 0;
+    }
+  });
 
   it(
     'auto mode: an automatic review block is not reported as a user rejection',

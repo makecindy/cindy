@@ -341,8 +341,9 @@ describe("cindy_ghosts · ghost_list(总机接线簿,现查现报)", () => {
 });
 
 describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
-  it("命中时返回 ghost_list 单条的完整形态", async () => {
-    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST };
+  it("命中时返回当前版本与等待空闲的更新信息", async () => {
+    const ghost = { ...ART_GHOST, setup: READY_WITH_REAUTH_SUGGEST, version: "1.0.0",
+      pendingUpdate: { version: "1.1.0", reason: "plugin-busy" as const } };
     const result = await handleGhostInfo(
       fakeDeps({ getAwakeGhost: async () => ({ ok: true, ghost }) }),
       { ghost_id: "art" },
@@ -1377,6 +1378,29 @@ describe("cindy · media MCP 边界", () => {
       .toMatchObject({ ok: true, next_action: 'poll' });
     expect(callMedia).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'prepare', providerId: 'relay', modelId: 'video', capability: 'video.generate', sourceInvocationId: 'paid-source' }));
   });
+  it("accepts video.draft_to_video at the MCP boundary and still rejects unknown capabilities", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const callMedia = vi.fn(async () => ({ ok: true, models: [] }));
+    const server = createCindyGhostsMcpServer(fakeDeps({ callMedia }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const list = (capability: string) =>
+      client.callTool({ name: "media", arguments: { action: "list_models", capability } });
+    try {
+      expect((await list("video.draft_to_video")).isError).toBeFalsy();
+      expect(callMedia).toHaveBeenCalledExactlyOnceWith({ action: "list_models", capability: "video.draft_to_video" });
+      callMedia.mockClear();
+      expect((await list("video.unknown")).isError).toBe(true);
+      expect(callMedia).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("imports existing screenshots without requiring a model or plugin", async () => {
     const callMedia = vi.fn(async () => ({ ok: true, xdt_image_urls: ['cindy-media://blobs/image.png'] }));
     const deps = fakeDeps({ callMedia });
@@ -1482,6 +1506,7 @@ describe("cindy_ghosts · server 构建", () => {
       "ghost_contribution_status",
       "ghost_contribution_stop",
       "ghost_contribution_submit",
+      "ghost_delist_plugin",
       "ghost_forge_guide",
       "ghost_forge_install",
       "ghost_forge_pack",
@@ -2419,6 +2444,97 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     expect(callDesc).toContain("不写人工永久授权");
   });
 
+  it("formatGhostRosterWithMeta 返回可信全量/降级/省略计数，且空花名册回落保留发现规则、防绕行规则与实时列表", async () => {
+    const { formatGhostRoster, formatGhostRosterWithMeta } = await import("../ghost/mcpServer");
+    expect(formatGhostRosterWithMeta([])).toEqual({ text: "", fullCount: 0, shortCount: 0, omittedCount: 0 });
+
+    const readBrief = vi.fn(() => "压缩简介");
+    const ranking = new Map([["calendar", { score: 99, lastUsedAt: 2000 }], ["art", { score: 1, lastUsedAt: 1000 }]]);
+    const twoItems = [
+      { instanceKey: "art", id: "art", namespace: null, name: "画图", command: "画图", recall: "画图与改图。" },
+      { instanceKey: "calendar", id: "calendar", namespace: null, name: "日历", command: "calendar", recall: "查询日程。" },
+    ];
+    const fullMeta = formatGhostRosterWithMeta(twoItems);
+    expect(fullMeta.fullCount).toBe(2);
+    expect(fullMeta.shortCount).toBe(0);
+    expect(fullMeta.omittedCount).toBe(0);
+    expect(fullMeta.text).toBe(formatGhostRoster(twoItems, { now: 3000, ranking, readBrief }));
+    expect(readBrief).not.toHaveBeenCalled();
+
+    const makeOrgItems = (count: number, withSuffix: boolean, recallBody: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, "0");
+        return {
+          instanceKey: `org-${num}`,
+          id: `org-${num}`,
+          namespace: "acme-enterprise-corp",
+          name: withSuffix ? `Plugin ${num} (acme-enterprise-corp)` : `Plugin ${num}`,
+          command: `cmd-${num}`,
+          recall: `场景 ${num}：${recallBody}`,
+        };
+      });
+    const omittedSys = formatGhostRosterWithMeta(makeOrgItems(50, true, "用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。"));
+    const omittedMcp = formatGhostRosterWithMeta(makeOrgItems(50, false, "用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。"));
+    expect(omittedSys.omittedCount).toBeGreaterThan(0);
+    expect(omittedMcp.omittedCount).toBe(0);
+
+    const degradedSys = formatGhostRosterWithMeta(makeOrgItems(22, true, "处理企业业务流程与数据同步任务。".repeat(20)));
+    const degradedMcp = formatGhostRosterWithMeta(makeOrgItems(22, false, "处理企业业务流程与数据同步任务。".repeat(20)));
+    expect(degradedSys.omittedCount).toBe(0);
+    expect(degradedMcp.omittedCount).toBe(0);
+    expect(degradedSys.shortCount).toBeGreaterThan(degradedMcp.shortCount);
+    expect(degradedSys.fullCount).toBeLessThan(degradedMcp.fullCount);
+
+    let liveGhosts: CindyGhostInfo[] = [
+      {
+        id: "art",
+        namespace: null,
+        name: "画图",
+        command: "画图",
+        recall: "画图与改图。",
+        tools: [],
+      },
+    ];
+    const getRosterItems = vi.fn(() => []);
+    const server = createCindyGhostsMcpServer(
+      fakeDeps({
+        getRosterItems,
+        listAwakeGhosts: async () => liveGhosts,
+      }),
+    ) as unknown as {
+      _registeredTools: Record<
+        string,
+        {
+          description?: string;
+          handler: (input: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }> }>;
+        } | undefined
+      >;
+    };
+
+    const listTool = server._registeredTools.ghost_list!;
+    const listDesc = listTool.description ?? "";
+    expect(getRosterItems).toHaveBeenCalledTimes(1);
+    expect(listDesc).not.toContain("<ghost-roster>");
+    expect(listDesc).not.toContain('"id":"art"');
+    expect(listDesc).toContain("直接用 ghost_info 精准查询");
+    expect(listDesc).toContain("不要为省事改用本机命令行或其他直连方式另起一套（如插件管理的设备、浏览器会话或账号）");
+
+    liveGhosts = [
+      ...liveGhosts,
+      {
+        id: "calendar",
+        namespace: null,
+        name: "日历",
+        command: "calendar",
+        recall: "查询日程。",
+        tools: [],
+      },
+    ];
+    const result = await listTool.handler({});
+    const payload = JSON.parse(result.content[0]!.text) as { ghosts: Array<{ id: string }> };
+    expect(payload.ghosts.map((item) => item.id)).toEqual(["art", "calendar"]);
+  });
+
   it("system 段 builder 与 ghost_list 共用行格式且空清单不注入", async () => {
     const { buildGhostRosterPrompt, formatGhostRoster } = await import(
       "../ghost/mcpServer"
@@ -2915,7 +3031,7 @@ describe('Cindy MCP transport', () => {
       { name: 'market', tool_count: 1 },
       { name: 'media', tool_count: 4 },
       { name: 'forge', tool_count: 6 },
-      { name: 'contribution', tool_count: 6 },
+      { name: 'contribution', tool_count: 7 },
     ] });
     const forge = full.tools.filter(tool => tool.name.startsWith('ghost_forge_'));
     expect(payload(await list({ category: 'forge' })).tools).toEqual(forge.map(({ name, description }) => ({ name, description })));
@@ -2932,7 +3048,7 @@ describe('Cindy MCP transport', () => {
     expect(payload(await list({ name: 'nonexistent' }), true)).toMatchObject({ errorCode: 'NOT_FOUND' });
   });
 
-  it('discloses all 29 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
+  it('discloses all 30 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
     const deliverFiles = vi.fn(async (files: { path: string; title?: string }[]) => ({ ok: true, delivered: files }));
     const fullDeps = fakeDeps({
       searchMarket: async () => ({ ok: true, plugins: [] }),
@@ -2953,7 +3069,7 @@ describe('Cindy MCP transport', () => {
 
     const flatList = await flat.client.listTools();
     const progressiveList = await progressive.client.listTools();
-    expect(flatList.tools).toHaveLength(29);
+    expect(flatList.tools).toHaveLength(30);
     expect(progressiveList.tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
     expect(progressiveList.tools.find(tool => tool.name === 'list_tools')?.annotations).toEqual({
       readOnlyHint: true,
@@ -3122,6 +3238,7 @@ describe('Cindy MCP transport', () => {
         ['ghost_contribution_status', { local_id: 'original-operation' }],
         ['ghost_contribution_stop', { local_id: 'original-operation' }],
         ['ghost_cancel_plugin_review', { plugin_id: 'plugin-1', release_id: 'release-1', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z' }],
+        ['ghost_delist_plugin', { plugin_id: 'plugin-1', listing_revision: 'a'.repeat(64), reason: '发现安全隐患' }],
         ['ghost_my_plugins', { query: 'hello', filter: 'needs_action', cursor: 'list-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', cursor: 'history-cursor' }],
         ['ghost_my_plugins', { plugin_id: 'plugin-1', submission_id: 'submission-1' }],
@@ -3134,6 +3251,7 @@ describe('Cindy MCP transport', () => {
         { action: 'status', id: 'original-operation' },
         { action: 'cancel', id: 'original-operation' },
         { action: 'cancel-review', pluginId: 'plugin-1', release: { releaseId: 'release-1', sha256: 'a'.repeat(64), revision: '2026-10-16T00:00:00.000Z' } },
+        { action: 'delist', pluginId: 'plugin-1', expectedListingRevision: 'a'.repeat(64), reason: '发现安全隐患' },
         { action: 'list', query: 'hello', filter: 'needs_action', cursor: 'list-cursor' },
         { action: 'detail', pluginId: 'plugin-1', cursor: 'history-cursor' },
         { action: 'submission', pluginId: 'plugin-1', submissionId: 'submission-1' },

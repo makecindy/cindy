@@ -1,6 +1,7 @@
 import { formatLocalAgentConnectionCode, type LocalAgentDeveloperConnection } from '../shared/localAgent.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveApprovedUserDataRoot } from './utils/approvedUserDataRoot.js';
 import { pinDirectory, replacePinnedSibling } from './utils/pinnedDirectory.js';
 import { randomUUID } from 'node:crypto';
 import { validLlamaCppRepo } from '../shared/llamaCpp.js';
@@ -56,6 +57,10 @@ export function createLspPreferences(filePath: () => string, log: {
   }
   function writePinned(file: string, bytes: string, parent: Pick<fs.BigIntStats, 'dev' | 'ino'>, check: () => void) {
     const directory = path.dirname(file);
+    const initialResolution = resolveApprovedUserDataRoot(directory);
+    if (initialResolution.status === 'invalidated' || initialResolution.status === 'missing') {
+      throw new Error('LSP settings directory changed');
+    }
     const pinned = pinDirectory(directory, directory);
     const target = path.join(pinned.path, path.basename(file));
     const tmp = target + '.' + randomUUID() + '.tmp';
@@ -63,7 +68,19 @@ export function createLspPreferences(filePath: () => string, log: {
     let published = false;
     function checkParent() {
       check();
-      const now = fs.lstatSync(directory, { bigint: true });
+      const live = resolveApprovedUserDataRoot(directory);
+      let now: fs.BigIntStats;
+      if (initialResolution.status === 'approved') {
+        if (live.status !== 'approved'
+            || live.physicalPath !== initialResolution.physicalPath
+            || live.logicalStat.dev !== initialResolution.logicalStat.dev
+            || live.logicalStat.ino !== initialResolution.logicalStat.ino)
+          throw new Error('LSP settings directory changed');
+        now = live.physicalStat;
+      } else {
+        if (live.status !== 'not-approved') throw new Error('LSP settings directory changed');
+        now = fs.lstatSync(directory, { bigint: true });
+      }
       if (filePath() !== file || !now.isDirectory() || !parent.ino || parent.dev !== pinned.stat.dev
           || parent.ino !== pinned.stat.ino || now.dev !== parent.dev || now.ino !== parent.ino)
         throw new Error('LSP settings directory changed');

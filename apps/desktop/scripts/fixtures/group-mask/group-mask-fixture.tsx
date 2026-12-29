@@ -86,6 +86,7 @@ void mountPage({
   route: `/bots/groups/${groupId}${ctx.case === 'human-direct' ? '?conversationKind=direct' : ''}`,
   host: () => ({
     onWindowHiddenChange: subscription('mention-window-hidden'),
+    onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
     voiceInput: {
       getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('win32'), fastActivationEnabled: false }, history: [] }),
       onDataChanged: subscription('voiceDataChanged'),

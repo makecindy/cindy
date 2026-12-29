@@ -165,6 +165,29 @@ describe('Responses → Anthropic request translation', () => {
     })).toThrowError('message.content');
   });
 
+  it('skips empty assistant messages with null content and end_turn metadata', () => {
+    const result = translateResponsesRequest({
+      model: 'claude',
+      input: [
+        {
+          type: 'message',
+          id: 'msg_empty',
+          role: 'assistant',
+          status: 'completed',
+          phase: 'final',
+          end_turn: true,
+          content: null,
+        },
+        { role: 'user', content: [{ type: 'input_text', text: 'continue' }] },
+      ],
+    });
+
+    expect(result.request.messages).toEqual([{
+      role: 'user',
+      content: [{ type: 'text', text: 'continue' }],
+    }]);
+  });
+
   it('keeps collab text inside a valid tool-use round', () => {
     const result = translateResponsesRequest({
       model: 'claude',
@@ -660,7 +683,39 @@ describe('Responses → Anthropic request translation', () => {
     expect(result.request.output_config).toBeUndefined();
   });
 
-  it('does not enable thinking for an unsigned tool-result continuation', () => {
+  it('disables fixed-budget thinking for an unsigned tool-result continuation', () => {
+    const unsigned = translateResponsesRequest({
+      model: 'claude-sonnet-4-6',
+      reasoning: { effort: 'high' },
+      input: [
+        { type: 'function_call', call_id: 'c1', name: 'run', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+      ],
+      tools: [{ type: 'function', name: 'run', parameters: { type: 'object' } }],
+    });
+    expect(unsigned.request.thinking).toEqual({ type: 'disabled' });
+    expect(unsigned.request.output_config).toBeUndefined();
+
+    const signedThinking = encodeThinkingBlock({
+      type: 'thinking',
+      thinking: 'checking tool arguments',
+      signature: 'sig_fixed_budget_123',
+    })!;
+    const signed = translateResponsesRequest({
+      model: 'claude-sonnet-4-6',
+      max_output_tokens: 10000,
+      reasoning: { effort: 'medium' },
+      input: [
+        { type: 'reasoning', encrypted_content: signedThinking },
+        { type: 'function_call', call_id: 'c1', name: 'run', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+      ],
+      tools: [{ type: 'function', name: 'run', parameters: { type: 'object' } }],
+    });
+    expect(signed.request.thinking).toEqual({ type: 'enabled', budget_tokens: 5904 });
+  });
+
+  it('keeps adaptive thinking for an unsigned tool-result continuation', () => {
     const result = translateResponsesRequest({
       model: 'claude-sonnet-5',
       reasoning: { effort: 'high' },
@@ -670,6 +725,20 @@ describe('Responses → Anthropic request translation', () => {
       ],
       tools: [{ type: 'function', name: 'run', parameters: { type: 'object' } }],
     });
+    expect(result.request.thinking).toEqual({ type: 'adaptive' });
+    expect(result.request.output_config).toEqual({ effort: 'high' });
+  });
+
+  it('disables fixed-budget thinking when a forced tool choice must be preserved', () => {
+    const result = translateResponsesRequest({
+      model: 'claude-sonnet-4-6',
+      max_output_tokens: 10000,
+      reasoning: { effort: 'medium' },
+      input: [{ role: 'user', content: 'run the tool' }],
+      tools: [{ type: 'function', name: 'run', parameters: { type: 'object' } }],
+      tool_choice: { type: 'function', name: 'run' },
+    });
+    expect(result.request.tool_choice).toEqual({ type: 'tool', name: 'run' });
     expect(result.request.thinking).toEqual({ type: 'disabled' });
     expect(result.request.output_config).toBeUndefined();
   });
@@ -805,6 +874,46 @@ describe('Responses → Anthropic request translation', () => {
       role: 'user',
       content: [{ type: 'text', text: 'hello' }],
     }]);
+  });
+
+  it('drops thinking-only assistant turns when assistant text is whitespace-only and has no tool calls', () => {
+    const thinking = { type: 'thinking', thinking: 'waiting', signature: 'sig_1234567890' };
+    const thinkingEncoded = encodeThinkingBlock(thinking)!;
+
+    const dropped = translateResponsesRequest({
+      model: 'claude-sonnet-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+        { type: 'reasoning', encrypted_content: thinkingEncoded },
+        { role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+      ],
+    });
+    expect(dropped.request.messages).toEqual([{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'start team' },
+        { type: 'text', text: '<subagent_notification>done</subagent_notification>' },
+      ],
+    }]);
+
+    const withTool = translateResponsesRequest({
+      model: 'claude-sonnet-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'check' }] },
+        { type: 'reasoning', encrypted_content: thinkingEncoded },
+        { role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'function_call', call_id: 'c1', name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+      ],
+    });
+    expect(withTool.request.messages[1]).toEqual({
+      role: 'assistant',
+      content: [
+        thinking,
+        { type: 'tool_use', id: 'c1', name: 'read', input: {} },
+      ],
+    });
   });
 
   it('preserves refusal parts from assistant history as text', () => {
@@ -1054,10 +1163,10 @@ describe('Responses → Anthropic request translation', () => {
     'anthropic/claude-sonnet-5.6',
     'claude-sonnet-5-6-20261221',
   ])(
-    'rejects incompatible tool requests without disabling thinking for %s', (model) => {
+    'rejects forced tool choice while allowing unsigned tool continuation under adaptive thinking for %s', (model) => {
       const tools = [{ type: 'function', name: 'run', parameters: { type: 'object' } }];
       const expected = new InvalidResponsesRequestError(
-        'This Anthropic model requires signed thinking history for tool continuation or forced tool choice',
+        'This Anthropic model does not support forced tool choice',
       );
       for (const effort of [undefined, 'none', 'high']) {
         const request = { model, tools, ...(effort ? { reasoning: { effort } } : {}) };
@@ -1066,13 +1175,73 @@ describe('Responses → Anthropic request translation', () => {
             input: [{ role: 'user', content: 'run the tool' }], tool_choice,
           })).toThrowError(expected);
         }
-        expect(() => translateResponsesRequest({ ...request, input: [
+        const continued = translateResponsesRequest({ ...request, input: [
           { type: 'function_call', call_id: 'c1', name: 'run', arguments: '{}' },
           { type: 'function_call_output', call_id: 'c1', output: 'ok' },
-        ] })).toThrowError(expected);
+        ] });
+        expect(continued.request.thinking).toEqual({ type: 'adaptive' });
+        if (effort === 'none') expect(continued.request.output_config).toEqual({ effort: 'low' });
+        else if (effort) expect(continued.request.output_config).toEqual({ effort });
+        else expect(continued.request.output_config).toBeUndefined();
       }
     },
   );
+
+  it('continues adaptive multi-step tool turns and follow-up prompts when Opus 5.6 skips thinking before a tool call', () => {
+    const tools = [{ type: 'function', name: 'run', parameters: { type: 'object' } }];
+    const step1Thinking = encodeThinkingBlock({
+      type: 'thinking',
+      thinking: 'plan first check',
+      signature: 'sig_step_1',
+    })!;
+    const step3 = translateResponsesRequest({
+      model: 'claude-opus-5-6',
+      reasoning: { effort: 'high' },
+      tools,
+      input: [
+        { role: 'user', content: 'inspect workspace' },
+        { type: 'reasoning', encrypted_content: step1Thinking },
+        { type: 'function_call', call_id: 'c1', name: 'run', arguments: '{"cmd":"ls"}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'file.ts' },
+        { type: 'function_call', call_id: 'c2', name: 'run', arguments: '{"cmd":"cat file.ts"}' },
+        { type: 'function_call_output', call_id: 'c2', output: 'export const ok = true;' },
+      ],
+    });
+    expect(step3.request.thinking).toEqual({ type: 'adaptive' });
+    expect(step3.request.output_config).toEqual({ effort: 'high' });
+    expect(step3.request.messages.at(-2)).toEqual({
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: 'c2', name: 'run', input: { cmd: 'cat file.ts' } }],
+    });
+    expect(step3.request.messages.at(-1)).toEqual({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'c2', content: 'export const ok = true;' }],
+    });
+
+    const followUpContinue = translateResponsesRequest({
+      model: 'claude-opus-5-6',
+      reasoning: { effort: 'high' },
+      tools,
+      input: [
+        { role: 'user', content: 'inspect workspace' },
+        { type: 'reasoning', encrypted_content: step1Thinking },
+        { type: 'function_call', call_id: 'c1', name: 'run', arguments: '{"cmd":"ls"}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'file.ts' },
+        { type: 'function_call', call_id: 'c2', name: 'run', arguments: '{"cmd":"cat file.ts"}' },
+        { type: 'function_call_output', call_id: 'c2', output: 'export const ok = true;' },
+        { role: 'user', content: '继续' },
+      ],
+    });
+    expect(followUpContinue.request.thinking).toEqual({ type: 'adaptive' });
+    expect(followUpContinue.request.output_config).toEqual({ effort: 'high' });
+    expect(followUpContinue.request.messages.at(-1)).toEqual({
+      role: 'user',
+      content: [
+        { type: 'tool_result', tool_use_id: 'c2', content: 'export const ok = true;' },
+        { type: 'text', text: '继续' },
+      ],
+    });
+  });
 
   it('keeps automatic prompt caching off the moving last user block', () => {
     const result = translateResponsesRequest({

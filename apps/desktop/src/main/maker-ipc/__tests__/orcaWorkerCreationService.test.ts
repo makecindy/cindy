@@ -685,6 +685,7 @@ it.each([
   expect(prepare).toHaveBeenCalledExactlyOnceWith(modelGroup, {
     keptModelName: withoutFallback ? 'gpt-5.5' : 'claude-sonnet-4-6',
     ...(context ? { context } : {}),
+    onResolveError: expect.any(Function),
   });
   expect(result).toMatchObject({ ok: true, resolved: { effort: resultEffort } });
   expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ effort: resultEffort, modelGroupStart: 'group-receipt' }));
@@ -992,7 +993,7 @@ describe('Worker creation rollback after bootstrap', () => {
 
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
-  const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', permissionMode: 'bypassPermissions' }));
+  const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', fastMode: false, permissionMode: 'bypassPermissions' }));
 
   it('uses the selected companion route rather than temporary Worker preferences', async () => {
     const admit = admitted();
@@ -1011,6 +1012,60 @@ describe('plugin engine Worker', () => {
     })).resolves.toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'dsh-pro', providerId: PROVIDER } });
     expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
     expect(linkBotToCollabSession).toHaveBeenCalledWith('buddy', WORKER_SESSION_ID);
+  });
+
+  it.each([
+    { available: true, expectedModel: 'dsh-pro', expectedEffort: 'low' },
+    { available: false, expectedModel: 'saved-model', expectedEffort: 'medium' },
+  ])('keeps the plugin companion on ACP without stale effort when route availability is $available', async ({
+    available, expectedModel, expectedEffort,
+  }) => {
+    const prepare = vi.fn(async () => ({
+      token: 'team-route-receipt',
+      route: available
+        ? { agentKind: 'acp' as const, model: 'dsh-pro', providerId: PROVIDER, agentDeviceId: null, effort: 'low' }
+        : undefined,
+    }));
+    const admit = vi.fn(({ model, effort }: { model: string; effort?: unknown }) => ({
+      model, effort: typeof effort === 'string' ? effort : 'medium', fastMode: false, permissionMode: 'auto',
+    }));
+    const { deps, service } = createDeps({
+      modelGroupStart: { prepare },
+      admitPluginEngineWorker: admit,
+      linkBotToCollabSession: vi.fn(async () => true),
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'saved-model',
+        providerId: PROVIDER, effort: 'high' as const, modelGroup: 'team-route',
+      })),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+      agent: 'acp', model: 'saved-model', providerId: PROVIDER, modelGroup: 'team-route', routeTaskEffort: null,
+    });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('team-route', expect.not.objectContaining({ context: expect.anything() }));
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: PROVIDER, model: expectedModel, effort: available ? 'low' : undefined,
+    }));
+    expect(result).toMatchObject({ ok: true, resolved: { agent: 'acp', model: expectedModel, effort: expectedEffort } });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', model: expectedModel, effort: expectedEffort, modelGroupStart: 'team-route-receipt',
+    }));
+  });
+
+  it('treats Fast as a preference when a model group chooses the plugin engine', async () => {
+    const admit = vi.fn(({ model }: { model: string; fastMode?: unknown; carriedFastMode?: unknown }) => ({
+      model, effort: 'medium', fastMode: false, permissionMode: 'auto',
+    }));
+    const { service } = createDeps({
+      modelGroupStart: { prepare: vi.fn(async () => ({
+        token: 'receipt', route: { agentKind: 'acp' as const, model: 'plain', providerId: PROVIDER, agentDeviceId: null },
+      })) },
+      admitPluginEngineWorker: admit,
+    });
+    expect(await service.createWorker({ leadSessionId: 'lead-1', role: 'developer', label: 'developer', modelGroup: 'r', fast: true }))
+      .toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'plain' } });
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ carriedFastMode: true }));
+    expect(admit.mock.calls[0]![0].fastMode).toBeUndefined();
   });
 
   it('rejects companion creation when the host cannot bind companion identity', async () => {
@@ -1080,7 +1135,7 @@ describe('plugin engine Worker', () => {
   });
 
   it('supports remote/shared agentDeviceId and remote executionDeviceId on plugin engine Workers', async () => {
-    const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', permissionMode: 'bypassPermissions' }));
+    const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', fastMode: false, permissionMode: 'bypassPermissions' }));
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
     const remoteAgent = await service.createWorker({
       leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',
@@ -3861,6 +3916,54 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
       errorCode: 'INVALID_PARAMS',
       message: expect.stringContaining('not available for SSH remote workers'),
     });
+    expect(deps.createSessionId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'execution device', params: { executionDeviceId: 'other-pc' }, message: 'a Lead on an SSH host cannot place Workers on other devices' },
+    { name: 'worktree', params: { worktree: { sourceBranch: 'release' } }, message: 'Worker worktree requires a local project' },
+    { name: 'dialogue', params: { workerDialogue: true }, message: 'Worker dialogue requires local execution without project or worktree options' },
+    { name: 'plugin engine', params: { agent: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'dsh-pro' }, message: 'plugin engines are not supported for SSH Lead Workers' },
+  ] as const)('rejects an SSH saved-team member with $name before creating a session', async ({ params, message }) => {
+    const { service, deps } = createDeps({
+      getLeadSessionRow: vi.fn(async () => remoteLeadRow),
+      openRemoteWorker: vi.fn(), recordRemoteWorker: vi.fn(), discardRemoteWorker: vi.fn(),
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer', model: 'gpt-5.5', ...params,
+    })).resolves.toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining(message),
+    });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createSessionId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'companion', params: { agent: 'codex', model: 'gpt-5.5', botId: 'buddy', useCreationPrefs: false },
+      message: 'Companion Workers are not supported for SSH Lead Workers' },
+    { name: 'model group', params: { modelGroup: 'coding', useCreationPrefs: false },
+      message: 'Model groups are not supported for SSH Lead Workers' },
+  ] as const)('rejects an SSH saved-team member with a valid $name before resolving or creating a session', async ({ params, message }) => {
+    const resolveBotWorkerSpec = vi.fn(async (botId: string) => ({
+      ok: true as const, botId, displayName: 'Buddy', agent: 'codex' as const,
+    }));
+    const linkBotToCollabSession = vi.fn(async () => true);
+    const prepare = vi.fn(async () => ({
+      token: 'ssh-group',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+    }));
+    const { service, deps } = createDeps({
+      getLeadSessionRow: vi.fn(async () => remoteLeadRow),
+      resolveBotWorkerSpec, linkBotToCollabSession, modelGroupStart: { prepare },
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', ...params,
+    })).resolves.toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining(message),
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(linkBotToCollabSession).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
     expect(deps.createSessionId).not.toHaveBeenCalled();
   });
 
