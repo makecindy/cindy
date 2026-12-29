@@ -39,7 +39,8 @@ export function createPersistedInboxBinding(
       const bound = (Object.keys(enabled) as Array<keyof typeof enabled>).some(provider =>
         enabled[provider] && !config?.companionBotIds?.[provider] &&
         rows.some(row => row.connectionId === 'slack:' + fingerprint + ':' + provider && row.externalKey.trim()));
-      return bound && inboxLocationAllowed(location, Object.values(config.workspaces), dialogues ??= dialogueRoots());
+      return bound && inboxLocationAllowed(location, Object.values(config.workspaces), dialogues ??= dialogueRoots(),
+        Object.values(config.removedProjects ?? {}));
     };
   }
 

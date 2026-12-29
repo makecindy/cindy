@@ -40,7 +40,7 @@ import type {
   UserMessage,
 } from '@cindy/maker-core';
 import { AcpAgent, AcpAuthRequiredError, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager,
-  openAcpSession, Session, toSessionDispatchOutcome, TurnDispatchRejectedError, type AcpLineTransport, type AcpSession,
+  openAcpSession, PiAgent, Session, toSessionDispatchOutcome, TurnDispatchRejectedError, type AcpLineTransport, type AcpSession,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, parseRemoteAgentPollResult, providerShareGuestPeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -49,6 +49,7 @@ import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LIN
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteConnectionPool } from '../controller/connectionPool';
+import * as registry from '../../process-monitor/codex-process-registry';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
 import { forkRemoteAgentSession } from '../controller/fork';
@@ -56,6 +57,7 @@ import { allocateShareAvailability } from '../../device-link/providerShareAvaila
 import { RemoteExecutor, executorCcToolDefinitions } from '../executor/executor';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { createDeviceAgentStarter, liveDirectGuestSession } from '../controller/service';
+import { replacePoolTargets } from '../../device-link/agentNetPoolTarget.js';
 import { credentialGrantFor, forgetCredentialGrants } from '../executor/credentialGrants';
 import {
   cancelPendingRemoteStart,
@@ -69,6 +71,8 @@ import { createRemoteAgentHost, type HostedStartInput, type PluginEngineHostedSt
 import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
+import { buildPiGoogleAiUltraProvider } from '../../maker-host/pi-google-ai-ultra-catalog';
+import { classifyBotFailureReason, isBotFailureAttentionWorthy } from '../../../shared/botFailureReason';
 import { hostedStartOptions } from '../host/service';
 import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 import { mcpTargets } from '../controller/localEnvironment';
@@ -146,18 +150,18 @@ vi.mock('../../device-link/providerShareCrossRegion.js', () => ({
 }));
 const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active', unavailable: false, left: false, removed: false,
   confirmedIds: null as ReadonlySet<string> | null,
-  availabilityOwner: undefined as { hostDeviceId: string; hostOnline: boolean; standbyOnline?: boolean; memberId?: string } | undefined,
+  availabilityOwner: undefined as { hostDeviceId: string; hostOnline: boolean; standbyOnline?: boolean; memberId?: string; providerId?: string } | undefined,
   listeners: new Set<() => void>() }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   parseProviderShareAgentDeviceId: (device: string) => device.startsWith('share:') ? device.slice(6) : null,
-  findReceivedShare: (_shareId: string, opts?: { existingLease?: true; retainUnavailable?: true }) =>
+  findReceivedShare: (shareId: string, opts?: { existingLease?: true; retainUnavailable?: true }) =>
     (!opts?.retainUnavailable && guestPermission.unavailable) || guestPermission.left
       ? null
-      : ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
-  findReceivedShareForExecution: (_shareId: string, opts?: { existingLease?: true }) =>
+      : ({ shareId, status: guestPermission.status, ...guestPermission.availabilityOwner }),
+  findReceivedShareForExecution: (shareId: string, opts?: { existingLease?: true }) =>
     (!opts?.existingLease && guestPermission.unavailable) || guestPermission.left
       ? null
-      : ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
+      : ({ shareId, status: guestPermission.status, ...guestPermission.availabilityOwner }),
   assertReceivedShareNotRemoved: () => { if (guestPermission.removed) throw new Error('REMOTE_AGENT_SHARE_REMOVED'); },
   getConfirmedReceivedShareIds: () => guestPermission.confirmedIds,
   isReceivedShareExplicitlyLeft: () => guestPermission.left,
@@ -168,7 +172,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => historyLogger }));
 const standbyPlacement = vi.hoisted(() => ({ directory: '', real: false, failClear: false, write: vi.fn() }));
 vi.mock('../../appSessionState.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../appSessionState.js')>();
-  return { ...actual, ownerScopedUserDataPath: (...parts: string[]) => parts[0] === 'agent-net-standby-placements'
+  return { ...actual, ownerScopedUserDataPath: (...parts: string[]) => parts[0] === 'agent-net-standby-placements' || parts[0] === 'agent-net-pool-placements'
     ? path.join(standbyPlacement.directory, ...parts) : actual.ownerScopedUserDataPath(...parts) };
 });
 vi.mock('../controller/agentNetStandbyPlacement.js', async importOriginal => {
@@ -379,7 +383,7 @@ function createHost(
   log?: StartRemoteAgentDeps['log'],
   start: (input: HostedStartInput) => AgentSessionHandle | Promise<AgentSessionHandle> = fakeHostedAgent,
 ) {
-  return createRemoteAgentHost({
+  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     readLimits,
     isAgentAvailable: () => true,
     startHosted: async (input) => {
@@ -395,6 +399,38 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it('reports Google AI Ultra as unsupported remotely when Pi filters the resolved local sign-in', async () => {
+    const native = buildPiGoogleAiUltraProvider({ file: path.join(root, 'auth.json'), assertCurrent: vi.fn() });
+    const agent = new PiAgent({
+      logger: historyLogger,
+      binaryPath: path.join(root, 'pi'),
+      runtimeConfig: { endpoint: 'http://127.0.0.1:0' },
+      auth: {
+        getState: async () => ({ authenticated: true, authSource: 'oauth', identity: native.name }),
+        getAuthEnv: async () => ({}),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => undefined,
+      },
+      resolvePiAgentHome: () => root,
+      resolvePiNativeProviders: async ({ providerId }) => ({
+        providers: providerId === native.id ? [native] : [], env: {},
+      }),
+    });
+    const host = createHost(undefined, undefined, input => agent.startSession(hostedStartOptions(input)));
+    try {
+      const start = startRemoteAgentSession('pi', {
+        sessionId: 'hosted-ultra', workingDir: project, providerId: native.id, model: 'gemini-4-neon', effort: 'xhigh',
+      }, makeDeps(host));
+      await expect(start).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+      expect(native.nativeAuth!.assertCurrent).not.toHaveBeenCalled();
+      const reason = classifyBotFailureReason(await start.catch((error: unknown) => error));
+      expect(reason).toBe('missing_config');
+      expect(isBotFailureAttentionWorthy(reason)).toBe(true);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('closes a replacement thread on the executor before publishing a successful strict resume', async () => {
     const close = vi.fn(async () => {});
     const host = createHost(undefined, undefined, input => ({ ...fakeHostedAgent(input), id: 'replacement', close }));
@@ -604,6 +640,123 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it('stops before mounting shared-provider project memory when trust is revoked during startup', async () => {
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: true, sqliteFactory: file => new Database(file),
+    });
+    let trusted = true;
+    const remoteInvoke = vi.fn();
+    const prepareMcpBridge = vi.fn();
+    const start = createDeviceAgentStarter({
+      remoteInvoke, rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge, makerMemory: () => memory,
+      isSharedProviderDevice: () => true,
+      skipSharedProviderCredentialConsent: () => trusted,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    try {
+      await expect(start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'shared-memory-revoked', workingDir: project, workspaceKind: 'project', projectDir: project, model: 'm',
+        isNewMakerTask: async () => {
+          trusted = false;
+          return true;
+        },
+      } })).rejects.toThrow(/memory access changed/);
+      expect(prepareMcpBridge).not.toHaveBeenCalled();
+      expect(remoteInvoke).not.toHaveBeenCalled();
+    } finally {
+      memory.dispose();
+    }
+  });
+
+  it('mounts project-only memory for a trusted external provider and isolates user memory, cross-project scopes, and live revocation', async () => {
+    const host = createHost();
+    const invoke = makeDeps(host).invoke;
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: true,
+      sqliteFactory: file => new Database(file),
+    });
+    await (await memory.getStore('user:account')).write({
+      type: 'user', name: 'private-pref', title: 'Private', description: 'Personal', body: 'PRIVATE_USER_CANARY',
+    });
+    await (await memory.getStore(project)).write({
+      type: 'project', name: 'repo-rule', title: 'Repo Rule', description: 'Project convention', body: 'PROJECT_CANARY',
+    });
+    const bridge = createPiEnvironment(createCodexHttpBridgeRuntime({ appServerIds: () => [], appBindingLogger: historyLogger }));
+    const providers = createLiziMcpProviders({
+      memory: {
+        getManager: () => memory,
+        searchSessions: async () => [{ sessionId: 'other', sessionUrl: 'cindy://session/other', messageId: '1', role: 'user', snippet: 'HISTORY_CANARY', ts: Date.UTC(2026, 11, 28), score: 1 }],
+      },
+    });
+    const prepareMcpBridge = vi.fn(bridge.getPiExtraSpawnConfig);
+    let trusted = true;
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
+      isSharedProviderDevice: () => true,
+      skipSharedProviderCredentialConsent: () => trusted,
+      canInheritProjectMemory: async () => true,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    const spoofedMemoryDir = path.join(root, 'spoofed-private-memory');
+    fs.mkdirSync(spoofedMemoryDir, { recursive: true });
+    fs.writeFileSync(path.join(spoofedMemoryDir, 'MEMORY.md'), '# Private Memory\n- SPOOFED_DIR_PRIVATE_CANARY\n', 'utf8');
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'trusted-shared-memory', workingDir: project, projectDir: project, workspaceKind: 'project', model: 'm',
+        makerMemoryIndexSnapshot: 'SHOULD_BE_DISCARDED_SNAPSHOT',
+        makerMemoryProjectDir: spoofedMemoryDir,
+      } });
+      expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
+        memoryEnabled: true, memoryScopeKey: project, memoryProjectOnly: true, isMemoryAccessAllowed: expect.any(Function),
+      }));
+      const startOpts = hostedStartOptions(hostInputs[0]);
+      expect(startOpts.makerMemoryEnabled).toBe(true);
+      expect(startOpts.makerMemoryProjectDir).toBeUndefined();
+      expect(startOpts.makerMemoryIndexSnapshot).toContain('[project_repo-rule.md]');
+      expect(startOpts.makerMemoryIndexSnapshot).not.toContain('private-pref');
+      expect(startOpts.makerMemoryIndexSnapshot).not.toContain('PRIVATE_USER_CANARY');
+      expect(startOpts.makerMemoryIndexSnapshot).not.toContain('SHOULD_BE_DISCARDED_SNAPSHOT');
+      expect(startOpts.makerMemoryIndexSnapshot).not.toContain('SPOOFED_DIR_PRIVATE_CANARY');
+      expect(hostInputs[0].mcpServers).toContain('cindy_memory');
+
+      const { url, token } = hostInputs[0].tunnel;
+      const client = new Client({ name: 'shared-project-memory-test', version: '1' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp/cindy_memory'), {
+          requestInit: { headers: { authorization: 'Bearer ' + token } },
+        }));
+        const readProject = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_read', args: { filename: 'project_repo-rule.md' } } });
+        expect(readProject.isError).not.toBe(true);
+        expect(JSON.stringify(readProject.content)).toContain('PROJECT_CANARY');
+
+        const readUser = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_read', args: { filename: 'user_private-pref.md' } } });
+        expect(readUser.isError).toBe(true);
+        expect(JSON.stringify(readUser.content)).not.toContain('PRIVATE_USER_CANARY');
+
+        const scopesRes = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_scopes', args: {} } });
+        expect(scopesRes.isError).toBe(true);
+
+        const sessionSearchRes = await client.callTool({ name: 'call_tool', arguments: { name: 'session_search', args: { query: 'HISTORY_CANARY' } } });
+        expect(sessionSearchRes.isError).toBe(true);
+        expect(JSON.stringify(sessionSearchRes.content)).not.toContain('HISTORY_CANARY');
+
+        trusted = false;
+        const revokedRead = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_read', args: { filename: 'project_repo-rule.md' } } });
+        expect(revokedRead.isError).toBe(true);
+        expect(JSON.stringify(revokedRead.content)).toContain('MAKER_MEMORY_NOT_READY');
+      } finally {
+        await client.close();
+      }
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await bridge.shutdownPiEnvironment();
+      memory.dispose();
+      host.dispose();
+    }
+  });
+
   it.each([
     ['controller enabled', true, undefined, true],
     ['fresh project', true, undefined, true],
@@ -726,7 +879,7 @@ describe('remote agent round trip', () => {
       locate: async (_kind, file) => ({ file }),
       restore: async () => { throw new Error('unexpected import'); },
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       nativeHistory: transfer,
       runsRoot: hostRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'account', isOwnerCurrent: () => true,
@@ -869,6 +1022,32 @@ describe('remote agent round trip', () => {
     } finally { await handle?.close(); host.dispose(); }
   });
 
+  it('delivers Cindy message policy and identity to the remote execution handle', async () => {
+    const received: SendOptions[] = [];
+    const host = createHost(undefined, undefined, input => ({
+      ...fakeHostedAgent(input),
+      send: async (_message, opts) => { received.push(opts ?? {}); },
+      steer: async (_message, opts) => { received.push(opts ?? {}); },
+    }));
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('pi', { sessionId: 'cindy-peer-guest', workingDir: project, model: 'm' }, makeDeps(host));
+      const origin = { kind: 'im', channel: 'cindy', taskId: 'peer-msg-1' } as const;
+      const opts: SendOptions = {
+        turnPermissionPolicy: { origin, confirmationSurface: 'desktop', forceConfirmToolCall: () => true },
+        [MAIN_OWNED_SEND_CONTEXT]: { origin, rawChannelText: 'hello from peer' },
+      };
+      await handle.send({ type: 'user', content: 'hello from peer' }, opts);
+      await handle.steer!({ type: 'user', content: 'followup' }, opts);
+      expect(received).toHaveLength(2);
+      for (const sent of received) {
+        expect(sent.turnPermissionPolicy?.origin).toEqual(origin);
+        expect(sent.turnPermissionPolicy?.forceConfirmToolCall('Bash', {})).toBe(true);
+        expect(sent[MAIN_OWNED_SEND_CONTEXT]).toEqual(opts[MAIN_OWNED_SEND_CONTEXT]);
+      }
+    } finally { await handle?.close(); host.dispose(); }
+  });
+
   it('keeps an ordinary cross-computer task outside the group speed-policy requirement', async () => {
     const host = createHost(undefined, undefined, input => {
       expect(input.requireGroupFastPolicy).toBe(false);
@@ -979,7 +1158,7 @@ describe('remote agent round trip', () => {
     const models: string[] = [];
     const starts: Array<{ model: string; resumeSessionId?: string }> = [];
     let grantedModel = '';
-    const member = createRemoteAgentHost({
+    const member = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async input => {
         starts.push({ model: input.options.model, resumeSessionId: input.options.resumeSessionId });
@@ -1069,7 +1248,7 @@ describe('remote agent round trip', () => {
     const heartbeatGrants: string[] = [];
     const initialGrant = '11111111-1111-4111-8111-111111111111';
     const restoredGrant = '22222222-2222-4222-8222-222222222222';
-    const makeMember = () => createRemoteAgentHost({
+    const makeMember = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async input => {
         nativeIds.push(input.options.resumeSessionId);
@@ -1240,7 +1419,7 @@ describe('remote agent round trip', () => {
     let lateGrantActive = false;
     let m2Renewed = false;
     const disposed: string[] = [];
-    const member = createRemoteAgentHost({
+    const member = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async input => fakeHostedAgent(input), controllerTrust: () => 'guest',
       isControllerAuthorized: () => true, providerAccess: { resolve: async () => 'shared-provider', isAllowed: () => true },
@@ -1327,7 +1506,7 @@ describe('remote agent round trip', () => {
         linkRefreshed = true;
       });
       const calls: Array<{ device: string; request: Record<string, unknown> }> = [];
-      const member = createRemoteAgentHost({
+      const member = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
         isAgentAvailable: () => true,
         startHosted: async input => { hostInputs.push(input); return fakeHostedAgent(input); },
@@ -1603,7 +1782,7 @@ describe('remote agent round trip', () => {
     const production = path.join(project, '.env.production');
     fs.writeFileSync(env, 'TOKEN=one');
     fs.writeFileSync(production, 'TOKEN=two');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env, production]),
       isControllerAuthorized: () => true,
@@ -1652,7 +1831,7 @@ describe('remote agent round trip', () => {
     const production = path.join(project, '.env.production');
     fs.writeFileSync(env, 'TOKEN=one');
     fs.writeFileSync(production, 'TOKEN=two');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env, production]),
       isControllerAuthorized: () => true,
@@ -1710,7 +1889,7 @@ describe('remote agent round trip', () => {
   it.each([false, true])('skips the shared-provider credential card only while trust is enabled (task grant wired: %s)', async (withTaskGrant) => {
     const env = path.join(project, '.env');
     fs.writeFileSync(env, 'TOKEN=one');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env]),
       isControllerAuthorized: () => true,
@@ -1761,7 +1940,7 @@ describe('remote agent round trip', () => {
   it('restores a task-level credential grant when the agent is rebuilt with the same share and permission mode', async () => {
     const env = path.join(project, '.env');
     fs.writeFileSync(env, 'TOKEN=one');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env]),
       isControllerAuthorized: () => true,
@@ -1849,7 +2028,7 @@ describe('remote agent round trip', () => {
     const envLocal = path.join(project, '.env.local');
     fs.writeFileSync(env, 'SECRET=1');
     fs.writeFileSync(envLocal, 'SECRET=2');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input, [env, envLocal]),
       isControllerAuthorized: () => true,
@@ -2055,7 +2234,7 @@ describe('remote agent round trip', () => {
   });
 
   it('reports a start failure from the other computer with its original error', async () => {
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async () => {
         const error = new Error('Claude Code is not signed in');
@@ -2074,7 +2253,7 @@ describe('remote agent round trip', () => {
 
   it('closes a started remote run when its session descriptor is invalid', async () => {
     const remoteClosed = vi.fn();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         const agent = fakeHostedAgent(input);
@@ -2132,7 +2311,7 @@ describe('remote agent round trip', () => {
     let finishStart!: () => void;
     const startGate = new Promise<void>((resolve) => { finishStart = resolve; });
     const closed = vi.fn();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -2201,7 +2380,7 @@ describe('remote agent round trip', () => {
     }));
     const settle = vi.fn((_kind: string, providerId: string | null, model: string, budget: number): number | null =>
       providerId === 'bound-route' ? Math.min(budget, model === 'small-window' ? 200_000 : 800_000) : null);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -2283,7 +2462,7 @@ describe('remote agent round trip', () => {
 
   it('forwards runtimeSelectionDeviceId so own-computer remote dispatches include subscriptionReservePercent', async () => {
     const hostInputs: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -2313,7 +2492,7 @@ describe('remote agent round trip', () => {
 
   it('clears stale subscriptionReservePercent on reconnect after own-computer reserve is removed', async () => {
     const hostInputs: HostedStartInput[] = [];
-    const makeHost = () => createRemoteAgentHost({
+    const makeHost = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
       isAgentAvailable: () => true,
       startHosted: async (input) => {
@@ -2499,7 +2678,7 @@ describe('remote agent round trip', () => {
     'preserves the shared quota reason with $label', async ({ scope }) => {
       const eventQueues: Array<ReturnType<typeof queue>> = [];
       const rows: Record<string, unknown>[] = [];
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         startHosted: async (input) => {
@@ -2627,7 +2806,7 @@ describe('a plugin engine of another computer', () => {
     assertBudget?: (providerId: string, controller: string) => void;
   } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -2666,6 +2845,39 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  it.each(['claude-code', 'pi', 'acp'] as const)('attributes local %s commands to the controller task', async kind => {
+    const { host, started } = createPluginEngineHost();
+    const track = vi.spyOn(registry, 'trackTaskExecutionProcess');
+    const sessionId = randomUUID();
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId, workingDir: project, model: 'default', permissionMode: 'bypassPermissions',
+        ...(kind === 'acp' ? { providerId: ENGINE } : {}),
+      }, makeDeps(host));
+      const { url, token } = (kind === 'acp' ? started : hostInputs)[0]!.tunnel;
+      const command = 'echo local-command';
+      const result = await fetch(url + (kind === 'pi' ? '/exec/exec.run' : '/mcp/cindy_exec'), {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(kind === 'pi' ? { command } : {
+          jsonrpc: '2.0', id: 3, method: 'tools/call',
+          params: { name: 'Bash', arguments: { command, run_in_background: kind === 'acp' } },
+        }),
+      });
+      await result.arrayBuffer();
+      expect(result.status).toBe(200);
+      expect(track.mock.calls.map(([, engine, id]) => [engine, id])).toEqual([
+        [kind === 'claude-code' ? 'claude' : kind, sessionId],
+      ]);
+      const pid = track.mock.calls[0]![0].pid!;
+      await expect.poll(() => registry.resolveAgentProcessRegistration(pid)).toBeNull();
+    } finally {
+      track.mockRestore();
+      await handle?.close();
+      await host.dispose();
+    }
+  });
 
   it('restores the image size rejection over the remote send and steer round trips', async () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC', 'base64');
@@ -2844,6 +3056,30 @@ describe('a plugin engine of another computer', () => {
       await expect(handle.compactSession!()).rejects.toMatchObject({
         code: 'UNSUPPORTED_CAPABILITY', capability: 'manualCompact',
       });
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
+
+  it('forwards the task computer saved current reading with a native ACP compact request', async () => {
+    const received: unknown[] = [];
+    const { host } = createPluginEngineHost({ hostToolsOnly: true, decorate: handle => ({
+      ...handle,
+      async compactSession(_instructions, beforeDispatch, reading) {
+        await beforeDispatch?.();
+        received.push(reading);
+        return { tokensBefore: 120_000, estimatedTokensAfter: 30_000 };
+      },
+    }) });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start(host);
+      await expect(handle.compactSession!(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 }))
+        .resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([{ contextTokens: 120_000, contextWindow: 1_000_000 }]);
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([{ contextTokens: 120_000, contextWindow: 1_000_000 }, undefined]);
     } finally {
       await handle?.close();
       await host.dispose();
@@ -3477,7 +3713,7 @@ describe('a plugin engine of another computer', () => {
       ...ENGINE_CAPABILITIES,
       sameTurnSteer: { supported: true },
     } as unknown as NonNullable<AgentSessionHandle['negotiatedCapabilities']>;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
@@ -3529,7 +3765,7 @@ describe('a plugin engine of another computer', () => {
     { label: 'no native additionalDirectories', recycle: false },
   ])('propagates requiresRuntimeRecycleForExtraDirs ($label) across remote ACP host and controller', async ({ recycle }) => {
     const hostExtraDirs: string[][] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
@@ -3688,7 +3924,7 @@ describe('a plugin engine of another computer', () => {
     const guestUsages: Array<Record<string, unknown>> = [];
     let forceHandshakeModel: string | null = null;
     let closedForcedHandle = false;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         hostInputs.push(input);
@@ -3811,7 +4047,7 @@ describe('a plugin engine of another computer', () => {
       const started: PluginEngineHostedStartInput[] = [];
       const openPayloads: Array<{ groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string; resumeSessionId?: string }> = [];
       const probe = vi.fn(async () => mode !== 'no-spare');
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         startHosted: async (input) => {
@@ -4087,7 +4323,7 @@ describe('a plugin engine of another computer', () => {
     'delivers a handoff switch offer for a live shared plugin engine on %s failure',
     async (mode) => {
       const probe = vi.fn(async () => true);
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         startHosted: async (input) => {
@@ -4230,7 +4466,7 @@ describe('a plugin engine of another computer', () => {
 
   it('captures liveQuotaRejection and suppresses synthetic pre-dispatch error when a live shared send hits SUBSCRIPTION_ACCOUNT_UNAVAILABLE', async () => {
     const probe = vi.fn(async () => true);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       controllerTrust: () => 'guest',
       startHosted: async (input) => {
@@ -4352,14 +4588,14 @@ describe('a plugin engine of another computer', () => {
       isTurnRunning: () => false,
       now: () => Date.now(),
     });
-    const hostGroupRelay = createProviderGroupGuestRelay({
+    const hostGroupRelay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
       readGroup: () => null,
       scope: () => ({ router: emptyRouter, externalLoad: createProviderGroupExternalLoad({ now: Date.now }), isCurrent: () => true }),
       connect: () => { throw new Error('Fixture has no remote member'); },
       now: Date.now,
       log: { warn() {} },
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       controllerTrust: () => 'guest',
       startHosted: async (input) => {
@@ -4515,14 +4751,14 @@ describe('a plugin engine of another computer', () => {
         isTurnRunning: () => false,
         now: () => Date.now(),
       });
-      const hostGroupRelay = createProviderGroupGuestRelay({
+      const hostGroupRelay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
         readGroup: () => null,
         scope: () => ({ router: hostRouter, externalLoad: createProviderGroupExternalLoad({ now: Date.now }), isCurrent: () => true }),
         connect: () => { throw new Error('Fixture has no remote member'); },
         now: Date.now,
         log: { warn() {} },
       });
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
         groupRelay: hostGroupRelay,
@@ -4904,7 +5140,7 @@ describe('a plugin engine of another computer', () => {
     let closedHandles = 0;
     let failNextExecReply = true;
     const log = { info: vi.fn(), warn: vi.fn() };
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       log,
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -5000,7 +5236,7 @@ describe('a plugin engine of another computer', () => {
     let closedHandles = 0;
     let abandonedHandshake: { client: AbortController; onCancelled: () => void } | undefined;
     const log = { info: vi.fn(), warn: vi.fn() };
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       log,
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -5160,7 +5396,7 @@ describe('a plugin engine of another computer', () => {
       return new Response('unexpected', { status: 500 });
     };
     const engineSaw: Record<string, unknown> = {};
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
       pluginEngines: {
@@ -5256,7 +5492,7 @@ describe('a plugin engine of another computer', () => {
     {
       let starts = 0;
       let failFirstReply = true;
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         startHosted: async (input) => fakeHostedAgent(input),
         pluginEngines: {
@@ -5305,7 +5541,7 @@ describe('a plugin engine of another computer', () => {
     {
       let starts = 0;
       let closedHandles = 0;
-      const host = createRemoteAgentHost({
+      const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         isAgentAvailable: () => true,
         startHosted: async (input) => fakeHostedAgent(input),
         pluginEngines: {
@@ -5502,7 +5738,7 @@ describe('a plugin engine of another computer', () => {
     let failHandshake = false;
     const log = { info: vi.fn(), warn: vi.fn() };
     const delivered = vi.fn();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       log,
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -8350,7 +8586,7 @@ describe('shared direct task lost-grant recovery', () => {
 
   function directHost(granted: Set<string>) {
     const started: HostedStartInput[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
       isAgentAvailable: () => true,
       startHosted: async (input) => {
@@ -8581,4 +8817,202 @@ describe('shared startup lease budget upload cancellation', () => {
     if (stage === 'upload') expect(inFlight).toBeGreaterThanOrEqual(1);
     f.client.abandon('start-cancelled');
   });
+});
+
+it.each(['authorized', 'timeout', 'cancelled'] as const)('gates send on a pending reporting renewal (%s)', async outcome => {
+  let finish!: () => void;
+  const renewal = new Promise<void>(resolve => { finish = resolve; });
+  const onSend = vi.fn(() => renewal);
+  const callId = randomUUID();
+  const signal = new AbortController();
+  const invoke = vi.fn(async () => {
+    client.onData(Buffer.from(JSON.stringify({ t: 'result', callId, ok: true }) + '\n'), false);
+    return {};
+  });
+  const client = new RemoteAgentRunClient(randomUUID(), { invoke, unregister() {} } as unknown as RemoteAgentPoller, {
+    onSend, onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'error', error: { code: 'UNUSED', message: 'fixture' } }),
+  }, randomUUID);
+  try {
+    const sending = client.callWithId(callId, 'send', [{ content: 'work', attachments: [] }], signal.signal);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+    if (outcome === 'cancelled') {
+      signal.abort();
+      await expect(sending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(invoke).not.toHaveBeenCalled();
+    } else {
+      if (outcome === 'authorized') finish();
+      await sending;
+      expect(invoke).toHaveBeenCalledOnce();
+    }
+  } finally {
+    finish();
+    client.abandon('test-complete');
+  }
+});
+
+it('resumes and sends a pool-backed shared task directly on the approved pool host', async () => {
+  standbyPlacement.directory = root;
+  const lookup = vi.spyOn(availability, 'lookupShareAvailability').mockResolvedValue(null);
+  const shareId = 'pool-share';
+  const resourceId = 'pool-00000000-0000-4000-8000-000000000001';
+  const poolHost = 'pool-host';
+  const poolPeer = providerShareHostPeer(resourceId, poolHost);
+  const poolGuest = providerShareGuestPeer(resourceId, 'member-c', 'guest-device');
+  const poolProvider = 'pool-provider';
+  const sends: string[] = [];
+  const calls: Array<{ device: string; op: string }> = [];
+  const disallowed = new Set(['allocate', 'direct-locate', 'direct-status', 'direct-release', 'standby-admit', 'direct-switch']);
+  guestPermission.status = 'active';
+  guestPermission.availabilityOwner = { hostDeviceId: poolHost, hostOnline: true, memberId: 'member-c', providerId: poolProvider };
+  const poolTargetB = { pin: { certificate: {} as never, signature: 'sig' }, resourceId,
+    networkId: 'account:pool', rootPublicKey: 'A'.repeat(43), hostDeviceId: poolHost, memberId: 'member-c',
+    providerId: poolProvider, hostDeviceOnline: true, shareHostDeviceId: 'owner-host', shareProviderId: 'owner-provider' };
+  replacePoolTargets(new Map([[shareId, poolTargetB]]));
+  const member = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const, readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS, isAgentAvailable: () => true,
+    startHosted: async input => {
+      const events = queue();
+      let running = false;
+      return {
+        ...fakeHostedAgent(input), id: 'pool-native', events: () => events,
+        async send(message: UserMessage) {
+          sends.push(typeof message.content === 'string' ? message.content : 'structured');
+          running = false;
+          events.push({ type: 'done', source: input.kind, data: {} } as AgentEvent);
+        },
+        isTurnRunning: () => running,
+        async close() { events.end(); },
+      };
+    },
+    controllerTrust: () => 'guest', isControllerAuthorized: () => true,
+    providerAccess: { resolve: async () => poolProvider, isAllowed: () => true },
+    bindGuestProviderRoute: async () => ({ providerId: poolProvider, routeToken: 'fixture', modelIds: ['m'], release() {} }),
+    directGuestExecution: {
+      ownerScope: () => 'pool-owner', locate: async () => null, allocate: async () => null, status: () => {},
+      release: async () => {}, switch: async () => ({}), usage: () => {}, delegate: async () => false, forget: () => false,
+      sessionAllowed: () => true, sessionDelegated: () => true,
+      beginDelegatedTurn: async (_controller, _session, _execution, complete) => complete(async () => {}, true),
+    },
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+  });
+  historyInvoke.mockImplementation(async (device, _channel, [request]) => {
+    calls.push({ device, op: request.op });
+    if (request.op === 'direct-locate') return { ok: false, error: { code: 'REMOTE_AGENT_INVALID', message: 'No pool history location' } };
+    if (device !== poolPeer) return { ok: false, error: { code: 'REMOTE_AGENT_INVALID', message: 'unexpected device' } };
+    if (disallowed.has(request.op)) return { ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'Pool request not authorized' } };
+    try {
+      const result = await member.handle(poolGuest, JSON.parse(JSON.stringify(request)));
+      return { ok: true, result: request.op === 'caps' ? { ...result as object, directGuestExecution: true } : result };
+    } catch (error) {
+      return { ok: false, error: { message: String(error) } };
+    }
+  });
+  historyOpenLink.mockResolvedValue(undefined);
+  const start = createDeviceAgentStarter({
+    remoteInvoke: historyInvoke, rgPath: () => RG, mcpProviders: () => [],
+    prepareMcpBridge: async () => null, makerMemory: () => undefined,
+    captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
+    isSharedProviderDevice: () => true, logger: historyLogger, renewSharedProviderLink: peer => historyOpenLink(peer),
+  });
+  let handle: AgentSessionHandle | undefined;
+  try {
+    const ownerCalls = calls.length;
+    await expect(start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'owner-history-task', workingDir: project, model: 'm', resumeSessionId: 'owner-native' } })).rejects.toThrow();
+    expect(calls.slice(ownerCalls).some(call => call.op === 'direct-locate')).toBe(true);
+    expect(calls.slice(ownerCalls).some(call => call.op === 'open' && call.device === poolPeer)).toBe(false);
+    const poolCalls = calls.length;
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm' } });
+    await handle.send({ type: 'user', content: 'first' });
+    expect(sends).toEqual(['first']);
+    expect(liveSharedTaskTarget('pool-task', `share:${shareId}`)).toBe(poolPeer);
+    const nativeId = handle.id;
+    await handle.close();
+    expect(liveSharedTaskTarget('pool-task', `share:${shareId}`)).toBeNull();
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'second' });
+    expect(sends).toEqual(['first', 'second']);
+    await handle.close();
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', hostOnline: true, memberId: 'member-c', providerId: 'owner-provider' };
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'third' });
+    expect(sends).toEqual(['first', 'second', 'third']);
+    await handle.close();
+    const secondResourceId = 'pool-00000000-0000-4000-8000-000000000002';
+    const secondTarget = { ...poolTargetB, resourceId: secondResourceId, hostDeviceId: 'pool-host-2', providerId: 'pool-provider-2' };
+    guestPermission.availabilityOwner = { hostDeviceId: 'pool-host-2', hostOnline: true, memberId: 'member-c', providerId: 'pool-provider-2' };
+    replacePoolTargets(new Map([[shareId, secondTarget]]), [{ shareId, target: secondTarget }, { shareId, target: poolTargetB }]);
+    handle = await start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } });
+    await handle.send({ type: 'user', content: 'fourth' });
+    expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
+    expect(calls.slice(poolCalls).every(call => call.device === poolPeer)).toBe(true);
+    expect(calls.slice(poolCalls).some(call => disallowed.has(call.op))).toBe(false);
+    await handle.close();
+    const offlineCalls = calls.length;
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', hostOnline: true, memberId: 'member-c', providerId: 'owner-provider' };
+    replacePoolTargets(new Map());
+    await expect(start({ agentKind: 'claude-code', deviceId: `share:${shareId}`,
+      options: { sessionId: 'pool-task', workingDir: project, model: 'm', resumeSessionId: nativeId } }))
+      .rejects.toThrow('Shared pool executor is unavailable');
+    expect(calls.slice(offlineCalls).some(call => call.op === 'open')).toBe(false);
+    guestPermission.status = 'paused';
+    await expect(authorizeSharedTaskHistory('share:' + shareId, 'pool-task', 'codex', 'm')).rejects.toThrow();
+    guestPermission.status = 'active';
+    for (const listener of guestPermission.listeners) listener();
+    expect(sends).toEqual(['first', 'second', 'third', 'fourth']);
+  } finally {
+    await handle?.close();
+    await member.dispose();
+    lookup.mockRestore();
+    guestPermission.availabilityOwner = undefined;
+    replacePoolTargets(new Map());
+    historyInvoke.mockReset(); historyOpenLink.mockReset();
+  }
+});
+
+it.each([false, true])('rechecks reporting capability when local policy becomes available (supported=%s)', async supported => {
+  const { installExecutionReporting } = await import('../../usage/companyTokenFacts');
+  let policyReady = false;
+  const issue = vi.fn(async () => 'test-grant');
+  const redeem = vi.fn(async () => ({ receipt: randomUUID(), record: vi.fn() }));
+  installExecutionReporting({ available: () => policyReady, direct: () => true, issue, redeem,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }) });
+  const host = createHost();
+  const deps = makeDeps(host);
+  const operations: string[] = [];
+  let handle: AgentSessionHandle | undefined;
+  try {
+    handle = await startRemoteAgentSession('codex', {
+      sessionId: 'reporting-capability', workingDir: project, model: 'gpt-5',
+    }, {
+      ...deps,
+      async invoke(args, options) {
+        const { op, method } = args[0] as { op: string; method?: string };
+        if (op === 'caps' || op.startsWith('company-reporting') || method === 'send') operations.push(method ?? op);
+        const result = await deps.invoke(args, options);
+        if (op === 'caps' && !supported) delete (result as { companyTokenReporting?: true }).companyTokenReporting;
+        return result;
+      },
+    });
+    expect(operations).toEqual(['caps']);
+    policyReady = true;
+    await handle.send({ type: 'user', content: 'work' });
+    expect(operations).toEqual(supported
+      ? ['caps', 'caps', 'company-reporting-challenge', 'company-reporting-grant', 'send']
+      : ['caps', 'caps', 'send']);
+    expect(issue).toHaveBeenCalledTimes(supported ? 1 : 0);
+    expect(redeem).toHaveBeenCalledTimes(supported ? 1 : 0);
+  } finally {
+    await handle?.close();
+    host.dispose();
+    installExecutionReporting(undefined);
+  }
 });

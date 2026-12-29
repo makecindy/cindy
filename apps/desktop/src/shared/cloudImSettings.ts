@@ -9,6 +9,7 @@ export const CLOUD_IM_SETTINGS_CALLS = [
   'maker:hook-control:get',
   'maker:hook-control:set-lifecycle-announcement',
   'maker:hook-control:add-project',
+  'maker:hook-control:remove-project',
   'maker:hook-control:set-provider-default-workspace',
   'maker:hook-control:shared-prefs-get',
   'maker:hook-control:shared-prefs-set',

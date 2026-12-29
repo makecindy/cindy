@@ -36,8 +36,8 @@ export function pluginMediaModelAllowed(
       && !isModelDisabledWithUniqueLegacyBasename(
         sources.overrides, GATEWAY_PROVIDER_ID, model, audioModels.map(candidate => candidate.id));
   }
-  const kind = operation === 'image.generate' ? 'image' : 'video';
-  const capability = kind === 'image' ? 'image.generate' : 'video.generate';
+  const kind = operation === 'image.generate' || operation === 'image.edit' ? 'image' : 'video';
+  const capability = operation === 'image.edit' ? 'image.edit' : kind === 'image' ? 'image.generate' : 'video.generate';
   return filterEnabledGatewayMediaModels(sources.models, capability, sources.overrides)
     .some(candidate => candidate.id === model && sources.isVisible(model, candidate.defaultEnabled, kind));
 }

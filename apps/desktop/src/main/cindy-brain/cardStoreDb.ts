@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, notExists, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current';
 import type * as schema from '../localDb/schema';
-import { ghostCards } from '../localDb/schema';
+import { ghostCards, messages } from '../localDb/schema';
 import type { GhostCardRow } from './cardService';
 import { GHOST_CARD_SPAWN_SEP } from '../../shared/ghost';
 
@@ -17,6 +17,17 @@ export const GHOST_CARDS_MAX_ROWS = 5000;
 const GC_SAMPLE_EVERY = 32;
 
 let insertCounter = 0;
+
+async function pruneAfterInsert(db: GhostCardDb): Promise<void> {
+  insertCounter += 1;
+  if (insertCounter % GC_SAMPLE_EVERY === 0) {
+    await pruneGhostCards(db);
+  }
+}
+
+function replaceExisting({ html, height, v, updatedAt }: GhostCardRow) {
+  return { target: ghostCards.callId, set: { html, height, v, updatedAt } };
+}
 
 export async function upsertGhostCard(
   row: GhostCardRow,
@@ -33,19 +44,23 @@ export async function upsertGhostCard(
       v: row.v,
       updatedAt: row.updatedAt,
     })
-    .onConflictDoUpdate({
-      target: ghostCards.callId,
-      set: {
-        html: row.html,
-        height: row.height,
-        v: row.v,
-        updatedAt: row.updatedAt,
-      },
-    });
-  insertCounter += 1;
-  if (insertCounter % GC_SAMPLE_EVERY === 0) {
-    await pruneGhostCards(db);
-  }
+    .onConflictDoUpdate(replaceExisting(row));
+  await pruneAfterInsert(db);
+}
+
+export async function upsertReplyCard(
+  row: GhostCardRow & { sessionId: string },
+  db: GhostCardDb = defaultDb(),
+): Promise<boolean> {
+  const undone = db.select({ id: messages.id }).from(messages).where(and(
+    eq(messages.sessionId, row.sessionId), eq(messages.clientId, row.callId), isNotNull(messages.rewindAt)));
+  const { changes } = await db.insert(ghostCards)
+    .select(sql`SELECT ${row.callId}, ${row.ghostId}, ${row.sessionId}, ${row.html}, ${row.height}, ${row.v}, ${row.updatedAt} WHERE ${notExists(undone)}`)
+    .onConflictDoUpdate(replaceExisting(row))
+    .run();
+  if (changes === 0) return false;
+  await pruneAfterInsert(db);
+  return true;
 }
 
 export interface GhostCardRecord {
@@ -55,6 +70,7 @@ export interface GhostCardRecord {
   html: string;
   height: number;
   v: number;
+  updatedAt?: number;
 }
 
 export async function getGhostCard(
@@ -69,6 +85,7 @@ export async function getGhostCard(
       html: ghostCards.html,
       height: ghostCards.height,
       v: ghostCards.v,
+      updatedAt: ghostCards.updatedAt,
     })
     .from(ghostCards)
     .where(eq(ghostCards.callId, callId))
@@ -88,6 +105,7 @@ export async function listGhostCardsBySession(
       html: ghostCards.html,
       height: ghostCards.height,
       v: ghostCards.v,
+      updatedAt: ghostCards.updatedAt,
     })
     .from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId));

@@ -815,6 +815,18 @@ async function readRestoredGrantSessions(sessionIds: readonly string[], dir: str
   return restored;
 }
 
+test('late unbind with no custom binding preserves active and offline default grants', async t => {
+  const f = await productionLibraryFixture(t);
+  const other = await f.openWindow();
+  const root = f.paths.defaultRoot(f.instance);
+  assert.deepEqual((await other.invoke(libraryChannels.unbind)).body.result, { ok: true });
+  for (const key of ['live-session', 'offline-session']) {
+    assert.deepEqual(await readSessionExtraDirsFromDb(key), [f.userDir, libraryExtraDirSlot(root)]);
+  }
+  assert.deepEqual(f.liveExtraUpdates, []);
+  assertVault(root, 'initial-vault');
+});
+
 for (const interrupted of ['none', 'retire', 'hold'] as const) {
   test('unbind interrupted during grant refresh blocks old vault immediately and drains on retry: ' + interrupted, async t => {
     const f = await productionLibraryFixture(t);

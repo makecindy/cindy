@@ -93,6 +93,44 @@ describe('readDeviceProviderViews', () => {
       .resolves.toMatchObject({ model: { contextWindow: 200_000 }, verifiedContextWindow: expected });
   });
 
+  it('honors custom user provider contextWindowOverride for peer handoff while keeping provider shares capped', async () => {
+    const model = 'Qwen3.8-FN-NVFP4-DQ6_K';
+    const basalt = provider({
+      id: 'basalt',
+      source: 'user',
+      auth: { method: 'apiKey' },
+      remoteInvocationEnabled: true,
+      models: {
+        pi: [{
+          id: model,
+          contextWindow: 262_144,
+          contextWindowMax: 262_144,
+          contextWindowVerified: true,
+          contextWindowOverride: 524_288,
+        }],
+      },
+    });
+    deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: true, result: { providers: [basalt] } });
+    const peerRoute = await readRemoteProviderRoute({
+      agentDeviceId: 'device-b',
+      agentKind: 'pi',
+      providerId: 'basalt',
+      model,
+    });
+    expect(peerRoute.verifiedContextWindow).toBe(524_288);
+    expect(peerRoute.resolveHandoffWindow(300_000)).toBe(300_000);
+
+    deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: true, result: { providers: [basalt] } });
+    const shareRoute = await readRemoteProviderRoute({
+      agentDeviceId: 'share:s1',
+      agentKind: 'pi',
+      providerId: 'basalt',
+      model,
+    });
+    expect(shareRoute.verifiedContextWindow).toBe(262_144);
+    expect(shareRoute.resolveHandoffWindow(524_288)).toBe(262_144);
+  });
+
   it('asks the other computer for its provider list with the controller capabilities', async () => {
     const invoke = vi.fn(async () => ({ ok: true, result: { providers: [provider({ remoteInvocationEnabled: true })] } }));
     expect((await readDeviceProviderViews(invoke, 'device-b')).map((view) => view.id)).toEqual(['spark']);

@@ -11,6 +11,7 @@ export function useRemoteDesktopSetting({
   intervalMs = POLL_INTERVAL_MS,
 }: { active?: boolean; intervalMs?: number } = {}) {
   const [windowsSupport, setWindowsSupport] = useState<WindowsDesktopSupport>();
+  const [persistentApproval, setPersistentApproval] = useState(false);
   const [serviceFailure, setServiceFailure] = useState<'enable' | 'remove' | 'verifyRemoval'>();
   const [checkFailed, setCheckFailed] = useState(false);
   const [serviceErrorDetail, setServiceErrorDetail] = useState<string>();
@@ -41,13 +42,15 @@ export function useRemoteDesktopSetting({
             setLoaded(true);
             setCheckFailed(false);
             setEnabled(state.enabled);
+            const support = state.windowsSupport ?? state.windowsRegistration;
             setServiceFailure((previous) => {
-              if (!state.enabled) return undefined;
+              if (!state.enabled && previous === 'enable') return undefined;
               if (previous === 'enable' && state.windowsSupport === 'ready') return undefined;
-              if (previous === 'verifyRemoval' && state.windowsSupport === 'missing') return undefined;
+              if (previous === 'verifyRemoval' && support === 'missing') return undefined;
               return previous;
             });
-            setWindowsSupport(state.windowsSupport);
+            setWindowsSupport(support);
+            setPersistentApproval(state.windowsPersistentApproval === true);
             setDaemonSession(state.daemonSession);
             setBackground(state.backgroundService === true);
             if (!state.daemonSession) setDisconnectFailed(false);
@@ -77,7 +80,7 @@ export function useRemoteDesktopSetting({
   const inactive = windowsSupport === 'stopped' || windowsSupport === 'mismatch' || windowsSupport === 'refused';
   const removeService = inactive || windowsSupport === 'ready' || serviceFailure === 'remove';
   const retryRemovalOnly = serviceFailure === 'remove' && !inactive;
-  const canAuthorize = !retryRemovalOnly &&
+  const canAuthorize = enabled && !retryRemovalOnly &&
     (inactive || windowsSupport === 'missing' || windowsSupport === 'installRequired');
 
   const refresh = useCallback(() => refreshStatus.current?.(), []);
@@ -95,8 +98,10 @@ export function useRemoteDesktopSetting({
         if (revision.current !== current) return;
         const state = await window.electronAPI.remoteDesktop.state(true).catch(() => undefined);
         if (revision.current !== current) return;
-        setWindowsSupport(state?.windowsSupport ?? 'unavailable');
-        if (state?.windowsSupport !== (removing ? 'missing' : 'ready'))
+        const support = state?.windowsSupport ?? state?.windowsRegistration;
+        setWindowsSupport(support ?? 'unavailable');
+        if (state) setPersistentApproval(state.windowsPersistentApproval === true);
+        if (support !== (removing ? 'missing' : 'ready'))
           setServiceFailure(removing ? 'verifyRemoval' : 'enable');
       })
       .catch((err: unknown) => {
@@ -127,8 +132,10 @@ export function useRemoteDesktopSetting({
         setEnabled(next);
         setServiceFailure(undefined);
         setCheckFailed(false);
-        if (!next) setWindowsSupport(undefined);
-        else if (isWindows) refreshStatus.current?.();
+        if (isWindows) {
+          setWindowsSupport(undefined);
+          refreshStatus.current?.();
+        }
       })
       .catch(() => setError(true));
   }, [isWindows]);
@@ -160,9 +167,13 @@ export function useRemoteDesktopSetting({
     error,
     checkFailed,
     background,
+    standbyHintKey: enabled
+      ? (background ? 'remoteDesktop.backgroundService' : null)
+      : (isWindows ? 'remoteDesktop.windowsStandbyHint' : 'remoteDesktop.standbyHint'),
     daemonSession,
     disconnectFailed,
     windowsSupport,
+    persistentApproval,
     serviceFailure,
     serviceErrorDetail,
     removeService,

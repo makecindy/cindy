@@ -509,6 +509,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
         hideAutomations: true,
         hideIm: false,
         hideTaskCreated: true,
+        hideGroupChat: false,
         hideTeammates: false,
       },
     });

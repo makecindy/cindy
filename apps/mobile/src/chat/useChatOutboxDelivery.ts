@@ -12,7 +12,7 @@ import {
   subscribeNativeBackgroundUploadComplete,
 } from '@/session/nativeBackgroundUpload';
 import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
-import { createChatOutboxDelivery, suspendChatOutbox } from './chatOutbox';
+import { createChatOutboxDelivery, hasUnsavedChatReceipt, suspendChatOutbox } from './chatOutbox';
 import { forgetChatMessages, subscribeChatInvalidation } from './chatMessageCache';
 import { useChatClient } from './useChatServer';
 
@@ -36,7 +36,8 @@ export function useChatOutboxDelivery(accountId: string) {
       end(abortIfBackground: boolean): void;
     } | null = null;
     const hasPendingChatWork = () => mobileDurableOutbox.getSnapshot().some(
-      row => row.chat && row.accountId === accountId && !row.suspended && row.state !== 'failed',
+      row => row.chat && row.accountId === accountId && !row.suspended
+        && (row.state !== 'failed' || hasUnsavedChatReceipt(row)),
     );
     const hasPendingNativeUploads = () => isNativeBackgroundUploadSupported()
       && mobileDurableOutbox.getSnapshot().some(
@@ -144,7 +145,8 @@ export function useChatOutboxDelivery(accountId: string) {
       return () => {
         if (released) return;
         released = true;
-        if (!foreground && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
+        if (!foreground && !hasPendingNativeUploads()
+          && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
           delivery.controller.abort();
       };
     }, beginBackgroundWork);

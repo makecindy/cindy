@@ -1,3 +1,4 @@
+import type { ToolCallAuthorizer } from '../tool-call-authority.js';
 import type { LiziMcpLogger, LiziMcpSessionContext } from '../types.js';
 
 export type DocsPdfPageSize = 'A3' | 'A4' | 'A5' | 'Legal' | 'Letter' | 'Tabloid';
@@ -34,6 +35,7 @@ export type WriteDocsOutputFn = (input: {
   overwrite: boolean;
   authorizedOutsideWorkdir?: boolean;
   isCurrent?: () => boolean;
+  signal?: AbortSignal;
 }) => Promise<void>;
 
 export interface DocsPdfPageInspection {
@@ -68,6 +70,7 @@ export interface DocsMcpDeps {
   writeDocsOutput?: WriteDocsOutputFn;
   renderHtmlToPdf?: RenderHtmlToPdfFn;
   inspectPdf?: InspectPdfFn;
+  authorizeCall?: ToolCallAuthorizer;
   logger?: LiziMcpLogger;
 }
 

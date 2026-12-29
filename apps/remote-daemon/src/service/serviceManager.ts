@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
+import { bootstrapAfterMacBootout, installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
 import { createWindowsTaskMigrationLog, type WindowsTaskMigrationCode, type WindowsTaskMigrationFailure, type WindowsTaskMigrationStage } from '../platform/windowsDiagnostics.js';
 import {
@@ -373,9 +373,13 @@ export async function installPlatformService(
           return { spec, installedVersion, registered: false, deferred: true };
         }
         await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]);
+        if (!await bootstrapAfterMacBootout(job, standby.authorized)) {
+          return { spec, installedVersion, registered: false, deferred: true };
+        }
+      } else {
+        if (!standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
+        await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
       }
-      if (!standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
-      await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
     } else if (!alreadyInstalled || options.forceRestart) {
       await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]).catch(() => {});
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
@@ -396,6 +400,31 @@ export async function installPlatformService(
   }
 
   return { spec, installedVersion, registered: true };
+}
+
+export async function restartPlatformService(options: {
+  daemonRoot: string;
+  platform?: NodeJS.Platform;
+  brandSlug?: string;
+  runCommand?: ServiceCommandRunner;
+  getUid?: () => number;
+}): Promise<boolean> {
+  const platform = options.platform ?? process.platform;
+  const runCommand = options.runCommand ?? runServiceCommand;
+  const { serviceName } = buildPlatformServiceSpec({
+    platform, homeDir: os.homedir(), daemonRoot: options.daemonRoot, nodeExecutable: process.execPath, brandSlug: options.brandSlug,
+  });
+  const restart = platform === 'darwin'
+    ? runCommand('launchctl', ['kill', 'SIGTERM', `gui/${options.getUid?.() ?? process.getuid?.() ?? 501}/${serviceName}`])
+    : platform === 'linux'
+      ? runCommand('systemctl', ['--user', 'restart', serviceName])
+      : runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+          "$ErrorActionPreference = 'Stop'",
+          `Stop-ScheduledTask -TaskName '${serviceName}'`,
+          `foreach ($i in 1..50) { if ((Get-ScheduledTask -TaskName '${serviceName}').State -ne 'Running') { break }; Start-Sleep -Milliseconds 200 }`,
+          `Start-ScheduledTask -TaskName '${serviceName}'`,
+        ].join('; ')]);
+  return restart.then(() => true, () => false);
 }
 
 export async function uninstallPlatformService(options: {
