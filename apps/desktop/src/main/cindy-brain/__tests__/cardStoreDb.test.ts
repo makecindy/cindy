@@ -240,10 +240,11 @@ describe('cardStoreDb', () => {
   });
 
   it('upsert 幂等:同 callId 二次写入覆盖为最新版本', async () => {
-    await store.upsertGhostCard(row('c1', { html: '<p>过程</p>' }), db);
-    await store.upsertGhostCard(row('c1', { html: '<p>终版</p>', height: 400, updatedAt: 2000 }), db);
+    await store.upsertGhostCard(row('c1', { sessionId: 's', html: '<p>过程</p>' }), db);
+    await store.upsertGhostCard(row('c1', { sessionId: 's', html: '<p>终版</p>', height: 400, updatedAt: 2000 }), db);
     const got = await store.getGhostCard('c1', db);
-    expect(got).toEqual({ callId: 'c1', ghostId: 'g1', sessionId: null, html: '<p>终版</p>', height: 400, v: 1 });
+    expect(got).toEqual({ callId: 'c1', ghostId: 'g1', sessionId: 's', html: '<p>终版</p>', height: 400, v: 1, updatedAt: 2000 });
+    expect(await store.listGhostCardsBySession('s', db)).toEqual([got]);
   });
 
   it('取件:无卡返回 null', async () => {
