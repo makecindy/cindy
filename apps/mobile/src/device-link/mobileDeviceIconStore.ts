@@ -31,7 +31,9 @@ const EMPTY_ICON_MAP: IconMap = Object.freeze({});
 const iconCache = new Map<string, IconMap>();
 const hydratingAccounts = new Map<string, Promise<IconMap>>();
 const hydratedAccounts = new Set<string>();
+const pendingIconWrites = new Map<string, Promise<void>>();
 const metadataByDevice = new Map<string, MobileDeviceIconMetadata>();
+let metadataAccountKey: string | null = null;
 const listeners = new Set<() => void>();
 let ownerListenerInstalled = false;
 let storeVersion = 0;
@@ -44,6 +46,15 @@ function notify(): void {
 export function currentMobileDeviceIconAccountKey(): string {
   const owner = getMobileAuthOwner();
   return owner.accountKey.trim() || owner.accountId.trim() || 'local';
+}
+
+function accountMetadata(): Map<string, MobileDeviceIconMetadata> {
+  const accountKey = currentMobileDeviceIconAccountKey();
+  if (accountKey !== metadataAccountKey) {
+    metadataByDevice.clear();
+    metadataAccountKey = accountKey;
+  }
+  return metadataByDevice;
 }
 
 function ensureOwnerListener(): void {
@@ -93,7 +104,19 @@ export async function hydrateMobileDeviceIcons(
   return pending;
 }
 
-async function persistIconMap(accountKey: string, map: IconMap): Promise<void> {
+function persistIconMap(accountKey: string, map: IconMap): Promise<void> {
+  const previous = pendingIconWrites.get(accountKey);
+  const write = previous
+    ? previous.then(() => writeIconMap(accountKey, map))
+    : writeIconMap(accountKey, map);
+  pendingIconWrites.set(accountKey, write);
+  void write.then(() => {
+    if (pendingIconWrites.get(accountKey) === write) pendingIconWrites.delete(accountKey);
+  });
+  return write;
+}
+
+async function writeIconMap(accountKey: string, map: IconMap): Promise<void> {
   try {
     const entries = Object.entries(map).slice(-MAX_STORED_DEVICES);
     if (entries.length === 0) {
@@ -170,10 +193,11 @@ export async function forgetMobileDeviceCustomIcon(
 export function recordMobileDeviceIconMetadata(
   devices: readonly Pick<DeviceView, 'deviceId' | 'name' | 'platform' | 'app' | 'deviceInfo'>[],
 ): void {
+  const metadata = accountMetadata();
   let changed = false;
   for (const device of devices) {
     if (!device.deviceId) continue;
-    const prev = metadataByDevice.get(device.deviceId);
+    const prev = metadata.get(device.deviceId);
     const next: MobileDeviceIconMetadata = {
       deviceId: device.deviceId,
       platform: device.platform ?? prev?.platform ?? null,
@@ -190,7 +214,7 @@ export function recordMobileDeviceIconMetadata(
       || prev.name !== next.name
       || prev.app !== next.app
     ) {
-      metadataByDevice.set(device.deviceId, next);
+      metadata.set(device.deviceId, next);
       changed = true;
     }
   }
@@ -201,7 +225,7 @@ export function getMobileDeviceIconMetadata(
   deviceId: string | null | undefined,
 ): MobileDeviceIconMetadata | null {
   if (!deviceId) return null;
-  return metadataByDevice.get(deviceId) ?? null;
+  return accountMetadata().get(deviceId) ?? null;
 }
 
 export function isOfficialCloudDevice(deviceId: string | null | undefined): boolean {
@@ -344,7 +368,9 @@ export function __resetMobileDeviceIconStoreForTests(): void {
   iconCache.clear();
   hydratingAccounts.clear();
   hydratedAccounts.clear();
+  pendingIconWrites.clear();
   metadataByDevice.clear();
+  metadataAccountKey = null;
   listeners.clear();
   storeVersion += 1;
 }

@@ -15,7 +15,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 }));
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   __resetMobileDeviceIconStoreForTests,
   forgetMobileDeviceCustomIcon,
@@ -29,6 +29,44 @@ import {
 import type { DeviceView } from '@cindy/device-link';
 
 const VALID_48X48_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwAAAA';
+
+type ReportedDevice = Parameters<typeof recordMobileDeviceIconMetadata>[0][number];
+
+const FULL_DEVICE: ReportedDevice = {
+  deviceId: 'dev-1',
+  name: 'Studio A',
+  platform: 'darwin',
+  app: 'desktop',
+  deviceInfo: { modelLabel: 'Mac Studio (M2 Ultra)', osVersion: 'macOS 15.4' },
+};
+const NAME_ONLY = { deviceId: 'dev-1', name: 'Box B' } as ReportedDevice;
+
+function holdWrite(method: 'setItem' | 'removeItem'): () => void {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  if (method === 'setItem') {
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      await gate;
+      storage.set(key, value);
+    });
+  } else {
+    vi.mocked(AsyncStorage.removeItem).mockImplementationOnce(async (key) => {
+      await gate;
+      storage.delete(key);
+    });
+  }
+  return release;
+}
+
+async function reloadIcons(accountId: string): Promise<void> {
+  __resetMobileDeviceIconStoreForTests();
+  setMobileAuthOwner(accountId, 'global');
+  await hydrateMobileDeviceIcons();
+}
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 describe('mobileDeviceIconStore', () => {
   beforeEach(() => {
@@ -151,5 +189,94 @@ describe('mobileDeviceIconStore', () => {
 
     await setMobileDeviceCustomIcon('mac-studio-1', 'rocket');
     expect(resolveMobileDeviceSfSymbol({ deviceId: 'mac-studio-1' })).toBe('paperplane');
+  });
+
+  it.each([
+    ['a switch in progress', () => invalidateMobileAuthOwnerForSwitch()],
+    ['a direct switch', () => setMobileAuthOwner('user-b', 'global')],
+  ])('drops the previous account device details on %s', (_name, leave) => {
+    setMobileAuthOwner('user-b', 'global');
+    recordMobileDeviceIconMetadata([NAME_ONLY]);
+    const cleanSymbol = resolveMobileDeviceSfSymbol({ deviceId: 'dev-1' });
+    setMobileAuthOwner('user-a', 'global');
+    recordMobileDeviceIconMetadata([FULL_DEVICE]);
+
+    leave();
+    expect(getMobileDeviceIconMetadata('dev-1')).toBeNull();
+    setMobileAuthOwner('user-b', 'global');
+    expect(getMobileDeviceIconMetadata('dev-1')).toBeNull();
+    recordMobileDeviceIconMetadata([NAME_ONLY]);
+
+    expect(getMobileDeviceIconMetadata('dev-1')).toEqual({
+      deviceId: 'dev-1',
+      name: 'Box B',
+      platform: null,
+      modelLabel: null,
+      osVersion: null,
+      app: null,
+    });
+    expect(resolveMobileDeviceSfSymbol({ deviceId: 'dev-1' })).toBe(cleanSymbol);
+  });
+
+  it('keeps known details across a partial update of the same account', () => {
+    recordMobileDeviceIconMetadata([FULL_DEVICE]);
+    recordMobileDeviceIconMetadata([{ ...NAME_ONLY, name: 'Studio renamed' }]);
+    expect(getMobileDeviceIconMetadata('dev-1')).toMatchObject({
+      name: 'Studio renamed',
+      platform: 'darwin',
+      modelLabel: 'Mac Studio (M2 Ultra)',
+      osVersion: 'macOS 15.4',
+      app: 'desktop',
+    });
+  });
+
+  it('does not restore a deleted icon when the older save settles late', async () => {
+    await hydrateMobileDeviceIcons();
+    const release = holdWrite('setItem');
+    const saving = setMobileDeviceCustomIcon('dev-1', 'rocket');
+    const deleting = forgetMobileDeviceCustomIcon('dev-1');
+    await flush();
+    release();
+    await Promise.all([saving, deleting]);
+
+    expect(getMobileDeviceCustomIcon('dev-1')).toBeNull();
+    await reloadIcons('user-a');
+    expect(getMobileDeviceCustomIcon('dev-1')).toBeNull();
+  });
+
+  it('keeps only the remaining icon when two writes are released in reverse order', async () => {
+    await setMobileDeviceCustomIcon('dev-2', 'nas');
+    const releaseSave = holdWrite('setItem');
+    const releaseDelete = holdWrite('setItem');
+    const saving = setMobileDeviceCustomIcon('dev-1', 'rocket');
+    const deleting = forgetMobileDeviceCustomIcon('dev-1');
+    releaseDelete();
+    await flush();
+    releaseSave();
+    await Promise.all([saving, deleting]);
+
+    await reloadIcons('user-a');
+    expect(getMobileDeviceCustomIcon('dev-1')).toBeNull();
+    expect(getMobileDeviceCustomIcon('dev-2')).toBe('nas');
+  });
+
+  it('keeps a new icon when the removal of the last one settles late', async () => {
+    setMobileAuthOwner('user-b', 'global');
+    await setMobileDeviceCustomIcon('dev-1', 'server');
+    setMobileAuthOwner('user-a', 'global');
+    await setMobileDeviceCustomIcon('dev-1', 'rocket');
+
+    const release = holdWrite('removeItem');
+    const deleting = forgetMobileDeviceCustomIcon('dev-1');
+    const saving = setMobileDeviceCustomIcon('dev-2', 'nas');
+    await flush();
+    release();
+    await Promise.all([deleting, saving]);
+
+    await reloadIcons('user-a');
+    expect(getMobileDeviceCustomIcon('dev-1')).toBeNull();
+    expect(getMobileDeviceCustomIcon('dev-2')).toBe('nas');
+    await reloadIcons('user-b');
+    expect(getMobileDeviceCustomIcon('dev-1')).toBe('server');
   });
 });
