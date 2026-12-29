@@ -184,13 +184,21 @@ function buildProfileProbeScript(expectedName = '') {
     const name = clean(heading?.innerText || heading?.textContent || '') || titleName;
     const buttons = Array.from(document.querySelectorAll('button, [role="button"], a')).filter((el) => el.offsetParent !== null);
     const buttonLabels = buttons.map((button) => clean(button.innerText || button.textContent || button.getAttribute('aria-label'))).filter(Boolean);
+    const expectedNormalized = normalizeName(expectedName || name);
     const expectedTokens = tokens(expectedName || name);
     const ariaLabel = (el) => clean(el?.getAttribute('aria-label') || '');
     const textLabel = (el) => clean(el?.innerText || el?.textContent || '');
     const labelOf = (el) => clean(textLabel(el) || ariaLabel(el));
     const namesOwner = (el) => {
-      const label = ariaLabel(el).toLowerCase();
-      return expectedTokens.length >= 1 && expectedTokens.every((token) => label.includes(token));
+      const rawAria = ariaLabel(el);
+      const label = rawAria.toLowerCase();
+      if (expectedTokens.length >= 1 && expectedTokens.every((token) => label.includes(token))) return true;
+      if (!expectedNormalized) return false;
+      const inviteMatch = rawAria.match(/invite\s+(.+?)\s+to\s+connect/i);
+      if (inviteMatch && normalizeName(inviteMatch[1]) === expectedNormalized) return true;
+      const actionMatch = rawAria.match(/^(?:connect|follow|message|more|pending)\s+(.+)$/i);
+      if (actionMatch && normalizeName(actionMatch[1]) === expectedNormalized) return true;
+      return normalizeName(rawAria) === expectedNormalized;
     };
     const topCard = main?.querySelector('.pv-top-card, [class*="top-card"]')
       || heading?.closest?.('section, .ph5, [class*="top-card"]')
@@ -393,11 +401,30 @@ function buildOpenConnectDialogScript(expectedName) {
     const expectedName = ${JSON.stringify(expectedName)};
     const ariaLabel = (el) => clean(el?.getAttribute('aria-label') || '');
     const textLabel = (el) => clean(el?.innerText || el?.textContent || '');
-    const tokens = (s) => clean(s).toLowerCase().replace(/[.'-]+/g, ' ').split(/\s+/).filter((t) => t.length >= 2);
+    const normalizeName = (s) => clean(s)
+      .replace(/\s*[•·]\s*(?:1st|2nd|3rd\+?|degree connection).*$/i, '')
+      .replace(/\s+LinkedIn.*$/i, '')
+      .replace(/\b(p\.?eng\.?|cpa|mba|ph\.?d\.?)\b/ig, '')
+      .replace(/[^\p{L}\p{N}\s.'-]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    const tokens = (s) => normalizeName(s).replace(/[.'-]+/g, ' ').split(/\s+/).filter((t) => t.length >= 2);
+    const expectedNormalized = normalizeName(expectedName);
     const expTokens = tokens(expectedName);
     // Require every expected-name token to appear in the control's aria-label, so a
     // sidebar card's "Invite <OtherName> to connect" can never satisfy this.
-    const namesOwner = (el) => { const al = ariaLabel(el).toLowerCase(); return expTokens.length >= 1 && expTokens.every((t) => al.includes(t)); };
+    const namesOwner = (el) => {
+      const rawAria = ariaLabel(el);
+      const al = rawAria.toLowerCase();
+      if (expTokens.length >= 1 && expTokens.every((t) => al.includes(t))) return true;
+      if (!expectedNormalized) return false;
+      const inviteMatch = rawAria.match(/invite\s+(.+?)\s+to\s+connect/i);
+      if (inviteMatch && normalizeName(inviteMatch[1]) === expectedNormalized) return true;
+      const actionMatch = rawAria.match(/^(?:connect|follow|message|more|pending)\s+(.+)$/i);
+      if (actionMatch && normalizeName(actionMatch[1]) === expectedNormalized) return true;
+      return normalizeName(rawAria) === expectedNormalized;
+    };
     const isForeignInvite = (el) => /invite .* to connect/i.test(ariaLabel(el)) && !namesOwner(el);
     const isConnectText = (el) => /^connect$/i.test(textLabel(el)) && !isForeignInvite(el);
     const isOwnerConnect = (el) => /invite .* to connect/i.test(ariaLabel(el)) && namesOwner(el);

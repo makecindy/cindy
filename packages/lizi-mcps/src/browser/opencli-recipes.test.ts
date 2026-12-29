@@ -1588,13 +1588,17 @@ describe("bundled OpenCLI recipes", () => {
   const createLinkedInConnectPage = (options: {
     hasTopCard?: boolean;
     firstDegree?: boolean;
+    profileName?: string;
+    profileVanity?: string;
     buttons: Array<{ tagName: 'BUTTON' | 'A'; text: string; ariaLabel?: string; href?: string; inTopCard?: boolean }>;
   }) => {
+    const profileName = options.profileName ?? 'Alice Wang';
+    const profileVanity = options.profileVanity ?? 'alice-wang';
     const visited: string[] = [];
     const sentInvites: Array<{ url: string; note: string }> = [];
-    let currentUrl = 'https://www.linkedin.com/in/alice-wang/';
+    let currentUrl = `https://www.linkedin.com/in/${profileVanity}/`;
     let noteDraft = '';
-    const mainText = options.firstDegree ? 'Alice Wang • 1st degree connection' : 'Alice Wang • 2nd degree connection';
+    const mainText = options.firstDegree ? `${profileName} • 1st degree connection` : `${profileName} • 2nd degree connection`;
     const makeControl = (spec: { tagName: 'BUTTON' | 'A'; text: string; ariaLabel?: string; href?: string; inTopCard?: boolean }) => ({
       tagName: spec.tagName,
       innerText: spec.text,
@@ -1645,7 +1649,7 @@ describe("bundled OpenCLI recipes", () => {
             set(value: string) { noteDraft = value; },
           });
           const doc = {
-            title: 'Alice Wang | LinkedIn',
+            title: `${profileName} | LinkedIn`,
             body: { innerText: 'Add a note to your invitation?' },
             querySelector: (selector: string) => selector === '[role="dialog"]' ? dialog : selector === '#custom-message' ? textarea : null,
             querySelectorAll: (selector: string) => selector === 'textarea' ? [textarea] : [],
@@ -1663,7 +1667,7 @@ describe("bundled OpenCLI recipes", () => {
           const rows = sentInvites.map(invite => {
             const vanity = new URL(invite.url).searchParams.get('vanityName') ?? '';
             const href = `https://www.linkedin.com/in/${vanity}/`;
-            const name = vanity === 'alice-wang' ? 'Alice Wang' : 'Bob Smith';
+            const name = vanity === profileVanity ? profileName : 'Bob Smith';
             const link = { href, innerText: name, textContent: name, getAttribute: () => href, closest: () => null };
             return {
               innerText: name,
@@ -1684,7 +1688,7 @@ describe("bundled OpenCLI recipes", () => {
           });
         }
         const doc = {
-          title: 'Alice Wang | LinkedIn',
+          title: `${profileName} | LinkedIn`,
           body: { innerText: mainText, textContent: mainText, querySelector: main.querySelector, querySelectorAll: main.querySelectorAll },
           documentElement: {},
           querySelector: (selector: string) => selector === 'main' ? main : null,
@@ -1809,6 +1813,62 @@ describe("bundled OpenCLI recipes", () => {
       matched_invitation_name: 'Alice Wang',
       matched_invitation_url: 'https://www.linkedin.com/in/alice-wang/',
     }]);
+  });
+
+  it.each([true, false])('recognizes LinkedIn single-character-token full names while rejecting strangers (hasTopCard=%s)', async hasTopCard => {
+    const matching = createLinkedInConnectPage({
+      hasTopCard,
+      firstDegree: false,
+      profileName: '王 芳',
+      profileVanity: 'wang-fang',
+      buttons: [
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite 李 明 to connect', href: '/preload/custom-invite/?vanityName=li-ming', inTopCard: false },
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite 王 芳 to connect', href: '/preload/custom-invite/?vanityName=wang-fang', inTopCard: hasTopCard },
+      ],
+    });
+    const matchedResult = await executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/wang-fang/',
+      'expected-name': '王 芳',
+      note: '你好',
+      send: true,
+    }, matching.page);
+    expect(matching.visited).toEqual([
+      'https://www.linkedin.com/in/wang-fang/',
+      'https://www.linkedin.com/preload/custom-invite/?vanityName=wang-fang',
+      'https://www.linkedin.com/mynetwork/invitation-manager/sent/',
+    ]);
+    expect(matching.sentInvites).toEqual([
+      { url: 'https://www.linkedin.com/preload/custom-invite/?vanityName=wang-fang', note: '你好' },
+    ]);
+    expect(matchedResult).toMatchObject([{
+      status: 'sent_verified',
+      recipient: '王 芳',
+      reason: 'sent_invitation_verified',
+      connectable: true,
+      delivery_verified: true,
+      matched_invitation_name: '王 芳',
+      matched_invitation_url: 'https://www.linkedin.com/in/wang-fang/',
+    }]);
+
+    const strangerOnly = createLinkedInConnectPage({
+      hasTopCard,
+      firstDegree: false,
+      profileName: '王 芳',
+      profileVanity: 'wang-fang',
+      buttons: [
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite 王 芳婷 to connect', href: '/preload/custom-invite/?vanityName=wang-fangting', inTopCard: hasTopCard },
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite 李 明 to connect', href: '/preload/custom-invite/?vanityName=li-ming', inTopCard: false },
+      ],
+    });
+    const rejectedResult = await executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/wang-fang/',
+      'expected-name': '王 芳',
+      note: '你好',
+      send: true,
+    }, strangerOnly.page);
+    expect(strangerOnly.visited).toEqual(['https://www.linkedin.com/in/wang-fang/']);
+    expect(strangerOnly.sentInvites).toEqual([]);
+    expect(rejectedResult).toMatchObject([{ status: 'not_connectable', recipient: '王 芳', reason: 'connect_button_not_found', connectable: false }]);
   });
 
   it("propagates explicit non-positional option sources to deepseek/ask model selection", async () => {
