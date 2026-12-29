@@ -24,7 +24,16 @@ import {
   type LinkOpenPayload,
   type ProviderShareReceived,
 } from '@cindy/device-link';
-import type { AgentEvent, AgentSessionHandle, UserMessage } from '@cindy/maker-core';
+import Database from 'better-sqlite3';
+import {
+  MakerMemoryManager,
+  USER_MEMORY_SCOPE_KEY,
+  type AgentEvent,
+  type AgentSessionHandle,
+  type Logger,
+  type PiExtraSpawnConfigContext,
+  type UserMessage,
+} from '@cindy/maker-core';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
 import { beginAppSessionBoundary, commitVolatileAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import type { CrossRegion, CrossRegionMarkerFs } from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
@@ -851,6 +860,112 @@ test('an ordinary Host task runs on a shared model, keeps one place across turns
   tasks.release(SESSION_ID);
   await waitFor(() => w.sameLedger.releases.length === 1, 'the shared computer gets its place back');
   assert.equal(w.sameLedger.slots.size, 0);
+});
+
+test('createHostSharedModelTasks threads makerMemory, eligibility, and per-share trust through the production Host assembly', async t => {
+  const w = await setupLoopbackWorld(t, { withCrossRegion: false });
+  const memoryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-shared-tasks-memory-'));
+  const noopLogger: Logger = {
+    trace: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    fatal: () => {},
+    child: () => noopLogger,
+  };
+  const memory = new MakerMemoryManager({
+    basePath: memoryRoot,
+    sqliteFactory: file => new Database(file),
+    agents: {},
+    logger: noopLogger,
+    initialEnabled: true,
+    ownerScopeKey: () => 'owner:shared-tasks-test',
+  });
+  t.after(() => {
+    memory.dispose();
+    fs.rmSync(memoryRoot, { recursive: true, force: true });
+  });
+  await (await memory.getStore(USER_MEMORY_SCOPE_KEY)).write({
+    type: 'user',
+    name: 'private-note',
+    title: 'Private Note',
+    description: 'Account private',
+    body: 'PRIVATE_TASK_CANARY',
+  });
+  await (await memory.getStore(w.workDir)).write({
+    type: 'project',
+    name: 'assembly-rule',
+    title: 'Assembly Rule',
+    description: 'Project rule via shared model tasks',
+    body: 'ASSEMBLY_PROJECT_CANARY',
+  });
+
+  let trusted = true;
+  const checkedShares: string[] = [];
+  const mcpContexts: PiExtraSpawnConfigContext[] = [];
+  const tasks = createHostSharedModelTasks({
+    source: {
+      session: w.shareSession,
+      deviceLink: () => w.deviceLink,
+      onChanged: listener => w.deviceLink.relay.onChanged(listener),
+      recheckAccess: async () => {},
+      location: {
+        captureAccess: () => () => {},
+        async prepareAccess(agentDeviceId) {
+          const directory = w.shareSession.access.shareDirectory()!;
+          const captured = directory.captureShareGuestAccess(agentDeviceId.slice('share:'.length));
+          return () => captured.assertCurrent();
+        },
+        readRuntimeCatalog: async () => { throw new Error('unused'); },
+      },
+    },
+    realm: () => w.state.realm,
+    writable: () => w.state.writable,
+    held: () => w.state.held,
+    holdGeneration: () => w.state.holdGeneration,
+    credentialConsentSkipped: shareId => {
+      checkedShares.push(shareId);
+      return trusted && shareId === SAME_SHARE;
+    },
+    canInheritProjectMemory: async () => true,
+  }, {
+    deviceStarter: async () => { throw new Error('unused'); },
+    readProviderGroupBinding: () => null,
+    rgPath: () => path.join(w.workDir, 'rg'),
+    mcpProviders: [],
+    prepareMcpBridge: async (_providers, ctx) => {
+      mcpContexts.push(ctx);
+      return null;
+    },
+    makerMemory: () => memory,
+    disabledSkillPaths: () => [],
+  });
+  t.after(() => tasks.dispose());
+
+  const handle = await tasks.startDeviceAgentSession({
+    deviceId: `share:${SAME_SHARE}`,
+    agentKind: 'claude-code',
+    options: {
+      sessionId: SESSION_ID,
+      workingDir: w.workDir,
+      projectDir: w.workDir,
+      workspaceKind: 'project',
+      model: MODEL,
+      providerId: PROVIDER_ID,
+      makerMemoryEnabled: true,
+    },
+  });
+  t.after(() => handle.close());
+  assert.ok(checkedShares.includes(SAME_SHARE));
+  assert.equal(mcpContexts.length, 1);
+  assert.equal(mcpContexts[0]!.memoryEnabled, true);
+  assert.equal(mcpContexts[0]!.memoryProjectOnly, true);
+  assert.equal(mcpContexts[0]!.isMemoryAccessAllowed?.(), true);
+  trusted = false;
+  assert.equal(mcpContexts[0]!.isMemoryAccessAllowed?.(), false);
+  await handle.close();
+  tasks.release(SESSION_ID);
 });
 
 async function sharedTaskWorld(t: TestContext, withNativeSkillHandoff = async () => {}, returnLimitMs?: number) {

@@ -3507,6 +3507,29 @@
           "wireProtocol": "openai-chat"
         }
       }
+    },
+    {
+      "id": "martllm",
+      "name": "MartLLM",
+      "docsUrl": "https://martllm.com/docs/quickstart",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.martllm.com",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.martllm.com/v1",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.martllm.com/v1",
+          "modelsUrl": "https://api.martllm.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
     }
   ]
 }

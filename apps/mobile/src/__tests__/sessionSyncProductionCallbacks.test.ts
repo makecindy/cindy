@@ -1251,6 +1251,18 @@ describe('production session recovery callbacks', () => {
     );
   });
 
+  it('keeps a task name that changes while its metadata is being read', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.advanceSnapshotFences('s1', ['title']);
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('d1', 'test', session, { preserveFields: ['title'] });
+  });
+
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
     const {
       recoverOptimisticControlPatch,

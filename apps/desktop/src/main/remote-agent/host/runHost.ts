@@ -22,6 +22,10 @@ import {
 } from '../sharedTurnRejection';
 import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot, type NativeHistoryTransferContext } from '../nativeHistoryTransfer';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import {
+  adaptProviderShareToExecutionSubject,
+  deriveExecutionActor,
+} from '@cindy/maker-shared/execution-policy';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
@@ -792,6 +796,7 @@ function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoo
     writableDirs,
     virtualWorkspace,
     imessageSendContext: true,
+    cindySendContext: true,
     ...(previousMirrorRoots.length ? { previousMirrorRoots } : {}),
     methods,
     ...(handle.requestSessionId ? { requestSessionId: handle.requestSessionId } : {}),
@@ -2153,7 +2158,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
-      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) {
+        if (workspaceSegments !== LEGACY_WORKSPACE_SEGMENTS || kind !== 'claude-code') continue;
+        if (file.name !== 'CLAUDE.md' && file.name !== 'CLAUDE.local.md') continue;
+      }
       if (!inside(dir, mirrorRoot)) continue;
       const data = projectBytes(Buffer.from(file.data, 'base64'), '../'.repeat(file.up) + file.name);
       await writeNew(path.join(dir, file.name), instructionBytes(data, dir));
@@ -3942,6 +3950,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         callArgs = [args[0], { ...opts, providerId: relay.member.providerId }, ...args.slice(2)];
       }
+      if (run.trust === 'guest' && (method === 'send' || method === 'steer')) {
+        const rawOpts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] as Record<string, unknown> : {};
+        const rawCindy = rawOpts.cindy && typeof rawOpts.cindy === 'object' && !Array.isArray(rawOpts.cindy)
+          ? rawOpts.cindy as Record<string, unknown>
+          : {};
+        const guestActor = deriveExecutionActor(
+          adaptProviderShareToExecutionSubject({ isGuest: true, sessionId: run.sessionId }),
+        );
+        callArgs = [args[0], { ...rawOpts, cindy: { ...rawCindy, executionActor: guestActor } }, ...args.slice(2)];
+      }
       if (method === 'send') sendInvoked = true;
       const value = await relay.client.callWithId(callId, method, callArgs);
       if (method === 'send') run.terminalOwnership?.acceptSend(callId);
@@ -4421,7 +4439,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           writeAttachment: (data, ext) => writeAttachment(run, data, ext),
         });
         isAsyncQuestionAnswer = opts[ASYNC_QUESTION_ANSWER] === true;
-        callArgs = [message, opts];
+        const effectiveOpts = run.trust === 'guest'
+          ? {
+              ...opts,
+              executionActor: deriveExecutionActor(
+                adaptProviderShareToExecutionSubject({ isGuest: true, sessionId: run.sessionId }),
+              ),
+            }
+          : opts;
+        callArgs = [message, effectiveOpts];
       }
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
@@ -6273,6 +6299,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     async abortControllers(match: (controller: string) => boolean): Promise<void> {
       await Promise.all([...runs.values()]
         .filter((run) => match(run.controller))
+        .map((run) => finishRun(run, 'access-revoked', 'navigation')));
+    },
+    async abortSessions(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+      await Promise.all([...runs.values()]
+        .filter(run => run.trust === 'guest' && run.sessionId !== undefined && sessions.get(run.controller)?.has(run.sessionId))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
     async abortReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {

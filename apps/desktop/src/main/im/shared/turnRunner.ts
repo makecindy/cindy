@@ -2,9 +2,15 @@ import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction'
 import {
   adaptImBotToExecutionSubject,
   type ImBotAdapterChannel,
+  type ImBotAdapterInput,
 } from '@cindy/maker-shared/execution-policy';
 import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
-import { shouldHardDenyChannelDestructive } from '../../policy/executionPolicyBridgeCore.js';
+import {
+  evaluateImBotTurn,
+  resolveImBotExecutionActor,
+  shouldHardDenyChannelDestructive,
+} from '../../policy/executionPolicyBridgeCore.js';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
@@ -141,7 +147,7 @@ import {
   registerPending,
   rejectAllPending,
 } from './pendingInteractions';
-import { publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
+import { failedInteractionDecision, publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
 import { resolveMigratedTextInteraction } from './textInteractionSettlement';
 import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
@@ -1767,7 +1773,11 @@ export function createTurnRunner(
             turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
           }
         : {}),
-      ...(effectiveRequesterIsOwner ? { requesterIsOwner: true } : {}),
+      ...(effectiveRequesterIsOwner
+        ? { requesterIsOwner: true }
+        : args.requesterIsOwner === false || args.channelToolScope?.requesterIsOwner === false
+          ? { requesterIsOwner: false }
+          : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
       ...(companionChatId && target.botOwned ? {
         companionGroup: { botId: botContextId, companionId: target.botOwned.botId, chatId: companionChatId },
@@ -1849,6 +1859,7 @@ export function createTurnRunner(
     try {
       item.checkNew?.();
       await session.steer(item.userMessage, {
+        executionActor: resolveImTurnExecutionActor(item),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -2022,6 +2033,35 @@ export function createTurnRunner(
     };
   }
 
+  function imBotPolicyInput(
+    item: Pick<QueuedSend, 'channelToolScope' | 'guestCapped'>,
+    isOwner: boolean | undefined,
+  ): ImBotAdapterInput {
+    return {
+      channel: channel as ImBotAdapterChannel,
+      isOwner,
+      chatKind: item.channelToolScope?.chatKind ?? 'group',
+      companion: adapter.isCompanionBot?.() === true,
+      guestCapped: item.guestCapped === true,
+    };
+  }
+
+  function resolveImTurnExecutionActor(
+    item: Pick<QueuedSend, 'rowId' | 'requesterIsOwner' | 'channelToolScope' | 'guestCapped' | 'turnPermissionPolicy'>,
+    effectiveTurnPolicy?: TurnPermissionPolicy,
+  ): ExecutionActor {
+    const isOwner = resolveLiveTurnRequesterIsOwner(item)
+      ? true
+      : item.requesterIsOwner === false || item.channelToolScope?.requesterIsOwner === false
+        ? false
+        : undefined;
+    return resolveImBotExecutionActor({
+      ...imBotPolicyInput(item, isOwner),
+      sessionId: item.rowId,
+      turnPolicy: effectiveTurnPolicy ?? item.turnPermissionPolicy,
+    });
+  }
+
   function companionGroupPermission(
     userId: string,
     item: QueuedSend,
@@ -2034,8 +2074,10 @@ export function createTurnRunner(
     const companionSettingsBotId = imCompanionChatSettingsBotId(groupChannel, botId);
     const groupMode = () => {
       const configured = readImChatSettings(groupChannel, companionSettingsBotId, chatId)?.permissionMode;
-      if (configured === 'ask' || configured === 'auto') return configured;
-      return item.guestCapped ? 'auto' : undefined;
+      return evaluateImBotTurn({
+        ...imBotPolicyInput(item, resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)),
+        configuredPermissionMode: configured === 'ask' || configured === 'auto' ? configured : undefined,
+      }).permissionModeCap;
     };
     const mode = groupMode();
     return {
@@ -2055,15 +2097,14 @@ export function createTurnRunner(
   async function resolveEffectiveTurnPolicy(
     item: QueuedSend,
   ): Promise<TurnPermissionPolicy | undefined> {
-    if (!item.turnPermissionPolicy || !adapter.turnPolicyOptionalForMode || item.guestCapped === true) {
+    const keepsPolicyIn = (taskPermissionMode: string) =>
+      evaluateImBotTurn({ ...imBotPolicyInput(item, false), taskPermissionMode }).attachTurnPolicy;
+    if (!item.turnPermissionPolicy || keepsPolicyIn('bypassPermissions')) {
       return item.turnPermissionPolicy;
     }
     try {
       const row = await repo.peekSessionById(item.rowId);
-      if (
-        row &&
-        adapter.turnPolicyOptionalForMode(row.permissionMode, item.turnPermissionPolicy)
-      ) {
+      if (row && !keepsPolicyIn(row.permissionMode)) {
         log.info(
           `turn policy skipped by channel (mode=${row.permissionMode}) session=${item.rowId.slice(-8)}`,
         );
@@ -2431,6 +2472,7 @@ export function createTurnRunner(
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
+        executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -2495,13 +2537,7 @@ export function createTurnRunner(
           const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
-                channel: channel as ImBotAdapterChannel,
-                isOwner: resolveLiveTurnRequesterIsOwner(item),
-                chatKind: item.channelToolScope?.chatKind ?? 'group',
-                companion: Boolean(item.companionGroup),
-                guestCapped: item.guestCapped === true,
-              }),
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const interactionStateChange =
             item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
@@ -4675,7 +4711,7 @@ export function createTurnRunner(
   function beginOutboundTurnFor(turn: TurnState): void {
     if (turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
     try {
-      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId);
+      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId, turn.userMessageId ?? undefined);
     } catch (err) {
       log.warn(
         `beginOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -5635,6 +5671,7 @@ export function createTurnRunner(
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
+        executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
@@ -5691,13 +5728,7 @@ export function createTurnRunner(
           const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldRetryHardDenyDestructive = () =>
             shouldHardDenyChannelDestructive(
-              adaptImBotToExecutionSubject({
-                channel: channel as ImBotAdapterChannel,
-                isOwner: resolveLiveTurnRequesterIsOwner(item),
-                chatKind: item.channelToolScope?.chatKind ?? 'group',
-                companion: Boolean(item.companionGroup),
-                guestCapped: item.guestCapped === true,
-              }),
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const retryInteractionStateChange =
             item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
@@ -6241,22 +6272,10 @@ export function createTurnRunner(
             ...(confirmationTimeoutMs ? { timeoutMs: confirmationTimeoutMs } : {}),
           });
         }
-        if (req.kind === 'ask_user_question') {
-          return { kind: 'ask_user_question', answers: {} };
-        }
-        if (req.kind === 'plan_review') {
-          return {
-            kind: 'plan_review',
-            behavior: 'deny',
-            reason: 'desktop_confirmation_not_installed',
-            dismissed: true,
-          };
-        }
-        return {
-          kind: 'permission',
-          behavior: 'deny',
-          reason: 'desktop_confirmation_not_installed',
-        };
+        return failedInteractionDecision(
+          req.kind as InteractionDecision['kind'],
+          'desktop_confirmation_not_installed',
+        );
       }
 
       if (hardDenyDestructive && req.kind === 'permission') {
@@ -6279,9 +6298,6 @@ export function createTurnRunner(
           break;
         case 'ask_user_question':
           spec = cards.buildAskUserCard(req);
-          if (!spec) {
-            return { kind: 'ask_user_question', answers: {} };
-          }
           break;
         case 'plan_review':
           spec = cards.buildPlanReviewCard(req);
@@ -6291,11 +6307,7 @@ export function createTurnRunner(
       }
 
       if (denyReason || !spec) {
-        const kind = req.kind as InteractionDecision['kind'];
-        if (kind === 'ask_user_question') {
-          return { kind, answers: {} };
-        }
-        return { kind, behavior: 'deny', reason: denyReason ?? 'no_card' };
+        return failedInteractionDecision(req.kind as InteractionDecision['kind'], denyReason ?? 'no_card');
       }
 
       const sessionState = sessionStates.get(localSessionId);
@@ -6374,11 +6386,7 @@ export function createTurnRunner(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error(`sendInteractiveCard failed: ${msg}`);
-          const kind = req.kind as InteractionDecision['kind'];
-          if (kind === 'ask_user_question') {
-            return { kind, answers: {} };
-          }
-          return { kind, behavior: 'deny', reason: `card send failed: ${msg}` };
+          return failedInteractionDecision(req.kind as InteractionDecision['kind'], `card send failed: ${msg}`);
         }
 
         try {
@@ -6413,11 +6421,7 @@ export function createTurnRunner(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error(`pending interaction failed: ${msg}`);
-          const kind = req.kind as InteractionDecision['kind'];
-          if (kind === 'ask_user_question') {
-            return { kind, answers: {} };
-          }
-          return { kind, behavior: 'deny', reason: `pending failed: ${msg}` };
+          return failedInteractionDecision(req.kind as InteractionDecision['kind'], `pending failed: ${msg}`);
         }
       } finally {
         if (cardLeavesChat && sessionState && activeTurn) {

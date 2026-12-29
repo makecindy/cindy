@@ -1886,6 +1886,36 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it.each([
+    { arm: 'no_card', reason: 'no_card' },
+    { arm: 'send', reason: 'card send failed: delivery unavailable' },
+    { arm: 'pending', reason: 'pending failed: superseded' },
+  ] as const)('dismisses the plan when its card fails ($arm)', async ({ arm, reason }) => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const card = { title: 'Card', body: 'Body', buttons: [{ id: 'approve', label: 'Approve' }] };
+    mocks.buildPlanReviewCard.mockReturnValue(arm === 'no_card' ? null : card);
+    mocks.registerPending.mockRejectedValueOnce(new Error('superseded'));
+    const im = {
+      ...mocks.feishuIm,
+      sendInteractiveCard: vi.fn(async () => {
+        if (arm === 'send') throw new Error('delivery unavailable');
+        return { messageId: 'card' };
+      }),
+    } as unknown as ChannelIM;
+    const localRunner = createTurnRunner({ ...fakeAdapter, im, output: { kind: 'rich-card', im } } as ImChannelAdapter, fakeRepo, fakeCards);
+    try {
+      await localRunner.runAgentTurn({
+        botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'msg-card-failure', text: 'plan it', attachments: [],
+      });
+      await expect(h.dispatchInteraction({ kind: 'plan_review', requestId: 'card-failure', plan: 'Plan' }))
+        .resolves.toEqual({ kind: 'plan_review', behavior: 'deny', reason, dismissed: true });
+    } finally {
+      mocks.registerPending.mockReset();
+      h.emit({ type: 'done', data: {} });
+      await localRunner.disposeAllSessions();
+    }
+  });
+
   it('does not hard-deny destructive actions on verified owner IM turns', async () => {
     const h = setupSession(async () => ({ accepted: true }));
     mocks.checkDestructiveToolCall.mockImplementation((toolName, input) =>
@@ -1944,6 +1974,72 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       await localRunner.disposeAllSessions();
     }
   });
+
+  it.each(['no_card', 'send', 'pending', 'chunked_no_handler'] as const)(
+    'dismisses ask_user_question when delivery fails (%s) and still drains queued follow-up messages',
+    async (arm) => {
+      const sentTexts: string[] = [];
+      const h = setupSession(async (msg) => {
+        const text = typeof msg === 'string' ? msg : (msg as { content?: unknown }).content;
+        if (typeof text === 'string') sentTexts.push(text);
+        return { accepted: true };
+      });
+      const card = { title: 'Ask', body: 'Body', buttons: [{ id: 'ask:pick', label: 'Yes' }] };
+      mocks.buildAskUserCard.mockReturnValue(arm === 'no_card' ? null : card);
+      if (arm === 'pending') {
+        mocks.registerPending.mockRejectedValueOnce(new Error('superseded'));
+      }
+      const im = {
+        ...mocks.feishuIm,
+        sendInteractiveCard: vi.fn(async () => {
+          if (arm === 'send') throw new Error('delivery unavailable');
+          return { messageId: 'card' };
+        }),
+      } as unknown as ChannelIM;
+      const adapter: ImChannelAdapter = arm === 'chunked_no_handler'
+        ? {
+            ...fakeAdapter,
+            output: {
+              kind: 'chunked-text',
+              im,
+              commitFinal: vi.fn(async () => undefined),
+            },
+            handleTextInteraction: undefined,
+          }
+        : { ...fakeAdapter, im, output: { kind: 'rich-card', im } };
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: 'cli_test_bot',
+          userId: 'ou_user',
+          userMessageId: 'msg-ask-fail-1',
+          text: 'first turn',
+          attachments: [],
+        });
+        await localRunner.runAgentTurn({
+          botContextId: 'cli_test_bot',
+          userId: 'ou_user',
+          userMessageId: 'msg-ask-fail-2',
+          text: 'queued follow-up',
+          attachments: [],
+        });
+        await expect(
+          h.dispatchInteraction({
+            kind: 'ask_user_question',
+            requestId: `ask-fail-${arm}`,
+            questions: [{ question: 'Proceed?', options: [{ label: 'Yes' }] }],
+          }),
+        ).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
+
+        h.emit({ type: 'done', data: {} });
+        await vi.waitFor(() => expect(sentTexts).toContain('queued follow-up'));
+      } finally {
+        mocks.registerPending.mockReset();
+        h.emit({ type: 'done', data: {} });
+        await localRunner.disposeAllSessions();
+      }
+    },
+  );
 
   it('re-evaluates live channelToolScope owner attestation mid-turn and fails closed on revocation or conflict', async () => {
     const h = setupSession(async () => ({ accepted: true }));
@@ -2667,7 +2763,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: (mode: string) => mode === 'bypassPermissions',
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -2704,7 +2800,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: () => true,
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, { personalGuests: { queueLimit: 5 } });
     const policy = {
@@ -2982,9 +3078,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   });
 
   it('keeps a non-optional group policy in Full access so the turn fails closed', async () => {
-    mocks.peekSessionById.mockImplementationOnce(async () => ({
-      permissionMode: 'bypassPermissions',
-    } as unknown as ImSessionRow));
+    mocks.peekSessionById.mockClear();
     const h = createSessionHarness(
       async () => {
         throw new TurnPermissionPolicyUnsupportedError('pi', 'bypassPermissions');
@@ -3005,10 +3099,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       confirmationSurface: 'channel',
       forceConfirmToolCall: () => false,
     };
-    const optionalForMode = vi.fn(() => false);
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: optionalForMode,
+      isCompanionBot: () => false,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -3024,17 +3117,17 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         turnPermissionPolicy,
       });
 
-      expect(optionalForMode).toHaveBeenCalledWith('bypassPermissions', turnPermissionPolicy);
       expect(dispatch).toEqual({
         kind: 'rejected',
         reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:mode:bypassPermissions',
       });
+      expect(mocks.peekSessionById).not.toHaveBeenCalled();
     } finally {
       localRunner.disposeAllSessions();
     }
   });
 
-  it('keeps the turn policy for other modes even with the optional-mode hook', async () => {
+  it('keeps the turn policy for other modes even for a companion bot', async () => {
     mocks.peekSessionById.mockImplementationOnce(
       async () => ({ permissionMode: 'auto' } as unknown as ImSessionRow),
     );
@@ -3055,7 +3148,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: (mode: string) => mode === 'bypassPermissions',
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -6688,7 +6781,7 @@ describe('issue #1558: 回挂目标按逻辑 turn 归属(beginOutboundTurn / end
     const onTurnComplete = vi.fn();
     await runDefaultTurn(onTurnComplete);
     expect(beginOutboundTurn).toHaveBeenCalledTimes(1);
-    expect(beginOutboundTurn).toHaveBeenCalledWith('ou_user');
+    expect(beginOutboundTurn).toHaveBeenCalledWith('ou_user', 'msg-user');
     expect(endOutboundTurn).not.toHaveBeenCalled();
 
     h.emit({ type: 'text', data: { text: 'answer', isFinal: true } });

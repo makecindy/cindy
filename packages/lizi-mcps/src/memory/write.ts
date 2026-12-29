@@ -62,7 +62,7 @@ export function registerMemoryWriteTool(registry: MemoryToolRegistry, deps: Memo
           ? await storeHolding(ctx, args.name as string, scope as MemoryScopeName | undefined, args.type as WriteOptions['type'])
           : await storeForNew(ctx, scope as MemoryScopeName | undefined, args.type as string);
         written = await target.store.write(args as WriteOptions);
-        if (ctx.scopes.user && !(project && target.scope === 'project')) writtenScope = target.scope;
+        if ((ctx.scopes.user || ctx.projectOnly) && !(project && target.scope === 'project')) writtenScope = target.scope;
         const savedRecently = args.mode === 'update' || args.mode === 'append'
           ? []
           : await recentlySaved(target.store, written.filename).catch(() => []);

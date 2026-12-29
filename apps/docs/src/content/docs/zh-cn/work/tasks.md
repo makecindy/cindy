@@ -90,6 +90,7 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -214,6 +215,14 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
 
+## 找回还没合入的改动
+
+在桌面端，本机的独立副本任务如果没有关联 PR，又留有未提交的改动，或有提交还没合入目标主分支，任务列表会在时间旁显示 **未合入**。归档后仍会显示。把鼠标移到任务上，可以看到是哪一种情况。
+
+Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等网站上合入后，先在项目里拉取一次最新代码，标记稍后会消失。压缩合并（squash）也能识别。判断不了时不显示标记。
+
+标记默认开启。不想看到时，打开 **侧边栏显示设置**，在 **任务信息** 里取消勾选 **未合入**。关闭后，Cindy 也不再为任务列表检查这些改动。
+
 ## 在本地合并任务提交
 
 在桌面端本地工作树任务的分支审查页，单独选择要合入的本地分支。比较基准不会自动成为合并目标。点 **预览合并**，核对两端提交和文件数后点 **确认快进**。未提交的改动仍留在任务里，不会推送远端或删除工作树。
@@ -300,6 +309,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ## 从一条消息开始话题
 
 在桌面端的伙伴私聊中，把鼠标移到自己或伙伴的消息上，点击 **创建话题**。已有回复时，点击 **查看话题** 回到原来的讨论。要并行讨论另一件事，在另一条消息上创建话题。
+
+想换个好认的名字，在话题列表里右键点话题，选择 **重命名**；在手机上长按话题，选择 **重命名话题**。电脑和手机会显示同一个名字，消息和排序不变。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
 

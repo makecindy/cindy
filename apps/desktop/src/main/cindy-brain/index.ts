@@ -826,6 +826,7 @@ import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
 import type { GhostTrustRegistry } from './ghostSignature.js';
 import { GhostNotifySlot, sanitizeGhostNoticeText } from './notifySlot.js';
+import type { GhostBadgePush } from '../../shared/ghost.js';
 import { GhostBadgeSlot } from './badgeSlot.js';
 import {
   clearGhostUnread,
@@ -955,6 +956,7 @@ import {
   withPluginHeldForLibrarySwap,
   type LegacyLibraryReattachDeps,
 } from './libraryLegacyReattach.js';
+import { initializeMigratedLibraryLayout } from './libraryDirFd.js';
 import { migrateGhostLibrary } from './libraryMigrate.js';
 import { setGhostLibraryFileResolver } from './runtime/electronSandboxAdapter.js';
 import {
@@ -3247,12 +3249,18 @@ onPluginEngineTurnActivity((ghostId) => {
 
 export function hasAdditionalGhostActivity(ghostId: string): boolean {
   return (
+    pluginRetirement.hasOperations(ghostId) ||
+    getGhostSubscriptionGateway().hasPendingHook(ghostId) ||
+    getGhostGrantConfirmBridge()?.hasPendingForGhost(ghostId) === true ||
+    getGhostSetupInteractionBridge()?.hasPendingForGhost(ghostId) === true ||
+    cardActionPendingSingleton?.tracker.hasPendingForGhost(ghostId) === true ||
     (inFlightHostToolCalls.get(ghostId) ?? 0) > 0 ||
     fsSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     networkSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     isGhostHandoffBusy(ghostId) ||
     sessionActivityTrackerSingleton?.hasActivityForRuntime(ghostId) === true ||
     nodeRuntimeBrokerSingleton?.hasPendingRequestsFor(ghostId) === true ||
+    panelGuestRegistrySingleton?.hasActiveHolderForInstance(ghostId) === true ||
     hasActivePluginAppInstance(ghostId) ||
     liveScreenHostSingleton?.hasActiveScreenFor(ghostId) === true ||
     pluginLiveScreenViews.hasActiveViewsFor(ghostId)
@@ -3734,7 +3742,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
         return !!ghost && getGhostRuntime().stateOf(installedGhostStoragePart(ghost)) === 'running';
       },
       wake: async (ghost) => {
-        const r = await getGhostRuntime().spawn(ghost);
+        const r = await getGhostRuntime().spawnForTool(ghost, { startupTimeoutMs: null });
         if (!r.ok) throw new Error(r.reason);
       },
       sendToGhost: (ghostId, payload) => {
@@ -4627,12 +4635,7 @@ export function sendToTrustedAppWindows(channel: string, payload: unknown): numb
   return sendGhostTrustedWindowPush(channel, payload);
 }
 
-function broadcastGhostBadge(payload: {
-  ghostId: string;
-  unread: boolean;
-  summary?: string;
-  at?: number;
-}): void {
+function broadcastGhostBadge(payload: GhostBadgePush): void {
   sendToTrustedAppWindows(GHOST_BADGE_CHANNEL, payload);
   notifyMobilePluginsChanged();
 }
@@ -4659,9 +4662,9 @@ export function getGhostBadgeSlot(): GhostBadgeSlot {
   if (!badgeSlotSingleton) {
     badgeSlotSingleton = new GhostBadgeSlot({
       getGhost: findGhostForInstanceId,
-      mark: (ghostId, summary, at) => {
+      mark: ({ ghostId, summary, at, needsAction }) => {
         try {
-          for (const evictedId of markGhostUnread(ghostId, summary, at).evicted) {
+          for (const evictedId of markGhostUnread(ghostId, summary, at, needsAction).evicted) {
             broadcastGhostBadge({ ghostId: evictedId, unread: false });
           }
           return true;
@@ -4731,12 +4734,7 @@ function resumeGhostUnreadProjection(ghostId: string): void {
     });
   }
   if (!entry) return;
-  broadcastGhostBadge({
-    ghostId,
-    unread: true,
-    ...(entry.summary ? { summary: entry.summary } : {}),
-    at: entry.at,
-  });
+  broadcastGhostBadge({ ...entry, unread: true });
 }
 
 let confirmSlotSingleton: GhostConfirmSlot | null = null;
@@ -7690,8 +7688,13 @@ async function relocateGhostLibraryToLocked(
         log,
       },
       applyBinding: async (c) => {
+        const toRoot = path.join(c, id);
+        if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
+          await initializeMigratedLibraryLayout(c, id, Date.now(), requireCurrentPluginInteraction);
+        }
         const set = await getGhostLibraryBindingStore().setBinding(id, c, undefined, {
           allowInsideManagedRoot: opts?.allowInsideManagedRoot,
+          libraryReady: true,
         });
         return set.ok ? { ok: true } : { ok: false, message: set.message };
       },
@@ -9817,8 +9820,14 @@ export function registerGhostIpc(
       agents: async () => { const { getMakerIfReady } = await import('../maker-host/index.js'); return getMakerIfReady()?.listAvailableAgents() ?? []; },
       pluginEngines: getPluginModelPickerPluginEngines,
     });
+  const reconnectSuggestion = (ghost: InstalledGhost) => {
+    const { expiredAccountCount, reauthorizationSuggested } = getGhostOauthAccountManager()
+      .projectSecretStates(installedGhostStoragePart(ghost), ghost.manifest);
+    return expiredAccountCount > 0 ? undefined : reauthorizationSuggested;
+  };
   remotePluginManagement = new RemotePluginManagement({
     list: availableGhosts,
+    reconnectSuggestion,
     instance: (instanceKey) => {
       try {
         if (isAppSessionBoundaryPending()) return undefined;
@@ -9941,6 +9950,7 @@ export function registerGhostIpc(
       return order;
     },
     setupAssessment: getGhostSetupAssessment,
+    reconnectSuggestion,
     configuration: (id, assessment) => {
       const ghost = findGhostForInstanceId(id);
       if (!ghost) throw new Error('PLUGIN_UNAVAILABLE');
@@ -10943,16 +10953,14 @@ export function registerGhostIpc(
       return getMailCardService().handle(id, payload, current);
     }
     if (type === 'card-update') {
-      const card = payload as { callId?: unknown; sourceCallId?: unknown };
-      if (card.sourceCallId !== undefined) {
-        if (typeof card.sourceCallId !== 'string' || typeof card.callId !== 'string') return { ok: true };
+      const service = getGhostCardService();
+      if ((payload as { sourceCallId?: unknown }).sourceCallId !== undefined) {
         const scope = captureDataOwnerBroadcastScope();
-        const service = getGhostCardService();
-        const target = service.callInfoOf(card.callId) ?? await getGhostCard(card.callId);
-        if (!target || !isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id ||
-            !service.reopenForTool(id, card.callId, card.sourceCallId, { ghostId: target.ghostId, sessionId: target.sessionId ?? null })) return { ok: true };
+        await service.handleToolCardUpdate(id, payload, getGhostCard,
+          () => isDataOwnerBroadcastScopeCurrent(scope) && ghostIdForLogicWebContents(event.sender.id) === id);
+      } else {
+        service.handleCardUpdate(id, payload);
       }
-      getGhostCardService().handleCardUpdate(id, payload);
       return { ok: true };
     }
     if (type === GHOST_CARD_ACTION_ACK_TYPE) {

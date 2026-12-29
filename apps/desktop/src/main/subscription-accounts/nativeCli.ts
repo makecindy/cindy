@@ -18,7 +18,10 @@ import { codexAccountDisplayKey, codexWorkspaceIdFromTokens, readChatgptIdTokenC
 import { open } from 'node:fs/promises';
 import { statSync, type Stats } from 'node:fs';
 import type { AccountRateLimitsResponse, AuthState } from '@cindy/maker-core';
+import { CINDY_CLI_PROXY_BRIDGE_ENV_KEY, hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
+import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
+import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import {
   refreshClaudeCliLoginStatus,
   readClaudeCliPlanUsage,
@@ -90,6 +93,28 @@ function codexRequestError(error: unknown): Error {
   const message = typeof (error as { message?: unknown })?.message === 'string'
     ? (error as { message: string }).message : '';
   return codexFailure(classifyCodexDiagnostic(message) ?? 'codex_rpc_error');
+}
+
+async function codexAccountReadEnv(directory: string): Promise<Record<string, string>> {
+  const env = codexProfileEnv(directory);
+  if (hasProxyEnvConfig()) return env;
+  const exclusions = [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1']
+    .flatMap(value => value?.split(',') ?? []).map(entry => entry.trim()).filter(Boolean);
+  const noProxy = [...new Set(exclusions)].join(',');
+  let bridge: string;
+  try {
+    bridge = await ensureCliProxyBridge(resolveDesktopOutboundProxy);
+  } catch {
+    throw codexFailure('codex_unreachable');
+  }
+  return {
+    ...env,
+    HTTPS_PROXY: bridge,
+    https_proxy: bridge,
+    [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: bridge,
+    NO_PROXY: noProxy,
+    no_proxy: noProxy,
+  };
 }
 
 export type NativeAccountState = AuthState & {
@@ -500,10 +525,11 @@ async function runCodexAccountRpcOnce(
   } else if (accountOnly && attempt === 1) {
     args.push(...await accountReadCatalogArgs());
   }
+  const env = readOnly ? await codexAccountReadEnv(directory) : codexProfileEnv(directory);
   const response = await new Promise<unknown[]>((resolve, reject) => {
     const child = spawn(binary, args, {
       cwd: homedir(),
-      env: codexProfileEnv(directory),
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

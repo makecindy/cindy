@@ -35427,6 +35427,37 @@ describe('CodexAgent plan mode', () => {
     await handle.close();
   });
 
+  it.each(['timeout', 'User denied', 'wechat_user_denied', 'card send failed: retry'])('still revises the plan when the user writes %s', async (reason) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-literal-feedback');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'deny', reason }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({
+      input: [{ type: 'text', text: reason }], collaborationMode: { mode: 'plan' },
+    });
+    await handle.close();
+  });
+
+  it('ends a dismissed plan without a revision turn and accepts the next message', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-dismissed');
+    handle.setInteractionResolver(async () => ({
+      kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true,
+    }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    expect(turnStartCalls(host)).toHaveLength(1);
+    await handle.send({ type: 'user', content: 'next message' });
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({ input: [{ type: 'text', text: 'next message' }] });
+    await handle.close();
+  });
+
   it('emits a terminal event and ends the plan cycle when revision profile restoration fails', async () => {
     const agent = new CodexAgent(createDeps());
     let turnSeq = 0;

@@ -495,6 +495,7 @@ it('lets an ordinary member move their group Cindy to a named computer', async (
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
   const picker = () => screen.getByRole('combobox', { name: key('assistantComputer') });
   expect(picker().textContent).toContain('Studio');
+  expect(picker().parentElement?.classList.contains('flex-wrap')).toBe(false);
   fireEvent.click(picker());
   fireEvent.click(screen.getByRole('option', { name: 'Windows' }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'assistantDevice', deviceId: 'win' } }));
@@ -576,7 +577,13 @@ it('lets an ordinary member choose notifications and follows the confirmed cross
   const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'all' as const };
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
   const label = key('notifications.title');
-  fireEvent.click(screen.getByRole('combobox', { name: label }));
+  const trigger = screen.getByRole('combobox', { name: label });
+  expect(trigger.classList.contains('min-w-[108px]')).toBe(true);
+  fireEvent.click(trigger);
+  const menu = screen.getByRole('listbox');
+  expect(menu.classList.contains('w-max')).toBe(true);
+  expect(menu.classList.contains('min-w-[max(var(--radix-select-trigger-width),9rem)]')).toBe(true);
+  expect(menu.classList.contains('w-[var(--radix-select-trigger-width)]')).toBe(false);
   fireEvent.click(screen.getByRole('option', { name: key('notifications.mentions') }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'notifications', mode: 'mentions' } }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
@@ -872,6 +879,27 @@ it('offers sole human owner one-step leave-and-dissolve even when their own comp
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'dissolve', expectedRevision: 1 } }));
   expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: 'bots.groupChat.lifecycle.leaveAndDissolveNote', confirmVariant: 'destructive' }));
   expect(row(key('manage'))).toBeTruthy();
+});
+
+it('requires a new selection if the chosen successor leaves before confirmation', async () => {
+  const initial = group(true);
+  const peers = ['u1', 'u2'].map(actorId => ({
+    actorId, botId: actorId, actorKind: 'human' as const, name: actorId, avatar: '', avatarColor: 'blue',
+    status: 'active' as const, isOwned: false, role: 'member' as const,
+  }));
+  const { update } = renderAt({ ...initial, members: [...initial.members, ...peers] });
+  fireEvent.click(row(LEAVE));
+  fireEvent.click(await screen.findByTestId('chat-group-transfer-candidate-u2'));
+  update({ ...initial, members: [...initial.members, peers[0]!] });
+  const confirm = screen.getByTestId('chat-group-transfer-leave-confirm');
+  expect(confirm.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(confirm);
+  expect(mocks.manage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId('chat-group-transfer-candidate-u1'));
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room', action: { type: 'member', actorId: 'me', action: 'leave', transferToActorId: 'u1' },
+  }));
 });
 
 it('lets an owner with other human members transfer ownership and leave in one dialog step, defaulting to admin', async () => {

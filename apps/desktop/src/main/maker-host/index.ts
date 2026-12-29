@@ -204,6 +204,7 @@ import {
   trustReceivedShareCredentialConsent,
 } from '../device-link/providerShareGuest.js';
 import { t } from '../i18n.desktop.js';
+import { createAutoReviewAskText } from './autoReviewAskText.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
 import { readOrcaReportRecord } from '../maker-ipc/orcaReportRecord.js';
@@ -571,6 +572,7 @@ export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissi
   managesRetries: true,
   resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
+  hostAskText: createAutoReviewAskText(t),
 });
 const reviewToolLoop = createToolLoopReviewer({
   requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
@@ -3150,6 +3152,49 @@ export async function softCloseCcSessionsForHost(
     } catch (e) {
       desktopMakerLogger.warn('softCloseCcSessionsForHost: close failed', {
         sessionId: s.id,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+}
+
+export async function stopLocalManagedCliRuntime(kind: 'claude-code' | 'codex'): Promise<void> {
+  const maker = _maker;
+  if (maker) {
+    const closeActiveLocal = async (): Promise<void> => {
+      const active = maker
+        .listActiveSessions()
+        .filter((s) => s.agentKind === kind && !s.remoteHostId && !s.agentDeviceId);
+      for (const session of active) {
+        try {
+          await withRehydrateCloseSuppressed(session.id, async () => {
+            await maker.closeSession(session.id);
+          });
+        } catch (e) {
+          desktopMakerLogger.warn('stopLocalManagedCliRuntime: close session failed', {
+            kind,
+            sessionId: session.id,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+    };
+    await closeActiveLocal();
+    try {
+      await maker.closeLocalAgentSessionsForEngine(kind);
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: close local app sessions failed', {
+        kind,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+    await closeActiveLocal();
+  }
+  if (kind === 'codex' && _codexAgent) {
+    try {
+      await _codexAgent.disposeAllLocalHosts('Managed Codex CLI uninstalled');
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: dispose codex hosts failed', {
         error: e instanceof Error ? e.message : String(e),
       });
     }
