@@ -18,15 +18,51 @@ import {
 import { effectiveModelGroupsConfig, flattenManualSourceRoute, type SourceCatalog } from './sourceRoutes.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
-import { ownerScopedPath } from '../ownerContext.js';
+import * as ownerContext from '../ownerContext.js';
 import { invalidateSyncBatchKey, readInSyncBatch } from '../readBatchScope.js';
 
 const MODEL_GROUPS_STORED_BATCH_KEY = Symbol('modelGroupsStored');
 const MODEL_GROUPS_SELECTED_BATCH_KEY = Symbol('modelGroupsSelected');
+const UNCONFIGURED_OWNER_CONTEXT_RE = /^owner context is not configured\b/;
 
 const log = desktopMakerLogger.child('model-groups-store');
 
 const STORED_KEYS = ['routes', 'sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoEffort', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+
+function readOwnerContextOrUnconfigured<T>(read: () => T, fallback: T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof Error && UNCONFIGURED_OWNER_CONTEXT_RE.test(error.message)) {
+      return fallback;
+    }
+    throw error;
+  }
+}
+
+function optionalOwnerContextExport<K extends keyof typeof ownerContext>(name: K): (typeof ownerContext)[K] | undefined {
+  if (!Object.prototype.hasOwnProperty.call(ownerContext, name)) return undefined;
+  return ownerContext[name];
+}
+
+function isBoundaryPending(): boolean {
+  const read = optionalOwnerContextExport('isOwnerBoundaryPending');
+  if (typeof read !== 'function') return false;
+  return readOwnerContextOrUnconfigured(() => read(), false);
+}
+
+function currentScopeKey(): string {
+  const filePath = ownerContext.ownerScopedPath('model-groups.json');
+  const readOwnerId = optionalOwnerContextExport('activeDataOwnerId');
+  const readGeneration = optionalOwnerContextExport('ownerGeneration');
+  const ownerId = typeof readOwnerId === 'function'
+    ? readOwnerContextOrUnconfigured(() => readOwnerId() ?? 'none', '')
+    : '';
+  const generation = typeof readGeneration === 'function'
+    ? readOwnerContextOrUnconfigured(() => String(readGeneration()), '')
+    : '';
+  return `${ownerId}\0${generation}\0${filePath}`;
+}
 
 function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
   return {
@@ -45,22 +81,61 @@ function storedOverrides(next: ModelGroupsConfig): Partial<ModelGroupsConfig> {
 }
 
 const store = createOverrideSettingsFile<ModelGroupsConfig>({
-  filePath: () => ownerScopedPath('model-groups.json'),
+  filePath: () => ownerContext.ownerScopedPath('model-groups.json'),
+  scopeKey: currentScopeKey,
   defaults: MODEL_GROUPS_DEFAULTS,
   normalize: normalizeModelGroupsConfig,
-  mergeOverrides: ({ next }) => storedOverrides(next),
+  mergeOverrides: ({ next, overrides }) => {
+    const preserved: Record<string, unknown> = { ...overrides };
+    for (const key of STORED_KEYS) delete preserved[key];
+    return { ...preserved, ...storedOverrides(next) };
+  },
+  preserveUnreadableFile: true,
+  assertWritable: () => {
+    if (isBoundaryPending()) {
+      throw new Error('model groups settings are unavailable during account switch');
+    }
+  },
   log,
   label: 'model groups',
   maxBytes: 512 * 1024,
   logLoadedValue: false,
 });
 
-const ownerScope = () => ownerScopedPath('model-groups.json');
+const ownerScope = currentScopeKey;
 
+let unreadableScope: string | null = null;
+let batchScope: string | null = null;
 let catalog: { scope: string; value: SourceCatalog } | null = null;
-let effective: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
-let forSelected: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
+let effective: { scope: string; stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
+let forSelected: { scope: string; stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
 const remoteCatalogListeners = new Set<() => void>();
+
+function invalidateReadBatch(): void {
+  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
+  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
+}
+
+function inspectStoreSnapshot() {
+  const scope = ownerScope();
+  const wasUnreadable = unreadableScope === scope;
+  const snapshot = store.inspect();
+  if (snapshot.status !== 'ready') {
+    unreadableScope = scope;
+    invalidateReadBatch();
+  } else if (wasUnreadable) {
+    unreadableScope = null;
+    invalidateReadBatch();
+  }
+  return { scope, snapshot };
+}
+
+export type ModelGroupLookupStatus = 'exists' | 'missing' | 'unreadable';
+
+type StoredReadOutcome = {
+  config: ModelGroupsConfig;
+  unreadable: boolean;
+};
 
 export function onModelGroupRemoteCatalogChanged(listener: () => void): () => void {
   remoteCatalogListeners.add(listener);
@@ -90,35 +165,84 @@ export function onModelGroupsStoredChanged(listener: () => void): () => void {
   return store.onChanged(listener);
 }
 
-export function readStoredModelGroupsConfig(): ModelGroupsConfig {
-  return readInSyncBatch(MODEL_GROUPS_STORED_BATCH_KEY, () => {
+function readStoredModelGroupsOutcome(): StoredReadOutcome {
+  const scope = ownerScope();
+  if (batchScope !== scope || unreadableScope === scope) {
+    invalidateReadBatch();
+    batchScope = scope;
+  }
+  const outcome = readInSyncBatch(MODEL_GROUPS_STORED_BATCH_KEY, (): StoredReadOutcome => {
     store.invalidateIfChanged();
-    return store.read();
+    if (unreadableScope === scope) {
+      try {
+        const recovered = store.readStrict();
+        unreadableScope = null;
+        invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
+        return { config: recovered, unreadable: false };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'model groups settings file is unavailable') {
+          return { config: normalizeModelGroupsConfig(MODEL_GROUPS_DEFAULTS), unreadable: true };
+        }
+        throw error;
+      }
+    }
+    const loaded = store.read();
+    const unreadable = store.isUnreadable();
+    unreadableScope = unreadable ? scope : null;
+    return { config: loaded, unreadable };
   });
+  if (outcome.unreadable) {
+    invalidateReadBatch();
+  }
+  return outcome;
+}
+
+export function readStoredModelGroupsConfig(): ModelGroupsConfig {
+  return readStoredModelGroupsOutcome().config;
 }
 
 export function readModelGroupsConfig(): ModelGroupsConfig {
+  const scope = ownerScope();
   const stored = readStoredModelGroupsConfig();
-  const current = catalog?.scope === ownerScope() ? catalog.value : null;
-  if (effective?.stored !== stored || effective.catalog !== current) {
-    effective = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current) };
+  const current = catalog?.scope === scope ? catalog.value : null;
+  if (effective?.scope !== scope || effective.stored !== stored || effective.catalog !== current) {
+    effective = { scope, stored, catalog: current, config: effectiveModelGroupsConfig(stored, current) };
   }
   return effective.config;
 }
 
-export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
-  return readInSyncBatch(MODEL_GROUPS_SELECTED_BATCH_KEY, () => {
-    const stored = readStoredModelGroupsConfig();
-    const current = catalog?.scope === ownerScope() ? catalog.value : null;
-    if (forSelected?.stored !== stored || forSelected.catalog !== current) {
-      forSelected = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
+function readModelGroupsConfigForSelectedOutcome(): StoredReadOutcome {
+  const scope = ownerScope();
+  if (batchScope !== scope || unreadableScope === scope) {
+    invalidateReadBatch();
+    batchScope = scope;
+  }
+  const outcome = readInSyncBatch(MODEL_GROUPS_SELECTED_BATCH_KEY, (): StoredReadOutcome => {
+    const { config: stored, unreadable } = readStoredModelGroupsOutcome();
+    const current = catalog?.scope === scope ? catalog.value : null;
+    if (forSelected?.scope !== scope || forSelected.stored !== stored || forSelected.catalog !== current) {
+      forSelected = { scope, stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
     }
-    return forSelected.config;
+    return { config: forSelected.config, unreadable };
   });
+  if (outcome.unreadable) {
+    invalidateReadBatch();
+  }
+  return outcome;
+}
+
+export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
+  return readModelGroupsConfigForSelectedOutcome().config;
+}
+
+export function lookupModelGroup(groupId: string): ModelGroupLookupStatus {
+  const { config, unreadable } = readModelGroupsConfigForSelectedOutcome();
+  if (unreadable) return 'unreadable';
+  return findModelGroupRoute(config, { type: 'route', id: groupId }) !== null ? 'exists' : 'missing';
 }
 
 export function hasModelGroup(groupId: string): boolean {
-  return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
+  return lookupModelGroup(groupId) === 'exists';
 }
 
 export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoReservePercent', 'autoEffort', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
@@ -240,33 +364,56 @@ export function writeModelGroupsConfig(
   keep: readonly ModelGroupsKeptField[] = [],
   sourceRouteEdits?: readonly ModelGroupSourceRouteEdit[],
 ): ModelGroupsConfig {
-  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
-  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
-  store.writePatch(modelGroupsPatch(readStoredModelGroupsConfig(), config, keep, sourceRouteEdits));
-  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
-  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
+  const scopeBefore = ownerScope();
+  const fileBefore = ownerContext.ownerScopedPath('model-groups.json');
+  const assertSameScope = () => {
+    if (isBoundaryPending()
+      || ownerScope() !== scopeBefore
+      || ownerContext.ownerScopedPath('model-groups.json') !== fileBefore) {
+      throw new Error('model groups owner scope changed before publish');
+    }
+  };
+  assertSameScope();
+  invalidateReadBatch();
+  let before: ModelGroupsConfig;
+  try {
+    before = store.readStrict();
+  } catch (error) {
+    if (error instanceof Error && error.message === 'model groups settings file is unavailable') {
+      unreadableScope = scopeBefore;
+    }
+    effective = null;
+    forSelected = null;
+    throw error;
+  }
+  unreadableScope = null;
+  assertSameScope();
+  const patch = modelGroupsPatch(before, config, keep, sourceRouteEdits);
+  assertSameScope();
+  store.writePatch(patch, undefined, assertSameScope);
+  invalidateReadBatch();
   const saved = readModelGroupsConfig();
   logWritten(saved);
   return saved;
 }
 
 export function readLocalModelGroupsSnapshot(): ModelGroupsConfig {
-  const snapshot = store.inspect();
+  const { scope, snapshot } = inspectStoreSnapshot();
   const config = effectiveModelGroupsConfig(
     snapshot.status === 'ready' ? snapshot.value : MODEL_GROUPS_DEFAULTS,
-    catalog?.scope === ownerScope() ? catalog.value : null,
+    catalog?.scope === scope ? catalog.value : null,
   );
   return { ...config, localRevision: snapshot.revision };
 }
 
 export function inspectModelGroupsRevision(): string | null {
   store.invalidateIfChanged();
-  const snapshot = store.inspect();
+  const { snapshot } = inspectStoreSnapshot();
   return snapshot.status === 'ready' ? snapshot.revision : null;
 }
 
 export function inspectRemoteModelGroupName(id: string): string | undefined {
-  const snapshot = store.inspect();
+  const { snapshot } = inspectStoreSnapshot();
   if (snapshot.status !== 'ready') return undefined;
   return modelGroupsConfigForRemote(snapshot.value).routes.find(route => route.id === id)?.name;
 }
@@ -277,27 +424,53 @@ export async function commitModelGroupsConfig(
   sourceRouteEdits: readonly ModelGroupSourceRouteEdit[] | undefined,
   options: { expectedRevision: string; assertCurrent(): void },
 ): Promise<{ revision: string; config: ModelGroupsConfig }> {
-  store.invalidateIfChanged();
+  const scopeBefore = ownerScope();
+  const fileBefore = ownerContext.ownerScopedPath('model-groups.json');
+  const assertSameScope = () => {
+    options.assertCurrent();
+    if (isBoundaryPending()
+      || ownerScope() !== scopeBefore
+      || ownerContext.ownerScopedPath('model-groups.json') !== fileBefore) {
+      throw new OverrideSettingsError('SCOPE_CHANGED');
+    }
+  };
   let receipt: Awaited<ReturnType<typeof store.commitAtomic>>;
   try {
+    assertSameScope();
+    store.invalidateIfChanged();
+    try {
+      store.readStrict();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'model groups settings file is unavailable') {
+        throw new OverrideSettingsError('UNREADABLE');
+      }
+      throw error;
+    }
+    assertSameScope();
     receipt = await store.commitAtomic((current) => {
       const desired = storedOverrides(normalizeModelGroupsConfig({
         ...current.value,
         ...modelGroupsPatch(current.value, config, keep, sourceRouteEdits),
       }));
       return { set: desired, clear: STORED_KEYS.filter((key) => !Object.hasOwn(desired, key)) };
-    }, { expectedRevision: options.expectedRevision, assertCurrent: options.assertCurrent });
+    }, { expectedRevision: options.expectedRevision, assertCurrent: options.assertCurrent, assertWritable: assertSameScope });
   } catch (error) {
     if (error instanceof OverrideSettingsError) {
+      if (error.code === 'UNREADABLE') {
+        unreadableScope = scopeBefore;
+        invalidateReadBatch();
+        effective = null;
+        forSelected = null;
+      }
       throw new Error(error.code === 'CONFLICT'
         ? '[REVISION_CONFLICT] smart routing changed; reload before saving'
         : `[PRECONDITION_FAILED] smart routing was not saved (${error.code.toLowerCase()})`);
     }
     throw error;
   }
+  unreadableScope = null;
   store.invalidateIfChanged();
-  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
-  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
+  invalidateReadBatch();
   const saved = readModelGroupsConfig();
   logWritten(saved);
   return { revision: receipt.revision, config: saved };

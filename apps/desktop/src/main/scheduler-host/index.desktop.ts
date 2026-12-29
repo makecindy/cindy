@@ -5,7 +5,7 @@ import {
   modelGroupSessionStart,
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
-import { hasModelGroup } from '../model-groups/store.js';
+import * as modelGroupsStore from '../model-groups/store.js';
 import { app } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
@@ -116,8 +116,20 @@ function isSchedulePrWebhookHealthy(schedule: Schedule): boolean {
   return triggers.every((rule) => webhookHost.githubEventsHealthy(rule.url));
 }
 
+export function desktopSchedulerModelGroupExists(groupId: string): boolean {
+  if (Object.prototype.hasOwnProperty.call(modelGroupsStore, 'lookupModelGroup')
+    && typeof modelGroupsStore.lookupModelGroup === 'function') {
+    const status = modelGroupsStore.lookupModelGroup(groupId);
+    if (status === 'unreadable') {
+      throw new Error('Model group settings are temporarily unavailable; please retry.');
+    }
+    return status === 'exists';
+  }
+  return modelGroupsStore.hasModelGroup(groupId);
+}
+
 const desktop = createSchedulerHost<StartSchedulerDeps>({
-  modelGroupExists: groupId => hasModelGroup(groupId),
+  modelGroupExists: desktopSchedulerModelGroupExists,
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
   createRunners(deps, storage) {
     const onPreRunHookReport: OnPreRunHookReport = async (schedule, ctx, report) => {
