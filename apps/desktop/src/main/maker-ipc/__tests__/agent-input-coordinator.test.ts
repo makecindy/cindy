@@ -37,10 +37,15 @@ import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { rewriteOutboundMedia } from '../../device-link/outboundMedia.js';
 import { withSharedTaskMedia } from '../../device-link/sharedTaskMediaContext.js';
 import Database from 'better-sqlite3';
+import { getTableColumns } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
-import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, loadAgentInputQueueSnapshotState, saveCancelledInputDelivery, snapshotLoadedDbClient } from '../../localDb/agentInputQueueSnapshots.js';
+import { sessions } from '../../localDb/schema.js';
+import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, getPersistedInputClientIds, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, loadAgentInputQueueSnapshotState, saveCancelledInputDelivery, snapshotLoadedDbClient } from '../../localDb/agentInputQueueSnapshots.js';
+import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture.js';
+import { createImOrchestrator } from '../../im/shared/orchestrator.js';
+import type { ImChannelAdapter } from '../../im/shared/types.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from '../taskActionHost.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
@@ -69,7 +74,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, isSessionAgentRequestReceipt, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
 import {
   admitTaskAction,
   bindTaskActionInput,
@@ -29481,6 +29486,200 @@ describe('teammate relay review intent', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0][3][AUTO_REVIEW_SOURCE_CONTENT]).toBe(expected);
+  });
+});
+
+describe('queued replies to a voice task with a connected IM account', () => {
+  const sid = 'voice-task-session';
+  const transcriptId = 'asr:owner-1';
+  const handoffId = `voice-task:call:${transcriptId}`;
+  const replyId = 'child-task-reply';
+  const ownerText = 'Ask the other task for its status.';
+  const replyText = 'The other task is done.';
+  const voiceRequest = { sessionId: sid, clientId: transcriptId, plainBody: true as const, delegatedText: ownerText };
+
+  async function captureCurrentReply() {
+    const delegated = await captureAgentRequest(sid, 'Check the status.', {
+      clientId: handoffId, delegatedRequest: voiceRequest,
+    }, async () => [], true, true, 'child-task');
+    const reply = await captureAgentRequest('child-task', replyText, {
+      clientId: 'child-input', delegatedRequest: delegated.autoReviewUserText.request,
+    }, async () => [], true, false, sid);
+    return reply.autoReviewUserText;
+  }
+
+  async function restoreReply(options: { legacy: boolean; source: 'present' | 'missing' | 'rewound' }) {
+    const sqlite = new Database(':memory:');
+    const sessionColumns = Object.values(getTableColumns(sessions)).map(column => `"${column.name}"`);
+    sqlite.exec(`
+      CREATE TABLE sessions (${sessionColumns.join(', ')});
+      CREATE TABLE messages (
+        session_id TEXT, client_id TEXT, role TEXT, content TEXT, agent_meta TEXT, rewind_at INTEGER,
+        created_at INTEGER,
+        UNIQUE(session_id, client_id)
+      );
+      CREATE TABLE bot_session_links (session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+    `);
+    sqlite.prepare("INSERT INTO sessions (id, status, source) VALUES (?, 'active', 'desktop')").run(sid);
+    const addMessage = sqlite.prepare(`
+      INSERT INTO messages (session_id, client_id, role, content, agent_meta, rewind_at, created_at)
+      VALUES (?, ?, 'user', ?, ?, ?, ?)
+    `);
+    const readHistory = sqlite.prepare<[string], Omit<AutoReviewHistoryMessage, 'agentMeta'> & { agentMeta: string }>(`
+      SELECT client_id AS clientId, role, content, agent_meta AS agentMeta, created_at AS createdAt
+      FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at
+    `);
+    const addSource = (rewindAt: number | null = null) => addMessage.run(
+      sid, handoffId, ownerText,
+      JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request', request: voiceRequest } }),
+      rewindAt, Date.now(),
+    );
+    if (options.source !== 'missing') addSource(options.source === 'rewound' ? Date.now() : null);
+    const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+    setCurrentDbClient(db, 'voice-reply-test');
+    const unbind = bindImRuntimeFixture({
+      sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} },
+    });
+    const sendToIm = vi.fn();
+    const im = createImOrchestrator({
+      channel: 'discord',
+      im: {
+        getStatus: () => ({ kind: 'connected', appId: 'test-im' }),
+        onMessage: () => () => {},
+        sendMarkdownText: sendToIm,
+      },
+      config: { agentKind: 'claude-code' },
+      sessions: { source: 'discord' },
+      output: { kind: 'chunked-text' },
+      ui: {},
+    } as unknown as ImChannelAdapter);
+    onTestFinished(async () => {
+      try {
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+      } finally {
+        im.unregister();
+        unbind();
+        clearCurrentDbClient(db);
+        sqlite.close();
+      }
+    });
+
+    const receipt = options.legacy
+      ? { kind: 'agent-request' as const, request: { sessionId: sid, clientId: transcriptId, plainBody: true as const } }
+      : await captureCurrentReply();
+    const reply = makeItem(replyId, replyText, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: replyText, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: receipt,
+    });
+    sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)').run(sid, JSON.stringify([reply]), Date.now());
+    const h = createHarness({ awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence });
+    h.setLoadQueueSnapshot(loadAgentInputQueueSnapshotState);
+    h.setGetPersistedClientIds(getPersistedInputClientIds);
+    h.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+    h.setRunning(true);
+    const providerReceived = vi.fn();
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'voice-runtime', agentKind: 'claude-code', workDir: '/repo', remoteHostId: null,
+      isTurnRunning: () => false,
+      send: async (message, opts) => {
+        observer.onTurnReserved();
+        opts?.onTurnReserved?.(1);
+        try {
+          await observer.beforeProviderStart();
+          await opts?.onAccepted?.();
+          opts?.onDispatching?.();
+          observer.onDispatching();
+          providerReceived(message);
+          return { accepted: true as const };
+        } catch (error) {
+          await observer.onUndispatched();
+          throw error;
+        }
+      },
+    };
+    const observer = createChannelTurnObserver(Object.assign(session, {
+      getCurrentTurnOrigin: () => undefined,
+    }) as unknown as Session);
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      getSession: () => session, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/repo',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-4-7' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {}, prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (id, row) => {
+        addMessage.run(id, row.clientId, row.content, JSON.stringify(row.agentMeta ?? null), null, Date.now());
+      },
+      readAutoReviewHistory: async id => readHistory.all(id).map(row => ({ ...row, agentMeta: JSON.parse(row.agentMeta) })),
+      isSessionRunningError: () => false, log: mocks.logger,
+    });
+    h.sendToAgent.mockImplementation(async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome);
+    await h.coordinator.ensureQueueRestored(sid);
+    const projection = () => h.coordinator.getProjection(sid);
+    expect(projection().pendingQueue.map(item => item.clientId)).toEqual([replyId]);
+    expect(providerReceived).not.toHaveBeenCalled();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    const replyRows = () => sqlite.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?')
+      .all(sid, replyId);
+    const expectSent = async () => {
+      await vi.waitFor(() => {
+        expect(projection().error).toBeNull();
+        expect(providerReceived).toHaveBeenCalledOnce();
+        expect(projection().pendingQueue).toEqual([]);
+      });
+      expect(replyRows()).toEqual([{ content: replyText }]);
+      expect(sendToIm).not.toHaveBeenCalled();
+    };
+    const expectBlocked = async () => {
+      await vi.waitFor(() => expect(projection().error).toContain('CHANNEL_REPLY_SOURCE_UNAVAILABLE'));
+      expect(projection().pendingQueue.map(item => item.clientId)).toEqual([replyId]);
+      expect(providerReceived).not.toHaveBeenCalled();
+      expect(replyRows()).toEqual([]);
+      expect(sendToIm).not.toHaveBeenCalled();
+    };
+    const retry = async () => {
+      const tail = projection().tailRecovery;
+      expect(tail).toMatchObject({ action: 'retry' });
+      await createInputRetryHarness(h.coordinator)(sid, { expectedTailRecoveryId: tail!.id });
+    };
+    return { h, addSource, expectSent, expectBlocked, retry };
+  }
+
+  it('automatically dispatches a saved pre-upgrade reply when the voice task finishes', async () => {
+    const { expectSent } = await restoreReply({ legacy: true, source: 'present' });
+    await expectSent();
+  });
+
+  it('resends the same saved pre-upgrade reply after its voice source becomes available', async () => {
+    const { h, addSource, expectBlocked, expectSent, retry } = await restoreReply({ legacy: true, source: 'missing' });
+    await expectBlocked();
+    await createInputResumeHarness(h.coordinator)(sid);
+    await expectBlocked();
+    addSource();
+    await retry();
+    await expectSent();
+  });
+
+  it('still dispatches a reply captured from a current voice handoff', async () => {
+    const { expectSent } = await restoreReply({ legacy: false, source: 'present' });
+    await expectSent();
+  });
+
+  it('keeps a saved reply with a rewound voice source blocked after repeated retries', async () => {
+    const { expectBlocked, retry } = await restoreReply({ legacy: true, source: 'rewound' });
+    await expectBlocked();
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await retry();
+      await expectBlocked();
+    }
   });
 });
 

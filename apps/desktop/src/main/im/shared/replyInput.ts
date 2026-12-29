@@ -1,25 +1,79 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { readForwardedRequestSource, type AgentRequestReceipt } from '../../../shared/forwardedRequest';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { getDbClient } from '../../localDb/client/current';
 import { messages } from '../../localDb/schema';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../../maker-ipc/channelReplyRequest';
 import { captureImAccountGeneration, isImAccountGenerationCurrent, ImAccountScopeClosedError } from '../accountBoundary';
 
-async function readReplyInputSource(sessionId: string, clientId: string): Promise<ImMessageSource | null> {
+type ReplyInputMeta = { imSource?: ImMessageSource; autoReviewUserText?: AgentRequestReceipt };
+const voiceTaskPrefix = 'voice-task:';
+
+async function readLegacyVoiceReplyInput(db: ReturnType<typeof getDbClient>, sessionId: string, clientId: string) {
+  const suffix = `:${clientId}`;
+  const rows = await db.drizzle.select({
+    clientId: messages.clientId, rewindAt: messages.rewindAt, agentMeta: messages.agentMeta,
+  }).from(messages).where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
+    sql`${messages.clientId} GLOB ${voiceTaskPrefix + '*'} AND instr(${messages.clientId}, ${suffix}) > 0`));
+  let handoffId: string | undefined;
+  let activeMeta: ReplyInputMeta | undefined;
+  for (const row of rows) {
+    let baseId = row.clientId;
+    if (!baseId.endsWith(suffix)) {
+      const retryAt = baseId.lastIndexOf(':retry:');
+      if (retryAt < 0 || !/^[^:]+$/.test(baseId.slice(retryAt + ':retry:'.length))) continue;
+      baseId = baseId.slice(0, retryAt);
+    }
+    if (!baseId.endsWith(suffix) || baseId.length <= voiceTaskPrefix.length + suffix.length || !row.agentMeta) continue;
+    let meta: ReplyInputMeta | null;
+    try {
+      meta = JSON.parse(row.agentMeta) as ReplyInputMeta | null;
+    } catch {
+      continue;
+    }
+    const receipt = meta?.autoReviewUserText;
+    const source = receipt?.kind === 'agent-request' ? readForwardedRequestSource(receipt.request) : null;
+    if (!meta || !source?.plainBody || source.sessionId !== sessionId || source.clientId !== clientId) continue;
+
+    if (handoffId !== undefined && handoffId !== baseId) return undefined;
+    handoffId = baseId;
+    if (row.rewindAt !== null) continue;
+    if (activeMeta) return undefined;
+    activeMeta = meta;
+  }
+  return activeMeta;
+}
+
+async function readReplyInputSource(
+  sessionId: string, clientId: string, legacyVoiceProvenance = false,
+): Promise<ImMessageSource | null> {
   const generation = captureImAccountGeneration();
   if (generation === null) throw new ImAccountScopeClosedError();
-  const [row] = await getDbClient().drizzle.select({ agentMeta: messages.agentMeta }).from(messages)
+  const db = getDbClient();
+  const allowLegacy = legacyVoiceProvenance && !clientId.startsWith(voiceTaskPrefix);
+  const [row] = await db.drizzle.select({
+    agentMeta: messages.agentMeta, rewindAt: messages.rewindAt, role: messages.role,
+  }).from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-      eq(messages.role, 'user'), isNull(messages.rewindAt))).limit(1);
+      ...(allowLegacy ? [] : [eq(messages.role, 'user'), isNull(messages.rewindAt)]))).limit(1);
   if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
+  if (!row && allowLegacy) {
+    const meta = await readLegacyVoiceReplyInput(db, sessionId, clientId);
+    if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
+    if (!meta) throw new ChannelReplyUnavailableError();
+    return meta.imSource ?? null;
+  }
   if (!row) throw new ChannelReplyUnavailableError();
+  if (allowLegacy && (row.role !== 'user' || row.rewindAt !== null)) throw new ChannelReplyUnavailableError();
   if (!row.agentMeta) return null;
-  const meta = JSON.parse(row.agentMeta) as { imSource?: ImMessageSource };
+  const meta = JSON.parse(row.agentMeta) as ReplyInputMeta;
   return meta.imSource ?? null;
 }
 
-export async function readChannelReplyInput(sessionId: string, clientId: string): Promise<ImMessageSource | null> {
-  const source = await readReplyInputSource(sessionId, clientId);
+export async function readChannelReplyInput(
+  sessionId: string, clientId: string, { legacyVoiceProvenance = false } = {},
+): Promise<ImMessageSource | null> {
+  const source = await readReplyInputSource(sessionId, clientId, legacyVoiceProvenance);
   return source?.im === 'wecom' || source?.im === 'telegram' || source?.im === 'imessage'
     || source?.im === 'feishu' || source?.im === 'lark'
     ? source : null;
