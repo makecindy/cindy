@@ -12,7 +12,7 @@ void mountPage({
         generation: 1,
         active: true,
         target: { deviceId: 'fixture', name: windowsHost(ctx.case) ? 'Windows PC' :
-          ['saved-unlock', 'multi-display'].includes(ctx.case) ? 'Mac' : 'Linux computer' },
+          ['saved-unlock', 'multi-display', 'floating'].includes(ctx.case) ? 'Mac' : 'Linux computer' },
       }),
       onActive: subscription,
       onLocale: subscription,
@@ -34,9 +34,10 @@ void mountPage({
       inputFocus: noop,
       close: noop,
       fullscreen: noop,
+      floating: noop,
       resize: noop,
       request: async (_generation: number, request: { op: string }) => {
-        if (ctx.case === 'multi-display' || windowsHost(ctx.case)) {
+        if (ctx.case === 'multi-display' || ctx.case === 'floating' || windowsHost(ctx.case)) {
           const privacy = ctx.case.startsWith('privacy-');
           const displays = windowsHost(ctx.case) ? [{ id: 'one', name: 'Display', width: 1920, height: 1080 }] : [
             { id: 'one', name: 'Studio Display', width: 3008, height: 1692 },
@@ -58,6 +59,21 @@ void mountPage({
             const frame = document.createElement('canvas');
             frame.width = 320;
             frame.height = 180;
+            if (ctx.case === 'floating') {
+              const drawing = frame.getContext('2d')!;
+              const style = getComputedStyle(document.documentElement);
+              drawing.fillStyle = style.getPropertyValue('--surface-hover');
+              drawing.fillRect(0, 0, 320, 180);
+              drawing.fillStyle = style.getPropertyValue('--surface');
+              drawing.fillRect(38, 22, 244, 136);
+              drawing.fillStyle = style.getPropertyValue('--text-primary');
+              drawing.font = 'bold 13px system-ui';
+              drawing.fillText('Cindy', 55, 48);
+              drawing.fillStyle = style.getPropertyValue('--border-default');
+              for (const [i, width] of [152, 195, 117, 164].entries()) drawing.fillRect(55, 64 + i * 12, width, 5);
+              drawing.fillStyle = style.getPropertyValue('--status-success');
+              drawing.fillRect(55, 130, 126, 4);
+            }
             return { jpeg: frame.toDataURL('image/jpeg').split(',')[1] };
           }
         }

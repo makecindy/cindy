@@ -6,6 +6,30 @@ import type { PluginTaskOrigins } from '../plugins/pluginTaskOriginCore.js';
 import type { RequestDocumentScope } from './request-document.js';
 
 type Origin = NonNullable<ReturnType<PluginTaskOrigins['claimOrigin']>>;
+export type WriteAccessMode = 'acceptEdits' | 'auto' | 'bypassPermissions';
+
+export function buildWriteAccessDialogCopy(params: {
+  plugin: string;
+  pluginName: string;
+  mode: WriteAccessMode;
+  hasConfiguration: boolean;
+  translate(key: string): string;
+}) {
+  const { plugin, pluginName, mode, hasConfiguration, translate } = params;
+  const t = (key: string) => translate(`pluginTaskWriteAccess.${key}`);
+  const prefix = mode === 'acceptEdits' ? '' : mode === 'auto' ? 'auto' : 'full';
+  const copy = (key: string) => t(prefix ? prefix + key[0].toUpperCase() + key.slice(1) : key);
+  const detail = hasConfiguration ? 'detail' : 'taskDetail';
+  return {
+    ghostId: plugin,
+    ghostName: pluginName,
+    title: copy('title'),
+    body: [copy('message').replace('{{name}}', () => pluginName), copy(detail)].join('\n\n'),
+    confirmText: t('allow'),
+    cancelText: t('cancel'),
+    danger: mode === 'bypassPermissions',
+  };
+}
 
 export function createPluginTaskPermissions(ports: Omit<TaskRecoveryOwnerPorts, 'localWindow' | 'confirm' | 'assertOriginCurrent' | 'assertOriginReceipt' | 'coldOrigin'> & {
   origins: Pick<PluginTaskOrigins, 'claimOrigin'>;
@@ -16,7 +40,6 @@ export function createPluginTaskPermissions(ports: Omit<TaskRecoveryOwnerPorts, 
   const claims = new WeakMap<HostIpcHandlerContext, Origin>();
   const coldTasks = new WeakMap<object, Map<string, ColdTaskWriter>>();
   const documents = new WeakMap<HostIpcHandlerContext, RequestDocumentScope>();
-  const t = (key: string) => ports.translate(`pluginTaskWriteAccess.${key}`);
   return createWindowTaskPermissions({
     get profileDir() { return ports.profileDir; },
     owner: () => ports.owner(),
@@ -67,19 +90,18 @@ export function createPluginTaskPermissions(ports: Omit<TaskRecoveryOwnerPorts, 
     async confirm(document, plugin, _id, mode, check, ctx) {
       const scope = documents.get(ctx);
       if (!scope || scope.registration !== document) throw new Error('PERMISSION_DENIED');
-      const name = ports.pluginName(plugin);
-      const prefix = mode === 'acceptEdits' ? '' : mode === 'auto' ? 'auto' : 'full';
-      const copy = (key: string) => t(prefix ? prefix + key[0].toUpperCase() + key.slice(1) : key);
-      const detail = ports.runtime()?.configuration(plugin) ? 'detail' : 'taskDetail';
+      const dialog = buildWriteAccessDialogCopy({
+        plugin,
+        pluginName: ports.pluginName(plugin),
+        mode,
+        hasConfiguration: Boolean(ports.runtime()?.configuration(plugin)),
+        translate: ports.translate,
+      });
       let decision: boolean | undefined;
       check();
       const claim = claims.get(ctx);
       const target = claim ? { ...scope, signal: claim.lifetime, assertCurrent: check } : scope;
-      const answer = await ports.confirmations.confirmDocument(target, {
-        ghostId: plugin, ghostName: name, title: copy('title'),
-        body: [copy('message').replace('{{name}}', () => name), copy(detail)].join('\n\n'),
-        confirmText: t('allow'), cancelText: t('cancel'), danger: mode === 'bypassPermissions',
-      }, (registration, confirmed) => {
+      const answer = await ports.confirmations.confirmDocument(target, dialog, (registration, confirmed) => {
         if (registration === document) decision = confirmed;
       });
       check();

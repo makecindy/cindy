@@ -1,3 +1,4 @@
+import { isSamePluginEngine } from '../../shared/pluginEngineProviderId.js';
 import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { randomUUID } from 'node:crypto';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
@@ -127,6 +128,7 @@ export interface RunModelGroupBeforeSendPorts {
     providerId: string;
     effort?: string;
     fastMode?: boolean | 'ultrafast';
+    fastModeCarried?: true;
     skipBootstrap: boolean;
     routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
     accountId?: string;
@@ -335,7 +337,7 @@ export async function runModelGroupBeforeSend(
             ? savedScheduledBaseline.agentDeviceId
             : (row.agentDeviceId ?? null),
           effort: savedScheduledBaseline.effort ?? null,
-          fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
+          fastMode: savedScheduledBaseline.fastMode,
         }
       : current;
     const excludedCandidateKeys = new Set(options.autoResume
@@ -451,10 +453,12 @@ export async function runModelGroupBeforeSend(
       let stopRetry = false;
       const selectedFastMode = deferred?.options.fastMode === false ? false : switchDecision.target.fastMode;
       const fallbackFastMode = recoveringScheduledBaseline
-        ? (savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode)
+        ? savedScheduledBaseline.fastMode
         : (row.fastMode ?? false);
-      const nextFastMode = switchDecision.target.agentKind === 'acp'
-        ? false
+      const leavesPluginSpeed = (evaluationCurrent.agentKind === 'acp' || switchDecision.target.agentKind === 'acp')
+        && !isSamePluginEngine(evaluationCurrent.providerId, switchDecision.target.providerId);
+      const nextFastMode = leavesPluginSpeed
+        ? selectedFastMode ?? false
         : (selectedFastMode ?? fallbackFastMode);
 
       const rowAccountId = recoveringScheduledBaseline && row.providerId
@@ -516,7 +520,7 @@ export async function runModelGroupBeforeSend(
         : (row.effort ?? null);
       const nextEffort = switchDecision.target.effort ?? fallbackEffort;
       const crossEffort = recoveringScheduledBaseline ? nextEffort ?? undefined : switchDecision.target.effort;
-      const crossFastMode = recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
+      const crossFastMode = leavesPluginSpeed || recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
         ? nextFastMode
         : selectedFastMode;
       if (!useCrossPath) {
@@ -578,6 +582,7 @@ export async function runModelGroupBeforeSend(
           providerId: switchDecision.target.providerId,
           effort: crossEffort,
           fastMode: crossFastMode,
+          ...(selectedFastMode === undefined && switchDecision.target.agentKind === 'acp' ? { fastModeCarried: true as const } : {}),
           skipBootstrap: !options.bootstrapAfterSwitch,
           routeChangeAttribution,
           ...localRoute,

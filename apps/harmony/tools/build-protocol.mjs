@@ -12,7 +12,7 @@ export function matchesImporter(importer, suffix) {
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const managementMessages = {};
-for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
+for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
   const directory = resolve(root, 'apps/mobile/src/i18n/locales', locale);
   const connectionSettings = JSON.parse(readFileSync(resolve(directory, 'settings.json'), 'utf8'));
   const relay = JSON.parse(readFileSync(resolve(directory, 'relay.json'), 'utf8'));
@@ -43,8 +43,13 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
   const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
   const models = JSON.parse(readFileSync(resolve(directory, 'models.json'), 'utf8'));
+  const settings = JSON.parse(readFileSync(resolve(directory, 'settings.json'), 'utf8'));
+  const { muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge } = settings.projectInfo;
+  const { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } =
+    JSON.parse(readFileSync(resolve(directory, 'providerShare.json'), 'utf8')).manage.link;
+  const providerShare = { manage: { link: { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } } };
   const giftCard = JSON.parse(readFileSync(resolve(directory, 'giftCard.json'), 'utf8'));
-  managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
+  managementMessages[locale] = { providerShare, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     mcp: connectionSettings.mcp, voice: connectionSettings.voice, callSettings: message.voiceCall.settings, relay,
@@ -59,6 +64,8 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
       switchOutcome: models.switchOutcome,
       modelHiddenReselect: session.common.modelHiddenReselect,
     },
+    group: { ...group.groupSettings, settings: group.settings, lifecycle: group.lifecycle, mask: { catchup: group.mask.catchup }, errors: group.errors,
+      emptyTopics: group.thread.indexEmptyAll, memberCount: group.memberCount_other, memberCountOne: group.memberCount_one, external: group.externalBadge },
     mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
       allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
       owner: group.settings.roles.owner, admin: group.settings.roles.admin, member: group.settings.roles.member, guest: group.settings.roles.guest,
@@ -69,6 +76,11 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
     preview: devices.list.preview, viewAllRuns: devices.list.viewAllRuns,
     taskDetail: {
       replyFailed: session.tail.replyFailed,
+      codexCompactionNotConverging: session.tail.codexCompactionNotConverging,
+      codexCompactionNotConvergingModelSwitch: session.tail.codexCompactionNotConvergingModelSwitch,
+      remoteRunWaiting: session.tail.remoteRunWaiting,
+      remoteRunEnded: session.tail.remoteRunEnded,
+      remoteRunManual: session.tail.remoteRunManual,
       showErrorDetails: session.tail.showErrorDetails,
       hideErrorDetails: session.tail.hideErrorDetails,
       continueTask: session.tail.continueTask,
@@ -138,7 +150,7 @@ const bundle = await build({
       export { default as enTagNames } from './apps/mobile/src/i18n/locales/en/taskTags.json';
       export { PROJECT_EMOJIS, validProjectIcon } from './packages/maker-shared/src/projectIcons.ts';
       export { parseProjectDirectories } from './packages/maker-shared/src/projectDirectories.ts';
-      export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
+      export { HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED, parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
       export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters, defaultProjectLetters, defaultProjectColor, projectDirectoryName } from './packages/maker-shared/src/projectIcons.ts';
       export { redactSensitiveText, requiresAgentErrorConfigurationChange } from './packages/maker-shared/src/errorRedaction.ts';
       export { isHookSchedulerOrigin } from './packages/maker-shared/src/messageSource.ts';
@@ -158,7 +170,7 @@ const bundle = await build({
       export { splitRichAnswer, RichAnswerStream, RichInteractionMemory, RichSubmissionController, richResolvedValues, richLabel, richAction, richSendText, richOptions, richRange, richChart, richLinePlot, richVector, richMediaSource, richTableColumns, richTableRows, richDisplay, richSafeUrl, richOpenTarget, richRepeat, richRepeatScope, richCallPreview, richCallOptions, RichCallController, RICH_ANSWER_CALL_CHANNEL, richMarkTools, richMarks, richMarksValue, richNextMarkId } from './packages/maker-shared/src/richAnswer.ts';
       export { groupWorkRuns, isDeliveryProseText, isSteerUserRow, formatDuration } from './packages/maker-shared/src/messageRender.ts';
       export { findMessageTodoInsertions, isAgentPlanToolName, isPlanUserBoundary, applyCodexPlanSnapshotOnDone } from './packages/maker-shared/src/messageRender.ts';
-      export { isContinuationMessage } from './packages/maker-shared/src/syntheticTrigger.ts';
+      export { isContinuationMessage, remoteRunInterruptionKey } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
       export { RemoteDesktopViewerSession } from './packages/device-link/src/remoteDesktopViewerSession.ts';
       export { resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH } from './packages/device-link/src/remoteDesktopIceConfig.ts';
@@ -197,6 +209,11 @@ const bundle = await build({
       export function createRoomMemberSearch(members) {
         return require('./packages/maker-shared/src/botGroupMemberSearch.ts').createBotGroupMemberSearch(members);
       }
+      export { createBotGroupMemberSearch } from './packages/maker-shared/src/botGroupMemberSearch.ts';
+      export { chatGroupMembership, chatGroupInvitationActor, chatGroupCanInviteBots, sortBotGroupMembers } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { chatGroupNotificationPreference, resolveBotGroupMemberInvitePermission, resolveBotGroupBotInvitePermission,
+        BOT_GROUP_MIN_MEMBERS, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS, BOT_GROUP_SLOWMODE_PRESET_SECONDS,
+        normalizeBotGroupSlowmodeSeconds } from './packages/maker-shared/src/botGroupChat.ts';
       export { chatGroupMentionRoster, chatGroupOwnerName, sortBotGroupMentionCandidates, botGroupMentionOptions, isActiveBotGroupMember } from './packages/maker-shared/src/botGroupPresentation.ts';
       export { botGroupMemberMentionLabels, botGroupMentionDisplayName, botGroupMentionMember, chatMessageMentions,
         LEGACY_BOT_GROUP_ALL_BOTS_LABELS, splitMobileBotGroupMentionSegments } from './apps/mobile/src/session/botGroupMentions.ts';
@@ -211,7 +228,7 @@ const bundle = await build({
       export { parseMobilePiSessionTree } from './apps/mobile/src/session/piSessionTreeModel.ts';
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
-      export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
+      export { resolveTeammateStatus, isUnreadGroupMentionForSelf } from './packages/maker-shared/src/teammateStatus.ts';
       export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
       export { taskInboxSection, taskInboxWakeAt, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
       export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey, inboxAutoRuns } from './packages/maker-shared/src/sessionList.ts';
@@ -289,7 +306,7 @@ const bundle = await build({
       export { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES } from './apps/mobile/src/session/htmlDirectorySnapshot.ts';
       export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
       export { uploadPublicAvatar, GROUP_AVATAR_MAX_BYTES } from './apps/mobile/src/chat/publicAvatarUpload.ts';
-      export { shareableProviders } from './apps/mobile/src/provider-share/providerShareManagementPresentation.ts';
+      export { formatShareExpiry, shareableProviders } from './apps/mobile/src/provider-share/providerShareManagementPresentation.ts';
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl, ossApiBaseUrl } from './config/endpoint.json';
     `,
   },
